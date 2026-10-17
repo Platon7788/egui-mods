@@ -2,12 +2,17 @@
 
 ## Не выпущено
 
+### egui 0.37 (2026-10-17)
+
+- Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
+- AccessKit: заголовок окна — `Role::TitleBar` (было `Other`).
+
 ### Удаление наследия (2026-10-13) — ломающие изменения
 
 - ROOT больше не хранит состояние под прежним неквалифицированным ключом:
   ключ окна (и его слой) квалифицирован viewport везде. Ранее сохранённая
   через `egui/persistence` геометрия окон ROOT однократно сбрасывается.
-  Тесты, собирающие id вручную: `Id::new(("egui-window", salt)).with(("viewport", ViewportId::ROOT))`
+  Тесты, собирающие id вручную: `Id::unique(("egui-window", salt)).with(("viewport", ViewportId::ROOT))`
   либо `WindowPanel::layer_id` / `drawn_rect`.
 - Удалены `WindowPanel::set_collapsed`, `is_collapsed` и `.collapsed(&mut bool)`:
   свёрнутость — только `WindowState` (`state` / `set_state`,

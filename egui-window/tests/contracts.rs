@@ -208,7 +208,7 @@ fn title_extra_and_collapse_preserve_actual_scroll_offset() {
                         ui.label(format!("row {n}"));
                     }
                 });
-                offset = Some(result.state.offset.y);
+                offset = Some(result.state.clamped_offset().y);
             });
         });
         offset
@@ -425,7 +425,7 @@ fn small_header_overflow_actions_update_geometry_before_content() {
     for _ in 0..3 {
         draw(vec![]);
     }
-    let id = Id::new(("egui-window", "overflow-contract"))
+    let id = Id::unique(("egui-window", "overflow-contract"))
         .with(("viewport", egui::ViewportId::ROOT))
         .with("overflow");
     let trigger = rig
@@ -515,7 +515,7 @@ fn small_header_overflow_menu_is_keyboard_accessible() {
     for _ in 0..3 {
         draw(vec![]);
     }
-    let trigger = Id::new(("egui-window", "keyboard-overflow"))
+    let trigger = Id::unique(("egui-window", "keyboard-overflow"))
         .with(("viewport", egui::ViewportId::ROOT))
         .with("overflow");
     rig.ctx().memory_mut(|m| m.request_focus(trigger));

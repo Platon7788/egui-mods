@@ -276,7 +276,7 @@ fn leak_group_shows_its_stack_as_module_offsets_and_copies_it() {
         hit_in_detail(&out, &st, |t| t == theme.strings.copy_stack.as_ref()).expect("копировать");
     let _ = frame(&rig, common::hover(center(&copy)), &cap, &cfg, &mut st);
     let copied = rig.frame(ev::click(center(&copy), Modifiers::NONE), |ui| {
-        let _ = common::show_id(ui, egui::Id::new("prof"), &cap, &cfg, &theme, &mut st);
+        let _ = common::show_id(ui, egui::Id::unique("prof"), &cap, &cfg, &theme, &mut st);
     });
     assert_eq!(
         copied.copied_text().as_deref(),

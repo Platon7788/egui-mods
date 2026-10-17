@@ -41,7 +41,7 @@ fn frame(
     rig.frame(input, |ui| {
         let _ = virtual_tree(
             ui,
-            Id::new("tree-columns"),
+            Id::unique("tree-columns"),
             arena,
             cols,
             &TreeConfig::default(),

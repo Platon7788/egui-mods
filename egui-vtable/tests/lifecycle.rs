@@ -86,7 +86,7 @@ impl Rig {
         let mut ev = TableEvents::default();
         let mut copied = None;
         let _ = self.rig.frame(events, |ui| {
-            ev = virtual_table(ui, Id::new("t"), rows, 0, cols, cfg, &theme, state);
+            ev = virtual_table(ui, Id::unique("t"), rows, 0, cols, cfg, &theme, state);
             copied = ui.ctx().output(|o| {
                 o.commands.iter().find_map(|c| match c {
                     egui::OutputCommand::CopyText(t) => Some(t.clone()),
@@ -337,7 +337,7 @@ fn start_editing_on_offscreen_row_requests_a_repaint_for_the_deferred_scroll() {
     let frame = |state: &mut TableState| {
         rig.rig
             .frame(vec![], |ui| {
-                virtual_table(ui, Id::new("t"), &rows, 0, &cols, &cfg, &theme, state);
+                virtual_table(ui, Id::unique("t"), &rows, 0, &cols, &cfg, &theme, state);
             })
             .repaint_delay()
     };
@@ -377,7 +377,7 @@ fn start_editing_on_a_row_clipped_by_the_parent_does_not_spin() {
                 // Родитель показывает только верхние ~60 px таблицы.
                 let clip = ui.max_rect().with_max_y(ui.max_rect().top() + 60.0);
                 ui.set_clip_rect(clip);
-                virtual_table(ui, Id::new("t"), &rows, 0, &cols, &cfg, &theme, state);
+                virtual_table(ui, Id::unique("t"), &rows, 0, &cols, &cfg, &theme, state);
             })
             .repaint_delay()
     };
@@ -432,7 +432,7 @@ fn editor_clip_stays_below_the_header_at_fractional_scroll() {
             body_top = ui.cursor().min.y + cfg.row_h;
             let _ = virtual_table(
                 ui,
-                Id::new("clip"),
+                Id::unique("clip"),
                 &rows,
                 0,
                 &cols,

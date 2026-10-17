@@ -80,6 +80,9 @@ struct Cli {
     no_panel: bool,
     /// Файл записи профиля (`--prof`).
     prof: Option<String>,
+    /// Снимок окна в PPM (`--shot`): `Context::request_screenshot` на 20-м
+    /// кадре, затем выход.
+    shot: Option<String>,
 }
 
 fn usage(msg: &str) -> ! {
@@ -87,7 +90,7 @@ fn usage(msg: &str) -> ! {
     eprintln!(
         "использование: demo [--scenario idle|anim|anim-every|data|table|interactive] \
          [--seconds N] [--transparent] [--tray] [--minimize-after S] [--tray-after S] \
-         [--restore-after S] [--no-panel] [--prof FILE]"
+         [--restore-after S] [--no-panel] [--prof FILE] [--shot FILE.ppm]"
     );
     std::process::exit(2);
 }
@@ -109,6 +112,7 @@ fn parse_cli() -> Cli {
         restore_after: None,
         no_panel: false,
         prof: None,
+        shot: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -131,6 +135,12 @@ fn parse_cli() -> Cli {
             "--transparent" => cli.transparent = true,
             "--tray" => cli.tray = true,
             "--no-panel" => cli.no_panel = true,
+            "--shot" => {
+                cli.shot = Some(
+                    args.next()
+                        .unwrap_or_else(|| usage("--shot ждёт путь к файлу")),
+                );
+            }
             "--prof" => {
                 let v = args
                     .next()
@@ -351,6 +361,7 @@ struct Demo {
     hidden_since: Option<(Instant, Option<u64>)>,
     hidden: Duration,
     frames_while_hidden: u64,
+    shot: Option<String>,
 }
 
 impl std::fmt::Debug for Demo {
@@ -507,6 +518,29 @@ impl HostApp for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
         self.ui_calls += 1;
         self.tick(frame);
+        if self.ui_calls == 20
+            && let Some(path) = self.shot.take()
+        {
+            let ctx = ui.ctx().clone();
+            ui.ctx().request_screenshot(move |image| {
+                use std::io::Write;
+                let [w, h] = image.size;
+                let mut ppm = format!(
+                    "P6
+{w} {h}
+255
+"
+                )
+                .into_bytes();
+                ppm.extend(image.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]));
+                match std::fs::File::create(&path).and_then(|mut f| f.write_all(&ppm)) {
+                    Ok(()) => println!("DEMO shot={path} size={w}x{h}"),
+                    Err(e) => eprintln!("demo: снимок {path}: {e}"),
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                ctx.request_repaint();
+            });
+        }
         let stats = frame.stats().clone();
         self.sums.observe(&stats);
         self.last_stats = stats.clone();
@@ -675,6 +709,7 @@ fn main() {
 
     let transparent = cli.transparent;
     let panel = !cli.no_panel;
+    let shot = cli.shot.clone();
     let result = host.run(config, move |cc| {
         let data_on = sc == Scenario::Data;
         let table_on = sc == Scenario::Table;
@@ -734,6 +769,7 @@ fn main() {
             hidden_since: None,
             hidden: Duration::ZERO,
             frames_while_hidden: 0,
+            shot: shot.clone(),
         }
     });
     let total_s = main_start.elapsed().as_secs_f64();

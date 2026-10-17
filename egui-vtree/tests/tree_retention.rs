@@ -201,7 +201,7 @@ fn removed_editor_is_recoverable_once_and_report_is_scope_checked_and_idempotent
         rig.frame(vec![], |ui| {
             event = egui_vtree::virtual_tree(
                 ui,
-                egui::Id::new("retention-editor"),
+                egui::Id::unique("retention-editor"),
                 arena,
                 &[ColumnDef::new("name")],
                 &cfg,
@@ -352,7 +352,7 @@ fn retention_single_pass_compensates_old_scroll_positions_exactly_once() {
         rig.frame(vec![], |ui| {
             egui_vtree::virtual_tree(
                 ui,
-                egui::Id::new("retention-scroll"),
+                egui::Id::unique("retention-scroll"),
                 arena,
                 &[ColumnDef::new("name")],
                 &TreeConfig::default(),

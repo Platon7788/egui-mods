@@ -23,7 +23,7 @@ fn frame(rig: &Rig, rows: &[Row<'_>], state: &mut TableState) -> FrameOutput {
     rig.frame(vec![], |ui| {
         egui_vtable::virtual_table(
             ui,
-            Id::new("accessible-table"),
+            Id::unique("accessible-table"),
             rows,
             1,
             &[ColumnDef::new("name").fixed(250.)],

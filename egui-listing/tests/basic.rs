@@ -81,7 +81,9 @@ fn managed_xrefs_show_loading_error_stale_and_authoritative_empty() {
     rig.frame(&source, &mut state, vec![]);
     state.goto_address(0x1014);
     rig.frame(&source, &mut state, vec![]);
-    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("t")));
     let events = rig
         .frame(&source, &mut state, key(Key::X, Modifiers::NONE))
         .0;
@@ -110,7 +112,7 @@ fn managed_xrefs_show_loading_error_stale_and_authoritative_empty() {
 
     // Настоящая кнопка Refresh создаёт ровно новый request, без закрытия панели.
     rig.frame(&source, &mut state, vec![]);
-    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, out) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     let refresh_pos = out
         .galleys()
         .into_iter()
@@ -121,7 +123,7 @@ fn managed_xrefs_show_loading_error_stale_and_authoritative_empty() {
     let area_before = rig
         .rig
         .ctx()
-        .memory(|m| m.area_rect(Id::new("t").with("xrefs")))
+        .memory(|m| m.area_rect(Id::unique("t").with("xrefs")))
         .unwrap();
     let events = rig.frame(&source, &mut state, click(refresh_pos)).0;
     assert_eq!(events.xrefs_requested.len(), 1);
@@ -160,7 +162,7 @@ fn managed_xrefs_show_loading_error_stale_and_authoritative_empty() {
     let area_after = rig
         .rig
         .ctx()
-        .memory(|m| m.area_rect(Id::new("t").with("xrefs")))
+        .memory(|m| m.area_rect(Id::unique("t").with("xrefs")))
         .unwrap();
     assert_eq!(area_before.min, area_after.min);
     source.version.set(9);
@@ -197,7 +199,9 @@ fn synchronous_xrefs_ready_empty_and_version_drift() {
         rig.frame(&source, &mut state, vec![]);
         state.goto_address(0x1014);
         rig.frame(&source, &mut state, vec![]);
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         let events = rig
             .frame(&source, &mut state, key(Key::X, Modifiers::NONE))
             .0;
@@ -246,7 +250,7 @@ fn managed_xrefs_refresh_preserves_deep_scroll_and_shrinking_reply_clamps() {
     for _ in 0..4 {
         rig.frame(&source, &mut state, vec![]);
     }
-    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, out) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     let pointer = out
         .text_hits()
         .into_iter()
@@ -261,6 +265,7 @@ fn managed_xrefs_refresh_preserves_deep_scroll_and_shrinking_reply_clamps() {
             Event::PointerMoved(pointer),
             Event::MouseWheel {
                 phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
                 unit: egui::MouseWheelUnit::Point,
                 delta: Vec2::new(0.0, -1_000_000_000.0),
                 modifiers: Modifiers::NONE,
@@ -270,7 +275,7 @@ fn managed_xrefs_refresh_preserves_deep_scroll_and_shrinking_reply_clamps() {
     for _ in 0..120 {
         rig.frame(&source, &mut state, vec![]);
     }
-    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, out) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     let mut before: Vec<_> = out
         .texts()
         .into_iter()
@@ -432,7 +437,7 @@ fn sticky_hidden_mark_pills_do_not_suppress_lower_visible_duplicate_address() {
                 label: "VISIBLE_PILL_A".into(),
             },
         );
-        let (_, initial) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        let (_, initial) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
         if wrapped {
             let (_, code) = state.visible_line(1).unwrap();
             assert!(code.is_wrapped());
@@ -449,7 +454,7 @@ fn sticky_hidden_mark_pills_do_not_suppress_lower_visible_duplicate_address() {
             );
         }
         state.scroll_row = 1.5;
-        let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        let (_, out) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
         assert_eq!(state.scroll_row, 1.5, "fixture must allow real scrolling");
         let pills: Vec<_> = out
             .rects_with_fill(color)
@@ -522,7 +527,7 @@ fn annotations_use_free_tail_single_line_clips_width_keys_and_original_hover() {
             label: "OTHER".into(),
         },
     );
-    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, out) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     let pills: Vec<_> = out
         .rects_with_fill(color)
         .into_iter()
@@ -552,7 +557,7 @@ fn annotations_use_free_tail_single_line_clips_width_keys_and_original_hover() {
     let old_galley = hit.galley.clone();
     rig.rig = rig.rig.resized([320.0, 350.0]);
     rig.size.x = 320.0;
-    let (_, small) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, small) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     let small_hit = small
         .text_hits()
         .into_iter()
@@ -570,15 +575,15 @@ fn annotations_use_free_tail_single_line_clips_width_keys_and_original_hover() {
         .unwrap();
     assert!(rig.rig.screen_rect().contains_rect(pill));
     let _ = rig.frame_out(
-        Id::new("t"),
+        Id::unique("t"),
         &source,
         &mut state,
         vec![Event::PointerMoved(pill.center())],
     );
     for _ in 0..3 {
-        rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     }
-    let (_, hover) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, hover) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     assert!(
         hover.has_text(&label),
         "hover retains the complete original"
@@ -586,7 +591,7 @@ fn annotations_use_free_tail_single_line_clips_width_keys_and_original_hover() {
 
     source.text = "LONG_CODE_".repeat(300);
     source.version += 1;
-    let (_, full) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, full) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     assert!(
         full.rects_with_fill(color)
             .into_iter()
@@ -595,7 +600,7 @@ fn annotations_use_free_tail_single_line_clips_width_keys_and_original_hover() {
         "no free tail must omit pill"
     );
     let _ = rig.frame_out(
-        Id::new("t"),
+        Id::unique("t"),
         &source,
         &mut state,
         vec![Event::PointerMoved(Pos2::new(
@@ -604,15 +609,15 @@ fn annotations_use_free_tail_single_line_clips_width_keys_and_original_hover() {
         ))],
     );
     for _ in 0..3 {
-        rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     }
-    let (_, hover) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, hover) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     assert!(
         hover.has_text(&label),
         "omitted pill is still inspectable at mark edge"
     );
     state.scroll_x = 10000.0;
-    let (_, scrolled) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, scrolled) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     for rect in scrolled
         .rects_with_fill(color)
         .into_iter()
@@ -626,7 +631,7 @@ fn annotations_use_free_tail_single_line_clips_width_keys_and_original_hover() {
     source.version += 1;
     rig.cfg.wrap_comments = true;
     state.scroll_x = 0.0;
-    let (_, wrapped) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, wrapped) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     assert!(state.visible_line(0).unwrap().1.is_wrapped());
     let wrapped_code = wrapped
         .text_hits()
@@ -668,21 +673,21 @@ fn annotations_use_free_tail_single_line_clips_width_keys_and_original_hover() {
         })
         .unwrap();
     let _ = rig.frame_out(
-        Id::new("t"),
+        Id::unique("t"),
         &source,
         &mut state,
         vec![Event::PointerMoved(dot)],
     );
     for _ in 0..3 {
-        rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     }
-    let (_, tag_hover) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, tag_hover) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     assert!(tag_hover.has_text(&source.tag));
     source.kind = LineKind::Instruction;
     source.text.clear();
     source.version += 1;
     state.scroll_x = 0.0;
-    let (_, empty) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, empty) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     assert!(
         empty
             .rects_with_fill(color)
@@ -716,7 +721,7 @@ fn tag_annotations_are_single_line_and_never_cover_code_or_marker_pill() {
             label: "MARK".into(),
         },
     );
-    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, out) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     let hits = out.text_hits();
     let tag = hits.iter().find(|hit| hit.text.starts_with("TAG")).unwrap();
     let code = hits.iter().find(|hit| hit.text == "CODE").unwrap();
@@ -736,15 +741,15 @@ fn tag_annotations_are_single_line_and_never_cover_code_or_marker_pill() {
         .intersect(tag.clip);
     assert!(tag_bounds.right() <= pill.left() - 8.0);
     let _ = rig.frame_out(
-        Id::new("t"),
+        Id::unique("t"),
         &source,
         &mut state,
         vec![Event::PointerMoved(tag_bounds.center())],
     );
     for _ in 0..3 {
-        rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     }
-    let (_, hover) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, hover) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     assert!(hover.has_text(&source.tag));
 }
 
@@ -788,7 +793,7 @@ fn annotation_text_contrast_accounts_for_alpha_and_all_row_background_layers() {
                 state.selection.replace_range(0..1);
             }
             let (_, out) = rig.frame_out(
-                Id::new("t"),
+                Id::unique("t"),
                 &source,
                 &mut state,
                 vec![Event::PointerMoved(Pos2::new(
@@ -997,7 +1002,7 @@ impl Rig {
         let mut text = self.external_text.borrow_mut();
         let response = ui.add(
             egui::TextEdit::singleline(&mut *text)
-                .id(Id::new("external-field"))
+                .id(Id::unique("external-field"))
                 .desired_width(300.0),
         );
         self.external_rect.set(Some(response.rect));
@@ -1009,7 +1014,7 @@ impl Rig {
         state: &mut ListingState,
         events: Vec<Event>,
     ) -> (egui_listing::ListingEvents, Vec<egui::OutputCommand>) {
-        let (ev, out) = self.frame_out(Id::new("t"), src, state, events);
+        let (ev, out) = self.frame_out(Id::unique("t"), src, state, events);
         (ev, out.platform_output.commands)
     }
 
@@ -1025,7 +1030,7 @@ impl Rig {
         Vec<egui::OutputCommand>,
         Vec<String>,
     ) {
-        let (ev, out) = self.frame_out(Id::new("t"), src, state, events);
+        let (ev, out) = self.frame_out(Id::unique("t"), src, state, events);
         let texts = out.texts();
         (ev, out.platform_output.commands, texts)
     }
@@ -1075,7 +1080,7 @@ impl Rig {
         egui_listing::ListingEvents,
         Vec<(Pos2, std::sync::Arc<egui::Galley>)>,
     ) {
-        let (ev, out) = self.frame_out(Id::new("t"), src, state, events);
+        let (ev, out) = self.frame_out(Id::unique("t"), src, state, events);
         (ev, out.galleys())
     }
 }
@@ -1150,10 +1155,10 @@ fn navigation_panels_virtualize_large_lists_and_keep_single_line_previews() {
             for _ in 0..3 {
                 rig.frame(&source, &mut state, vec![]);
             }
-            let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+            let (_, output) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
             let panel_rect = rig.rig.ctx().memory(|memory| {
                 memory
-                    .area_rect(Id::new("t").with(["marks", "bookmarks", "xrefs"][panel]))
+                    .area_rect(Id::unique("t").with(["marks", "bookmarks", "xrefs"][panel]))
                     .expect("открытая навигационная панель")
             });
             let rows: Vec<_> = output
@@ -1187,6 +1192,7 @@ fn navigation_panels_virtualize_large_lists_and_keep_single_line_previews() {
                     Event::PointerMoved(pointer),
                     Event::MouseWheel {
                         phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
                         unit: egui::MouseWheelUnit::Point,
                         delta: Vec2::new(0.0, -1_000_000_000.0),
                         modifiers: Modifiers::NONE,
@@ -1196,10 +1202,10 @@ fn navigation_panels_virtualize_large_lists_and_keep_single_line_previews() {
             for _ in 0..120 {
                 rig.frame(&source, &mut state, vec![]);
             }
-            let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+            let (_, output) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
             let panel_rect = rig.rig.ctx().memory(|memory| {
                 memory
-                    .area_rect(Id::new("t").with(["marks", "bookmarks", "xrefs"][panel]))
+                    .area_rect(Id::unique("t").with(["marks", "bookmarks", "xrefs"][panel]))
                     .expect("открытая навигационная панель")
             });
             let rows: Vec<_> = output
@@ -1234,7 +1240,7 @@ fn navigation_panels_virtualize_large_lists_and_keep_single_line_previews() {
             assert_eq!(state.cursor_line(), Some(expected), "panel {panel}");
             assert!(state.panel_open());
             if panel == 1 {
-                let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+                let (_, output) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
                 let row = output
                     .text_hits()
                     .into_iter()
@@ -1386,7 +1392,7 @@ fn analysis_progress_is_event_driven_and_idle_widget_does_not_poll() {
         for _ in 0..20 {
             rig.frame(&source, &mut state, vec![]);
         }
-        let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        let (_, output) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
         assert!(
             !output.repaint_delay().is_zero(),
             "stationary progress {progress:?} must not repaint continuously"
@@ -1412,12 +1418,12 @@ fn analysis_progress_is_event_driven_and_idle_widget_does_not_poll() {
     source.progress.set(Some((1, 2)));
     rig.rig.ctx().request_repaint();
     assert!(wakes.load(std::sync::atomic::Ordering::Relaxed) > 0);
-    let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, output) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     assert!(output.texts().iter().any(|text| text.contains("after")));
     for _ in 0..20 {
         rig.frame(&source, &mut state, vec![]);
     }
-    let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, output) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     assert!(!output.repaint_delay().is_zero());
 }
 
@@ -1488,10 +1494,12 @@ fn bulk_copy_all_formats_match_model_across_frame_boundaries() {
             rig.frame(&source, &mut state, vec![]);
         }
         state.selection.replace_ranges(std::iter::once(0..source.n));
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         let mut commands = Vec::new();
         let (event, out) = rig.frame_out(
-            Id::new("t"),
+            Id::unique("t"),
             &source,
             &mut state,
             key(Key::C, Modifiers::COMMAND),
@@ -1507,7 +1515,7 @@ fn bulk_copy_all_formats_match_model_across_frame_boundaries() {
             {
                 break;
             }
-            let (event, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+            let (event, out) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
             commands.extend(out.platform_output.commands);
             copied += usize::from(event.copied.is_some());
             terminals += event.bulk_completed.len();
@@ -1569,7 +1577,9 @@ fn bulk_copy_of_200k_plus_rows_is_complete_and_each_frame_is_bounded() {
         rig.frame(&source, &mut state, vec![]);
     }
     state.selection.replace_ranges(std::iter::once(0..source.n));
-    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("t")));
     let mut copied = None;
     let mut terminals = 0;
     for frame in 0..2_000 {
@@ -1579,7 +1589,7 @@ fn bulk_copy_of_200k_plus_rows_is_complete_and_each_frame_is_bounded() {
         } else {
             vec![]
         };
-        let (event, output) = rig.frame_out(Id::new("t"), &source, &mut state, input);
+        let (event, output) = rig.frame_out(Id::unique("t"), &source, &mut state, input);
         assert!(
             source.builds.get() - before <= 514,
             "unbounded frame {frame}"
@@ -1637,7 +1647,9 @@ fn bulk_copy_failure_and_cancellation_never_publish_partial_clipboard() {
             rig.frame(&source, &mut state, vec![]);
         }
         state.selection.replace_ranges(std::iter::once(0..source.n));
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         let mut completions = Vec::new();
         for frame in 0..100 {
             let input = if frame == 0 {
@@ -1648,7 +1660,7 @@ fn bulk_copy_failure_and_cancellation_never_publish_partial_clipboard() {
             if frame == 1 && reason == egui_listing::BulkFailure::Cancelled {
                 state.cancel_bulk();
             }
-            let (event, output) = rig.frame_out(Id::new("t"), &source, &mut state, input);
+            let (event, output) = rig.frame_out(Id::unique("t"), &source, &mut state, input);
             assert!(event.copied.is_none());
             assert!(
                 !output
@@ -1687,7 +1699,9 @@ fn bulk_mark_deduplicates_and_reports_every_applied_batch_and_partial_cancel() {
             rig.frame(&source, &mut state, vec![]);
         }
         state.selection.replace_ranges(std::iter::once(0..source.n));
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         for frame in 0..100 {
             let before = source.builds.get();
             let input = if frame == 0 {
@@ -1786,7 +1800,9 @@ fn bulk_copy_sparse_snapshot_keeps_original_selection_and_rejects_range_overflow
             rig.frame(&source, &mut state, vec![]);
         }
         state.selection.replace_ranges([0..3, 50..55, 110..115]);
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         let mut commands = vec![];
         let mut completions = vec![];
         for frame in 0..30 {
@@ -1798,7 +1814,7 @@ fn bulk_copy_sparse_snapshot_keeps_original_selection_and_rejects_range_overflow
             } else {
                 vec![]
             };
-            let (event, output) = rig.frame_out(Id::new("t"), &source, &mut state, input);
+            let (event, output) = rig.frame_out(Id::unique("t"), &source, &mut state, input);
             commands.extend(output.platform_output.commands);
             completions.extend(event.bulk_completed);
             if state
@@ -1857,7 +1873,9 @@ fn bulk_mark_address_hook_avoids_building_source_rows() {
     // Снимок выделения — отдельная работа, не сборщик адресов маркера.
     rig.frame(&source, &mut state, vec![]);
     let before = source.builds.get();
-    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("t")));
     for frame in 0..100 {
         let input = if frame == 0 {
             key(Key::M, Modifiers::NONE)
@@ -1884,7 +1902,9 @@ fn bulk_cancel_button_precedes_final_copy_or_mark_batch() {
             rig.frame(&source, &mut state, vec![]);
         }
         state.selection.replace_ranges(std::iter::once(0..source.n));
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         if mark {
             rig.frame(&source, &mut state, key(Key::M, Modifiers::NONE));
             for _ in 0..10 {
@@ -1902,11 +1922,11 @@ fn bulk_cancel_button_precedes_final_copy_or_mark_batch() {
             key(Key::C, Modifiers::COMMAND)
         };
         rig.frame(&source, &mut state, input);
-        let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        let (_, output) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
         assert_eq!(state.bulk_status.as_ref().unwrap().processed, 4);
         let cancel = output.find_text("Отменить").expect("visible cancel button");
         let pos = cancel.pos + cancel.galley.rect.size() * 0.5;
-        let (event, output) = rig.frame_out(Id::new("t"), &source, &mut state, click(pos));
+        let (event, output) = rig.frame_out(Id::unique("t"), &source, &mut state, click(pos));
         assert!(event.copied.is_none());
         assert!(
             !output
@@ -2132,7 +2152,9 @@ fn navigation_respects_none_selection_and_keeps_cursor_copy() {
             !events.selection_changed,
             "повторный goto не меняет множество"
         );
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         for (hotkey, modifiers, expected) in [
             (Key::Enter, Modifiers::NONE, 8),
             (Key::ArrowLeft, Modifiers::ALT, 5),
@@ -2638,7 +2660,9 @@ fn editing_hotkeys_respect_roles_and_source_policy() {
             let mut state = ListingState::new();
             state.scroll_to_line(line);
             rig.frame(&source, &mut state, vec![]);
-            rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+            rig.rig
+                .ctx()
+                .memory_mut(|m| m.request_focus(Id::unique("t")));
             let (events, _) = rig.frame(&source, &mut state, key(hotkey, Modifiers::NONE));
             assert_eq!(
                 state.edit_context().is_some(),
@@ -2664,7 +2688,9 @@ fn editing_hotkeys_respect_roles_and_source_policy() {
         |(line, token)| line == 1 && token == egui_listing::TokenRef::Operand(0),
     );
     rig.frame(&source, &mut state, vec![Event::PointerMoved(pointer)]);
-    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("t")));
     rig.frame(&source, &mut state, key(Key::N, Modifiers::NONE));
     assert!(
         state.edit_context().is_none(),
@@ -2682,7 +2708,9 @@ fn editor_hands_focus_to_external_field_without_committing_draft() {
             let mut state = ListingState::new();
             state.scroll_to_line(4);
             rig.frame(&source, &mut state, vec![]);
-            rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+            rig.rig
+                .ctx()
+                .memory_mut(|m| m.request_focus(Id::unique("t")));
             rig.frame(&source, &mut state, key(Key::Semicolon, Modifiers::NONE));
             assert!(state.edit_context().is_some());
             rig.frame(&source, &mut state, vec![]);
@@ -2697,7 +2725,7 @@ fn editor_hands_focus_to_external_field_without_committing_draft() {
             assert!(
                 rig.rig
                     .ctx()
-                    .memory(|m| m.has_focus(Id::new("external-field")))
+                    .memory(|m| m.has_focus(Id::unique("external-field")))
             );
             let input = if let Some(action) = action {
                 key(action, Modifiers::NONE)
@@ -2710,13 +2738,13 @@ fn editor_hands_focus_to_external_field_without_committing_draft() {
                 state.edit_context().is_none(),
                 "внешний фокус завершает редактор"
             );
-            assert!(!rig.rig.ctx().memory(|m| m.has_focus(Id::new("t"))));
+            assert!(!rig.rig.ctx().memory(|m| m.has_focus(Id::unique("t"))));
             if action.is_none() {
                 assert_eq!(&*rig.external_text.borrow(), "external-input");
                 assert!(
                     rig.rig
                         .ctx()
-                        .memory(|m| m.has_focus(Id::new("external-field")))
+                        .memory(|m| m.has_focus(Id::unique("external-field")))
                 );
             }
         }
@@ -2769,7 +2797,9 @@ fn reset_document_refreshes_same_version_data_and_returns_draft() {
     state.hide_bytes = true;
     state.scroll_to_line(2);
     rig.frame(&source_a, &mut state, vec![]);
-    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("t")));
     rig.frame(&source_a, &mut state, key(Key::Semicolon, Modifiers::NONE));
     rig.frame(&source_a, &mut state, vec![]);
     rig.frame(&source_a, &mut state, text_event("preserve-this-draft"));
@@ -2810,7 +2840,7 @@ fn reset_document_refreshes_same_version_data_and_returns_draft() {
     assert!(state.history.is_empty() && state.bookmarks.is_empty() && state.marks.is_empty());
     assert!(state.highlight.active().is_none());
     assert!(!state.overlay_open() && !state.panel_open());
-    let (events, output) = rig.frame_out(Id::new("t"), &source_b, &mut state, vec![]);
+    let (events, output) = rig.frame_out(Id::unique("t"), &source_b, &mut state, vec![]);
     assert!(events.comment_edited.is_none() && events.navigated.is_none());
     assert!(state.cursor.is_none(), "old pending goto cleared");
     assert_eq!(source_b.builds.get(), 5);
@@ -3044,7 +3074,9 @@ fn open_test_draft<S: ListingSource>(
 ) {
     state.scroll_to_line(2);
     rig.frame(source, state, vec![]);
-    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("t")));
     rig.frame(
         source,
         state,
@@ -3185,7 +3217,9 @@ fn interrupted_draft_blocks_same_frame_editor_reopening() {
         // Законная причина прерывания: у строки сменилась идентичность.
         source.identity += 1;
         source.version += 1;
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         let (events, _) = rig.frame(&source, &mut state, key(hotkey, Modifiers::NONE));
         let interrupted = events.edit_interrupted.expect("first draft retained");
         assert_eq!(interrupted.reason, EditInterruptionReason::IdentityChanged);
@@ -3211,14 +3245,16 @@ fn editor_own_enter_and_escape_return_focus_to_navigation() {
         let mut state = ListingState::new();
         state.scroll_to_line(4);
         rig.frame(&source, &mut state, vec![]);
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         rig.frame(&source, &mut state, key(Key::Semicolon, Modifiers::NONE));
         rig.frame(&source, &mut state, vec![]);
         rig.frame(&source, &mut state, text_event("own-draft"));
         let (events, _) = rig.frame(&source, &mut state, key(action, Modifiers::NONE));
         assert_eq!(events.comment_edited.is_some(), action == Key::Enter);
         assert!(state.edit_context().is_none());
-        assert!(rig.rig.ctx().memory(|m| m.has_focus(Id::new("t"))));
+        assert!(rig.rig.ctx().memory(|m| m.has_focus(Id::unique("t"))));
         rig.frame(&source, &mut state, key(Key::ArrowDown, Modifiers::NONE));
         assert_eq!(state.cursor_line(), Some(5));
     }
@@ -3264,7 +3300,7 @@ fn hotkeys_survive_panel_click_and_toolbar_focus() {
     let area = rig
         .rig
         .ctx()
-        .memory(|m| m.area_rect(Id::new("t").with("xrefs")))
+        .memory(|m| m.area_rect(Id::unique("t").with("xrefs")))
         .expect("панель нарисована");
     // Ищем кнопку-строку кликами сверху вниз внутри панели.
     let mut navigated = false;
@@ -3529,7 +3565,7 @@ fn knowledge_tags_and_tooltip() {
     // Отдельный id виджета («k»); тулбара нет — синхронизация стенда по
     // клавишам даёт тот же `ModifiersChanged(NONE)`, что и раньше.
     let frame = |st: &mut ListingState, events: Vec<Event>| {
-        let (ev_out, out) = rig.frame_out(Id::new("k"), &src, st, events);
+        let (ev_out, out) = rig.frame_out(Id::unique("k"), &src, st, events);
         (ev_out, out.texts())
     };
     frame(&mut st, vec![]);
@@ -4381,7 +4417,9 @@ fn oversized_anchor_survives_live_insert_at_large_logical_index() {
             after_pos.y
         );
         assert_eq!(state.visible_range().start, source.large);
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         rig.frame(&source, &mut state, key(Key::ArrowDown, Modifiers::COMMAND));
         let (_, stepped) = rig.frame_galleys(&source, &mut state, vec![]);
         let (position, _) = stepped
@@ -4531,7 +4569,9 @@ fn viewport_shorter_than_one_row_can_pan_to_its_text() {
             .find(|(_, g)| g.text().contains(if n == 1 { "sub_1000" } else { "mov" }))
             .expect("goto must expose text in a sub-row viewport");
         assert!(position.y >= 0.0 && position.y + galley.rect.max.y <= rig.size.y);
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         rig.frame(&source, &mut state, vec![]);
         rig.frame(&source, &mut state, key(Key::ArrowUp, Modifiers::NONE));
         let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
@@ -4554,7 +4594,9 @@ fn leaving_tail_by_keyboard_disables_append_follow_immediately() {
         let mut state = ListingState::new();
         state.scroll_row = 1_000.0;
         rig.frame(&source, &mut state, vec![]);
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         rig.frame(&source, &mut state, vec![]);
         rig.frame(&source, &mut state, key(action, Modifiers::COMMAND));
         let chosen_position = state.scroll_row;
@@ -4653,7 +4695,9 @@ fn goto_after_oversized_predecessor_shows_target_and_history_target() {
     }
     state.goto_address(0x4000 + 60 * 4);
     rig.frame(&source, &mut state, vec![]);
-    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("t")));
     rig.frame(&source, &mut state, vec![]);
     rig.frame(&source, &mut state, key(Key::Escape, Modifiers::NONE));
     let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
@@ -4682,7 +4726,9 @@ fn oversized_last_comment_document_end_reaches_tail() {
         };
         let mut state = ListingState::new();
         rig.frame(&source, &mut state, vec![]);
-        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.rig
+            .ctx()
+            .memory_mut(|m| m.request_focus(Id::unique("t")));
         rig.frame(&source, &mut state, key(Key::End, Modifiers::COMMAND));
         let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
         let (position, galley) = galleys
@@ -4710,7 +4756,7 @@ fn oversized_single_comment_scrollbar_reaches_both_endpoints() {
     let source = BannerFake::new(1, &"thumb endpoint words ".repeat(100));
     let mut state = ListingState::new();
     rig.frame(&source, &mut state, vec![]);
-    let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, output) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     let thumb = output
         .flat()
         .into_iter()
@@ -5078,7 +5124,9 @@ fn large_interval_selection_remaps_without_export_truncation() {
     let rig = Rig::new(Vec2::new(900.0, 600.0));
     let mut state = ListingState::new();
     rig.frame(&source, &mut state, vec![]);
-    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("t")));
     rig.frame(&source, &mut state, key(Key::A, Modifiers::COMMAND));
     assert_eq!(state.selection.len(), 1_000_000);
     assert_eq!(
@@ -5270,7 +5318,7 @@ fn locked_highlight_uses_its_theme_role_and_wins_over_hover() {
         };
         state.highlight.locked = Some(locked_key);
         let (_, output) = rig.frame_out(
-            Id::new("t"),
+            Id::unique("t"),
             &source,
             &mut state,
             vec![Event::PointerMoved(pointer)],
@@ -5288,7 +5336,7 @@ fn locked_highlight_uses_its_theme_role_and_wins_over_hover() {
         );
         state.highlight.locked = None;
         let (_, output) = rig.frame_out(
-            Id::new("t"),
+            Id::unique("t"),
             &source,
             &mut state,
             vec![Event::PointerMoved(pointer)],
@@ -5496,7 +5544,7 @@ fn sticky_content_cache_survives_idle_style_layout_and_resets_for_source_identit
         1,
         "idle sticky content was rebuilt"
     );
-    let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, output) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     let sticky = output
         .text_hits()
         .into_iter()
@@ -5513,7 +5561,7 @@ fn sticky_content_cache_survives_idle_style_layout_and_resets_for_source_identit
     );
     let old = sticky.galley;
     rig.theme.function = egui::Color32::from_rgb(251, 19, 73);
-    let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, output) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     let sticky = output
         .text_hits()
         .into_iter()
@@ -5796,7 +5844,7 @@ fn cached_arrow_lanes_keep_source_queries_and_fresh_direction_color_geometry() {
             })
             .collect::<Vec<_>>()
     };
-    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, out) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     let before = strokes(out, rig.theme.arrow);
     assert_eq!(before.len(), 3);
     let queries = source.arrow_queries.get();
@@ -5811,7 +5859,7 @@ fn cached_arrow_lanes_keep_source_queries_and_fresh_direction_color_geometry() {
     std::mem::swap(&mut source.arrow.from_line, &mut source.arrow.to_line);
     source.arrow.kind = ArrowKind::Conditional;
     source.version += 1;
-    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, out) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     assert!(strokes(out.clone(), rig.theme.arrow).is_empty());
     let after = strokes(out, rig.theme.arrow_conditional);
     assert_eq!(after.len(), 3);
@@ -5825,7 +5873,7 @@ fn cached_arrow_lanes_keep_source_queries_and_fresh_direction_color_geometry() {
     let b = vertical(&after);
     assert_eq!(a, [b[1], b[0]], "direction is fresh despite equal interval");
     state.scroll_row = 3.0;
-    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let (_, out) = rig.frame_out(Id::unique("t"), &source, &mut state, vec![]);
     assert_ne!(
         vertical(&strokes(out, rig.theme.arrow_conditional)),
         b,
@@ -6211,7 +6259,9 @@ fn bookmark_slot_defaults_are_alt_goto_and_ctrl_alt_set() {
     let mut state = ListingState::new();
     state.scroll_to_line(5);
     rig.frame(&source, &mut state, vec![]);
-    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("t")));
     state.goto_address(0x1000 + 11 * 4);
     rig.frame(&source, &mut state, vec![]);
     // Ctrl+цифра и Ctrl+Shift+цифра слот не назначают.

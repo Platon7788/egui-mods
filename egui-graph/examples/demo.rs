@@ -420,21 +420,16 @@ impl App {
         // доехать.
         if shot.frame > 60 && ctx.input(|i| i.time) > 1.5 && !shot.requested {
             shot.requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-        }
-        let image = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
-        if let Some(img) = image {
-            let png = encode_png(img.width(), img.height(), img.as_raw());
-            match std::fs::write(&shot.path, png) {
-                Ok(()) => eprintln!("screenshot saved: {}", shot.path),
-                Err(e) => eprintln!("screenshot failed: {e}"),
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            let (path, done) = (shot.path.clone(), ctx.clone());
+            ctx.request_screenshot(move |img| {
+                let png = encode_png(img.width(), img.height(), img.as_raw());
+                match std::fs::write(&path, png) {
+                    Ok(()) => eprintln!("screenshot saved: {path}"),
+                    Err(e) => eprintln!("screenshot failed: {e}"),
+                }
+                done.send_viewport_cmd(egui::ViewportCommand::Close);
+                done.request_repaint();
+            });
         }
     }
 
@@ -673,7 +668,7 @@ impl eframe::App for App {
             .show(ui, |ui| match self.tab {
                 Tab::Cfg => graph_view_with(
                     ui,
-                    egui::Id::new("cfg"),
+                    egui::Id::unique("cfg"),
                     &self.cfg_graph,
                     &Hints,
                     &self.cfg,
@@ -682,7 +677,7 @@ impl eframe::App for App {
                 ),
                 Tab::Flow => graph_view_with(
                     ui,
-                    egui::Id::new("flow"),
+                    egui::Id::unique("flow"),
                     &self.flow_graph,
                     &Hints,
                     &self.flow_cfg,
@@ -714,7 +709,7 @@ impl eframe::App for App {
         }
         if let Some((target, pos)) = self.context {
             let mut open = true;
-            egui::Area::new(egui::Id::new("ctx"))
+            egui::Area::new(egui::Id::unique("ctx"))
                 .fixed_pos(pos)
                 .order(egui::Order::Foreground)
                 .show(ui.ctx(), |ui| {
@@ -749,7 +744,7 @@ impl eframe::App for App {
             let clicked_outside = ui.input(|i| i.pointer.any_pressed())
                 && !ui
                     .ctx()
-                    .read_response(egui::Id::new("ctx"))
+                    .read_response(egui::Id::unique("ctx"))
                     .is_some_and(|r| r.contains_pointer());
             if !open || ui.input(|i| i.key_pressed(egui::Key::Escape)) || clicked_outside {
                 self.context = None;

@@ -1,6 +1,6 @@
 # egui-modal
 
-A clean modal dialog for [egui](https://github.com/emilk/egui) 0.36.
+A clean modal dialog for [egui](https://github.com/emilk/egui) 0.37.
 
 The built-in `egui::Modal` is a bare frame: no icon, no button set, no
 hotkeys. This crate gives you a card with shadow and rounded corners, a dimmed
@@ -104,7 +104,7 @@ match out.action {
 - **Animation**: fade in and out (`.fade(bool)`, `ModalTheme::fade_time`).
   Negative durations disable animation; NaN/infinite durations use the default
   0.12 seconds. Native focus handling of custom modal button responses follows
-  the workspace's pinned egui 0.36.2 response semantics.
+  egui 0.37.0 response semantics (unchanged from 0.36.2).
   The fade-out is visible if `show` keeps being called after closing
   (`open(&mut false)`); the content is then drawn without input.
 - **Theme** `ModalTheme` (`.theme(&t)`): backdrop, shadow, card, radii, fonts,

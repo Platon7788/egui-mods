@@ -91,3 +91,22 @@
   Точный счёт в том же кадре, если строки под рукой — как раньше, `state.filtered_len(..)` /
   `filtered_len_with(..)` до `filter_bar`. Тест
   `changed_visible_len_requests_one_repaint_for_count_shown_before_table` (`egui-vtable/tests/basic.rs`).
+
+## egui 0.37: системные шрифты (2026-10-17)
+
+`egui_host::fonts::SystemFontFallbacks` удалён вместе с переходом на egui 0.37:
+его заменил официальный `FontProvider` egui (`egui_system_font_provider`,
+fontique, fallback ОС). Он находит шрифт для любого письма по требованию (не
+только CJK), переживает `Context::set_fonts` и не копирует файлы в память.
+Миграция `apps/gui`:
+
+```rust
+// было: let report = egui_host::fonts::SystemFontFallbacks::load().install(ctx);
+egui_host::fonts::install(ctx);
+```
+
+Отчёта покрытия (`FontFallbackReport`) больше нет: шрифт подбирается при
+первом недостающем символе. Тест `controls_tests.rs` проверяет покрытие через
+`ui.fonts_mut(|f| f.has_glyph(&font, '日'))` после одного прохода
+(`egui-host/src/fonts_tests.rs`). Остальные шаги перехода — `egui-host/MIGRATION.md`,
+раздел «egui 0.37».

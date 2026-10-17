@@ -96,7 +96,7 @@ fn paired_textedit_and_editor() {
                                     let output = TextEdit::multiline(&mut text)
                                         .code_editor()
                                         .font(FontId::monospace(14.0))
-                                        .id(Id::new("baseline"))
+                                        .id(Id::unique("baseline"))
                                         .desired_width(f32::INFINITY)
                                         .cursor_at_end(false)
                                         .show(ui);

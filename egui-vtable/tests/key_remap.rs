@@ -24,7 +24,7 @@ fn frame(rig: &Rig, rows: &[Row], version: u64, state: &mut TableState) {
     rig.frame(vec![], |ui| {
         egui_vtable::virtual_table(
             ui,
-            Id::new("sparse-key-remap"),
+            Id::unique("sparse-key-remap"),
             rows,
             version,
             &[ColumnDef::new("name").fixed(220.)],

@@ -201,8 +201,7 @@ fn list_row(
             .rect_filled(rect, CornerRadius::ZERO, theme.hover);
     }
     paint_list_text(ui, rect, text, color);
-    response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), text));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
     response.on_hover_text(text)
 }
 
@@ -233,11 +232,7 @@ fn list_delete(ui: &mut Ui, theme: &ListingTheme, row_h: f32) -> Response {
     }
     egui_mods_core::paint::cross(&painter, rect.center(), 3.0, (1.0, theme.close));
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Button,
-            ui.is_enabled(),
-            "Удалить закладку",
-        )
+        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Удалить закладку")
     });
     response.on_hover_text("Удалить закладку")
 }

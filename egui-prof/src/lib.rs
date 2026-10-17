@@ -36,7 +36,7 @@
 //! use egui_prof::ProfPanel;
 //!
 //! // Раз при создании; дальше — `panel.show(ui)` каждый кадр.
-//! let mut panel = ProfPanel::new(egui::Id::new("profiler")).with_live(live);
+//! let mut panel = ProfPanel::new(egui::Id::unique("profiler")).with_live(live);
 //! let ev = panel.show(ui); // пауза и очистка выполняются сами
 //! # let _ = ev;
 //! # }

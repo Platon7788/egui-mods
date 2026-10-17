@@ -172,7 +172,7 @@ fn pill_frame(
     let cell = Rect::from_min_size(Pos2::new(10.0, 10.0), egui::vec2(cell_w, row_h));
     let mut pill = Rect::NOTHING;
     let out = rig.frame(events, |ui| {
-        let id = Id::new(PILL_ID);
+        let id = Id::unique(PILL_ID);
         if focus {
             ui.memory_mut(|m| m.request_focus(id.with("btn")));
         }
@@ -410,7 +410,7 @@ fn checkbox_focus_ring_is_inside_and_mark_colour_is_configurable() {
         let cell = Rect::from_min_size(Pos2::new(10.0, 10.0), egui::vec2(60.0, row_h));
         let mut boxr = Rect::NOTHING;
         let out = rig.frame(vec![], |ui| {
-            let id = Id::new("chk-focus");
+            let id = Id::unique("chk-focus");
             if focus {
                 ui.memory_mut(|m| m.request_focus(id.with("chk")));
             }

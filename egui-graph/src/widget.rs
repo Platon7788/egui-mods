@@ -389,7 +389,7 @@ mod tests {
         rig.frame(vec![], |ui| {
             let _ = graph_view(
                 ui,
-                Id::new("band-budget"),
+                Id::unique("band-budget"),
                 &graph,
                 &cfg,
                 &GraphTheme::dark(),
@@ -436,7 +436,7 @@ mod tests {
             ..Default::default()
         };
         let out = ctx.run_ui(input, |ui| {
-            let _ = graph_view(ui, Id::new("g"), graph, cfg, &theme, state);
+            let _ = graph_view(ui, Id::unique("g"), graph, cfg, &theme, state);
         });
         out.drop_without_applying_deltas();
     }

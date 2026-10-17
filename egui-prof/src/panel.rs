@@ -738,7 +738,7 @@ mod tests {
         let ctx = fresh_ctx();
 
         // По умолчанию панель IDE не трогает: событие уходит приложению.
-        let mut panel = ProfPanel::new(Id::new("ide"));
+        let mut panel = ProfPanel::new(Id::unique("ide"));
         let mut ev = jump(&path);
         panel.run_ide(&ctx, &mut ev);
         assert!(ev.source_jump.is_some());

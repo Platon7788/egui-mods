@@ -89,7 +89,7 @@ fn scenario(p: &Profiler) {
     st.set_view(ProfView::Memory);
     // Группа утечек этого стека (как переход из «Выводов»).
     st.show_memory_stack(stack);
-    let id = Id::new("prof");
+    let id = Id::unique("prof");
 
     // Описание источника стенда создаётся первым кадром — вне зоны `panel`:
     // это выделения теста, а не панели.

@@ -42,7 +42,7 @@ fn frame(
     rig.frame(events, |ui| {
         result = graph_view_with(
             ui,
-            Id::new("g01"),
+            Id::unique("g01"),
             graph,
             policy,
             cfg,
@@ -287,7 +287,7 @@ fn native_focus_loss_cancels_owned_drag_without_completion() {
 fn ui_focus_handoff_cancels_drag_without_stealing_focus() {
     let (rig, graph, [a, _], policy, cfg, mut state) = seed();
     let (original, press) = begin(&rig, &graph, &policy, &cfg, &mut state, a);
-    let foreign = Id::new("foreign-focus");
+    let foreign = Id::unique("foreign-focus");
     rig.ctx().memory_mut(|m| m.request_focus(foreign));
     rig.frame(
         vec![Event::PointerMoved(press + Vec2::new(70.0, 0.0))],
@@ -299,7 +299,7 @@ fn ui_focus_handoff_cancels_drag_without_stealing_focus() {
             );
             let _ = graph_view_with(
                 ui,
-                Id::new("g01"),
+                Id::unique("g01"),
                 &graph,
                 &policy,
                 &cfg,
@@ -458,7 +458,7 @@ fn release_then_pointer_gone_finishes_at_release_position() {
 fn explicit_egui_drag_ownership_loss_cancels_without_completion() {
     let (rig, graph, [a, _], policy, cfg, mut state) = seed();
     let (original, press) = begin(&rig, &graph, &policy, &cfg, &mut state, a);
-    assert_eq!(rig.ctx().dragged_id(), Some(Id::new("g01")));
+    assert_eq!(rig.ctx().dragged_id(), Some(Id::unique("g01")));
     rig.ctx().stop_dragging();
     frame(
         &rig,
@@ -524,7 +524,7 @@ fn explicit_stop_immediately_before_release_rolls_back_without_completion() {
     );
     let (rig, graph, [node, _], policy, cfg, mut state) = seed();
     let (original, press) = begin(&rig, &graph, &policy, &cfg, &mut state, node);
-    assert_eq!(rig.ctx().dragged_id(), Some(Id::new("g01")));
+    assert_eq!(rig.ctx().dragged_id(), Some(Id::unique("g01")));
     rig.ctx().stop_dragging();
     let cancelled = frame(
         &rig,

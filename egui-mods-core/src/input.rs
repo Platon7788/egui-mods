@@ -25,7 +25,7 @@ pub fn filter_button_activation(ui: &Ui, response: &mut Response) {
 }
 
 fn button_activation_allowed(input: &InputState, id: egui::Id) -> bool {
-    // egui 0.36 использует один fake-флаг для key и AccessKit. Независимое
+    // egui 0.37 использует один fake-флаг для key и AccessKit. Независимое
     // semantic-действие допустимо даже рядом с отвергнутым chord/repeat.
     input.has_accesskit_action_request(id, egui::accesskit::Action::Click)
         || (input.focused
@@ -54,8 +54,9 @@ pub fn take_copy_request(ui: &Ui) -> bool {
 /// отличал Ctrl+C («копировать») от Ctrl+Shift+C («копировать иначе»).
 ///
 /// `None` — команды не было. Нативный `Event::Copy` не несёт модификаторов:
-/// egui-winit превращает и Ctrl+C, и Ctrl+Shift+C в голый `Event::Copy` без
-/// `Event::Key`, поэтому для него возвращаются **удерживаемые сейчас**
+/// egui-winit 0.37 превращает в него только Ctrl+C без других модификаторов
+/// (Ctrl+Shift+C приходит как `Event::Key`), а меню и платформа шлют его
+/// напрямую, поэтому для него возвращаются **удерживаемые сейчас**
 /// модификаторы (`InputState::modifiers`). Копирование из меню при отпущенных
 /// клавишах даёт [`Modifiers::NONE`], а с зажатым Shift — «копировать иначе».
 /// Для клавиатурного аккорда возвращаются модификаторы самого события. Если команд несколько, они сливаются в одну: `shift`
@@ -124,7 +125,7 @@ fn take_copy_input(input: &mut InputState) -> Option<Modifiers> {
     let mut requested: Option<Modifiers> = None;
     // Голый Event::Copy (egui-winit) не несёт модификаторов — берём удерживаемые.
     let held = input.modifiers;
-    // В egui 0.36 consume_key потребляет key только через events.retain;
+    // В egui 0.37 consume_key потребляет key только через events.retain;
     // отдельного consumed-state нет. Его matches_logically допускает лишний Alt
     // и может забрать AltGr+C рядом с Ctrl+C. Точный predicate сохраняет AltGr,
     // а key_pressed/num_presses видят ту же семантику потребления без scratch.
@@ -175,7 +176,7 @@ mod tests {
                         input.focused = focused;
                         let before = input.events.clone();
                         assert_eq!(
-                            button_activation_allowed(&input, egui::Id::new("button")),
+                            button_activation_allowed(&input, egui::Id::unique("button")),
                             focused && !repeat && modifiers.is_none()
                         );
                         assert_eq!(input.events, before);
@@ -195,13 +196,16 @@ mod tests {
         ] {
             let mut input = input(vec![event]);
             input.focused = true;
-            assert!(!button_activation_allowed(&input, egui::Id::new("button")));
+            assert!(!button_activation_allowed(
+                &input,
+                egui::Id::unique("button")
+            ));
         }
     }
 
     #[test]
     fn independent_accesskit_click_wins_over_invalid_keyboard_and_blur() {
-        let id = egui::Id::new("button");
+        let id = egui::Id::unique("button");
         let mut input = input(vec![
             Event::Key {
                 key: Key::Enter,
@@ -220,7 +224,10 @@ mod tests {
         input.focused = false;
         let before = input.events.clone();
         assert!(button_activation_allowed(&input, id));
-        assert!(!button_activation_allowed(&input, egui::Id::new("other")));
+        assert!(!button_activation_allowed(
+            &input,
+            egui::Id::unique("other")
+        ));
         assert_eq!(input.events, before);
     }
 

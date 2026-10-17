@@ -19,7 +19,7 @@ default = ["canvas"]
 canvas = ["dep:image"]
 
 [dev-dependencies]
-eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts"] }
 egui-theme-night-rider = { path = "../NightRider" }
 egui-theme-dark-outlet = { path = "../DarkOutlet" }
 egui-theme-slate-rider = { path = "../SlateRider" }

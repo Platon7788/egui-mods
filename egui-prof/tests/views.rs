@@ -56,10 +56,10 @@ fn two_panels_with_different_ids_do_not_collide() {
             let left = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 600.0));
             let right = Rect::from_min_size(pos2(700.0, 0.0), vec2(700.0, 600.0));
             ui.scope_builder(UiBuilder::new().max_rect(left), |ui| {
-                let _ = common::show_id(ui, Id::new("panel-a"), &cap, &cfg, &theme, a);
+                let _ = common::show_id(ui, Id::unique("panel-a"), &cap, &cfg, &theme, a);
             });
             ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
-                let _ = common::show_id(ui, Id::new("panel-b"), &cap, &cfg, &theme, b);
+                let _ = common::show_id(ui, Id::unique("panel-b"), &cap, &cfg, &theme, b);
             });
         })
     };
@@ -228,7 +228,7 @@ fn paused_panel_pauses_collector_and_history_does_not_grow() {
     let p = manual();
     let mut s = Slots::default();
     let live = LiveCollector::new(p.clone()).expect("поток приёма");
-    let mut panel = ProfPanel::new(Id::new("panel")).with_live(live);
+    let mut panel = ProfPanel::new(Id::unique("panel")).with_live(live);
     let rig = Rig::new([1000.0, 600.0]);
     // Синк должен существовать до записи: слив не воспроизводит события
     // для будущих подписчиков.
@@ -497,7 +497,7 @@ fn minimap_click_centers_window_and_frame_bar_drag_selects_range() {
     let theme = ProfTheme::dark();
     let mut last = egui_prof::ProfEvents::default();
     let _ = rig.drag(a, b, 4, Modifiers::SHIFT, |ui| {
-        last = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, &mut st);
+        last = common::show_id(ui, Id::unique("prof"), &cap, &cfg, &theme, &mut st);
     });
     assert_eq!(last.frame_selected, Some(fs.frame_number(10)));
     let _ = common::finish(&rig, &cap, &cfg, &mut st);
@@ -565,7 +565,7 @@ fn live_panel_reads_background_ingest_pauses_and_clears() {
     // для будущих подписчиков, фоновый поток может опередить их подключение.
     zone(&p, &mut s, "work", MS);
     live.flush();
-    let mut panel = ProfPanel::new(Id::new("live-panel")).with_live(live);
+    let mut panel = ProfPanel::new(Id::unique("live-panel")).with_live(live);
     let rig = Rig::new([1000.0, 600.0]);
     let _ = rig.frame(vec![], |ui| {
         let _ = panel.show(ui);
@@ -642,7 +642,7 @@ fn live_panel_repaints_on_data_events_not_on_a_timer() {
     // для будущих подписчиков, фоновый поток может опередить их подключение.
     zone(&p, &mut s, "work", MS);
     live.flush();
-    let mut panel = ProfPanel::new(Id::new("event-panel")).with_live(live);
+    let mut panel = ProfPanel::new(Id::unique("event-panel")).with_live(live);
     let rig = Rig::new([1000.0, 600.0]);
     let mut out = rig.frame(vec![], |ui| {
         let _ = panel.show(ui);

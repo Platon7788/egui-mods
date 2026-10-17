@@ -1,6 +1,6 @@
 # egui-toast
 
-Toast notifications for [egui](https://github.com/emilk/egui) 0.36: a queue of
+Toast notifications for [egui](https://github.com/emilk/egui) 0.37: a queue of
 `info` / `success` / `warning` / `error` toasts with optional detail text,
 action buttons, a close cross, auto-expire (paused while the pointer is over a
 toast), an anchor corner, a visible-count limit and a theme.

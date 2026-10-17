@@ -631,7 +631,14 @@ fn wheel_steps_coalesce_into_one_history_entry() {
         &mut st,
     );
     let _ = rig.frame_dt(1.0, vec![], |ui| {
-        let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &ProfTheme::dark(), &mut st);
+        let _ = common::show_id(
+            ui,
+            Id::unique("prof"),
+            &cap,
+            &cfg,
+            &ProfTheme::dark(),
+            &mut st,
+        );
     });
     let _ = frame(
         &rig,
@@ -761,7 +768,7 @@ fn question_mark_opens_help_in_the_current_language() {
         let mut st = ProfState::new();
         let draw = |events: Vec<Event>, st: &mut ProfState| {
             rig.frame(events, |ui| {
-                let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, st);
+                let _ = common::show_id(ui, Id::unique("prof"), &cap, &cfg, &theme, st);
             })
         };
         let _ = draw(vec![], &mut st);

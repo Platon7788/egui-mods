@@ -66,7 +66,7 @@ fn frame_with_input(
     let output = rig.frame(input, |ui| {
         events = listing(
             ui,
-            Id::new("re-audit-editor"),
+            Id::unique("re-audit-editor"),
             source,
             cfg,
             &ListingTheme::default(),
@@ -126,7 +126,7 @@ fn assert_covered_first_row_interrupts(wrapped: bool) {
             .nodes
             .iter()
             .find(|(id, node)| {
-                *id == Id::new("re-audit-editor")
+                *id == Id::unique("re-audit-editor")
                     .with(("a11y-row", 1_usize))
                     .accesskit_id()
                     && node.role() == accesskit::Role::Label
@@ -177,7 +177,7 @@ fn popup_frame_with_external_field(
             field_rect = ui
                 .add(
                     egui::TextEdit::singleline(external)
-                        .id(Id::new("re-audit-external"))
+                        .id(Id::unique("re-audit-external"))
                         .desired_width(300.0),
                 )
                 .rect;
@@ -188,7 +188,7 @@ fn popup_frame_with_external_field(
         ui.allocate_ui(Vec2::new(700.0, 450.0), |ui| {
             events = listing(
                 ui,
-                Id::new("re-audit-popup"),
+                Id::unique("re-audit-popup"),
                 source,
                 &ListingConfig::default(),
                 &ListingTheme::default(),
@@ -218,7 +218,7 @@ fn assert_foreign_enter_does_not_submit_popup(mark: bool) {
         state.scroll_to_line(1);
         run(&mut state, vec![]);
         rig.ctx()
-            .memory_mut(|m| m.request_focus(Id::new("re-audit-popup")));
+            .memory_mut(|m| m.request_focus(Id::unique("re-audit-popup")));
         run(&mut state, vec![]);
         if mark {
             run(&mut state, ev::key(Key::M, Modifiers::NONE));
@@ -232,7 +232,8 @@ fn assert_foreign_enter_does_not_submit_popup(mark: bool) {
         for _ in 0..4 {
             field_rect = run(&mut state, vec![]).1;
         }
-        let edit_id = Id::new("re-audit-popup").with(if mark { "mark_edit" } else { "goto_edit" });
+        let edit_id =
+            Id::unique("re-audit-popup").with(if mark { "mark_edit" } else { "goto_edit" });
         assert!(
             rig.ctx().memory(|m| m.has_focus(edit_id)),
             "popup owns focus before handoff"
@@ -241,7 +242,7 @@ fn assert_foreign_enter_does_not_submit_popup(mark: bool) {
         assert!(click_events.mark_changed.is_none());
         assert!(
             rig.ctx()
-                .memory(|m| m.has_focus(Id::new("re-audit-external"))),
+                .memory(|m| m.has_focus(Id::unique("re-audit-external"))),
             "actual external TextEdit owns focus"
         );
         let (enter_events, _) = run(&mut state, ev::key(Key::Enter, Modifiers::NONE));
@@ -275,7 +276,8 @@ fn assert_foreign_enter_does_not_submit_popup(mark: bool) {
             );
         }
         assert!(
-            !rig.ctx().memory(|m| m.has_focus(Id::new("re-audit-popup"))),
+            !rig.ctx()
+                .memory(|m| m.has_focus(Id::unique("re-audit-popup"))),
             "popup must not return foreign focus to listing"
         );
         let (idle, _) = run(&mut state, vec![]);
@@ -311,7 +313,7 @@ fn popup_owned_enter_still_submits_goto_and_applies_mark() {
         state.scroll_to_line(1);
         run(&mut state, vec![]);
         rig.ctx()
-            .memory_mut(|m| m.request_focus(Id::new("re-audit-popup")));
+            .memory_mut(|m| m.request_focus(Id::unique("re-audit-popup")));
         run(&mut state, vec![]);
         if mark {
             run(&mut state, ev::key(Key::M, Modifiers::NONE));
@@ -323,7 +325,8 @@ fn popup_owned_enter_still_submits_goto_and_applies_mark() {
         for _ in 0..4 {
             run(&mut state, vec![]);
         }
-        let edit_id = Id::new("re-audit-popup").with(if mark { "mark_edit" } else { "goto_edit" });
+        let edit_id =
+            Id::unique("re-audit-popup").with(if mark { "mark_edit" } else { "goto_edit" });
         assert!(rig.ctx().memory(|m| m.has_focus(edit_id)));
         let (events, _) = run(&mut state, ev::key(Key::Enter, Modifiers::NONE));
         if mark {

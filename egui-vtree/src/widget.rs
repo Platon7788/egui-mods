@@ -452,7 +452,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         Some(
             ui.new_child(
                 egui::UiBuilder::new()
-                    .id(id.with("body"))
+                    .scope_id(id.with("body"))
                     .max_rect(body_rect),
             ),
         )
@@ -652,7 +652,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
         let mut row_ui = accessibility.then(|| {
             ui.new_child(
                 egui::UiBuilder::new()
-                    .id(rid.with("row-ui"))
+                    .scope_id(rid.with("row-ui"))
                     .accessibility_parent(widget_id)
                     .max_rect(row_rect),
             )
@@ -786,7 +786,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                     );
                     tri_resp.widget_info(|| {
                         egui::WidgetInfo::labeled(
-                            egui::WidgetType::Button,
+                            egui::Role::DisclosureTriangle,
                             ui.is_enabled() && actions,
                             if row.expanded {
                                 cfg.access_labels.collapse
@@ -863,7 +863,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                     Rect::from_min_max(Pos2::new(cx0 - 2.0, y0), Pos2::new(cx1 + 2.0, y1));
                 let mut cell_ui = ui.new_child(
                     egui::UiBuilder::new()
-                        .id(rid.with(("cell-ui", c)))
+                        .scope_id(rid.with(("cell-ui", c)))
                         .max_rect(cell_rect),
                 );
                 cell_ui.set_clip_rect(cell_rect.intersect(ui.clip_rect()));
@@ -1212,7 +1212,7 @@ mod lifecycle_tests {
         let mut arena = TreeArena::new();
         let a = arena.add_root(N);
         let b = arena.add_root(N);
-        let source = Id::new("frozen");
+        let source = Id::unique("frozen");
         let payload = RowDragPayload {
             source,
             items: DragItems::Nodes(vec![a.to_u64()]),

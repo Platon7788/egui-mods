@@ -14,7 +14,7 @@ name = "prof-viewer"
 path = "src/main.rs"
 
 [dependencies]
-eframe         = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts"] }
 egui.workspace = true
 egui-prof      = { path = "../egui-prof" }
 egui-tabs      = { path = "../egui-tabs" }

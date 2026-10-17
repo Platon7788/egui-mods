@@ -1517,7 +1517,7 @@ impl Viewer {
             .unwrap_or_default();
         let l = self.lang();
         egui::Window::new(tr!(l, "Пути символов", "Symbol paths"))
-            .id(egui::Id::new("prof-viewer-symbol-paths"))
+            .id(egui::Id::unique("prof-viewer-symbol-paths"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -1738,7 +1738,7 @@ impl Viewer {
                 Source::Session(_) => SourceKind::External,
             };
             let description = tab.workspace.source();
-            if description.id != Id::new(active)
+            if description.id != Id::unique(active)
                 || description.kind != source_kind
                 || description.label != tab.title
             {
@@ -1747,7 +1747,7 @@ impl Viewer {
             }
             let ev = prof_workspace(
                 ui,
-                Id::new(("prof-viewer-panel", active)),
+                Id::unique(("prof-viewer-panel", active)),
                 &capture,
                 &tab.config,
                 theme,
@@ -1807,38 +1807,32 @@ impl Viewer {
 }
 
 impl Viewer {
-    /// Проверочный снимок: в свой срок — команда вьюпорту, по событию —
-    /// PNG и выход.
+    /// Проверочный снимок: в свой срок — запрос вьюпорту; PNG и выход —
+    /// в обратном вызове снимка.
     fn screenshot(&mut self, ctx: &egui::Context) {
         let Some((path, at)) = self.screenshot.clone() else {
             return;
         };
-        let image = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(Arc::clone(image)),
-                _ => None,
-            })
-        });
-        if let Some(image) = image {
-            let [w, h] = image.size;
-            let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
-            let res = image::save_buffer(
-                &path,
-                &rgba,
-                u32::try_from(w).unwrap_or(0),
-                u32::try_from(h).unwrap_or(0),
-                image::ColorType::Rgba8,
-            );
-            if let Err(e) = res {
-                eprintln!("{}: {e}", path.display());
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            return;
-        }
         let now = ctx.input(|i| i.time);
         if !self.screenshot_requested && now >= at {
             self.screenshot_requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+            let done = ctx.clone();
+            ctx.request_screenshot(move |image| {
+                let [w, h] = image.size;
+                let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+                let res = image::save_buffer(
+                    &path,
+                    &rgba,
+                    u32::try_from(w).unwrap_or(0),
+                    u32::try_from(h).unwrap_or(0),
+                    image::ColorType::Rgba8,
+                );
+                if let Err(e) = res {
+                    eprintln!("{}: {e}", path.display());
+                }
+                done.send_viewport_cmd(egui::ViewportCommand::Close);
+                done.request_repaint();
+            });
         } else if !self.screenshot_requested {
             ctx.request_repaint_after(Duration::from_secs_f64(at - now));
         }

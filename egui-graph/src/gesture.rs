@@ -87,7 +87,7 @@ pub(crate) fn validate<N>(
     let focus = ui.input(|input| input.focused) && ui.memory(|memory| memory.has_focus(id));
     let owner = ui.ctx().dragged_id();
     let finishing = release(ui, drag.button).is_some();
-    // egui 0.36 снимает drag при отпускании любой кнопки. Возвращаем
+    // egui 0.37 (как и 0.36) снимает drag при отпускании любой кнопки. Возвращаем
     // только нашего владельца, если его собственная кнопка ещё зажата.
     let unrelated_release = ui.input(|input| {
         input.pointer.button_down(drag.button)

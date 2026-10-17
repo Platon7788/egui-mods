@@ -744,6 +744,8 @@ where
         // кадров, которые будут рисоваться (обоснование — в `render.rs`).
         if self.render.is_none() {
             out.output.textures_delta.clear();
+            self.driver
+                .requeue_screenshots(std::mem::take(&mut out.screenshots));
             // Кадр посчитан, но не показан: учёт `frames = presents +
             // unchanged + skipped`. Фазы остались от предыдущего: не агрегировать.
             let stats = self.driver.stats_mut();
@@ -772,6 +774,8 @@ where
     fn draw_or_skip(&mut self, now: Instant, fault: bool, ui_time: Duration, out: &mut FrameOut) {
         let (Some(window), true) = (self.window.clone(), self.render.is_some()) else {
             out.output.textures_delta.clear();
+            self.driver
+                .requeue_screenshots(std::mem::take(&mut out.screenshots));
             let stats = self.driver.stats_mut();
             stats.skipped += 1;
             stats.drawn = false;
@@ -780,7 +784,8 @@ where
         let Some(render) = self.render.as_mut() else {
             return;
         };
-        if out.screen_dirty || cause_invalidates(out.cause) {
+        // Снимок требует настоящего кадра: неизменный пропускать нельзя.
+        if out.screen_dirty || cause_invalidates(out.cause) || !out.screenshots.is_empty() {
             render.invalidate();
         }
 
@@ -812,6 +817,8 @@ where
             Err(status) => {
                 // Проход UI уже был: дельты текстур применяем без поверхности.
                 render.apply_textures_only(&mut out.output.textures_delta);
+                self.driver
+                    .requeue_screenshots(std::mem::take(&mut out.screenshots));
                 let stats = self.driver.stats_mut();
                 stats.drawn = false;
                 stats.ui = ui_time;
@@ -832,7 +839,9 @@ where
             self.driver.stats_mut().skipped += 1;
             return;
         };
-        let presented = render.draw(tex, &self.ctx, output, self.clear, &window);
+        let mut shots = std::mem::take(&mut out.screenshots);
+        let presented = render.draw(tex, &self.ctx, output, self.clear, &window, &mut shots);
+        self.driver.requeue_screenshots(shots);
         let stats = self.driver.stats_mut();
         if !presented {
             stats.skipped += 1;

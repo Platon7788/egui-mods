@@ -26,7 +26,7 @@ fn guarded_frame(
     rig.frame(events, |ui| {
         match guard {
             Guard::PlainArea => {
-                egui::Area::new(Id::new("ordinary-press-area"))
+                egui::Area::new(Id::unique("ordinary-press-area"))
                     .fixed_pos([50., 350.])
                     .show(ui.ctx(), |ui| {
                         ui.set_min_size(egui::vec2(200., 100.));
@@ -45,7 +45,7 @@ fn guarded_frame(
                 });
             }
             Guard::Modal => {
-                egui::Modal::new(Id::new("press-escape-modal")).show(ui.ctx(), |ui| {
+                egui::Modal::new(Id::unique("press-escape-modal")).show(ui.ctx(), |ui| {
                     ui.label("modal guard");
                 });
             }
@@ -77,7 +77,7 @@ fn guarded_frame(
                                 Guard::Editor => {
                                     ui.add(
                                         egui::TextEdit::singleline(text)
-                                            .id(Id::new("press-escape-editor")),
+                                            .id(Id::unique("press-escape-editor")),
                                     );
                                 }
                                 _ => {}
@@ -131,7 +131,8 @@ fn assert_pressed_window_receives_escape(order: [usize; 2]) {
         rig.ctx().layer_id_at(press),
         Some(LayerId::new(
             Order::Middle,
-            Id::new(("egui-window", "press-escape-a")).with(("viewport", egui::ViewportId::ROOT))
+            Id::unique(("egui-window", "press-escape-a"))
+                .with(("viewport", egui::ViewportId::ROOT))
         )),
         "the exposed body belongs to A, no foreign overlay"
     );
@@ -252,11 +253,11 @@ fn body_consumption_editor_focus_modal_and_ordinary_area_keep_their_escape_contr
             }
             if matches!(guard, Guard::Editor) {
                 rig.ctx()
-                    .memory_mut(|memory| memory.request_focus(Id::new("press-escape-editor")));
+                    .memory_mut(|memory| memory.request_focus(Id::unique("press-escape-editor")));
                 guarded_frame(&rig, vec![], &mut open, [0, 1], guard, &mut text, &consumed);
                 assert!(
                     rig.ctx()
-                        .memory(|memory| memory.has_focus(Id::new("press-escape-editor")))
+                        .memory(|memory| memory.has_focus(Id::unique("press-escape-editor")))
                 );
             }
             if matches!(guard, Guard::Modal) {
@@ -277,7 +278,10 @@ fn body_consumption_editor_focus_modal_and_ordinary_area_keep_their_escape_contr
             if matches!(guard, Guard::PlainArea) {
                 assert_eq!(
                     rig.ctx().layer_id_at(press),
-                    Some(LayerId::new(Order::Middle, Id::new("ordinary-press-area")))
+                    Some(LayerId::new(
+                        Order::Middle,
+                        Id::unique("ordinary-press-area")
+                    ))
                 );
             }
             let mut events = ev::press(press, Modifiers::NONE);
@@ -317,7 +321,7 @@ fn own_close_does_not_transfer_the_same_escape_to_another_window() {
         let close = rig
             .ctx()
             .read_response(
-                Id::new(("egui-window", "press-escape-a"))
+                Id::unique(("egui-window", "press-escape-a"))
                     .with(("viewport", egui::ViewportId::ROOT))
                     .with("close"),
             )
@@ -370,7 +374,7 @@ fn escape_closes_the_actual_overflow_menu_before_its_window() {
     for _ in 0..3 {
         draw(vec![]);
     }
-    let trigger = Id::new(("egui-window", "overflow-escape-guard"))
+    let trigger = Id::unique(("egui-window", "overflow-escape-guard"))
         .with(("viewport", egui::ViewportId::ROOT))
         .with("overflow");
     rig.ctx().memory_mut(|memory| memory.request_focus(trigger));

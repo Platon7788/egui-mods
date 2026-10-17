@@ -23,7 +23,7 @@ fn english_panel(name: &'static str) -> ProfPanel {
     let mut s = Slots::default();
     zone(&p, &mut s, "work", 1_000_000);
     live.flush();
-    ProfPanel::new(Id::new(name))
+    ProfPanel::new(Id::unique(name))
         .with_live(live)
         .with_theme(ProfTheme::dark().english())
 }
@@ -91,7 +91,7 @@ fn frame_ws(
     let out = rig.frame(input, |ui| {
         events = Some(prof_workspace(
             ui,
-            Id::new("ws"),
+            Id::unique("ws"),
             cap,
             &ProfConfig::default(),
             &theme,
@@ -222,7 +222,7 @@ fn io_result_is_shown_in_the_card_until_dismissed_without_timers() {
 #[test]
 fn source_label_survives_with_live_in_either_order_and_keeps_session() {
     let mk = || manual();
-    let id = Id::new("label");
+    let id = Id::unique("label");
     let live = || LiveCollector::new(mk()).expect("поток приёма");
     let a = ProfPanel::new(id).with_live(live());
     let session = a.workspace.source().id;

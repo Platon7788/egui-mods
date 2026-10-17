@@ -70,7 +70,7 @@ widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal
 egui-test-rig = { path = "../../egui-test-rig" }
 # Контраст кнопок модалки в тестах моста `modal`.
 egui-mods-core = { path = "../../egui-mods-core" }
-eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts"] }
 
 [[example]]
 name = "theme-kit-demo"

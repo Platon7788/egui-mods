@@ -13,7 +13,7 @@ fn large_finite_camera_offset_does_not_expand_grid_work_outside_canvas() {
     let out = rig.frame(vec![], |ui| {
         let _ = graph_view(
             ui,
-            Id::new("bounded-grid"),
+            Id::unique("bounded-grid"),
             &graph,
             &cfg,
             &GraphTheme::dark(),

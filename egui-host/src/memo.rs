@@ -11,14 +11,16 @@
 //! пиксели:
 //!
 //! * `FullOutput::shapes` — `Vec<ClippedShape>`. `ClippedShape`, `Shape`,
-//!   `TextShape`, `Galley`, `Mesh` реализуют `PartialEq` (epaint-0.36.2,
-//!   `lib.rs:116`, `shapes/shape.rs:26`, `shapes/text_shape.rs:10`,
-//!   `text/text_layout_types.rs:734`, `mesh.rs:58`), поэтому сравнение идёт на
+//!   `TextShape`, `Galley`, `Mesh` реализуют `PartialEq` (epaint-0.37.0,
+//!   `lib.rs:127`, `shapes/shape.rs:26`, `shapes/text_shape.rs:10`,
+//!   `text/text_layout_types.rs:745`, `mesh.rs:58`), поэтому сравнение идёт на
 //!   уровне фигур и тесселяция тоже пропускается. Сравнение — собственное
 //!   ([`shape_eq`]): `Arc<Galley>` и `Arc<Mesh>` сперва сверяются по указателю
 //!   (неизменяемые данные за одним `Arc` совпадают заведомо), и только потом
 //!   глубоко. Разный указатель при равном содержимом даёт `true` глубоким
 //!   сравнением; `NaN` даёт `false` (рисуем).
+//! * `ClippedShape::transform_after_tessellation` (epaint 0.37) сравнивается
+//!   вместе с `clip_rect`: та же фигура с другим преобразованием — другой кадр.
 //! * `Shape::Callback` — кадр с обратным вызовом не совпадает никогда: обратный
 //!   вызов рисует сам и может менять картинку при тех же фигурах
 //!   (`PaintCallback::eq` сверяет лишь `Arc::ptr_eq`).
@@ -188,9 +190,11 @@ impl PaintMemo {
 
 fn shapes_eq(a: &[ClippedShape], b: &[ClippedShape]) -> bool {
     a.len() == b.len()
-        && a.iter()
-            .zip(b)
-            .all(|(x, y)| x.clip_rect == y.clip_rect && shape_eq(&x.shape, &y.shape))
+        && a.iter().zip(b).all(|(x, y)| {
+            x.clip_rect == y.clip_rect
+                && x.transform_after_tessellation == y.transform_after_tessellation
+                && shape_eq(&x.shape, &y.shape)
+        })
 }
 
 pub(crate) fn has_callback(s: &Shape) -> bool {
@@ -239,6 +243,7 @@ fn text_eq(a: &TextShape, b: &TextShape) -> bool {
 mod tests {
     use std::sync::Arc;
 
+    use egui::emath::TSTransform;
     use egui::epaint::{Mesh, PaintCallback, RectShape};
     use egui::{Rect, Stroke, pos2, vec2};
 
@@ -255,6 +260,7 @@ mod tests {
 
     fn rect(color: Color32, x: f32) -> ClippedShape {
         ClippedShape {
+            transform_after_tessellation: TSTransform::IDENTITY,
             clip_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0)),
             shape: Shape::Rect(RectShape::filled(
                 Rect::from_min_size(pos2(x, 10.0), vec2(50.0, 20.0)),
@@ -481,6 +487,14 @@ mod tests {
     }
 
     #[test]
+    fn differing_transform_after_tessellation_paints() {
+        let a = rect(Color32::RED, 0.0);
+        let mut b = a.clone();
+        b.transform_after_tessellation = TSTransform::from_scaling(0.9);
+        assert!(!shown(&[a]).unchanged(&[b], key(), false));
+    }
+
+    #[test]
     fn differing_shape_order_paints() {
         let a = rect(Color32::RED, 0.0);
         let b = rect(Color32::BLUE, 0.0);
@@ -491,6 +505,7 @@ mod tests {
     #[test]
     fn nested_vec_compares_deeply() {
         let mk = |c| ClippedShape {
+            transform_after_tessellation: TSTransform::IDENTITY,
             clip_rect: Rect::EVERYTHING,
             shape: Shape::Vec(vec![rect(c, 0.0).shape, Shape::Noop]),
         };
@@ -502,6 +517,7 @@ mod tests {
     #[test]
     fn nan_geometry_paints() {
         let s = vec![ClippedShape {
+            transform_after_tessellation: TSTransform::IDENTITY,
             clip_rect: Rect::EVERYTHING,
             shape: Shape::circle_filled(pos2(0.0, 0.0), f32::NAN, Color32::RED),
         }];
@@ -518,6 +534,7 @@ mod tests {
         );
         let arc = Arc::new(mesh.clone());
         let mk = |m: Arc<Mesh>| ClippedShape {
+            transform_after_tessellation: TSTransform::IDENTITY,
             clip_rect: Rect::EVERYTHING,
             shape: Shape::Mesh(m),
         };
@@ -578,6 +595,7 @@ mod tests {
     #[test]
     fn callback_never_skips_and_is_never_remembered() {
         let cb = ClippedShape {
+            transform_after_tessellation: TSTransform::IDENTITY,
             clip_rect: Rect::EVERYTHING,
             shape: Shape::Callback(PaintCallback {
                 rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(10.0, 10.0)),
@@ -585,6 +603,7 @@ mod tests {
             }),
         };
         let nested = ClippedShape {
+            transform_after_tessellation: TSTransform::IDENTITY,
             clip_rect: Rect::EVERYTHING,
             shape: Shape::Vec(vec![cb.shape.clone()]),
         };
@@ -648,6 +667,7 @@ mod tests {
                 f.layout_no_wrap("x".into(), egui::FontId::default(), Color32::WHITE)
             });
             ClippedShape {
+                transform_after_tessellation: TSTransform::IDENTITY,
                 clip_rect: Rect::EVERYTHING,
                 shape: Shape::Text(TextShape::new(pos2(0.0, 0.0), galley, c)),
             }

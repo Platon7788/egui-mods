@@ -35,7 +35,7 @@ fn draw(rig: &Rig, rows: &[Row], state: &mut TableState, cfg: &TableConfig, ev: 
     let _ = rig.frame(ev, |ui| {
         let _ = virtual_table(
             ui,
-            Id::new("stage2"),
+            Id::unique("stage2"),
             rows,
             1,
             &cols(),
@@ -103,7 +103,7 @@ fn owned_copy_column_set_replaces_the_static_one_without_box_leak() {
     let mut state = TableState::new();
     state.select(1);
     let cfg = TableConfig::default();
-    let id = Id::new("stage2");
+    let id = Id::unique("stage2");
     let mods = Modifiers {
         ctrl: true,
         ..Default::default()

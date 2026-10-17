@@ -1298,7 +1298,7 @@ mod tests {
             rig.frame(input, |ui| {
                 events = crate::hex_view(
                     ui,
-                    egui::Id::new("raced-confirm"),
+                    egui::Id::unique("raced-confirm"),
                     source,
                     &HexRegions::new(),
                     &cfg,
@@ -1321,7 +1321,7 @@ mod tests {
             frame(&rig, &source, &mut state, vec![]);
         }
         rig.ctx()
-            .memory_mut(|m| m.request_focus(egui::Id::new("raced-confirm")));
+            .memory_mut(|m| m.request_focus(egui::Id::unique("raced-confirm")));
         frame(
             &rig,
             &source,

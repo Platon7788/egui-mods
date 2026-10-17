@@ -294,7 +294,7 @@ impl eframe::App for App {
         }
         let events = virtual_table(
             ui,
-            egui::Id::new("streaming-table"),
+            egui::Id::unique("streaming-table"),
             &self.source,
             0,
             &[

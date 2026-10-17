@@ -1070,7 +1070,7 @@ fn wheel_run(refs: &[&str]) -> (f32, Vec<Option<f32>>) {
                 tabs.show(ui);
                 ui.add_space(2000.0);
             });
-            offset = o.state.offset.y;
+            offset = o.state.clamped_offset().y;
         });
         first_x.push(
             texts(&out)

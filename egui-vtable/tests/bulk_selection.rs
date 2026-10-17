@@ -27,7 +27,7 @@ fn frame(
     rig.frame(input, |ui| {
         event = egui_vtable::virtual_table(
             ui,
-            Id::new("bulk-table"),
+            Id::unique("bulk-table"),
             rows,
             1,
             &[ColumnDef::new("name").fixed(220.)],
@@ -46,7 +46,11 @@ fn click(
     display: usize,
     mods: Modifiers,
 ) {
-    let rect = rig.ctx().read_response(Id::new("bulk-table")).unwrap().rect;
+    let rect = rig
+        .ctx()
+        .read_response(Id::unique("bulk-table"))
+        .unwrap()
+        .rect;
     // Высота заголовка совпадает с row_h; проверяется фактическое clicked ниже.
     let p = Pos2::new(rect.left() + 80., rect.top() + 30. + display as f32 * 20.);
     let e = frame(rig, rows, state, cfg, ev::click(p, mods));
@@ -75,7 +79,7 @@ fn ctrl_a_on_empty_filtered_view_clears_hidden_selection_once() {
     };
     frame(&rig, &rows, &mut state, &cfg, vec![]);
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("bulk-table")));
+        .memory_mut(|m| m.request_focus(Id::unique("bulk-table")));
     assert!(frame(&rig, &rows, &mut state, &cfg, ev::key(Key::A, ctrl())).selection_changed);
     assert_eq!(state.selection_len(), 0);
     assert!(!frame(&rig, &rows, &mut state, &cfg, ev::key(Key::A, ctrl())).selection_changed);
@@ -149,7 +153,7 @@ fn keyboard_literal_ctrl_shift_unions_and_ctrl_a_is_idempotent_without_navigatio
     state.select(1);
     let _ = state.toggle_selection(7);
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("bulk-table")));
+        .memory_mut(|m| m.request_focus(Id::unique("bulk-table")));
     let e = frame(
         &rig,
         &rows,
@@ -180,7 +184,11 @@ fn drop_release_inside_survives_later_hover_outside_but_cut_corner_and_secondary
     };
     frame(&rig, &rows, &mut state, &cfg, vec![]);
     frame(&rig, &rows, &mut state, &cfg, vec![]);
-    let rect = rig.ctx().read_response(Id::new("bulk-table")).unwrap().rect;
+    let rect = rig
+        .ctx()
+        .read_response(Id::unique("bulk-table"))
+        .unwrap()
+        .rect;
     let inside = Pos2::new(rect.left() + 80., rect.top() + 30.);
     let outside = rect.right_bottom() + egui::vec2(30., 30.);
     let corner = Pos2::new(rect.left() + 0.5, rect.bottom() - 0.5);
@@ -194,7 +202,7 @@ fn drop_release_inside_survives_later_hover_outside_but_cut_corner_and_secondary
         egui::DragAndDrop::set_payload(
             rig.ctx(),
             egui_vtable::RowDragPayload {
-                source: Id::new("external"),
+                source: Id::unique("external"),
                 items: egui_vtable::DragItems::Rows(vec![99]),
             },
         )

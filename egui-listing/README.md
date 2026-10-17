@@ -1,6 +1,6 @@
 # egui-listing
 
-Disassembly listing widget for [egui](https://github.com/emilk/egui) 0.36 —
+Disassembly listing widget for [egui](https://github.com/emilk/egui) 0.37 —
 the IDA/Ghidra-style code view: virtualized over millions of lines,
 xref arrows, token-aware navigation, inline comment/rename editing,
 bookmarks, marks, and an IDA-compatible key map.
@@ -131,7 +131,7 @@ let keymap = KeyMap::default();
 let mut state = ListingState::new();
 
 // inside your egui closure:
-let ev = listing(ui, egui::Id::new("asm"), &db, &cfg, &theme, &keymap, &mut state);
+let ev = listing(ui, egui::Id::unique("asm"), &db, &cfg, &theme, &keymap, &mut state);
 if let Some(c) = ev.comment_edited { /* store c.text at c.address */ }
 if let Some(r) = ev.symbol_renamed { /* rename r.symbol → r.new */ }
 if let Some(m) = ev.mark_changed { /* persist m.addresses / m.mark */ }

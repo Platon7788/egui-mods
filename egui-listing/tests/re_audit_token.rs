@@ -43,7 +43,7 @@ fn frame(
     let output = rig.frame(input, |ui| {
         events = listing(
             ui,
-            Id::new("token-budget"),
+            Id::unique("token-budget"),
             source,
             cfg,
             &ListingTheme::default(),

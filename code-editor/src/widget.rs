@@ -555,7 +555,7 @@ impl CodeEditor {
     }
 
     /// TextEdit завершает composition также обычной selection mutation.
-    /// В egui 0.36.2 нет public accessor cursor_purpose: синхронизируем
+    /// В egui 0.37.0 нет public accessor cursor_purpose: синхронизируем
     /// принятые события в их порядке; незнакомые команды не угадываем.
     fn track_composition(&mut self, ui: &Ui, response: &Response) {
         let normal_mutation = response.changed();
@@ -577,6 +577,18 @@ impl CodeEditor {
                         self.ime_composing = false;
                     }
                     Event::Paste(text) if !text.is_empty() => self.ime_composing = false,
+                    // egui 0.37: вставка PRIMARY средней кнопкой и AccessKit
+                    // ReplaceSelectedText тоже ставят Selection.
+                    Event::MiddleClickPaste { text, .. } if normal_mutation && !text.is_empty() => {
+                        self.ime_composing = false;
+                    }
+                    Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                        action: egui::accesskit::Action::ReplaceSelectedText,
+                        target_node,
+                        ..
+                    }) if normal_mutation && *target_node == response.id.accesskit_id() => {
+                        self.ime_composing = false;
+                    }
                     // Пустой Cut в смешанном IME pass не доказывает
                     // завершение composition: native purpose закрыт.
                     Event::Cut if normal_mutation && !has_ime_event => {

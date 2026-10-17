@@ -84,7 +84,7 @@ fn rich_unicode_keeps_canonical_text_and_limits_actual_clip() {
         egui_vtable::paint::draw_cell_spans_with_tooltip(
             ui,
             ui.painter(),
-            Id::new("rich"),
+            Id::unique("rich"),
             CellKind::Text,
             text,
             None,
@@ -191,7 +191,7 @@ fn meter_accessibility_distinguishes_unknown_invalid_and_finite_value() {
     assert_eq!(unknown.value, None);
     assert_eq!(invalid.value, None);
     let finite = egui_vtable::paint::meter_widget_info(MeterValue::Fraction(0.25), "load", true);
-    assert_eq!(finite.typ, egui::WidgetType::ProgressIndicator);
+    assert_eq!(finite.role, egui::Role::ProgressIndicator);
     assert_eq!(finite.value, Some(0.25));
 }
 
@@ -219,7 +219,7 @@ fn resize_last_primary_release_motion_is_applied_once() {
             let p = ui.painter_at(rect);
             let out = egui_vtable::paint::draw_header_rounded(
                 ui,
-                Id::new("resize-final"),
+                Id::unique("resize-final"),
                 &p,
                 rect,
                 &[0, 1],

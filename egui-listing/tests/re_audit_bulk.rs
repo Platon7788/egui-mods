@@ -50,7 +50,7 @@ fn frame(
     rig.frame(events, |ui| {
         listing(
             ui,
-            Id::new("audit_bulk"),
+            Id::unique("audit_bulk"),
             source,
             cfg,
             &ListingTheme::dark(),
@@ -86,7 +86,7 @@ fn select_word(
     rig.drag(at(start), at(end), 4, Modifiers::NONE, |ui| {
         listing(
             ui,
-            Id::new("audit_bulk"),
+            Id::unique("audit_bulk"),
             source,
             cfg,
             &ListingTheme::dark(),
@@ -111,7 +111,7 @@ fn select_word(
 
 fn copy(rig: &Rig, source: &Source, cfg: &ListingConfig, state: &mut ListingState) -> String {
     rig.ctx()
-        .memory_mut(|memory| memory.request_focus(Id::new("audit_bulk")));
+        .memory_mut(|memory| memory.request_focus(Id::unique("audit_bulk")));
     frame(rig, source, cfg, state, ev::key(Key::C, Modifiers::COMMAND))
         .copied_text()
         .expect("CopyText выбранного слова")
@@ -236,7 +236,7 @@ fn backward_unicode_selection_and_byte_cap_are_exact() {
     assert_eq!(copy(&rig, &source, &cfg, &mut state), "Жé🙂");
     cfg.bulk_limits.max_output_bytes = "Жé🙂".len() - 1;
     rig.ctx()
-        .memory_mut(|memory| memory.request_focus(Id::new("audit_bulk")));
+        .memory_mut(|memory| memory.request_focus(Id::unique("audit_bulk")));
     let output = frame(
         &rig,
         &source,
@@ -275,7 +275,7 @@ fn source_and_code_config_changes_refuse_instead_of_rebinding() {
             cfg.mnemonic_width += 1;
         }
         rig.ctx()
-            .memory_mut(|memory| memory.request_focus(Id::new("audit_bulk")));
+            .memory_mut(|memory| memory.request_focus(Id::unique("audit_bulk")));
         let output = frame(
             &rig,
             &source,
@@ -331,7 +331,7 @@ fn unknown_offcache_public_selection_refuses_and_reset_drops_origin() {
         end: 3,
     }));
     rig.ctx()
-        .memory_mut(|memory| memory.request_focus(Id::new("audit_bulk")));
+        .memory_mut(|memory| memory.request_focus(Id::unique("audit_bulk")));
     let output = frame(
         &rig,
         &source,
@@ -378,7 +378,7 @@ fn public_max_end_preserves_clamped_full_unicode_and_empty_selection_semantics()
         end: usize::MAX - 1,
     }));
     rig.ctx()
-        .memory_mut(|memory| memory.request_focus(Id::new("audit_bulk")));
+        .memory_mut(|memory| memory.request_focus(Id::unique("audit_bulk")));
     let output = frame(
         &rig,
         &source,
@@ -426,7 +426,7 @@ fn set_char_selection_with_source_or_config_change_before_a_frame_is_not_rebound
             frame(&rig, &source, &cfg, &mut state, vec![]);
         }
         rig.ctx()
-            .memory_mut(|memory| memory.request_focus(Id::new("audit_bulk")));
+            .memory_mut(|memory| memory.request_focus(Id::unique("audit_bulk")));
         let output = frame(
             &rig,
             &source,
@@ -499,7 +499,7 @@ fn char_selection_moved_by_version_bump_refuses_until_reselected() {
         rig.frame(events, |ui| {
             listing(
                 ui,
-                Id::new("audit_bulk"),
+                Id::unique("audit_bulk"),
                 &source,
                 &cfg,
                 &ListingTheme::dark(),
@@ -521,7 +521,7 @@ fn char_selection_moved_by_version_bump_refuses_until_reselected() {
     run(&mut state, vec![]);
     let copy = |state: &mut ListingState| {
         rig.ctx()
-            .memory_mut(|memory| memory.request_focus(Id::new("audit_bulk")));
+            .memory_mut(|memory| memory.request_focus(Id::unique("audit_bulk")));
         run(state, ev::key(Key::C, Modifiers::COMMAND))
     };
     assert_eq!(copy(&mut state).copied_text().as_deref(), Some("mov"));

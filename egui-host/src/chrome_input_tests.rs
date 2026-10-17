@@ -18,7 +18,7 @@ fn focused_close_rejects_modified_and_repeated_activation() {
             let mut frame = Frame::new(WindowState::default());
             let mut close = Id::NULL;
             let mut draw = |ui: &mut Ui| {
-                close = ui.id().with("egui_host_titlebar").with("close");
+                close = ui.scope_id().with("egui_host_titlebar").with("close");
                 title_bar(
                     ui,
                     &mut frame,
@@ -152,7 +152,7 @@ fn native_blur_cannot_activate_focused_window_close_button() {
         let mut close = Id::NULL;
         for _ in 0..3 {
             rig.frame(vec![], |ui| {
-                close = ui.id().with("egui_host_titlebar").with("close");
+                close = ui.scope_id().with("egui_host_titlebar").with("close");
                 title_bar(
                     ui,
                     &mut frame,
@@ -243,7 +243,7 @@ fn independent_accesskit_close_survives_native_blur() {
     let mut close = Id::NULL;
     for _ in 0..3 {
         rig.frame(vec![], |ui| {
-            close = ui.id().with("egui_host_titlebar").with("close");
+            close = ui.scope_id().with("egui_host_titlebar").with("close");
             title_bar(
                 ui,
                 &mut frame,
@@ -293,7 +293,7 @@ fn tiny_hovered_chrome_finishes_animation_and_keeps_finite_geometry() {
     let mut close = Id::NULL;
     for _ in 0..3 {
         rig.frame(vec![], |ui| {
-            close = ui.id().with("egui_host_titlebar").with("close");
+            close = ui.scope_id().with("egui_host_titlebar").with("close");
             title_bar(
                 ui,
                 &mut frame,

@@ -214,7 +214,7 @@ impl Rig {
     ) -> HexEvents {
         hex_view(
             ui,
-            Id::new("hex"),
+            Id::unique("hex"),
             source,
             &self.regions,
             &self.cfg,

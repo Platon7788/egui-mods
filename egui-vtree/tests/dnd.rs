@@ -170,7 +170,7 @@ impl H {
                 .scope_builder(UiBuilder::new().max_rect(TREE), |ui| {
                     virtual_tree(
                         ui,
-                        Id::new(TREE_ID),
+                        Id::unique(TREE_ID),
                         &mut self.arena,
                         &self.tcols,
                         &self.tcfg,
@@ -184,7 +184,7 @@ impl H {
                     .scope_builder(UiBuilder::new().max_rect(TABLE), |ui| {
                         virtual_table(
                             ui,
-                            Id::new(TABLE_ID),
+                            Id::unique(TABLE_ID),
                             &self.samples,
                             0,
                             &self.cols,
@@ -287,7 +287,7 @@ fn drag_started_after_threshold_with_node_payload() {
     assert_eq!(e.drag_started, Some(h.ids.s0a));
     assert!(e.dragging);
     let p = payload(&rig).unwrap();
-    assert_eq!(p.source, Id::new(TREE_ID));
+    assert_eq!(p.source, Id::unique(TREE_ID));
     assert_eq!(dragged_nodes(&p), Some(vec![h.ids.s0a]));
     h.release(&rig, tree_row(3));
     assert!(payload(&rig).is_none());
@@ -382,7 +382,7 @@ fn accepts_drop_filters_sources() {
     let rig = rig();
     let mut h = H::new();
     // P1 принимает только из таблицы свободных семплов.
-    h.arena.get_mut(h.ids.p1).unwrap().data_mut().only_from = Some(Id::new(TABLE_ID));
+    h.arena.get_mut(h.ids.p1).unwrap().data_mut().only_from = Some(Id::unique(TABLE_ID));
     h.tree(&rig, vec![]);
     h.start_drag(&rig, tree_row(1), tree_row(2)); // S0a из дерева
     let (e, _) = h.moved(&rig, tree_row(3));
@@ -421,7 +421,7 @@ fn tree_to_table_and_table_to_tree() {
     assert!(!te.dragging);
     assert_eq!(be.dropped_on, Some(2));
     let p = be.drop_payload.expect("payload в событии");
-    assert_eq!(p.source, Id::new(TREE_ID));
+    assert_eq!(p.source, Id::unique(TREE_ID));
     assert_eq!(dragged_nodes(&p), Some(vec![h.ids.s0b]));
     assert!(p.rows_iter().is_none());
     h.tree(&rig, vec![]);
@@ -436,7 +436,7 @@ fn tree_to_table_and_table_to_tree() {
     let (te, _) = h.release(&rig, tree_row(3));
     assert_eq!(te.dropped_on, Some(h.ids.p1));
     let p = te.drop_payload.expect("payload в событии");
-    assert_eq!(p.source, Id::new(TABLE_ID));
+    assert_eq!(p.source, Id::unique(TABLE_ID));
     assert_eq!(p.items, DragItems::Rows(vec![3]));
     assert!(dragged_nodes(&p).is_none());
 }

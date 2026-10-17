@@ -128,7 +128,7 @@ impl H {
     }
 
     fn id() -> Id {
-        Id::new("consumer-requests")
+        Id::unique("consumer-requests")
     }
 
     fn focus(&self) {

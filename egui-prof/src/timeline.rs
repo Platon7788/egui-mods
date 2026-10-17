@@ -54,8 +54,8 @@ use std::sync::Arc;
 
 use egui::epaint::{Galley, Mesh};
 use egui::{
-    Align2, Color32, CursorIcon, Id, Key, PointerButton, Pos2, Rect, RichText, Sense, Shape,
-    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, CursorIcon, Id, Key, PointerButton, Pos2, Rect, RichText, Role, Sense, Shape,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use egui_mods_core::text::{elided_job, ink_center_y, line_center_y};
 use prof_core::{
@@ -387,11 +387,7 @@ pub(crate) fn show(
     let area = Rect::from_min_max(rect.min, pos2(body.right(), rect.bottom()));
     let resp = ui.interact(area, id.with("timeline"), Sense::click_and_drag());
     resp.widget_info(|| {
-        WidgetInfo::labeled(
-            WidgetType::Other,
-            true,
-            theme.strings.a11y_timeline.as_ref(),
-        )
+        WidgetInfo::labeled(Role::Canvas, true, theme.strings.a11y_timeline.as_ref())
     });
     let window_before = st.cam.goal();
     handle_input(ui, &resp, body, cfg, st, ev);

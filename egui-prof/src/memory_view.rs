@@ -1919,7 +1919,7 @@ fn frames_ui(
     let resp = ui.interact(chart, id.with("mem-churn"), Sense::click_and_drag());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(
-            egui::WidgetType::Other,
+            egui::Role::Canvas,
             true,
             theme.strings.mem_tab_frames.as_ref(),
         )
@@ -2120,7 +2120,7 @@ fn sizes_ui(
     let resp = ui.interact(chart, id.with("mem-sizes"), Sense::click_and_drag());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(
-            egui::WidgetType::Other,
+            egui::Role::Canvas,
             true,
             theme.strings.mem_tab_sizes.as_ref(),
         )

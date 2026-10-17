@@ -109,21 +109,16 @@ impl App {
         shot.frame += 1;
         if shot.frame > 40 && ctx.input(|i| i.time) > 1.0 && !shot.requested {
             shot.requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-        }
-        let image = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
-        if let Some(img) = image {
-            let png = encode_png(img.width(), img.height(), img.as_raw());
-            match std::fs::write(&shot.path, png) {
-                Ok(()) => eprintln!("screenshot saved: {}", shot.path),
-                Err(e) => eprintln!("screenshot failed: {e}"),
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            let (path, done) = (shot.path.clone(), ctx.clone());
+            ctx.request_screenshot(move |img| {
+                let png = encode_png(img.width(), img.height(), img.as_raw());
+                match std::fs::write(&path, png) {
+                    Ok(()) => eprintln!("screenshot saved: {path}"),
+                    Err(e) => eprintln!("screenshot failed: {e}"),
+                }
+                done.send_viewport_cmd(egui::ViewportCommand::Close);
+                done.request_repaint();
+            });
         }
     }
 }
@@ -189,7 +184,7 @@ impl eframe::App for App {
                     0 => {
                         egui_hex::hex_view(
                             ui,
-                            Id::new("hex"),
+                            Id::unique("hex"),
                             &self.hex_src,
                             &self.hex_regions,
                             &self.hex_cfg,

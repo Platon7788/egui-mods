@@ -40,7 +40,7 @@ pub fn atlas_probe(painter: &Painter, font: &FontId) -> u64 {
         ctx.viewport_id(),
         painter.pixels_per_point().to_bits(),
     );
-    let id = Id::new((MEMO_SALT, font));
+    let id = Id::unique((MEMO_SALT, font));
     if let Some(value) = ctx.data(|d| {
         d.get_temp::<ProbeMemo>(id)
             .filter(|m| m.key == Some(key) && m.font == *font)

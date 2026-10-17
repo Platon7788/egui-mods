@@ -122,7 +122,7 @@ impl H {
                 .scope_builder(UiBuilder::new().max_rect(TABLE), |ui| {
                     virtual_table(
                         ui,
-                        Id::new(ID),
+                        Id::unique(ID),
                         &self.rows,
                         0,
                         &self.cols,
@@ -212,7 +212,7 @@ fn flags_off_change_nothing() {
     DragAndDrop::set_payload(
         rig.ctx(),
         RowDragPayload {
-            source: Id::new("other"),
+            source: Id::unique("other"),
             items: DragItems::Rows(vec![0]),
         },
     );
@@ -245,7 +245,7 @@ fn drag_starts_only_past_egui_threshold() {
     assert_eq!(
         payload(&rig),
         Some(RowDragPayload {
-            source: Id::new(ID),
+            source: Id::unique(ID),
             items: DragItems::Rows(vec![3]),
         })
     );
@@ -458,7 +458,7 @@ fn source_filter_through_accepts_drop() {
     let mut h = H::new(20);
     // Строки принимают только из «дерева проектов».
     for r in &mut h.rows {
-        r.only_from = Some(Id::new("projects"));
+        r.only_from = Some(Id::unique("projects"));
     }
     h.step(&rig, vec![]);
     h.start_drag(&rig, row_center(1), row_center(4));
@@ -470,7 +470,7 @@ fn source_filter_through_accepts_drop() {
     DragAndDrop::set_payload(
         rig.ctx(),
         RowDragPayload {
-            source: Id::new("projects"),
+            source: Id::unique("projects"),
             items: DragItems::Nodes(vec![42]),
         },
     );

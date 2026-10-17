@@ -35,7 +35,7 @@ fn semantics_row(
 }
 
 fn assert_semantics_info(info: &egui::WidgetInfo, selected: bool) {
-    assert_eq!(info.typ, egui::WidgetType::SelectableLabel);
+    assert_eq!(info.role, egui::Role::Row);
     assert!(info.enabled);
     assert_eq!(info.label.as_deref(), Some("нагрузка 🦀"));
     assert_eq!(info.selected, Some(selected));
@@ -45,7 +45,7 @@ fn assert_semantics_info(info: &egui::WidgetInfo, selected: bool) {
 fn row_semantics_without_accesskit_preserves_actual_click_output_event() {
     use egui_test_rig::{Rig, ev};
     let rig = Rig::new([220.0, 100.0]).warmed_up();
-    let id = egui::Id::new("semantics-click");
+    let id = egui::Id::unique("semantics-click");
     let idle = rig.frame(vec![], |ui| {
         semantics_row(ui, id, true, false, false);
     });
@@ -71,7 +71,7 @@ fn row_semantics_without_accesskit_preserves_actual_click_output_event() {
 #[test]
 fn row_semantics_without_accesskit_preserves_new_focus_and_then_returns_idle() {
     let rig = egui_test_rig::Rig::new([220.0, 100.0]).warmed_up();
-    let id = egui::Id::new("semantics-focus");
+    let id = egui::Id::unique("semantics-focus");
     let idle = rig.frame(vec![], |ui| {
         semantics_row(ui, id, false, false, false);
     });
@@ -97,7 +97,7 @@ fn row_semantics_without_accesskit_preserves_new_focus_and_then_returns_idle() {
 #[test]
 fn row_semantics_without_accesskit_preserves_actual_value_changed_output_event() {
     let rig = egui_test_rig::Rig::new([220.0, 100.0]).warmed_up();
-    let id = egui::Id::new("semantics-value");
+    let id = egui::Id::unique("semantics-value");
     rig.frame(vec![], |ui| {
         semantics_row(ui, id, false, false, false);
     });

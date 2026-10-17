@@ -62,7 +62,7 @@ fn slow_drag(
 ) {
     let theme = ProfTheme::dark();
     let _ = rig.drag(from, to, 30, m, |ui| {
-        let _ = common::show_id(ui, Id::new("prof"), cap, cfg, &theme, st);
+        let _ = common::show_id(ui, Id::unique("prof"), cap, cfg, &theme, st);
     });
 }
 
@@ -381,7 +381,7 @@ fn fling_from(
 ) -> FrameOutput {
     let theme = ProfTheme::dark();
     rig.fling(from, vec2(v, 0.0), 6, Modifiers::NONE, |ui| {
-        let _ = common::show_id(ui, Id::new("prof"), cap, cfg, &theme, st);
+        let _ = common::show_id(ui, Id::unique("prof"), cap, cfg, &theme, st);
     })
 }
 
@@ -442,7 +442,7 @@ fn fling_continues_decays_stops_and_a_press_catches_it() {
     let theme = ProfTheme::dark();
     let draw = |events: Vec<Event>, st: &mut ProfState| {
         rig.frame(events, |ui| {
-            let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, st);
+            let _ = common::show_id(ui, Id::unique("prof"), &cap, &cfg, &theme, st);
         })
     };
     let _ = draw(ev::press(from, Modifiers::NONE), &mut st);
@@ -908,7 +908,7 @@ fn find_histogram_zooms_and_keeps_the_range_across_recompute() {
         |ui| {
             let _ = common::show_id(
                 ui,
-                Id::new("prof"),
+                Id::unique("prof"),
                 live.cap(),
                 &cfg,
                 &ProfTheme::dark(),
@@ -1085,11 +1085,11 @@ fn navigation_shows_zoom_buttons_and_the_window_length() {
         st.set_window(TimeRange::new(cap.start_ns(), cap.start_ns() + 16 * MS));
         for _ in 0..2 {
             let _ = rig.frame(vec![], |ui| {
-                let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, &mut st);
+                let _ = common::show_id(ui, Id::unique("prof"), &cap, &cfg, &theme, &mut st);
             });
         }
         let out2 = rig.frame(vec![], |ui| {
-            let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, &mut st);
+            let _ = common::show_id(ui, Id::unique("prof"), &cap, &cfg, &theme, &mut st);
         });
         assert!(out2.has_text("\u{2212}") && out2.has_text("+"));
         assert!(out2.has_text(&theme.strings.fit_selection));

@@ -5,7 +5,7 @@ use egui_window::WindowPanel;
 fn layer(name: &str) -> LayerId {
     LayerId::new(
         Order::Middle,
-        Id::new(("egui-window", name)).with(("viewport", egui::ViewportId::ROOT)),
+        Id::unique(("egui-window", name)).with(("viewport", egui::ViewportId::ROOT)),
     )
 }
 
@@ -38,7 +38,7 @@ fn frame(rig: &Rig, sublayer: bool, foreign: Option<Order>, child_open: &mut boo
             );
         }
         if let Some(order) = foreign {
-            egui::Area::new(Id::new("foreign-top-area"))
+            egui::Area::new(Id::unique("foreign-top-area"))
                 .order(order)
                 .fixed_pos([50., 350.])
                 .show(ui.ctx(), |ui| {
@@ -73,11 +73,11 @@ fn ordinary_middle_and_foreground_layers_above_windows_preserve_canonical_top() 
             frame(&rig, false, Some(order), &mut open);
         }
         rig.ctx()
-            .move_to_top(LayerId::new(order, Id::new("foreign-top-area")));
+            .move_to_top(LayerId::new(order, Id::unique("foreign-top-area")));
         frame(&rig, false, Some(order), &mut open);
         assert_eq!(
             rig.ctx().memory(|memory| memory.layer_ids().last()),
-            Some(LayerId::new(order, Id::new("foreign-top-area")))
+            Some(LayerId::new(order, Id::unique("foreign-top-area")))
         );
         assert_eq!(frame(&rig, false, Some(order), &mut open), (false, true));
     }

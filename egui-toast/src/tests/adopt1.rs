@@ -25,8 +25,7 @@ fn jump_until_gone(rig: &Rig, toasts: &mut Toasts, id: ToastId) -> (f64, usize) 
             Duration::MAX,
             "таймер не заказан, а уведомление живо"
         );
-        // egui будит чуть раньше срока (на predicted_dt): у цикла событий
-        // между пробуждениями проходит хотя бы кадр.
+        // У цикла событий между пробуждениями проходит хотя бы кадр.
         let (ev, d) = step_dt(rig, toasts, delay.as_secs_f64().max(0.016));
         if ev.dismissed.iter().any(|(i, _)| *i == id) {
             return (rig.time(), frames);

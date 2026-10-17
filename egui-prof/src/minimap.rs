@@ -14,9 +14,7 @@
 use std::sync::Arc;
 
 use egui::epaint::Mesh;
-use egui::{
-    CursorIcon, Id, Rect, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2,
-};
+use egui::{CursorIcon, Id, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2};
 use prof_core::{Capture, TimeRange};
 
 use crate::camera::{Wheel, consume_scroll};
@@ -123,7 +121,7 @@ pub(crate) fn show(
     }
     let resp = ui.interact(rect, id.with("minimap"), Sense::click_and_drag());
     resp.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Other, true, theme.strings.a11y_minimap.as_ref())
+        WidgetInfo::labeled(Role::Canvas, true, theme.strings.a11y_minimap.as_ref())
     });
     let full = TimeRange::new(cap.start_ns(), cap.end_ns().max(cap.start_ns() + 1));
     let xf = Xf::new(rect, full.start_ns as f64, full.len() as f64);
@@ -132,10 +130,8 @@ pub(crate) fn show(
     let throttle = f64::from(cfg.stats_throttle_ms) / 1000.0;
     let mm = &mut st.minimap;
     if mm.key != Some(key) {
-        // Допуск — кадр: egui будит раньше срока на длительность кадра
-        // (`request_repaint_after` вычитает предсказанный кадр), без допуска
-        // до срока крутились бы холостые кадры с будильником 0.
-        if mm.key.is_none() || st.now_time - mm.last >= throttle - st.wake_slack {
+        // Допуск — `state::WAKE_SLACK` (дрожание таймера).
+        if mm.key.is_none() || st.now_time - mm.last >= throttle - crate::state::WAKE_SLACK {
             mm.rebuild(cap, full, rect.width());
             mm.key = Some(key);
             mm.last = st.now_time;

@@ -19,7 +19,7 @@ fn positive_subpoint_font_survives_low_zoom_raster_size() {
     rig.frame(vec![], |ui| {
         let _ = graph_view(
             ui,
-            Id::new("tiny"),
+            Id::unique("tiny"),
             &graph,
             &cfg,
             &GraphTheme::dark(),
@@ -30,7 +30,7 @@ fn positive_subpoint_font_survives_low_zoom_raster_size() {
     let out = rig.frame(vec![], |ui| {
         let _ = graph_view(
             ui,
-            Id::new("tiny"),
+            Id::unique("tiny"),
             &graph,
             &cfg,
             &GraphTheme::dark(),
@@ -79,7 +79,7 @@ fn extreme_config_is_bounded_without_mutating_caller() {
     let out = rig.frame(vec![], |ui| {
         let _ = graph_view(
             ui,
-            Id::new("extreme"),
+            Id::unique("extreme"),
             &graph,
             &cfg,
             &GraphTheme::dark(),
@@ -108,7 +108,7 @@ fn invalid_font_is_normalized_before_atlas_probe() {
     let out = rig.frame(vec![], |ui| {
         let _ = graph_view(
             ui,
-            Id::new("numeric"),
+            Id::unique("numeric"),
             &graph,
             &cfg,
             &GraphTheme::dark(),
@@ -178,7 +178,7 @@ fn infinite_tooltip_delay_cannot_panic_on_actual_hover() {
     rig.frame(vec![], |ui| {
         let _ = graph_view(
             ui,
-            Id::new("hover"),
+            Id::unique("hover"),
             &graph,
             &cfg,
             &GraphTheme::dark(),
@@ -189,7 +189,7 @@ fn infinite_tooltip_delay_cannot_panic_on_actual_hover() {
     rig.frame(vec![], |ui| {
         let _ = graph_view(
             ui,
-            Id::new("hover"),
+            Id::unique("hover"),
             &graph,
             &cfg,
             &GraphTheme::dark(),
@@ -202,7 +202,7 @@ fn infinite_tooltip_delay_cannot_panic_on_actual_hover() {
     rig.frame(vec![Event::PointerMoved(point)], |ui| {
         let _ = graph_view(
             ui,
-            Id::new("hover"),
+            Id::unique("hover"),
             &graph,
             &cfg,
             &GraphTheme::dark(),

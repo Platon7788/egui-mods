@@ -120,7 +120,7 @@ fn invalid_model_position_and_size_hint_cannot_poison_widget_bounds() {
         let out = rig.frame(vec![], |ui| {
             let _ = graph_view_with(
                 ui,
-                Id::new("source-numeric"),
+                Id::unique("source-numeric"),
                 &graph,
                 &BadHint(bad),
                 &cfg,

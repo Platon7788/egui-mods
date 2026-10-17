@@ -1,6 +1,6 @@
 # egui-tabs
 
-Tab strip for [egui](https://github.com/emilk/egui) 0.36. Ported from a
+Tab strip for [egui](https://github.com/emilk/egui) 0.37. Ported from a
 Dear ImGui reverse-engineering tool, kept idiomatic for egui: the strip
 is a widget that renders itself in one call, and the consumer keeps the
 tab data.
@@ -279,7 +279,7 @@ press. The tab tooltip is suppressed while the preview is visible.
 Use `ContentCtx::preview` to render cheaper / read-only content and to
 skip raw `ui.input()` hotkeys (a disabled `Ui` doesn't block them).
 Limitations: a tab can't be drawn twice in one frame (shared ids);
-content that uses global `Id::new(..)` is not isolated; text becomes
+content that uses global `Id::unique(..)` is not isolated; text becomes
 blurry below a scale of ~0.3. Low-level API: `preview_ui(ui, rect, f)`
 after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 

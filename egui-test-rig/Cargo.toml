@@ -12,7 +12,8 @@ publish.workspace      = true
 # Только для `[dev-dependencies]` крейтов workspace. Зависит от одного egui,
 # поэтому его можно подключать куда угодно, не создавая циклов.
 [dependencies]
-egui.workspace = true
+# Встроенные шрифты: тесты меряют текст. С egui 0.37 их нет в умолчаниях egui.
+egui = { workspace = true, features = ["default_fonts"] }
 
 [lints]
 workspace = true

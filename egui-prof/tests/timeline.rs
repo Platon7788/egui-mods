@@ -138,7 +138,7 @@ fn wheel_in_parent_scroll_area_is_consumed() {
                 .id_salt("outer")
                 .show(ui, |ui| {
                     ui.allocate_ui(vec2(700.0, 700.0), |ui| {
-                        let _ = common::show_id(ui, Id::new("nested"), &cap, &cfg, &theme, st);
+                        let _ = common::show_id(ui, Id::unique("nested"), &cap, &cfg, &theme, st);
                     });
                     spacer.set(ui.allocate_space(vec2(700.0, 2000.0)).1);
                 });
@@ -463,7 +463,8 @@ fn tiny_and_zero_size_ui_do_not_panic() {
                 rig.frame(events, |ui| {
                     let r = Rect::from_min_size(Pos2::ZERO, size);
                     ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
-                        let _ = common::show_id(ui, Id::new("tiny"), &cap, &cfg, &theme, &mut st);
+                        let _ =
+                            common::show_id(ui, Id::unique("tiny"), &cap, &cfg, &theme, &mut st);
                     });
                 });
             }

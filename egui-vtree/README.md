@@ -1,6 +1,6 @@
 # egui-vtree
 
-Virtual tree for [egui](https://github.com/emilk/egui) 0.36.
+Virtual tree for [egui](https://github.com/emilk/egui) 0.37.
 
 Feature parity with [`egui-vtable`](../egui-vtable/) — same `CellKind`,
 same header (sort, hide menu, resize), same scrollbar, same inline text
@@ -280,7 +280,7 @@ let theme = TableTheme::default();
 let mut state = TreeState::new();
 
 // inside egui closure:
-let ev = virtual_tree(ui, egui::Id::new("tree"),
+let ev = virtual_tree(ui, egui::Id::unique("tree"),
                       &mut arena, &cols, &cfg, &theme, &mut state);
 if let Some(id) = ev.toggled_expand { let _ = id; }
 ```
@@ -407,7 +407,7 @@ impl TreeNode for Entry {
 }
 
 let cfg = TreeConfig { drag_rows: true, accept_drops: true, double_click_toggles: false, ..Default::default() };
-let ev = virtual_tree(ui, egui::Id::new("projects"), &mut arena, &cols, &cfg, &theme, &mut st);
+let ev = virtual_tree(ui, egui::Id::unique("projects"), &mut arena, &cols, &cfg, &theme, &mut st);
 if let (Some(target), Some(pos), Some(p)) = (ev.dropped_on, ev.drop_position, &ev.drop_payload) {
     if let Some(nodes) = dragged_nodes(p) {
         for n in nodes { let _ = arena.move_node(n, target, pos); }

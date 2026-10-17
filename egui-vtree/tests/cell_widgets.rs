@@ -50,7 +50,7 @@ fn actual_cells_rich_clipboard_theme_and_idle() {
     let cols: Vec<_> = (0..4)
         .map(|i| ColumnDef::new(format!("column{i}")).fixed(140.0))
         .collect();
-    let id = Id::new("actual-cells");
+    let id = Id::unique("actual-cells");
     let mut rows = TreeArena::new();
     let key = rows.add_root(Row);
     let mut state = TreeState::new();
@@ -121,7 +121,7 @@ fn actual_meter_accesskit_known_unknown_invalid() {
     let cols: Vec<_> = (0..4)
         .map(|i| ColumnDef::new(format!("column{i}")).fixed(140.0))
         .collect();
-    let id = Id::new("actual-cells");
+    let id = Id::unique("actual-cells");
     let mut rows = TreeArena::new();
     let key = rows.add_root(Row);
     let mut state = TreeState::new();

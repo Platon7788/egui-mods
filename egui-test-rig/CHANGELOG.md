@@ -2,6 +2,12 @@
 
 ## Не выпущено
 
+### egui 0.37 (2026-10-17)
+
+- Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
+- `ev::wheel` выставляет `MouseWheelSource::Wheel` (новое поле `Event::MouseWheel`).
+- Включает `egui/default_fonts`: с 0.37 встроенных шрифтов нет в умолчаниях egui, а тесты меряют текст.
+
 - Документация: убран исторический абзац о прежних локальных `struct Rig`.
 - Rig::set_focused задаёт настоящий RawInput focus между кадрами: проверки
   unfocused live-update без ложного WindowFocused event при focused=true.

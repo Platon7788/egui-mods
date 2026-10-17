@@ -1252,7 +1252,7 @@ fn text_edit_focus_is_not_stolen_by_dock_shortcuts() {
     let mut cfg = DockConfig::default();
     cfg.tabs.keyboard_shortcuts = true;
     let (mut h, _, _) = keyboard_harness(cfg);
-    let id = egui::Id::new("edit");
+    let id = egui::Id::unique("edit");
     let mut text = String::new();
     // Один кадр с TextEdit в теле панели и фокусом на нём.
     let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);

@@ -1,7 +1,7 @@
 # egui-window
 
 A well-behaved floating **tool window** for [egui](https://github.com/emilk/egui)
-0.36. What `egui::Window` should have been for embedding real content:
+0.37. What `egui::Window` should have been for embedding real content:
 proper title bar with icon, close-`×` and collapse-`▾` buttons, real
 resize handles on every edge and corner, and a soft shadow.
 

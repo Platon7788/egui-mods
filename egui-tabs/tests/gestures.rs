@@ -205,14 +205,14 @@ fn modal_blocks_and_cancels_existing_drag_without_reorder() {
     let mut prime = TabResponse::default();
     rig.frame(vec![], |ui| {
         ui.add_enabled_ui(true, |ui| prime = tabs.show(ui));
-        egui::Modal::new(egui::Id::new("drag-blocker")).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("drag-blocker")).show(ui.ctx(), |ui| {
             ui.label("Modal blocker");
         });
     });
     assert_eq!(prime.dragging(), Some(ids[0]));
     let mut response = TabResponse::default();
     rig.frame(vec![Event::PointerMoved(Pos2::new(450.0, 12.0))], |ui| {
-        egui::Modal::new(egui::Id::new("drag-blocker")).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("drag-blocker")).show(ui.ctx(), |ui| {
             ui.label("Modal blocker");
         });
         assert!(

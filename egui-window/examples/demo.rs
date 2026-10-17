@@ -224,7 +224,7 @@ impl eframe::App for App {
                 ui.add_space(4.0);
                 let _ = virtual_table(
                     ui,
-                    Id::new("procmon_table"),
+                    Id::unique("procmon_table"),
                     &self.procs,
                     self.version,
                     &self.cols,

@@ -48,7 +48,7 @@ fn frame(
     let output = rig.frame(input, |ui| {
         event = egui_vtable::virtual_table(
             ui,
-            Id::new("clipboard-table"),
+            Id::unique("clipboard-table"),
             rows,
             1,
             &columns(),
@@ -75,7 +75,7 @@ fn copy(
         ..Default::default()
     };
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("clipboard-table")));
+        .memory_mut(|m| m.request_focus(Id::unique("clipboard-table")));
     frame(
         rig,
         rows,
@@ -245,7 +245,7 @@ fn semantic_frame(
         ui.add_enabled_ui(enabled, |ui| {
             events = egui_vtable::virtual_table(
                 ui,
-                Id::new("clipboard-table"),
+                Id::unique("clipboard-table"),
                 rows,
                 1,
                 &columns(),
@@ -273,7 +273,7 @@ fn semantic_copy_without_key_and_duplicate_shortcut_emit_one_exact_command() {
         let cfg = TableConfig::default();
         frame(&rig, &rows, &mut state, &cfg, vec![]);
         rig.ctx()
-            .memory_mut(|m| m.request_focus(Id::new("clipboard-table")));
+            .memory_mut(|m| m.request_focus(Id::unique("clipboard-table")));
         let mut input = vec![egui::Event::Copy];
         if duplicate {
             input.extend(ev::key(
@@ -305,9 +305,9 @@ fn semantic_copy_obeys_policy_widget_and_native_focus_and_disabled_ui() {
         let mut cfg = TableConfig::default();
         frame(&rig, &rows, &mut state, &cfg, vec![]);
         let focus = if case == 1 {
-            Id::new("foreign-focus")
+            Id::unique("foreign-focus")
         } else {
-            Id::new("clipboard-table")
+            Id::unique("clipboard-table")
         };
         rig.ctx().memory_mut(|m| m.request_focus(focus));
         if case == 0 {
@@ -343,7 +343,7 @@ fn semantic_copy_budget_refusal_is_atomic_and_altgr_is_not_fallback_copy() {
     };
     frame(&rig, &rows, &mut state, &cfg, vec![]);
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("clipboard-table")));
+        .memory_mut(|m| m.request_focus(Id::unique("clipboard-table")));
     let (output, event) =
         semantic_frame(&rig, &rows, &mut state, &cfg, vec![egui::Event::Copy], true);
     assert_eq!(copy_commands(&output), 0);
@@ -378,7 +378,7 @@ fn focused_cell_editor_owns_semantic_copy_without_table_export() {
     for _ in 0..2 {
         frame(&rig, &rows, &mut state, &cfg, vec![]);
     }
-    let editor = Id::new("clipboard-table").with(("edit-session", 1_u64));
+    let editor = Id::unique("clipboard-table").with(("edit-session", 1_u64));
     assert!(
         rig.ctx().memory(|m| m.has_focus(editor)),
         "настоящий TextEdit владеет focus"
@@ -517,7 +517,7 @@ fn copy_columns_set_skips_out_of_range_indices() {
         rig.frame(input, |ui| {
             egui_vtable::virtual_table(
                 ui,
-                Id::new("clipboard-table"),
+                Id::unique("clipboard-table"),
                 &rows,
                 1,
                 &cols,
@@ -530,7 +530,7 @@ fn copy_columns_set_skips_out_of_range_indices() {
     };
     run(vec![]);
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("clipboard-table")));
+        .memory_mut(|m| m.request_focus(Id::unique("clipboard-table")));
     let text = run(vec![egui::Event::Copy]);
     assert_eq!(text.as_deref(), Some("x\t\t\nx\t\t\n"));
     assert!(MAX_COL.load(Ordering::Relaxed) <= 2);

@@ -54,7 +54,7 @@ impl T {
         let (g, c, t) = (&self.graph, &self.cfg, &self.theme);
         let st = &mut self.state;
         self.rig.frame(events, |ui| {
-            let _ = graph_view(ui, Id::new("g"), g, c, t, st);
+            let _ = graph_view(ui, Id::unique("g"), g, c, t, st);
         })
     }
 
@@ -113,7 +113,7 @@ fn relayout(t: &mut T, galley: &Arc<Galley>) -> Arc<Galley> {
     let (g, c, th) = (&t.graph, &t.cfg, &t.theme);
     let st = &mut t.state;
     t.rig.frame(vec![], |ui| {
-        let _ = graph_view(ui, Id::new("g"), g, c, th, st);
+        let _ = graph_view(ui, Id::unique("g"), g, c, th, st);
         out = Some(ui.painter().layout_job((*job).clone()));
     });
     out.unwrap()

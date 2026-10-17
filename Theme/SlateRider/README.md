@@ -1,6 +1,6 @@
 # egui-theme-slate-rider
 
-**Slate Rider** — a dark theme pack for egui 0.36: the native NxT palette,
+**Slate Rider** — a dark theme pack for egui 0.37: the native NxT palette,
 slate grey-blue chrome with a sky-blue accent `#5B9BD5`. Backgrounds and the
 accent are kept exactly as in the original (NxT identity); text tokens that
 fell short are raised to WCAG AA (≥ 4.5:1 on `ground` / `surface` / `well`)

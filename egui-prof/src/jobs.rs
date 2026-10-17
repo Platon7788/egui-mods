@@ -470,11 +470,8 @@ pub(crate) fn throttle(
         return false;
     }
     let left = f64::from(refresh_ms) / 1000.0 - (now - requested_at);
-    // Остаток не длиннее кадра — уже пора: egui будит раньше срока на
-    // предсказанную длительность кадра, и будильник на такой остаток стал
-    // бы немедленной перерисовкой (холостые кадры до срока).
-    let slack = ctx.input(|i| f64::from(i.predicted_dt)).clamp(1e-3, 0.1);
-    if left < slack {
+    // Остаток в пределах дрожания таймера — уже пора.
+    if left < crate::state::WAKE_SLACK {
         return true;
     }
     ctx.request_repaint_after(Duration::from_secs_f64(left));

@@ -63,7 +63,7 @@ impl eframe::App for App {
                 let o = FilterBarOptions {
                     width: Some(280.0),
                     count: FilterCount::Always,
-                    id_salt: Some(egui::Id::new("always")),
+                    id_salt: Some(egui::Id::unique("always")),
                     ..FilterBarOptions::new("Фильтр…", 120, 120)
                 };
                 filter_bar(ui, &mut self.always, o);
@@ -84,7 +84,7 @@ impl eframe::App for App {
                 ui.spacing_mut().interact_size.y = 22.0;
                 let o = FilterBarOptions {
                     width: Some(280.0),
-                    id_salt: Some(egui::Id::new("tall")),
+                    id_salt: Some(egui::Id::unique("tall")),
                     ..FilterBarOptions::new("Фильтр…", 3, 120)
                 };
                 filter_bar(ui, &mut self.tall, o);
@@ -96,7 +96,7 @@ impl eframe::App for App {
                 ui.horizontal(|ui| {
                     let o = FilterBarOptions {
                         width: Some(*w),
-                        id_salt: Some(egui::Id::new(("narrow", i))),
+                        id_salt: Some(egui::Id::unique(("narrow", i))),
                         ..FilterBarOptions::new("Фильтр…", 3, 120)
                     };
                     filter_bar(ui, text, o);

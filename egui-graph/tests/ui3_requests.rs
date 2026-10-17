@@ -24,7 +24,14 @@ fn show(
 ) -> (egui_test_rig::FrameOutput, GraphEvents) {
     let mut result = GraphEvents::default();
     let out = rig.frame(events, |ui| {
-        result = graph_view(ui, Id::new("ui3"), graph, cfg, &GraphTheme::dark(), state);
+        result = graph_view(
+            ui,
+            Id::unique("ui3"),
+            graph,
+            cfg,
+            &GraphTheme::dark(),
+            state,
+        );
     });
     (out, result)
 }
@@ -68,7 +75,7 @@ x
     let text = copy_text(&graph, &state, &cfg).unwrap();
     assert_eq!(text, want);
     // Ровно то же, что кладёт в буфер Ctrl+C.
-    rig.ctx().memory_mut(|m| m.request_focus(Id::new("ui3")));
+    rig.ctx().memory_mut(|m| m.request_focus(Id::unique("ui3")));
     let (out, _) = show(&rig, &graph, &cfg, &mut state, vec![Event::Copy]);
     assert_eq!(out.copied_text().as_deref(), Some(want));
     // Пустое выделение — пустой текст.

@@ -22,7 +22,7 @@ struct Registry {
 }
 
 pub(crate) fn key(ctx: &Context) -> Id {
-    Id::new(("egui-window::registry", ctx.viewport_id()))
+    Id::unique(("egui-window::registry", ctx.viewport_id()))
 }
 
 /// Отметить окно как показанное в этом проходе. O(1); чистка — раз в
@@ -140,7 +140,7 @@ struct EscapeRoute {
 }
 
 fn escape_route_key(ctx: &Context) -> Id {
-    Id::new(("egui-window::escape-route", ctx.viewport_id()))
+    Id::unique(("egui-window::escape-route", ctx.viewport_id()))
 }
 
 pub(crate) fn snapshot_escape_route(ctx: &Context) {
@@ -322,7 +322,7 @@ mod tests {
         assert_eq!(rig.ctx().memory(|memory| memory.layer_ids().len()), 0);
         assert!(!is_top_layer(
             rig.ctx(),
-            LayerId::new(Order::Middle, Id::new("absent"))
+            LayerId::new(Order::Middle, Id::unique("absent"))
         ));
     }
 
@@ -334,7 +334,7 @@ mod tests {
         for i in 0..50 {
             ctx.data_mut(|d| {
                 let r = d.get_temp_mut_or_default::<Registry>(registry_key);
-                r.seen.insert(Id::new(i), 0);
+                r.seen.insert(Id::unique(i), 0);
             });
         }
         // Проход далеко впереди: при регистрации старые id вычищаются.
@@ -345,7 +345,7 @@ mod tests {
         for _ in 0..(PRUNE_EVERY + 1) {
             rig.frame(Vec::new(), |_| {});
         }
-        register(ctx, Id::new("live"));
+        register(ctx, Id::unique("live"));
         assert_eq!(registry_len(ctx), 1, "остался только живой id");
     }
 }

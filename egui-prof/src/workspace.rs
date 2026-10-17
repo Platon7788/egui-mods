@@ -136,7 +136,7 @@ impl SourceInfo {
         kind: SourceKind,
     ) -> Self {
         Self {
-            id: Id::new(id),
+            id: Id::unique(id),
             label: label.into(),
             kind,
             capabilities: SourceCapabilities {

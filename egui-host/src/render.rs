@@ -814,6 +814,10 @@ pub(crate) struct Render {
     /// WARP: сохранённый кадр и scratch для растеризации только изменённой области.
     retained: Option<(wgpu::Texture, wgpu::Texture)>,
     damage: crate::damage::DamageMemo,
+    /// Цель кадра со снимком (`ViewportCommand::Screenshot`): кадр рисуется в
+    /// неё, копируется на поверхность и в буфер чтения. Создаётся по первому
+    /// запросу, сбрасывается вместе с сохранённым кадром WARP.
+    capture: Option<egui_wgpu::capture::CaptureState>,
     /// Живые текстуры egui против бюджета дескрипторов.
     budget: TextureBudget,
 }
@@ -960,6 +964,7 @@ impl Render {
                 last_acquire: Duration::ZERO,
                 memo: PaintMemo::default(),
                 retained: None,
+                capture: None,
                 damage: crate::damage::DamageMemo::default(),
                 budget: TextureBudget::default(),
             },
@@ -1048,6 +1053,7 @@ impl Render {
         self.memo.invalidate();
         self.damage.invalidate();
         self.retained = None;
+        self.capture = None;
         if let Some(s) = &self.surface {
             s.configure(&self.device, &self.config);
         }
@@ -1067,6 +1073,7 @@ impl Render {
             self.memo.invalidate();
             self.damage.invalidate();
             self.retained = None;
+            self.capture = None;
         }
         r
     }
@@ -1107,6 +1114,7 @@ impl Render {
         self.memo.invalidate();
         self.damage.invalidate();
         self.retained = None;
+        self.capture = None;
         match action {
             SurfaceAction::Reconfigure => {
                 if let Some(s) = &self.surface {
@@ -1178,6 +1186,7 @@ impl Render {
         self.memo.invalidate();
         self.damage.invalidate();
         self.retained = None;
+        self.capture = None;
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -1198,6 +1207,7 @@ impl Render {
         self.memo.invalidate();
         self.damage.invalidate();
         self.retained = None;
+        self.capture = None;
     }
 
     /// Совпадает ли кадр с показанным (см. [`crate::memo`]). `true` — GPU не
@@ -1241,6 +1251,7 @@ impl Render {
         self.memo.invalidate();
         self.damage.invalidate();
         self.retained = None;
+        self.capture = None;
         let Some(renderer) = self.renderer.as_mut() else {
             textures_delta.clear();
             return;
@@ -1260,7 +1271,9 @@ impl Render {
     /// Порядок: дельты текстур → буферы → проход → `submit` → освобождение
     /// текстур (после `submit`, пока команды их ещё используют) →
     /// `pre_present_notify` → `present`. `TexturesDelta` гасится целиком.
-    /// `true` — кадр показан (`present` вызван).
+    /// `true` — кадр показан (`present` вызван). Запросы снимка из `shots`
+    /// выполняются этим кадром (вектор пустеет); при `false` остаются для
+    /// следующего.
     pub fn draw(
         &mut self,
         frame: wgpu::SurfaceTexture,
@@ -1268,6 +1281,7 @@ impl Render {
         out: egui::FullOutput,
         clear: egui::Color32,
         window: &Window,
+        shots: &mut Vec<egui::ScreenshotCallback>,
     ) -> bool {
         let egui::FullOutput {
             mut shapes,
@@ -1278,7 +1292,18 @@ impl Render {
         // Пока кадр не показан, помнить о прежнем нельзя: `begin_draw` сбрасывает
         // память, а любой выход до `present` оставляет её пустой.
         let key = self.key(ctx, pixels_per_point, clear);
-        let retained = self.config.usage.contains(wgpu::TextureUsages::COPY_DST)
+        // Снимок: кадр целиком в текстуру захвата (поверхность COPY_SRC не
+        // обязана поддерживать), оттуда — на экран и в буфер чтения.
+        let capture = !shots.is_empty() && self.capture_supported();
+        if !shots.is_empty() && !capture {
+            tracing::warn!(
+                format = ?self.config.format,
+                "снимок кадра не поддержан форматом поверхности: запрос отброшен"
+            );
+            shots.clear();
+        }
+        let retained = !capture
+            && self.config.usage.contains(wgpu::TextureUsages::COPY_DST)
             && self.info.tier == GpuTier::Warp;
         let region = if retained {
             self.damage.region(&shapes, key, !textures_delta.is_empty())
@@ -1311,6 +1336,7 @@ impl Render {
             self.memo.invalidate();
             self.damage.invalidate();
             self.retained = None;
+            self.capture = None;
             textures_delta.clear();
             return false;
         };
@@ -1346,12 +1372,21 @@ impl Render {
                 &mut self.budget,
             );
         }
-        let target = self
-            .retained
-            .as_ref()
-            .map_or(&frame.texture, |(saved, scratch)| {
-                retained_target(saved, scratch, region)
-            });
+        if capture {
+            let size = frame.texture.size();
+            let format = self.config.format;
+            let device = &self.device;
+            self.capture
+                .get_or_insert_with(|| egui_wgpu::capture::CaptureState::new(device, size, format))
+                .update(device, size);
+            // Сохранённый кадр WARP этот кадр не получил: следующий — целиком.
+            self.damage.invalidate();
+        }
+        let target = match (&self.capture, &self.retained) {
+            (Some(c), _) if capture => &c.texture,
+            (_, Some((saved, scratch))) if retained => retained_target(saved, scratch, region),
+            _ => &frame.texture,
+        };
         let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
@@ -1395,7 +1430,11 @@ impl Render {
             let mut pass = pass.forget_lifetime();
             renderer.render(&mut pass, &jobs, &screen);
         }
-        if let Some((saved, scratch)) = &self.retained {
+        let capture_buffer = match self.capture.as_mut() {
+            Some(c) if capture => Some(c.copy_textures(&self.device, Some(&frame), &mut encoder)),
+            _ => None,
+        };
+        if let (true, Some((saved, scratch))) = (retained, &self.retained) {
             resolve_retained(&mut encoder, saved, scratch, &frame.texture, region);
         }
         let cmd = encoder.finish();
@@ -1405,6 +1444,14 @@ impl Render {
             #[cfg(feature = "prof")]
             let _zone = prof_core::profile_scope!("submit");
             self.queue.submit(user_cmds.into_iter().chain([cmd]));
+        }
+        if let (Some(buffer), Some(c)) = (capture_buffer, &self.capture) {
+            c.read_screen_rgba(buffer, std::mem::take(shots));
+            // Обратные вызовы — при отображении буфера; ждать следующего
+            // кадра нельзя (его может не быть), поэтому дожидаемся здесь.
+            if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+                tracing::warn!("снимок кадра: ожидание GPU: {e}");
+            }
         }
         {
             #[cfg(feature = "prof")]
@@ -1421,6 +1468,15 @@ impl Render {
 
         self.last_gpu = t1.elapsed();
         true
+    }
+
+    /// Снимок читает `Rgba8Unorm`/`Bgra8Unorm` (`CaptureState::read_screen_rgba`).
+    fn capture_supported(&self) -> bool {
+        matches!(
+            self.config.format,
+            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+        ) && self.config.width > 0
+            && self.config.height > 0
     }
 
     /// Явный порядок освобождения: рендерер → поверхность → ожидание GPU →

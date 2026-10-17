@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use egui::epaint::{Galley, Mesh};
 use egui::{
-    Color32, Id, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2,
+    Color32, Id, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2,
 };
 use prof_core::{Capture, FrameSet, LocationId, TimeRange};
 
@@ -362,7 +362,7 @@ pub(crate) fn show(
     }
     let resp = ui.interact(rect, id.with("framebar"), Sense::click_and_drag());
     resp.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Other, true, theme.strings.a11y_frames.as_ref())
+        WidgetInfo::labeled(Role::Canvas, true, theme.strings.a11y_frames.as_ref())
     });
     let Some(fs) = st.frames_of(cap).filter(|f| !f.is_empty()) else {
         st.frames.hidden();

@@ -335,7 +335,7 @@ impl Pacer {
         if self.poisoned {
             return;
         }
-        // Задержка, переполняющая `Instant` (egui шлёт `MAX - predicted_dt`),
+        // Задержка, переполняющая `Instant` (например `Duration::MAX` от egui),
         // означает «никогда», как и `MAX`.
         let Some(mut at) = now.checked_add(delay) else {
             return;

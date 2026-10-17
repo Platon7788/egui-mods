@@ -48,8 +48,7 @@ pub(crate) fn render(
         FALLBACK.y
     };
     let rect = Rect::from_min_size(avail.min, vec2(w.max(0.0), h.max(0.0)));
-    let (time, pointer, predicted) = ui.input(|i| (i.time, i.pointer.hover_pos(), i.predicted_dt));
-    state.wake_slack = f64::from(predicted).clamp(1e-3, 0.1);
+    let (time, pointer) = ui.input(|i| (i.time, i.pointer.hover_pos()));
     // Хвост кадра (тесселяция после прохода) — в учёт по правилам панели.
     crate::frame_tail::mark(ui.ctx(), cfg.own_viewport);
     state.sync(capture, &cfg, theme, time, pointer);
@@ -64,7 +63,7 @@ pub(crate) fn render(
     if !(rect.is_finite() && rect.width() >= 1.0 && rect.height() >= 1.0) {
         return ev;
     }
-    ui.scope_builder(UiBuilder::new().id(id).max_rect(rect), |ui| {
+    ui.scope_builder(UiBuilder::new().scope_id(id).max_rect(rect), |ui| {
         ui.expand_to_include_rect(rect);
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         ui.painter().rect_filled(rect, 0.0, theme.bg);

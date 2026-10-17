@@ -574,7 +574,7 @@ fn enter_yields_to_focused_text_edit() {
     let ctx = Context::default();
     let mut open = true;
     let mut buf = String::new();
-    let edit_id = Id::new("modal_edit");
+    let edit_id = Id::unique("modal_edit");
     let mut body = |ui: &mut Ui, m: &mut ModalMediator, focus: bool| {
         let r = ui.add(egui::TextEdit::singleline(&mut buf).id(edit_id));
         if focus {
@@ -712,7 +712,7 @@ fn esc_while_typing_first_unfocuses() {
     let ctx = Context::default();
     let mut open = true;
     let mut buf = String::new();
-    let eid = Id::new("f");
+    let eid = Id::unique("f");
     let mut body = |ui: &mut Ui, focus: bool| {
         let r = ui.add(egui::TextEdit::singleline(&mut buf).id(eid));
         if focus {
@@ -879,7 +879,7 @@ fn tab_then_enter_never_hits_backdrop() {
 fn focus_under_modal_is_trapped_and_does_not_block_enter() {
     let ctx = Context::default();
     let mut buf = String::new();
-    let edit_id = Id::new("under_edit");
+    let edit_id = Id::unique("under_edit");
     frame(&ctx, vec![], |ui| {
         ui.add(egui::TextEdit::singleline(&mut buf).id(edit_id))
             .request_focus();
@@ -912,7 +912,7 @@ fn focus_requested_before_first_show_is_kept() {
     let ctx = Context::default();
     let mut open = false;
     let mut buf = String::new();
-    let eid = Id::new("field");
+    let eid = Id::unique("field");
     frame(&ctx, vec![], |_| {});
     frame(&ctx, vec![], |ui| {
         open = true;
@@ -1590,7 +1590,7 @@ fn m01_focused_button_rejects_modified_and_repeated_keyboard_clicks() {
             }
             assert_eq!(rig.ctx().memory(|m| m.focused()), Some(primary));
             if repeat {
-                // egui 0.36.2 пересчитывает repeat по keys_down и заменяет
+                // egui 0.37.0 пересчитывает repeat по keys_down и заменяет
                 // входной флаг. Сначала реально зажимаем клавишу в busy,
                 // затем возвращаем фокус, не посылая отпускание.
                 let _ = rig.frame(vec![key_ev(pressed, false, Modifiers::NONE)], |ui| {
@@ -1720,7 +1720,7 @@ fn m01_forced_popup_before_modal_owns_first_escape() {
     let mut distinct = false;
     let _ = rig.frame(key(Key::Escape), |ui| {
         let _ = egui::Popup::new(
-            Id::new("m01_forced_popup_child"),
+            Id::unique("m01_forced_popup_child"),
             ui.ctx().clone(),
             Pos2::new(40.0, 40.0),
             ui.layer_id(),

@@ -67,7 +67,7 @@ fn frame<S: TableSource<Row = Row> + ?Sized>(
     rig.frame(vec![], |ui| {
         event = egui_vtable::virtual_table(
             ui,
-            egui::Id::new("source-contract"),
+            egui::Id::unique("source-contract"),
             source,
             0,
             &[ColumnDef::new("name")],

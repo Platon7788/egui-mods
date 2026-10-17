@@ -53,7 +53,7 @@ fn keyboard_nav_keeps_focus_across_frames() {
     let roots: Vec<_> = arena.roots().to_vec();
     let run = |ev: Vec<egui::Event>, state: &mut TreeState, arena: &mut TreeArena<Item>| {
         rig.frame(ev, |ui| {
-            let _ = virtual_tree(ui, Id::new("k"), arena, &cols, &cfg, &theme, state);
+            let _ = virtual_tree(ui, Id::unique("k"), arena, &cols, &cfg, &theme, state);
         });
     };
     run(vec![], &mut state, &mut arena);
@@ -88,7 +88,7 @@ fn inline_edit_commits_on_enter() {
                arena: &mut TreeArena<Item>,
                last: &mut Option<String>| {
         rig.frame(ev, |ui| {
-            let e = virtual_tree(ui, Id::new("e"), arena, &cols, &cfg, &theme, state);
+            let e = virtual_tree(ui, Id::unique("e"), arena, &cols, &cfg, &theme, state);
             if let Some((_, _, v)) = e.cell_edit_committed {
                 *last = Some(v);
             }
@@ -142,11 +142,12 @@ fn zero_or_nan_row_h_does_not_produce_nan_scroll() {
             delta: Vec2::new(0.0, -3.0),
             modifiers: egui::Modifiers::NONE,
             phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
         }],
         |ui| {
             let _ = virtual_tree(
                 ui,
-                Id::new("nan"),
+                Id::unique("nan"),
                 &mut arena,
                 &cols,
                 &cfg,
@@ -166,7 +167,7 @@ fn zero_or_nan_row_h_does_not_produce_nan_scroll() {
     rig.frame(vec![], |ui| {
         let _ = virtual_tree(
             ui,
-            Id::new("nan"),
+            Id::unique("nan"),
             &mut arena,
             &cols,
             &cfg,
@@ -205,7 +206,15 @@ fn deep_tree_does_not_stack_overflow() {
     let theme = TableTheme::default();
     let mut state = TreeState::new();
     rig.frame(vec![], |ui| {
-        let _ = virtual_tree(ui, Id::new("deep"), &mut a, &cols, &cfg, &theme, &mut state);
+        let _ = virtual_tree(
+            ui,
+            Id::unique("deep"),
+            &mut a,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
 }
 
@@ -250,7 +259,7 @@ fn huge_tree_far_scroll_paints_one_row_per_y() {
             out = Some(rig.frame(vec![], |ui| {
                 let _ = virtual_tree(
                     ui,
-                    Id::new("huge"),
+                    Id::unique("huge"),
                     &mut arena,
                     &cols,
                     &cfg,

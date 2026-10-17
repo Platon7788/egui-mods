@@ -1128,7 +1128,7 @@ impl<'b> ButtonHandle<'b> {
         let mut resp = self.ui.interact(self.rect, self.id, sense);
         let native_focused = self.ui.input(|i| i.focused);
         if !native_focused {
-            // В pinned egui 0.36.2 fake-click Enter/Space не проверяет native
+            // В egui 0.37.0 (как и 0.36.2) fake-click Enter/Space не проверяет native
             // focus. Оставляем click sense: hover sense/disabled Area сняли бы
             // запомненный фокус при AltTab. Фильтруем только результат кнопки,
             // не меняя чужие события InputState и внешний focus lifecycle.
@@ -1234,7 +1234,7 @@ const ICON_D: f32 = 22.0;
 const DEFAULT_FADE_TIME: f32 = 0.12;
 
 fn base_id(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Id {
-    Id::new(("egui-modal", id_salt))
+    Id::unique(("egui-modal", id_salt))
 }
 
 fn close_request_id(base: Id) -> Id {

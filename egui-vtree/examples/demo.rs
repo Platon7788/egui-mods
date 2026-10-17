@@ -368,7 +368,7 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 virtual_table(
                     ui,
-                    Id::new(FREE_ID),
+                    Id::unique(FREE_ID),
                     &self.free,
                     self.free_version,
                     &self.free_cols,
@@ -386,7 +386,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             let ev = virtual_tree(
                 ui,
-                Id::new(TREE_ID),
+                Id::unique(TREE_ID),
                 &mut self.arena,
                 &self.cols,
                 &self.cfg,

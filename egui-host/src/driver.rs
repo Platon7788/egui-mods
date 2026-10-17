@@ -45,6 +45,9 @@ pub(crate) struct FrameOut {
     /// окно с нуля (`memo::cause_invalidates`), даже если сильнейшая причина
     /// другая (`Focus`/`Input` затирают `OsRedraw`/`Show` при слиянии).
     pub screen_dirty: bool,
+    /// Запросы снимка (`Context::request_screenshot`), ждущие этого кадра:
+    /// хост рисует его обязательно и отдаёт пиксели обратным вызовам.
+    pub screenshots: Vec<egui::ScreenshotCallback>,
 }
 
 /// Итог запроса закрытия.
@@ -80,6 +83,9 @@ pub(crate) struct Driver<A: HostApp> {
     /// Платформенный вывод фоновых запусков (буфер обмена, курсор и т. п.),
     /// который Host применяет после прохода (`take_platform_output`).
     platform_output: egui::PlatformOutput,
+    /// Запросы снимка, ждущие показанного кадра: из фоновых проходов (окно не
+    /// рисует) и из кадров, которые показать не удалось.
+    screenshots: Vec<egui::ScreenshotCallback>,
     /// Изменения томов, ещё не доставленные в `on_volume` (в порядке прихода,
     /// без слияния).
     volumes: VecDeque<VolumeChange>,
@@ -110,12 +116,18 @@ pub(crate) fn panic_message(p: &(dyn Any + Send)) -> String {
     }
 }
 
-/// Переводит `ViewportCommand` в команды окна; неподдерживаемые — в журнал.
+/// Переводит `ViewportCommand` в команды окна; запросы снимка — в `shots`,
+/// неподдерживаемые — в журнал.
 fn map_viewport_commands<'a>(
     cmds: impl IntoIterator<Item = &'a egui::ViewportCommand>,
     out: &mut Vec<Command>,
+    shots: &mut Vec<egui::ScreenshotCallback>,
 ) {
     for c in cmds {
+        if let egui::ViewportCommand::Screenshot(cb) = c {
+            shots.push(cb.clone());
+            continue;
+        }
         match map_viewport_command(c) {
             Some(m) => out.push(m),
             None => tracing::debug!(command = ?c, "ViewportCommand не поддерживается хостом"),
@@ -146,6 +158,7 @@ impl<A: HostApp> Driver<A> {
             forced_cause: None,
             screen_dirty: false,
             platform_output: egui::PlatformOutput::default(),
+            screenshots: Vec::new(),
             volumes: VecDeque::new(),
             reported: Presence::Focused,
             recovery_now: false,
@@ -329,7 +342,11 @@ impl<A: HostApp> Driver<A> {
             let out = self.ctx.run_logic(&input, |_| {});
             self.wake.set_in_pass(false);
             self.platform_output.append(out.platform_output);
-            map_viewport_commands(out.viewport_commands.values().flatten(), cmds);
+            map_viewport_commands(
+                out.viewport_commands.values().flatten(),
+                cmds,
+                &mut self.screenshots,
+            );
         }
         cmds.len() != before
     }
@@ -475,7 +492,11 @@ impl<A: HostApp> Driver<A> {
         match r {
             Ok(out) => {
                 self.platform_output.append(out.platform_output);
-                map_viewport_commands(out.viewport_commands.values().flatten(), &mut cmds);
+                map_viewport_commands(
+                    out.viewport_commands.values().flatten(),
+                    &mut cmds,
+                    &mut self.screenshots,
+                );
                 self.rearm_repaint_gate(&mut cmds);
                 normalize(cmds)
             }
@@ -538,6 +559,12 @@ impl<A: HostApp> Driver<A> {
         if let Err(msg) = guarded(|| app.on_device_lost(ctx)) {
             self.poison(msg);
         }
+    }
+
+    /// Возвращает запросы снимка непоказанного кадра: их выполнит следующий
+    /// показанный.
+    pub fn requeue_screenshots(&mut self, shots: Vec<egui::ScreenshotCallback>) {
+        self.screenshots.extend(shots);
     }
 
     /// Забирает платформенный вывод фоновых запусков `background()`.
@@ -622,8 +649,9 @@ impl<A: HostApp> Driver<A> {
         let delay = root.map_or(Duration::MAX, |v| v.repaint_delay);
         let mut commands = presence_cmds;
         commands.extend(frame.ctl.take_commands());
+        let mut screenshots = std::mem::take(&mut self.screenshots);
         if let Some(v) = root {
-            map_viewport_commands(&v.commands, &mut commands);
+            map_viewport_commands(&v.commands, &mut commands, &mut screenshots);
         }
         let commands = normalize(commands);
         let anim = match guarded(|| app.animation()) {
@@ -652,6 +680,7 @@ impl<A: HostApp> Driver<A> {
             commands,
             cause,
             screen_dirty,
+            screenshots,
         })
     }
 
@@ -740,12 +769,19 @@ mod tests {
         vols: Vec<(VolumeChange, Presence)>,
         panic_vol: bool,
         order: Vec<&'static str>,
+        /// Сколько кадров подряд `ui` просит снимок.
+        shots: u32,
+        bg_shot: bool,
     }
 
     impl HostApp for App {
         type Msg = u32;
         fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
             self.saw_focus = Some(frame.focused());
+            if self.shots > 0 {
+                self.shots -= 1;
+                ui.ctx().request_screenshot(|_| {});
+            }
             if self.title {
                 frame.set_title("a");
                 ui.ctx()
@@ -764,6 +800,9 @@ mod tests {
         }
         fn background(&mut self, c: &egui::Context, _: &mut WindowCtl) {
             self.bg += 1;
+            if self.bg_shot {
+                c.request_screenshot(|_| {});
+            }
             if self.bg_copy {
                 c.copy_text("x".into());
             }
@@ -1005,6 +1044,45 @@ mod tests {
         });
         assert!(d.exit().is_some());
         assert_eq!(d.poisoned(), Some("exit-boom"));
+    }
+
+    #[test]
+    fn screenshot_request_rides_its_frame_and_requeued_one_the_next() {
+        let (mut d, _tx, now) = driver(App {
+            shots: 1,
+            ..App::default()
+        });
+        let mut out = d.frame(egui::RawInput::default(), now).unwrap();
+        out.output.textures_delta.clear();
+        assert_eq!(out.screenshots.len(), 1, "снимок едет со своим кадром");
+        assert!(out.commands.is_empty(), "снимок — не команда окна");
+        // Кадр не показан: запрос ждёт следующего.
+        d.requeue_screenshots(std::mem::take(&mut out.screenshots));
+        let mut out = d.frame(egui::RawInput::default(), now).unwrap();
+        out.output.textures_delta.clear();
+        assert_eq!(out.screenshots.len(), 1);
+        let mut out = d.frame(egui::RawInput::default(), now).unwrap();
+        out.output.textures_delta.clear();
+        assert!(
+            out.screenshots.is_empty(),
+            "выполненный запрос не повторяется"
+        );
+    }
+
+    #[test]
+    fn screenshot_from_background_waits_for_the_first_painted_frame() {
+        let (mut d, _tx, now) = driver(App {
+            bg_shot: true,
+            ..App::default()
+        });
+        d.pacer().set_minimized(true, now);
+        d.background_pending = true;
+        let _ = d.about_to_wait(now);
+        assert_eq!(d.app().unwrap().bg, 1);
+        d.pacer().set_minimized(false, now);
+        let mut out = d.frame(egui::RawInput::default(), now).unwrap();
+        out.output.textures_delta.clear();
+        assert_eq!(out.screenshots.len(), 1);
     }
 
     #[test]

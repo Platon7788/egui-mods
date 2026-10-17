@@ -22,7 +22,7 @@ serde = ["dep:serde", "egui/serde"]
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
-eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts"] }
 egui-vtable = { path = "../egui-vtable" }
 egui-vtree  = { path = "../egui-vtree" }
 # Проверка формата `WindowState` (фича `serde`): JSON-roundtrip.

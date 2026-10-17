@@ -1,6 +1,6 @@
 # egui-graph
 
-A general-purpose graph engine for egui 0.36: layered (Sugiyama) layout with orthogonal edge
+A general-purpose graph engine for egui 0.37: layered (Sugiyama) layout with orthogonal edge
 routing, a camera with smooth zoom towards the cursor, selection, node dragging, keyboard
 navigation, a minimap, pixel-based LOD and crisp native-size text at any zoom, relayout and focus animations,
 DOT/SVG export.
@@ -37,7 +37,7 @@ let b = g.node_builder(0x401010).title("loc_401010").kind(NodeKind::Exit).finish
 g.connect(a, b, EdgeKind::True);
 
 // В кадре (`ui: &mut egui::Ui`):
-let events = graph_view(ui, egui::Id::new("cfg"), &g, &cfg, &theme, &mut state);
+let events = graph_view(ui, egui::Id::unique("cfg"), &g, &cfg, &theme, &mut state);
 if let Some((node, line, addr)) = events.line_clicked { /* переход в листинг по addr */ }
 ```
 

@@ -2,6 +2,11 @@
 
 ## Не выпущено
 
+### egui 0.37 (2026-10-17)
+
+- Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
+- Проверочный снимок — `Context::request_screenshot` (обратный вызов) вместо поиска `Event::Screenshot`.
+
 ### Удаление устаревшего в `egui-prof` (2026-10-13)
 
 - Вьюер следует удалениям `egui-prof` (подробности и переходы — его

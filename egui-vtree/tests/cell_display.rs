@@ -91,7 +91,7 @@ fn frame(
         }
         egui_vtree::virtual_tree(
             ui,
-            Id::new("tree-display"),
+            Id::unique("tree-display"),
             arena,
             &[ColumnDef::new("value").fixed(width).min(0.0)],
             &TreeConfig {
@@ -165,7 +165,7 @@ fn colored_utf8_preview_preserves_full_raw_copy_and_editor() {
             .any(|section| section.format.color == Color32::RED)
     );
     rig.ctx()
-        .memory_mut(|memory| memory.request_focus(Id::new("tree-display")));
+        .memory_mut(|memory| memory.request_focus(Id::unique("tree-display")));
     let output = frame(
         &rig,
         &mut arena,

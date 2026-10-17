@@ -28,7 +28,7 @@ fn frame(
         };
         response = Some(splitter(
             ui,
-            Id::new("split"),
+            Id::unique("split"),
             axis,
             size,
             rect,
@@ -276,7 +276,7 @@ fn keyboard_is_opt_in_and_uses_pixel_bounds_and_shift() {
             axis,
             ev::key(Key::Tab, Modifiers::NONE),
         );
-        assert_ne!(rig.ctx().memory(|m| m.focused()), Some(Id::new("split")));
+        assert_ne!(rig.ctx().memory(|m| m.focused()), Some(Id::unique("split")));
         cfg.keyboard_splitters = true;
         frame(&rig, &mut size, &cfg, axis, vec![]);
         frame(
@@ -286,7 +286,7 @@ fn keyboard_is_opt_in_and_uses_pixel_bounds_and_shift() {
             axis,
             ev::key(Key::Tab, Modifiers::NONE),
         );
-        assert_eq!(rig.ctx().memory(|m| m.focused()), Some(Id::new("split")));
+        assert_eq!(rig.ctx().memory(|m| m.focused()), Some(Id::unique("split")));
         frame(&rig, &mut size, &cfg, axis, vec![]);
         let key = if axis == SplitAxis::Horizontal {
             Key::ArrowRight
@@ -347,7 +347,7 @@ fn accesskit_exposes_pixel_values_and_actions_and_idle_has_no_repaint() {
     let result = rig.frame(vec![], |ui| {
         out = Some(splitter(
             ui,
-            Id::new("split"),
+            Id::unique("split"),
             SplitAxis::Horizontal,
             &mut size,
             Rect::from_center_size(pos2(200.0, 150.0), vec2(4.0, 280.0)),
@@ -369,7 +369,7 @@ fn accesskit_exposes_pixel_values_and_actions_and_idle_has_no_repaint() {
     let request = Event::AccessKitActionRequest(ActionRequest {
         action: Action::SetValue,
         target_tree: egui::accesskit::TreeId::ROOT,
-        target_node: Id::new("split").accesskit_id(),
+        target_node: Id::unique("split").accesskit_id(),
         data: Some(ActionData::NumericValue(321.0)),
     });
     assert!(
@@ -386,7 +386,7 @@ fn accesskit_exposes_pixel_values_and_actions_and_idle_has_no_repaint() {
     let idle = rig.settle(20, |ui| {
         let _ = splitter(
             ui,
-            Id::new("split"),
+            Id::unique("split"),
             SplitAxis::Horizontal,
             &mut size,
             Rect::from_center_size(pos2(321.0, 150.0), vec2(4.0, 280.0)),
@@ -432,11 +432,12 @@ fn focus_loss_cancels_once_and_focused_keyboard_stays_idle() {
         axis,
         ev::release(pos2(240.0, 150.0), Modifiers::NONE),
     );
-    rig.ctx().memory_mut(|m| m.request_focus(Id::new("split")));
+    rig.ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("split")));
     let idle = rig.settle(20, |ui| {
         let _ = splitter(
             ui,
-            Id::new("split"),
+            Id::unique("split"),
             axis,
             &mut size,
             Rect::from_center_size(pos2(240.0, 150.0), vec2(4.0, 280.0)),
@@ -461,7 +462,7 @@ fn invalid_or_clipped_rect_and_disabled_by_default_ignore_input() {
             |ui| {
                 let out = splitter(
                     ui,
-                    Id::new("invalid"),
+                    Id::unique("invalid"),
                     SplitAxis::Horizontal,
                     &mut size,
                     rect,
@@ -507,7 +508,7 @@ fn independent_instances_do_not_consume_each_others_keys_or_actions() {
             let rect = Rect::from_center_size(pos2(*size, 150.0), vec2(4.0, 280.0));
             let _ = splitter(
                 ui,
-                Id::new(index),
+                Id::unique(index),
                 SplitAxis::Horizontal,
                 size,
                 rect,
@@ -517,14 +518,15 @@ fn independent_instances_do_not_consume_each_others_keys_or_actions() {
         }
     };
     rig.frame(vec![], &mut render);
-    rig.ctx().memory_mut(|m| m.request_focus(Id::new(1usize)));
+    rig.ctx()
+        .memory_mut(|m| m.request_focus(Id::unique(1usize)));
     rig.frame(vec![], &mut render);
     rig.frame(ev::key(Key::ArrowRight, Modifiers::NONE), &mut render);
     rig.frame(
         vec![Event::AccessKitActionRequest(ActionRequest {
             action: Action::Increment,
             target_tree: TreeId::ROOT,
-            target_node: Id::new(0usize).accesskit_id(),
+            target_node: Id::unique(0usize).accesskit_id(),
             data: None,
         })],
         &mut render,

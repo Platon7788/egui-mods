@@ -34,7 +34,7 @@ fn frame(
     rig.frame(events, |ui| {
         listing(
             ui,
-            Id::new("re-audit-render"),
+            Id::unique("re-audit-render"),
             source,
             config,
             &ListingTheme::dark(),

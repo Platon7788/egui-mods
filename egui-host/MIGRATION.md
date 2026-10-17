@@ -62,3 +62,41 @@ E-NxT и Vectcore уже работают на `egui-host`; осталось п�
       с `Frame::NONE`; подписи кнопок для AccessKit — `TitleBar::labels`;
 - [ ] «удалить нечего» проверить поиском: `set_event_handler`, `receiver()`
       не должны остаться нигде в приложении.
+
+## egui 0.37 (2026-10-17)
+
+Workspace переведён на egui/epaint/emath/egui-winit/egui-wgpu 0.37.0
+(winit 0.30, wgpu 30, accesskit_winit 0.34 — без изменений). Потребитель
+с `egui = "=0.36.2"` переходит на `=0.37.0` одновременно с этим коммитом.
+
+Что поменять у себя (ломающее в egui 0.37 и в egui-host):
+
+- `Id::new(x)` → `Id::unique(x)` (тот же глобальный id; `Id::new` и
+  `From<&str> for Id` устарели, `AsId` удалён). `Ui::id()` → `Ui::scope_id()`,
+  `UiBuilder::id(..)` → `UiBuilder::scope_id(..)`.
+- `egui::WidgetType` → `egui::Role` (`accesskit::Role`): `TextEdit` →
+  `TextInput`, `SelectableLabel` → `Button` (или точнее: `Tab`, `Row`),
+  `Checkbox` → `CheckBox`, `Other` → `Unknown` (или `Canvas`, `Grid`,
+  `TitleBar`…). Поле `WidgetInfo::typ` → `role`.
+- `Event::MouseWheel` получил поле `source: MouseWheelSource`
+  (`Wheel` для колеса, `Unknown`, если неизвестно); в шаблонах — `..`.
+- `ScrollAreaOutput::state.offset` закрыт: `clamped_offset()` (видимая
+  прокрутка) или `unclamped_offset()` (с rubber-band).
+- `ViewportCommand::Screenshot(UserData)` + поиск `Event::Screenshot` →
+  `ctx.request_screenshot(|image| ..)`; под egui-host теперь работает.
+- `TextEdit::vertical_align(a)` → `align(Align2)`.
+- `ClippedShape` получил `transform_after_tessellation`: литералы →
+  `ClippedShape::new(clip, shape)`.
+- egui `default_fonts` больше не в умолчаниях egui. egui-host включает его
+  своей фичей `default_fonts` (в `default`); с `default-features = false`
+  без собственных шрифтов добавьте `"default_fonts"` в `features`.
+- egui-host `system-fonts`: `SystemFontFallbacks` удалён →
+  `egui_host::fonts::install(ctx)` (egui `FontProvider`, любое письмо по
+  требованию, переживает `set_fonts`). `skrifa`/`read-fonts` в графе одни —
+  те же, что у epaint.
+- Стиль egui по умолчанию просторнее: `Spacing::button_padding` 4×1 → 8×2,
+  `interact_size` 40×18 → 40×20, больше скругление. Темы `egui-theme`
+  перекрывают скругления и цвета; `compact_spacing` задаёт `button_padding`,
+  но не `interact_size`, поэтому высота однострочных контролов — 20 пт.
+- `request_repaint_after` больше не будит на кадр раньше: свои троттлинги с
+  допуском «предсказанный кадр» замените допуском на дрожание таймера (~2 мс).

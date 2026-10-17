@@ -357,8 +357,8 @@ pub(crate) fn show(
                 || k.scope != key.scope
                 || (scope == ViewScope::Selection && k.range != key.range)
         });
-        // Допуск — кадр (см. `ProfState::wake_slack`).
-        if urgent || (sv.pending.is_none() && elapsed >= throttle - st.wake_slack) {
+        // Допуск — `state::WAKE_SLACK` (дрожание таймера).
+        if urgent || (sv.pending.is_none() && elapsed >= throttle - crate::state::WAKE_SLACK) {
             sv.pending = None;
             sv.pending_context = Some((cap.generation(), range));
             match (scope, range) {
@@ -571,7 +571,7 @@ mod tests {
             let _ = rig.frame_dt(0.0, vec![], |ui| {
                 let _ = crate::widget::render(
                     ui,
-                    Id::new("initial-stats"),
+                    Id::unique("initial-stats"),
                     &cap,
                     &cfg,
                     &theme,
@@ -593,7 +593,7 @@ mod tests {
             let _ = rig.frame_dt(0.0, vec![], |ui| {
                 let _ = crate::widget::render(
                     ui,
-                    Id::new("initial-stats"),
+                    Id::unique("initial-stats"),
                     &cap,
                     &cfg,
                     &theme,
@@ -609,7 +609,7 @@ mod tests {
             let _ = rig.frame_dt(0.0, vec![], |ui| {
                 let _ = crate::widget::render(
                     ui,
-                    Id::new("initial-stats"),
+                    Id::unique("initial-stats"),
                     &cap,
                     &cfg,
                     &theme,
@@ -656,7 +656,7 @@ mod tests {
             let _ = rig.frame_dt(0.0, vec![], |ui| {
                 let _ = crate::widget::render(
                     ui,
-                    Id::new("history-thread"),
+                    Id::unique("history-thread"),
                     &cap,
                     &cfg,
                     &theme,

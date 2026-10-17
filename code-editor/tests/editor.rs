@@ -223,6 +223,40 @@ fn normal_input_ends_composition_without_waiting_for_commit() {
 }
 
 #[test]
+fn accesskit_replace_selected_text_ends_composition() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("");
+    editor.config.uppercase = code_editor::UppercaseMode::All;
+    let id = focus(&rig, &mut editor);
+    rig.frame(
+        vec![Event::Ime(egui::ImeEvent::Preedit {
+            text: "abc".into(),
+            active_range_chars: Some(0..3),
+        })],
+        |ui| {
+            editor.show(ui, "editor");
+        },
+    );
+    rig.frame(
+        vec![Event::AccessKitActionRequest(
+            egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::ReplaceSelectedText,
+                target_node: id.accesskit_id(),
+                target_tree: egui::accesskit::TreeId::ROOT,
+                data: Some(egui::accesskit::ActionData::Value("d".into())),
+            },
+        )],
+        |ui| {
+            editor.show(ui, "editor");
+        },
+    );
+    rig.frame(ev::text("e"), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "dE");
+}
+
+#[test]
 fn programmatic_edits_after_undo_discard_the_old_redo_branch() {
     let rig = rig();
     let mut editor = CodeEditor::new("A");

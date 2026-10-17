@@ -2,6 +2,7 @@
 
 use crate::memo::{FrameKey, has_callback, shape_eq};
 use egui::Rect;
+use egui::emath::TSTransform;
 use egui::epaint::{ClippedShape, Shape, TessellationOptions};
 
 /// Снимок именно сохранённой текстуры, без backoff памяти пропуска кадров.
@@ -39,11 +40,18 @@ impl DamageMemo {
         }
         let mut bounds = Rect::NOTHING;
         for (old, new) in self.shapes.iter().zip(shapes) {
-            if old.clip_rect != new.clip_rect {
+            let transform = new.transform_after_tessellation;
+            if old.clip_rect != new.clip_rect || old.transform_after_tessellation != transform {
                 return full;
             }
             let Some(changed) = changed_bounds(&old.shape, &new.shape) else {
                 return full;
+            };
+            // Границы — в координатах фигуры; clip_rect уже в целевых.
+            let changed = if transform == TSTransform::IDENTITY || !changed.is_positive() {
+                changed
+            } else {
+                transform * changed
             };
             if changed.is_positive() {
                 // Два физических пикселя: feathering, округление и край scissor.
@@ -121,6 +129,7 @@ mod tests {
     }
     fn rect(x: f32) -> ClippedShape {
         ClippedShape {
+            transform_after_tessellation: TSTransform::IDENTITY,
             clip_rect: Rect::EVERYTHING,
             shape: Shape::rect_filled(
                 Rect::from_min_size(pos2(x, 10.0), vec2(20.0, 20.0)),
@@ -153,6 +162,7 @@ mod tests {
         d.record(&[rect(10.0)], key());
         assert_eq!(d.region(&[], key(), false), [0, 0, 800, 600]);
         let callback = ClippedShape {
+            transform_after_tessellation: TSTransform::IDENTITY,
             clip_rect: Rect::EVERYTHING,
             shape: Shape::Callback(egui::epaint::PaintCallback {
                 rect: Rect::EVERYTHING,
@@ -185,6 +195,21 @@ mod tests {
         let mut invalid = rect(10.0);
         invalid.shape = Shape::circle_filled(pos2(f32::INFINITY, 0.0), 10.0, Color32::WHITE);
         assert_eq!(d.region(&[invalid], key(), false), [0, 0, 800, 600]);
+    }
+
+    #[test]
+    fn transform_after_tessellation_maps_damage_and_its_change_is_full() {
+        let t = TSTransform::new(vec2(100.0, 0.0), 2.0);
+        let with = |x| ClippedShape {
+            transform_after_tessellation: t,
+            ..rect(x)
+        };
+        let mut d = DamageMemo::default();
+        d.record(&[with(10.0)], key());
+        // Фигура 10..30 → 50..70 в своих координатах; ×2 и +100 по x.
+        assert_eq!(d.region(&[with(50.0)], key(), false), [118, 18, 124, 44]);
+        d.record(&[rect(10.0)], key());
+        assert_eq!(d.region(&[with(10.0)], key(), false), [0, 0, 800, 600]);
     }
 
     #[test]

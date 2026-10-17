@@ -88,7 +88,7 @@ pub fn show_themed(
     theme: &ProfTheme,
     st: &mut ProfState,
 ) -> ProfEvents {
-    show_id(ui, Id::new("prof"), cap, cfg, theme, st)
+    show_id(ui, Id::unique("prof"), cap, cfg, theme, st)
 }
 
 /// [`show_themed`] с явным `id` панели (несколько панелей на экране).

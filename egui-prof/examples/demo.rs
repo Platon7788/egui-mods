@@ -124,7 +124,7 @@ impl Demo {
             .any(|a| a == "--shm")
             .then(|| prof_shm::ShmProducer::start(&profiler, prof_shm::ShmConfig::default()).ok())
             .flatten();
-        let mut panel = ProfPanel::new(egui::Id::new("demo-profiler")).with_live(live);
+        let mut panel = ProfPanel::new(egui::Id::unique("demo-profiler")).with_live(live);
         // Символы стеков: локально (PDB рядом с exe), событийно.
         match ProfSymbols::local() {
             Ok(s) => panel.state.set_symbols(Some(Arc::new(s))),

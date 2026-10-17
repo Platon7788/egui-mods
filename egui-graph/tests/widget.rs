@@ -69,7 +69,15 @@ impl Rig {
         if self.toolbar_h > 0.0 {
             ui.allocate_space(Vec2::new(self.rig.size().x, self.toolbar_h));
         }
-        graph_view_with(ui, Id::new("g"), graph, view, &self.cfg, &self.theme, state)
+        graph_view_with(
+            ui,
+            Id::unique("g"),
+            graph,
+            view,
+            &self.cfg,
+            &self.theme,
+            state,
+        )
     }
 
     fn frame<N>(&self, graph: &Graph<N>, state: &mut GraphState, events: Vec<Event>) -> Frame {

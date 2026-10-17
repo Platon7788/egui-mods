@@ -82,7 +82,7 @@ fn header(ui: &mut Ui, title: &str, texts: &HexLabels) -> bool {
             );
             // Подпись для скринридера: глиф «×» сам по себе ничего не говорит.
             r.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, texts.close.as_str())
+                egui::WidgetInfo::labeled(egui::Role::Button, true, texts.close.as_str())
             });
             if r.on_hover_text(texts.close_hover.as_str()).clicked() {
                 close = true;
@@ -444,9 +444,7 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                     ("↓", texts.search_next.as_str(), true),
                 ] {
                     let r = ui.add_enabled(has, egui::Button::new(glyph));
-                    r.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::WidgetType::Button, has, label)
-                    });
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, has, label));
                     if r.on_hover_text(label).clicked() {
                         step = Some(fwd);
                     }

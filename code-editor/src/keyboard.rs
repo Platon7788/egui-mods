@@ -392,8 +392,8 @@ mod tests {
     fn transfers_keep_baseline_manual_override_and_failures_are_explicit() {
         let (state, current, fail) = fake();
         let mut state = lock(&state);
-        let a = Id::new("a");
-        let b = Id::new("b");
+        let a = Id::unique("a");
+        let b = Id::unique("b");
         state.finish(Some(a));
         assert_eq!(current.load(Ordering::SeqCst), 1);
         state.finish(Some(b));
@@ -427,7 +427,7 @@ mod tests {
     #[test]
     fn missing_english_and_wrong_thread_never_change_layout() {
         let (state, current, _) = fake();
-        let a = Id::new("a");
+        let a = Id::unique("a");
         lock(&state).finish(Some(a));
         let other = state.clone();
         std::thread::spawn(move || lock(&other).restore())

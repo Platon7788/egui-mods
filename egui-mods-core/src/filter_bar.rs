@@ -10,8 +10,8 @@
 //! Событийно: ничего не просит перерисовать сам — кадр рисуется по вводу.
 
 use egui::{
-    Align, Color32, CursorIcon, Frame, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, CursorIcon, Frame, Id, Key, Modifiers, Pos2, Rect, Response, Role, Sense,
+    Stroke, StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
 /// Подписи поля: формат счёта и подсказка кнопки очистки.
@@ -144,7 +144,7 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
         .is_visible(text, options.shown, options.total)
         .then(|| (options.labels.count)(options.shown, options.total));
     if let Some(label) = &count_text {
-        bar.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, label));
+        bar.widget_info(|| WidgetInfo::labeled(Role::Label, true, label));
     }
     let clear_w = if text.is_empty() { 0.0 } else { h };
     // Поле не уже `min_edit`; счёт рисуется, только если помещается рядом.
@@ -170,7 +170,7 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
             .interact(clear_rect, bar.id.with("filter_bar_clear"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(options.labels.clear);
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, options.labels.clear));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, options.labels.clear));
         cleared = resp.clicked();
         let color = if resp.hovered() {
             ui.visuals().strong_text_color()
@@ -196,7 +196,7 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
         .frame(Frame::NONE)
         // `place` растягивает поле на высоту `h`; по умолчанию текст и
         // подсказка прижаты к верху, а счёт и крестик — по центру.
-        .vertical_align(Align::Center)
+        .align(Align2::LEFT_CENTER)
         .desired_width(edit_rect.width());
     if let Some(salt) = options.id_salt {
         edit = edit.id_salt(salt);

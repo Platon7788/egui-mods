@@ -64,7 +64,7 @@ impl H {
                 .scope_builder(UiBuilder::new().max_rect(TABLE), |ui| {
                     virtual_table(
                         ui,
-                        Id::new("t"),
+                        Id::unique("t"),
                         &self.rows,
                         0,
                         &self.cols,
@@ -199,21 +199,21 @@ fn row_ranges_normalize_and_answer_membership() {
 #[test]
 fn rows_iter_is_exact_for_vector_and_ranges_and_none_for_nodes() {
     let rows = RowDragPayload {
-        source: Id::new("t"),
+        source: Id::unique("t"),
         items: DragItems::Rows(vec![5, 1, 3]),
     };
     let it = rows.rows_iter().expect("строки таблицы");
     assert_eq!(it.len(), 3);
     assert_eq!(it.collect::<Vec<_>>(), [5, 1, 3], "порядок показа");
     let ranges = RowDragPayload {
-        source: Id::new("t"),
+        source: Id::unique("t"),
         items: DragItems::RowRanges(egui_vtable::RowRanges::new([0..2, 4..5])),
     };
     let it = ranges.rows_iter().expect("отрезки");
     assert_eq!(it.len(), 3);
     assert_eq!(it.collect::<Vec<_>>(), [0, 1, 4]);
     let nodes = RowDragPayload {
-        source: Id::new("t"),
+        source: Id::unique("t"),
         items: DragItems::Nodes(vec![1]),
     };
     assert!(nodes.rows_iter().is_none());

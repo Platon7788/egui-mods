@@ -25,7 +25,7 @@ fn platform_copy_fixture() -> (Rig, TreeArena<N>, TreeState, Id) {
     let root = arena.add_root(N("выбранный узел 🦀"));
     let mut state = TreeState::new();
     state.select(root);
-    let id = Id::new("platform-copy");
+    let id = Id::unique("platform-copy");
     platform_copy_frame(
         &rig,
         &mut arena,
@@ -212,7 +212,7 @@ fn copy_refuses_partial_output_and_reports_byte_limit() {
     let b = arena.add_root(N("b"));
     let mut state = TreeState::new();
     state.replace_selection([a, b]);
-    let id = Id::new("copy-budget");
+    let id = Id::unique("copy-budget");
     let mut cfg = TreeConfig {
         keyboard_nav: false,
         copy_limits: CopyLimits {
@@ -294,7 +294,7 @@ fn indentation_and_unselected_scan_are_budgeted() {
     }
     let mut state = TreeState::new();
     state.select(child);
-    let id = Id::new("indent-budget");
+    let id = Id::unique("indent-budget");
     let cfg = TreeConfig {
         copy_limits: CopyLimits {
             max_bytes: 16,
@@ -349,7 +349,7 @@ fn structured_flat_and_label_only_copy_have_explicit_visible_scope() {
     assert!(arena.set_expanded(root, true));
     let mut state = TreeState::new();
     state.replace_selection([root, child, hidden]);
-    let id = Id::new("copy-formats");
+    let id = Id::unique("copy-formats");
     let cols = [
         ColumnDef::new("name").fixed(180.0),
         ColumnDef::new("value").fixed(60.0),
@@ -410,7 +410,7 @@ fn multi_fixture() -> (Rig, TreeArena<N>, TreeState, Id) {
     let c = arena.add_root(N("cc"));
     let mut state = TreeState::new();
     state.replace_selection([a, b, c]);
-    let id = Id::new("tree-copy-multi");
+    let id = Id::unique("tree-copy-multi");
     let cols = [ColumnDef::new("name"), ColumnDef::new("v")];
     let cfg = TreeConfig::default();
     rig.frame(vec![], |ui| {

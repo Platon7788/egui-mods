@@ -374,7 +374,7 @@ impl Toast {
     /// принимает повторов.
     #[must_use]
     pub fn group_key(mut self, key: impl std::hash::Hash + std::fmt::Debug) -> Self {
-        self.group = Some(Id::new(key).value());
+        self.group = Some(Id::unique(key).value());
         self
     }
 
@@ -767,7 +767,7 @@ impl Toasts {
     pub fn new() -> Self {
         let (tx, rx) = channel();
         Self {
-            id_salt: Id::new("egui-toast"),
+            id_salt: Id::unique("egui-toast"),
             items: Vec::new(),
             next_id: Arc::new(AtomicU64::new(1)),
             tx,
@@ -788,7 +788,7 @@ impl Toasts {
     /// Соль идентификатора, если в одном окне две очереди.
     #[must_use]
     pub fn id_salt(mut self, salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
-        self.id_salt = Id::new(("egui-toast", salt));
+        self.id_salt = Id::unique(("egui-toast", salt));
         self
     }
 
@@ -1368,9 +1368,7 @@ fn card(ui: &mut Ui, e: &Entry, theme: &ToastTheme, cfg: &CardCfg<'_>) -> CardRe
         let resp = ui
             .interact(hit, close_id_of(cfg.id_salt, e.id), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &cfg.labels.close)
-        });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &cfg.labels.close));
         let color = if resp.hovered() || resp.has_focus() {
             brighten(theme.close, 1.2)
         } else {

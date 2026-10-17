@@ -39,7 +39,7 @@ fn frame_themed(
 ) -> (FrameOutput, ProfEvents) {
     let mut ev = ProfEvents::default();
     let out = rig.frame(events, |ui| {
-        ev = common::show_id(ui, Id::new("prof"), cap, cfg, theme, st);
+        ev = common::show_id(ui, Id::unique("prof"), cap, cfg, theme, st);
     });
     (out, ev)
 }

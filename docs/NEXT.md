@@ -22,22 +22,23 @@ useful-lib из её `NEXT.md`); правила — [`AGENTS.md`](../AGENTS.md).
 | Границы ресурсов | `egui-prof` | metadata COW / последние pending owners, общий RSS и весь кадр UI без жёсткого cap; хвосты времени на больших Unicode-входах; CLI auto-hot Source может сохранить шаг Scope (P2) |
 | Native acceptance | `egui-prof`, `prof-viewer` | полные PDB, живой SHM, IME/DPI, multi-viewport |
 
-## eframe/glow: принять stable, содержащий PR #8461
+## eframe/glow: PR #8461 в eframe 0.37.0 — осталась нативная проверка
 
 [PR #8461](https://github.com/emilk/egui/pull/8461) слит 2026-10-06; итоговый
 [commit `0ac5a6a`](https://github.com/emilk/egui/commit/0ac5a6a7faf0ac6c8907890e88a02fb9b647383b)
 отслеживает viewport, на поверхности которого GL-контекст действительно сделан
 current, и учитывает уничтожение поверхности (переносить в приложение только
-shortcut «одно окно» нельзя). Released `eframe 0.36.2` из `Cargo.lock`
-исправления не содержит: в его `glow_integration.rs` `change_gl_context`
-запрещает early-out на Windows без нового отслеживания.
+shortcut «одно окно» нельзя). Workspace переведён на `eframe 0.37.0`: в его
+`native/glow_integration.rs` (строки 1123–1163) отслеживается `current_viewport`
+и сбрасывается в `None` при make-not-current — эквивалент `0ac5a6a`, сверено по
+исходнику релиза. Первые два пункта ниже выполнены; открыта нативная проверка.
 
 Область: `prof-viewer` и демо с eframe feature `glow` (`eframe::run_native`).
 `egui-host` и VectRE на wgpu не затронуты. Обновление одного `glow` eframe не
 заменяет. Политика — только released stable: без git/main override и
 локального patch.
 
-При следующем stable bump:
+Приёмка (первые два пункта закрыты переходом на 0.37.0):
 
 - Проверить в исходнике конкретного релиза итоговый commit или эквивалент
   (actual current viewport, инвалидация tracking при уничтожении поверхности);
@@ -68,8 +69,11 @@ shortcut «одно окно» нельзя). Released `eframe 0.36.2` из `Car
 
 ## egui-listing: semantic Copy
 
-`input::pressed` проверяет только `consume_shortcut`, а egui-winit 0.36.2
-заменяет Ctrl+C (включая Shift) на `Event::Copy` и не публикует `Key::C`.
+`input::pressed` проверяет только `consume_shortcut`, а egui-winit 0.37.0
+заменяет голый Ctrl+C на `Event::Copy` и не публикует `Key::C` (Ctrl+Shift+C
+с 0.37 приходит как `Key::C`, #8668). `State::set_clipboard_shortcuts(false)`
+(#5615) отключает замену на весь хост и ломает копирование в `TextEdit` —
+не решение.
 Нужно согласовать semantic Copy с настраиваемым `KeyMap`, copy-as и
 владением редактора (в table/tree уже исправлено); raw-Key headless тест
 этого не ловит.

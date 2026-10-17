@@ -99,7 +99,7 @@ fn export_order_agrees_with_the_drawn_view() {
     rig.frame(vec![], |ui| {
         virtual_table(
             ui,
-            Id::new("t"),
+            Id::unique("t"),
             &rows,
             1,
             &cols,
@@ -382,7 +382,7 @@ fn truncate_then_regrow_with_a_frame_between_is_data_stale() {
         rig.frame(vec![], |ui| {
             virtual_table(
                 ui,
-                Id::new("t"),
+                Id::unique("t"),
                 rows,
                 1,
                 &cols,

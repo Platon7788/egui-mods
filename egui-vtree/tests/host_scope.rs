@@ -42,7 +42,7 @@ fn optional_internal_scopes_preserve_implicit_host_editor_identity_and_focus() {
             rig.frame(input, |ui| {
                 egui_vtree::virtual_tree(
                     ui,
-                    Id::new("host-scope-tree"),
+                    Id::unique("host-scope-tree"),
                     &mut arena,
                     &[ColumnDef::new("name").fixed(200.0)],
                     &TreeConfig {

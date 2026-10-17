@@ -594,7 +594,7 @@ mod tests {
         rig.frame(vec![], |ui| {
             events = Some(crate::virtual_tree(
                 ui,
-                egui::Id::new("early-bind"),
+                egui::Id::unique("early-bind"),
                 &mut b,
                 &cols,
                 &crate::TreeConfig::default(),
@@ -683,7 +683,7 @@ mod tests {
         let rig = Rig::new([400.0, 300.0])
             .sync_modifiers(egui_test_rig::ModifierSync::FromKeys)
             .warmed_up();
-        let id = egui::Id::new("pending-guard");
+        let id = egui::Id::unique("pending-guard");
         let mut run = |input, s: &mut TreeState| {
             let mut events = None;
             let out = rig.frame(input, |ui| {
@@ -781,7 +781,7 @@ mod tests {
                 let rig = Rig::new([400.0, 300.0])
                     .sync_modifiers(egui_test_rig::ModifierSync::FromKeys)
                     .warmed_up();
-                let id = egui::Id::new(("expansion-commands", prepared, triangle));
+                let id = egui::Id::unique(("expansion-commands", prepared, triangle));
                 let cfg = crate::TreeConfig {
                     selection: crate::Selection::Multi,
                     text_editable: true,

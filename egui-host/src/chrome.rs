@@ -233,7 +233,7 @@ pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response
     } else {
         WinButton::Maximize
     };
-    let base = ui.id().with("egui_host_titlebar");
+    let base = ui.scope_id().with("egui_host_titlebar");
     if window_button(
         ui,
         base.with("close"),
@@ -328,9 +328,7 @@ fn window_button(
         WinButton::Restore => labels.restore,
         WinButton::Close => labels.close,
     };
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
-    });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     if resp.has_focus() {
         ui.painter_at(rect).line_segment(
             [
@@ -463,7 +461,7 @@ pub fn resize_zones(ui: &mut Ui, frame: &mut Frame, window_rect: Rect, style: &C
         return;
     };
     let hit = zone_rect(window_rect, dir, style.edge, style.corner);
-    let resp = Area::new(Id::new("egui_host_resize_zone"))
+    let resp = Area::new(Id::unique("egui_host_resize_zone"))
         .order(Order::Foreground)
         .fixed_pos(hit.min)
         .interactable(true)

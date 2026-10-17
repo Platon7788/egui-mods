@@ -39,7 +39,7 @@ fn frame(
         ui.label("Foreign UI");
         events = listing(
             ui,
-            Id::new("theme_listing"),
+            Id::unique("theme_listing"),
             source,
             cfg,
             theme,
@@ -179,7 +179,7 @@ fn delayed_gather_preserves_existing_color_across_theme_change_until_explicit_pa
     warm(&rig, &source, &mut state, &cfg, &theme);
     state.selection.replace_range(0..20);
     rig.ctx()
-        .memory_mut(|memory| memory.request_focus(Id::new("theme_listing")));
+        .memory_mut(|memory| memory.request_focus(Id::unique("theme_listing")));
     frame(
         &rig,
         &source,
@@ -225,7 +225,7 @@ fn delayed_gather_preserves_existing_color_across_theme_change_until_explicit_pa
         address: Some(0x1000),
     });
     rig.ctx()
-        .memory_mut(|memory| memory.request_focus(Id::new("theme_listing")));
+        .memory_mut(|memory| memory.request_focus(Id::unique("theme_listing")));
     frame(
         &rig,
         &source,
@@ -264,7 +264,7 @@ fn delayed_gather_preserves_existing_color_across_theme_change_until_explicit_pa
     // Публичное поле также является выбором палитры: иной индекс должен
     // отменить managed сохранение исходного цвета без нажатия swatch.
     rig.ctx()
-        .memory_mut(|memory| memory.request_focus(Id::new("theme_listing")));
+        .memory_mut(|memory| memory.request_focus(Id::unique("theme_listing")));
     frame(
         &rig,
         &source,
@@ -300,7 +300,7 @@ fn delayed_gather_preserves_existing_color_across_theme_change_until_explicit_pa
         },
     );
     rig.ctx()
-        .memory_mut(|memory| memory.request_focus(Id::new("theme_listing")));
+        .memory_mut(|memory| memory.request_focus(Id::unique("theme_listing")));
     frame(
         &rig,
         &source,

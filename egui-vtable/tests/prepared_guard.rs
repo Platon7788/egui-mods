@@ -35,7 +35,7 @@ fn header_sort_same_frame_blocks_external_selection_copy_but_not_unguarded() {
         let rig = Rig::new([400.0, 300.0])
             .sync_modifiers(egui_test_rig::ModifierSync::FromKeys)
             .warmed_up();
-        let id = Id::new(("external-header", guarded));
+        let id = Id::unique(("external-header", guarded));
         let run = |input, state: &mut TableState| {
             let mut events = None;
             let output = rig.frame(input, |ui| {
@@ -81,7 +81,7 @@ fn pending_external_guard_keeps_wheel_and_editor_draft_then_restores_rows() {
     let rig = Rig::new([400.0, 300.0])
         .sync_modifiers(egui_test_rig::ModifierSync::FromKeys)
         .warmed_up();
-    let id = Id::new("external-pending");
+    let id = Id::unique("external-pending");
     let run = |input, state: &mut TableState| {
         let mut events = None;
         let output = rig.frame(input, |ui| {

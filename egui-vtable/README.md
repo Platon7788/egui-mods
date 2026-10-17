@@ -1,6 +1,6 @@
 # egui-vtable
 
-Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
+Virtual table for [egui](https://github.com/emilk/egui) 0.37 — the widget
 `egui_extras::TableBuilder` should have been for large datasets.
 
 Rows with a stable, unique `TableRow::key` preserve click/double-click identity
@@ -227,7 +227,7 @@ let theme = TableTheme::default();
 let mut state = TableState::new();
 
 // inside egui closure:
-let ev = virtual_table(ui, egui::Id::new("t"), &rows, /* rows_version */ 1,
+let ev = virtual_table(ui, egui::Id::unique("t"), &rows, /* rows_version */ 1,
                        &cols, &cfg, &theme, &mut state);
 if let Some(i) = ev.clicked { println!("clicked row {i}"); }
 ```
@@ -452,12 +452,12 @@ files yourself (e.g. drop into the selected row).
 impl TableRow for Sample {
     // …
     fn accepts_drop(&self, p: &RowDragPayload, _pos: DropPosition) -> bool {
-        p.source == egui::Id::new("projects")
+        p.source == egui::Id::unique("projects")
     }
 }
 
 let cfg = TableConfig { drag_rows: true, accept_drops: true, ..Default::default() };
-let ev = virtual_table(ui, egui::Id::new("free-samples"), &rows, ver, &cols, &cfg, &theme, &mut st);
+let ev = virtual_table(ui, egui::Id::unique("free-samples"), &rows, ver, &cols, &cfg, &theme, &mut st);
 if ev.dropped
     && let Some(p) = &ev.drop_payload
     && let Some(nodes) = egui_vtree::dragged_nodes(p)
@@ -541,7 +541,7 @@ if scratch.is_empty() {
 if !scratch.is_empty() && source.push_batch_from(&mut scratch).is_err() {
     // refused: `scratch` still holds the rows — retry later or report
 }
-let ev = virtual_table(ui, egui::Id::new("log"), &source, 0, &cols,
+let ev = virtual_table(ui, egui::Id::unique("log"), &source, 0, &cols,
                               &TableConfig { auto_scroll_on_append: true, ..Default::default() },
                               &TableTheme::default(), &mut state);
 ```

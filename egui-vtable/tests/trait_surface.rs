@@ -200,7 +200,7 @@ impl TableRowCtx<u8> for Direct {
 
 fn payload() -> RowDragPayload {
     RowDragPayload {
-        source: egui::Id::new("src"),
+        source: egui::Id::unique("src"),
         items: egui_vtable::DragItems::Rows(vec![0]),
     }
 }

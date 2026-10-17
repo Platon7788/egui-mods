@@ -2,6 +2,15 @@
 
 ## Не выпущено
 
+### egui 0.37 (2026-10-17)
+
+- Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
+- **Ломающее:** `system-fonts` больше не грузит CJK-файлы вручную: `fonts::SystemFontFallbacks`, `FontFallbackReport`, `CJK_PROBE` и прямая зависимость `skrifa` удалены. Вместо них — `fonts::install(ctx)` / `install_provider(ctx, SystemFontProvider)`: официальный egui 0.37 `FontProvider` (`egui_system_font_provider`, fontique, fallback ОС) — любое письмо по требованию, переживает `set_fonts`, файлы отображаются в память. Миграция: `SystemFontFallbacks::load().install(ctx)` → `egui_host::fonts::install(ctx)`; отчёта покрытия больше нет.
+- Новая фича `default_fonts` (в `default`, как у eframe): встроенные шрифты egui. С egui 0.37 они не в умолчаниях egui; при `default-features = false` без своих шрифтов её нужно указать.
+- `Context::request_screenshot` / `ViewportCommand::Screenshot` работают: кадр рисуется в `egui_wgpu::capture::CaptureState` (фича `capture`), копируется на экран и в буфер, обратный вызов — в том же кадре. Неизменный кадр при запросе не пропускается; запрос из фонового прохода или непоказанного кадра ждёт следующего показанного. На WARP сохранённый кадр после снимка перерисовывается целиком. Демо: `--shot FILE.ppm`.
+- `damage`/`memo` учитывают `ClippedShape::transform_after_tessellation` (epaint 0.37): другое преобразование — другой кадр, область изменения переводится в координаты экрана.
+- Документация: `request_repaint_after` в 0.37 больше не будит на кадр раньше — троттлингам нужен лишь допуск на дрожание таймера.
+
 ### Удаление наследия (2026-10-13) — ломающие изменения
 
 - `chrome::title_bar_with_labels` удалена: подписи кнопок — поле

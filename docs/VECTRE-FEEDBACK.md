@@ -2301,7 +2301,7 @@ README «Recommended: persist snapshots yourself»; фича `serde` не нуж
 - ☑ 2. **egui-window · прямоугольник окна по id (низкий).** Тестам и
   снимкам VectRE нужен нарисованный прямоугольник окна вне `show`
   (проверить, что восстановленное окно на месте); сейчас VectRE строит
-  внутренний id слоя `Id::new(("egui-window", salt))` и спрашивает
+  внутренний id слоя `Id::unique(("egui-window", salt))` и спрашивает
   `memory().area_rect` — ломко при смене схемы id. Просьба:
   `WindowPanel::drawn_rect(ctx, id_salt) -> Option<Rect>` (или `layer_id`).
 - ☑ 3. **egui-window · окно с большего монитора (низкий, на вкус).**

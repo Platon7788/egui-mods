@@ -436,7 +436,7 @@ mod scratch_tests {
         let mut state = TableState::new();
         let frame = |cols: &[ColumnDef], theme: &TableTheme, state: &mut TableState| {
             rig.frame(vec![], |ui| {
-                virtual_table(ui, Id::new("sc"), &rows, 0, cols, &cfg, theme, state);
+                virtual_table(ui, Id::unique("sc"), &rows, 0, cols, &cfg, theme, state);
             });
         };
         frame(&cols, &theme, &mut state);
@@ -519,7 +519,7 @@ mod editor_scratch_tests {
         assert!(state.start_editing(0, 0, "value that needs a heap buffer".into()));
         let frame = |state: &mut TableState| {
             rig.frame(vec![], |ui| {
-                virtual_table(ui, Id::new("es"), &rows, 0, &cols, &cfg, &theme, state);
+                virtual_table(ui, Id::unique("es"), &rows, 0, &cols, &cfg, &theme, state);
             });
         };
         frame(&mut state);

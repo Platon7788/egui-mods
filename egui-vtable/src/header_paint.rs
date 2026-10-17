@@ -57,7 +57,7 @@ fn draw_header_inner(
             Sense::click(),
         );
         resp.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &col.name)
+            egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &col.name)
         });
         if resp.clicked() && col.sortable {
             out.sort_clicked = Some(c);

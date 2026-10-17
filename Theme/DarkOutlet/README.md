@@ -1,6 +1,6 @@
 # egui-theme-dark-outlet
 
-**Dark Outlet** — a dark theme pack for egui 0.36: near-black industrial
+**Dark Outlet** — a dark theme pack for egui 0.37: near-black industrial
 chrome with a vivid blue accent `#3871B8`, deeper than Night Rider. The palette
 is sampled from the VCL Style Viewer "Dark Outlet Media" reference
 (`assets/reference.png`); text tokens are raised to WCAG AA (≥ 4.5:1 on

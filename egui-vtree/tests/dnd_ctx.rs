@@ -137,7 +137,7 @@ impl H {
                 .scope_builder(UiBuilder::new().max_rect(TREE), |ui| {
                     virtual_tree_with(
                         ui,
-                        Id::new(ID),
+                        Id::unique(ID),
                         &mut self.arena,
                         &self.policy,
                         &self.cols,
@@ -209,7 +209,7 @@ fn empty_space_allowed_by_default_with_highlight() {
 fn empty_space_veto() {
     let rig = rig();
     let mut h = H::new();
-    h.policy.deny_empty_from = Some(Id::new(ID));
+    h.policy.deny_empty_from = Some(Id::unique(ID));
     h.frame(&rig, vec![]);
     h.start_drag(&rig, row(1), row(3));
     let empty = Pos2::new(150.0, 250.0);

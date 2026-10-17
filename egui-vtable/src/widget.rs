@@ -493,7 +493,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
         Some(
             ui.new_child(
                 egui::UiBuilder::new()
-                    .id(id.with("body-input"))
+                    .scope_id(id.with("body-input"))
                     .accessibility_parent(id)
                     .max_rect(rect),
             ),
@@ -558,7 +558,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
             let mut row_ui = accessibility.then(|| {
                 ui.new_child(
                     egui::UiBuilder::new()
-                        .id(row_id.with("input"))
+                        .scope_id(row_id.with("input"))
                         .accessibility_parent(id)
                         .max_rect(row_rect),
                 )

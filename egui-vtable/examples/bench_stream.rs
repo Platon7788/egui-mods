@@ -243,7 +243,7 @@ impl Arm {
         if scene.focused {
             arm.rig
                 .ctx()
-                .memory_mut(|m| m.request_focus(Id::new("stream-bench")));
+                .memory_mut(|m| m.request_focus(Id::unique("stream-bench")));
         }
         let indices = if scene.mode == "bulk" {
             (0..scene.capacity).collect::<Vec<_>>()
@@ -264,7 +264,7 @@ impl Arm {
                 Storage::Fifo(source) => {
                     egui_vtable::virtual_table(
                         ui,
-                        Id::new("stream-bench"),
+                        Id::unique("stream-bench"),
                         source,
                         0,
                         &self.cols,
@@ -279,7 +279,7 @@ impl Arm {
                 } => {
                     egui_vtable::virtual_table(
                         ui,
-                        Id::new("stream-bench"),
+                        Id::unique("stream-bench"),
                         snapshot,
                         *revision,
                         &self.cols,

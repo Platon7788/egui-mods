@@ -532,7 +532,7 @@ pub(crate) fn show(
             mv.deferred = true;
         } else if controls_changed
             || mv.key.is_none()
-            || (mv.pending.is_none() && elapsed >= throttle - st.wake_slack)
+            || (mv.pending.is_none() && elapsed >= throttle - crate::state::WAKE_SLACK)
         {
             mv.pending = Some(
                 st.range_jobs.submit(
@@ -806,7 +806,8 @@ mod tests {
         st.set_view(crate::ProfView::Messages);
         let draw = |events, cap: &Capture, st: &mut ProfState| {
             rig.frame_dt(0.0, events, |ui| {
-                let _ = crate::widget::render(ui, Id::new("exact-messages"), cap, &cfg, &theme, st);
+                let _ =
+                    crate::widget::render(ui, Id::unique("exact-messages"), cap, &cfg, &theme, st);
             })
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -924,7 +925,7 @@ mod tests {
             rig.frame_dt(0.0, vec![], |ui| {
                 let _ = virtual_table_with(
                     ui,
-                    Id::new("message-status"),
+                    Id::unique("message-status"),
                     &index.rows,
                     &ctx,
                     1,
@@ -1090,7 +1091,7 @@ mod tests {
                 let rect = ui.available_rect_before_wrap();
                 show(
                     ui,
-                    Id::new("messages-terminal-error"),
+                    Id::unique("messages-terminal-error"),
                     rect,
                     &cap,
                     &cfg,
@@ -1168,7 +1169,7 @@ mod tests {
                 let rect = ui.available_rect_before_wrap();
                 show(
                     ui,
-                    Id::new("retire-messages-gate"),
+                    Id::unique("retire-messages-gate"),
                     rect,
                     cap,
                     &cfg,
@@ -1330,7 +1331,7 @@ mod tests {
                     let rect = ui.available_rect_before_wrap();
                     show(
                         ui,
-                        Id::new("msg-retirement"),
+                        Id::unique("msg-retirement"),
                         rect,
                         &cap,
                         &cfg,
@@ -1359,7 +1360,7 @@ mod tests {
                     let rect = ui.available_rect_before_wrap();
                     show(
                         ui,
-                        Id::new("msg-retirement"),
+                        Id::unique("msg-retirement"),
                         rect,
                         &cap,
                         &cfg,

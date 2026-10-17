@@ -78,7 +78,7 @@ impl TreeRig {
         let _ = self.0.frame(events, |ui| {
             out = virtual_tree(
                 ui,
-                Id::new("t"),
+                Id::unique("t"),
                 arena,
                 &cols(),
                 &cfg(),

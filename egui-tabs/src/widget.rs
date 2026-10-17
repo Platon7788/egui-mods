@@ -26,8 +26,8 @@ mod preview_impl;
 mod t02_contracts;
 
 use egui::{
-    Color32, CornerRadius, EventFilter, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
+    Color32, CornerRadius, EventFilter, Id, Key, Modifiers, PointerButton, Pos2, Rect, Role, Sense,
+    Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo,
 };
 
 use egui_mods_core::sanitize::{clamp_or, finite_or, non_negative_or};
@@ -787,7 +787,7 @@ impl<T: TabItem> TabControl<T> {
             && ui.is_enabled()
             && ui.input(|input| input.raw.focused)
             && ctx.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
-        // egui 0.36 снимает owner при release любой кнопки. Продолжаем
+        // egui 0.37 (как и 0.36) снимает owner при release любой кнопки. Продолжаем
         // только прежний owned Primary-жест, без захвата чужого owner.
         if self.drag.is_some()
             && drag_enabled
@@ -1111,9 +1111,7 @@ impl<T: TabItem> TabControl<T> {
                 Pos2::new(right_x - 4.0, top + 2.0 + btn_size),
             );
             let resp = ui.interact(r, base_id.with("add"), Sense::click());
-            resp.widget_info(|| {
-                WidgetInfo::labeled(WidgetType::Button, true, &self.config.add_label)
-            });
+            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, &self.config.add_label));
             let bg = if resp.hovered() {
                 theme.tab_bg_hover
             } else {
@@ -1136,7 +1134,7 @@ impl<T: TabItem> TabControl<T> {
             );
             let resp = ui.interact(r, base_id.with("overflow"), Sense::click());
             resp.widget_info(|| {
-                WidgetInfo::labeled(WidgetType::Button, true, &self.config.overflow_label)
+                WidgetInfo::labeled(Role::Button, true, &self.config.overflow_label)
             });
             let bg = if resp.hovered() {
                 theme.tab_bg_hover
@@ -1187,9 +1185,7 @@ impl<T: TabItem> TabControl<T> {
             }
             let resp = ui.interact(r, base_id.with(("tab", h.id)), Sense::hover());
             let is_active = self.active == Some(h.id);
-            resp.widget_info(|| {
-                WidgetInfo::selected(WidgetType::SelectableLabel, true, is_active, e.item.title())
-            });
+            resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, is_active, e.item.title()));
             // Точная роль для экранных дикторов: вкладка + «выбрана».
             ctx.accesskit_node_builder(resp.id, |n| {
                 n.set_role(egui::accesskit::Role::Tab);
@@ -1204,7 +1200,7 @@ impl<T: TabItem> TabControl<T> {
             if let Some(cr) = h.close_rect {
                 let cresp = ui.interact(cr, base_id.with(("close", h.id)), Sense::hover());
                 cresp.widget_info(|| {
-                    WidgetInfo::labeled(WidgetType::Button, true, &self.config.close_label)
+                    WidgetInfo::labeled(Role::Button, true, &self.config.close_label)
                 });
             }
         }

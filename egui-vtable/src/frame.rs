@@ -282,7 +282,7 @@ pub fn draw_header(
         Some(
             ui.new_child(
                 egui::UiBuilder::new()
-                    .id(id.with(salt))
+                    .scope_id(id.with(salt))
                     .max_rect(g.header_rect),
             ),
         )

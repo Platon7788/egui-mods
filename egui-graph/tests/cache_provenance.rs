@@ -41,7 +41,7 @@ fn frame(
     rig.frame(events, |ui| {
         let _ = graph_view_with(
             ui,
-            Id::new("g03"),
+            Id::unique("g03"),
             graph,
             view,
             cfg,
@@ -164,7 +164,7 @@ fn native_copy_is_one_command_for_focused_selection() {
     let (rig, graph, id, view, cfg, mut state) = seed();
     state.select_only(id);
     rig.ctx()
-        .memory_mut(|memory| memory.request_focus(Id::new("g03")));
+        .memory_mut(|memory| memory.request_focus(Id::unique("g03")));
     let out = frame(
         &rig,
         &graph,

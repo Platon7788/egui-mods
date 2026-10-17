@@ -37,7 +37,7 @@ fn frame(
     rig.frame(input, |ui| {
         result = virtual_table(
             ui,
-            Id::new("modern-table"),
+            Id::unique("modern-table"),
             rows,
             version,
             &[ColumnDef::new("name").fixed(220.)],
@@ -139,7 +139,7 @@ fn shift_navigation_selects_display_interval_only() {
     let cfg = TableConfig::default();
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("modern-table")));
+        .memory_mut(|m| m.request_focus(Id::unique("modern-table")));
     frame(
         &rig,
         &rows,
@@ -163,7 +163,7 @@ fn home_before_append_disables_follow_newest() {
     };
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("modern-table")));
+        .memory_mut(|m| m.request_focus(Id::unique("modern-table")));
     frame(
         &rig,
         &rows,

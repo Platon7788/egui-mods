@@ -62,7 +62,7 @@ fn settle(
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let draw = |dt: f64, st: &mut ProfState| {
         rig.frame_dt(dt, vec![], |ui: &mut Ui| {
-            let _ = common::show_id(ui, Id::new("strings"), cap, cfg, theme, st);
+            let _ = common::show_id(ui, Id::unique("strings"), cap, cfg, theme, st);
         })
     };
     let _ = draw(1.0 / 60.0, st);

@@ -28,7 +28,7 @@ fn compact_menu_reports_visibility_and_keeps_hidden_columns_reachable() {
         rig.frame(events, |ui| {
             virtual_table(
                 ui,
-                Id::new("compact-menu"),
+                Id::unique("compact-menu"),
                 &[Row],
                 0,
                 &cols,
@@ -96,7 +96,7 @@ fn dense_header_is_centered_without_changing_body_alignment_or_eliding_id2() {
     let out = rig.frame(vec![], |ui| {
         virtual_table(
             ui,
-            Id::new("dense"),
+            Id::unique("dense"),
             &[Row],
             1,
             &cols,
@@ -135,7 +135,7 @@ fn fixed_column_cannot_resize_and_name_stops_at_maximum() {
         rig.frame(input, |ui| {
             virtual_table(
                 ui,
-                Id::new("resize-limits"),
+                Id::unique("resize-limits"),
                 &[Row],
                 1,
                 &cols,

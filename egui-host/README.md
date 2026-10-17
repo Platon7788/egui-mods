@@ -1,6 +1,6 @@
 # egui-host
 
-Общий **Windows-хост для egui 0.36**: событийный цикл winit, темп кадров,
+Общий **Windows-хост для egui 0.37**: событийный цикл winit, темп кадров,
 отрисовка на wgpu (DX12 → WARP), окно без системных декораций с рамкой
 (`chrome`), трей и пробуждение UI из любых потоков. Крейт заменяет у
 приложений собственные `event_loop.rs` / `gpu.rs` / `tray.rs` / `pacing.rs` /
@@ -199,11 +199,11 @@ fn main() -> Result<(), String> {
   (`Some(Duration::ZERO)` — «как можно чаще, с учётом пола»), а не через
   `ctx.request_repaint()` в каждом кадре.
 - Разовые отложенные задачи — `Waker::wake_after`.
-- Будильник egui (`request_repaint_after`) срабатывает на кадр раньше: egui
-  вычитает `predicted_dt`, кадр выводится к сроку. Собственные троттлинги
-  (`if now - last < interval`) сравнивайте **с допуском порядка
-  `predicted_dt`**, иначе кадр по будильнику увидит «ещё рано» и перерисовка
-  уйдёт в пустую задержку на целый интервал.
+- Будильник egui (`request_repaint_after`) с 0.37 приходит к сроку (раньше
+  egui вычитал `predicted_dt` и будил на кадр раньше). Собственные троттлинги
+  (`if now - last < interval`) сравнивайте с небольшим допуском на дрожание
+  таймера ОС (порядка 2 мс), иначе кадр по будильнику может увидеть «ещё
+  рано» и уйти в пустую задержку на целый интервал.
 
 ## Окно без декораций (`chrome`)
 
@@ -678,50 +678,45 @@ CreationContext::native_window() returns a cloneable owned window handle
 implementing HasWindowHandle and HasDisplayHandle. Keep it alive while a
 worker displays a parented native dialog; release it when the worker stops.
 
-## Optional system font fallback
+## Fonts
 
-Enable `system-fonts` explicitly (`default = ["tray"]` is unchanged):
+`default_fonts` (on by default, like eframe) enables egui's built-in fonts:
+Latin, Cyrillic, Greek and the emoji/icon font. Since egui 0.37 they are no
+longer part of egui's own default features, so a consumer with
+`default-features = false` that does not install its own fonts must list
+`default_fonts` or text renders as tofu.
+
+### Optional system fonts on demand
+
+Enable `system-fonts` explicitly:
 
 ```toml
-egui-host = { path = "../egui-custom-mods/egui-host", default-features = false, features = ["system-fonts"] }
+egui-host = { path = "../egui-custom-mods/egui-host", default-features = false, features = ["default_fonts", "system-fonts"] }
 ```
 
-Without this feature the `fonts` module and its optional `skrifa` parser are
-absent from the host dependency graph. The host never installs or loads system
-fonts automatically.
+`fonts::install(ctx)` adds egui 0.37's `FontProvider` from
+`egui_system_font_provider` (fontique, the OS's own fallback — DirectWrite on
+Windows). For a character no installed font has (CJK, Arabic, Devanagari, …)
+egui asks the OS and appends the found font to that family's fallback chain.
+Primary, icon and named families stay intact. The provider lives apart from
+`FontDefinitions`, so a full `Context::set_fonts` keeps it. System fonts are
+enumerated on a background thread from the call; the first lookup of a missing
+character waits for it. Font files are memory-mapped, not copied. Call it once
+per context; `fonts::install_provider` takes a `SystemFontProvider` built with
+`with_locale` to choose between fonts of one script (Simplified/Traditional Han).
 
-The parser is the `skrifa` version egui/epaint 0.36 use (0.44), so the feature
-adds no second `skrifa`/`read-fonts`, and a face that passes the check is
-parsed by the same code epaint uses.
+The host never installs system fonts by itself. Without the feature the
+`fonts` module and the provider are absent from the dependency graph. The
+provider parses with epaint's own `skrifa` 0.44 / `read-fonts` 0.41:
 `cargo tree -d -e normal -p egui-host --features system-fonts` lists no
 `skrifa` or `read-fonts`; `scripts/check.sh` enforces this.
-
-`fonts::SystemFontFallbacks::load()` prepares a bounded Windows font set before
-the event loop (or on a worker). Call `.install(ctx)` once after installing
-application and icon fonts. It appends fonts to Proportional and Monospace;
-primary fonts, theme metrics and custom named/icon families stay intact.
-No OS-wide changes, downloads or font redistribution take place.
-
-The loader checks regular face 0 in known installed TTF/TTC files using cmap
-and scalable outlines, and adds another face only for missing probe characters.
-Han, Kana and Hangul are checked separately through `fonts::CJK_PROBE`.
-Limits: 24 MiB per file, 64 MiB retained, 128 MiB read per call. Invalid,
-missing, oversized and noncontributing candidates appear in `FontFallbackReport`;
-`missing` is the exact unsatisfied probe, not a claim of all-Unicode coverage.
-Applications can use `load_from_directory` for packaged files/tests. Full
-`Context::set_fonts` replaces the definitions and requires reinstalling fallback.
-Font coverage does not imply IME support or complex-script shaping.
 
 ```rust,no_run
 # #[cfg(feature = "system-fonts")]
 # {
-let fallback = egui_host::fonts::SystemFontFallbacks::load();
-// Set the application's fonts before this call.
 let ctx = egui::Context::default();
-let report = fallback.install(&ctx);
-if !report.missing.is_empty() {
-    eprintln!("Missing system font coverage: {}", report.missing);
-}
+// Application and icon fonts can be set before or after this call.
+egui_host::fonts::install(&ctx);
 # }
 ```
 

@@ -2,7 +2,7 @@
 
 > **Status:** phases 3 (full panel), 4 (external [`prof-viewer`](../prof-viewer)), 5a (locks), 5b (call stacks with symbols, Stack / Source view) and 6 (memory view) done; remaining — call graph, panel debts (SPEC §14) — see [`docs/NEXT.md`](../docs/NEXT.md), [`prof-core/docs/NEXT.md`](../../useful-lib/prof-core/docs/NEXT.md) and the spec [`prof-core/docs/SPEC.md`](../../useful-lib/prof-core/docs/SPEC.md).
 
-Profiler panel for [egui](https://github.com/emilk/egui) 0.36 on top of the
+Profiler panel for [egui](https://github.com/emilk/egui) 0.37 on top of the
 headless [`prof-core`](../../useful-lib/prof-core): thread timeline with
 level-of-detail rendering, frame bar, history minimap, stats table, call
 tree, flame graph, message log and analysis views (insights, find zone,
@@ -22,7 +22,7 @@ are outside a strict total RAM cap. See [Known limitations](#known-limitations).
 
 ## Requirements
 
-- Rust 1.99+, edition 2024, egui 0.36.
+- Rust 1.99+, edition 2024, egui 0.37.
 - **Sibling checkout**: `prof-core` and `prof-symbols` are path
   dependencies (`../../useful-lib/…`), so `useful-lib` must sit next to
   `egui-custom-mods`:
@@ -51,7 +51,7 @@ let profiler = Profiler::new();
 profiler.set_enabled(true);
 let profiler = install(profiler).expect("once per process");
 let live = LiveCollector::new(profiler.clone()).expect("ingest thread");
-let mut panel = ProfPanel::new(egui::Id::new("profiler")).with_live(live);
+let mut panel = ProfPanel::new(egui::Id::unique("profiler")).with_live(live);
 
 // every frame:
 fn frame(ui: &mut egui::Ui, panel: &mut ProfPanel) {
@@ -415,10 +415,10 @@ need no switch.
   glide after each portion of data instead of stepping; it costs frames
   between data portions, hence off by default.
 - **Throttles without idle spinning**: the minimap, statistics, flame
-  graph, call tree, messages and background analyses treat a deadline less
-  than a frame away as reached (egui wakes a frame early:
-  `request_repaint_after` subtracts the predicted frame time) — no burst of
-  zero-delay frames after data stops.
+  graph, call tree, messages and background analyses treat a deadline within
+  2 ms (OS timer jitter) as reached — no burst of zero-delay frames after
+  data stops. Since egui 0.37 `request_repaint_after` no longer wakes a
+  frame early, so the tolerance is a constant, not the predicted frame time.
 
 ## Layout
 

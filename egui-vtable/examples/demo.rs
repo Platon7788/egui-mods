@@ -357,7 +357,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             let ev = virtual_table(
                 ui,
-                Id::new("demo_table"),
+                Id::unique("demo_table"),
                 &self.rows,
                 self.version,
                 &self.cols,
@@ -507,21 +507,16 @@ fn shot_tick(ctx: &egui::Context) {
     let frame = FRAME.fetch_add(1, Ordering::Relaxed);
     ctx.request_repaint();
     if frame == 30 {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-    }
-    let image = ctx.input(|i| {
-        i.events.iter().find_map(|e| match e {
-            egui::Event::Screenshot { image, .. } => Some(image.clone()),
-            _ => None,
-        })
-    });
-    if let Some(img) = image {
-        let png = encode_png(img.width(), img.height(), img.as_raw());
-        match std::fs::write(&path, png) {
-            Ok(()) => eprintln!("screenshot saved: {path}"),
-            Err(e) => eprintln!("screenshot failed: {e}"),
-        }
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        let done = ctx.clone();
+        ctx.request_screenshot(move |img| {
+            let png = encode_png(img.width(), img.height(), img.as_raw());
+            match std::fs::write(&path, png) {
+                Ok(()) => eprintln!("screenshot saved: {path}"),
+                Err(e) => eprintln!("screenshot failed: {e}"),
+            }
+            done.send_viewport_cmd(egui::ViewportCommand::Close);
+            done.request_repaint();
+        });
     }
 }
 

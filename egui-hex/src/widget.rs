@@ -541,7 +541,7 @@ pub fn hex_view(
     {
         let st: &HexState = state;
         resp.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Other, true, {
+            let mut info = egui::WidgetInfo::labeled(egui::Role::Grid, true, {
                 let mut label = crate::config::fill(
                     &cfg.texts.a11y_summary,
                     &[

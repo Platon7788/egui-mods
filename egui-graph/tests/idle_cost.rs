@@ -18,7 +18,7 @@ fn idle_cost_probe() {
                 .sync_modifiers(ModifierSync::Off)
                 .warmed_up();
             rig.set_focused(focused);
-            let id = Id::new("graph-idle-cost");
+            let id = Id::unique("graph-idle-cost");
             let mut graph = Graph::new();
             for i in 0..nodes {
                 let node = graph

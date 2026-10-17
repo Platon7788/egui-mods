@@ -768,12 +768,7 @@ pub fn draw_cell_with_tooltip(
                 Sense::click(),
             );
             resp.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Checkbox,
-                    ui.is_enabled(),
-                    checked,
-                    text,
-                )
+                egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), checked, text)
             });
             draw_checkbox(painter, box_rect, checked, resp.hovered(), theme);
             if resp.has_focus() {
@@ -807,7 +802,7 @@ pub fn draw_cell_with_tooltip(
                 Sense::click(),
             );
             resp.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), text)
+                egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text)
             });
             let truncated = draw_button(painter, rect, text, &resp, theme, font.clone(), fg);
             hit.clicked = resp.clicked();
@@ -1276,7 +1271,7 @@ pub fn row_semantics(
     }
     response.widget_info(|| {
         egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
+            egui::Role::Row,
             ui.is_enabled(),
             selected,
             label.chars().take(1024).collect::<String>(),

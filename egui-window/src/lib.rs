@@ -82,7 +82,7 @@ use std::borrow::Cow;
 use egui::text::TextFormat;
 use egui::{
     Context, CornerRadius, FontId, Id, Key, LayerId, Margin, Modifiers, Order, PointerButton, Pos2,
-    Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
+    Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
 use egui_mods_core::{chrome, text};
 
@@ -600,7 +600,7 @@ impl<'a> WindowPanel<'a> {
 }
 
 fn window_id(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Id {
-    Id::new(("egui-window", id_salt))
+    Id::unique(("egui-window", id_salt))
 }
 
 /// Слой окна: единственное место, где строится `LayerId` (id с учётом viewport).

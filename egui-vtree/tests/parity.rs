@@ -105,7 +105,7 @@ impl Rig {
         let mut ev = TreeEvents::default();
         let mut copied = None;
         let out = self.rig.frame(events, |ui| {
-            ev = virtual_tree(ui, Id::new("tree"), arena, &cols, cfg, &theme, state);
+            ev = virtual_tree(ui, Id::unique("tree"), arena, &cols, cfg, &theme, state);
             copied = ui.ctx().output(|o| {
                 o.commands.iter().find_map(|c| match c {
                     egui::OutputCommand::CopyText(t) => Some(t.clone()),

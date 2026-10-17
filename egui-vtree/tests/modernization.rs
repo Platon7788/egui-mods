@@ -29,7 +29,7 @@ fn frame(
     rig.frame(input, |ui| {
         event = egui_vtree::virtual_tree(
             ui,
-            Id::new("tree-modern"),
+            Id::unique("tree-modern"),
             arena,
             &[ColumnDef::new("name").fixed(180.0)],
             &TreeConfig {
@@ -241,7 +241,7 @@ fn arrow_right_reaches_child_beyond_u16_depth() {
     state.scroll_to_node(parent);
     frame(&rig, &mut a, &mut state, vec![]);
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("tree-modern")));
+        .memory_mut(|m| m.request_focus(Id::unique("tree-modern")));
     frame(
         &rig,
         &mut a,
@@ -265,7 +265,7 @@ fn home_then_append_does_not_restore_tail_follow() {
         rig.frame(events, |ui| {
             egui_vtree::virtual_tree(
                 ui,
-                Id::new("follow"),
+                Id::unique("follow"),
                 a,
                 &[ColumnDef::new("name")],
                 &TreeConfig {
@@ -279,7 +279,8 @@ fn home_then_append_does_not_restore_tail_follow() {
     };
     run(&mut a, &mut s, vec![]);
     assert!(s.scroll_row() > 0.0);
-    rig.ctx().memory_mut(|m| m.request_focus(Id::new("follow")));
+    rig.ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("follow")));
     run(
         &mut a,
         &mut s,
@@ -307,7 +308,7 @@ fn rounded_outer_shape_and_cut_corner_ignore_click() {
         rig.frame(input, |ui| {
             event = egui_vtree::virtual_tree(
                 ui,
-                Id::new("rounded"),
+                Id::unique("rounded"),
                 &mut a,
                 &[ColumnDef::new("name").fixed(180.0)],
                 &cfg,
@@ -326,7 +327,7 @@ fn rounded_outer_shape_and_cut_corner_ignore_click() {
     run(vec![]);
     run(ev::click(Pos2::new(0.5, 0.5), Modifiers::NONE));
     assert!(!event.sort_changed && event.clicked.is_none());
-    assert!(!rig.ctx().memory(|m| m.has_focus(Id::new("rounded"))));
+    assert!(!rig.ctx().memory(|m| m.has_focus(Id::unique("rounded"))));
 }
 
 #[test]

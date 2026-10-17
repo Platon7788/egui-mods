@@ -113,7 +113,7 @@ impl H {
                 .scope_builder(UiBuilder::new().max_rect(TABLE), |ui| {
                     virtual_table_with(
                         ui,
-                        Id::new(ID),
+                        Id::unique(ID),
                         &self.rows,
                         &self.policy,
                         self.version,
@@ -207,7 +207,7 @@ fn empty_space_veto_denies_drop() {
     let mut h = H::new(3);
     // Свои строки в пустое место своей же таблицы — нельзя (хаб VectRE:
     // «свободные» — цель целиком, но не для payload из самих себя).
-    h.policy.deny_empty_from = Some(Id::new(ID));
+    h.policy.deny_empty_from = Some(Id::unique(ID));
     h.step(&rig, vec![]);
     h.start_drag(&rig, row_center(0), row_center(1));
     let empty = Pos2::new(100.0, 150.0);
@@ -230,7 +230,7 @@ fn empty_space_veto_denies_drop() {
     DragAndDrop::set_payload(
         rig.ctx(),
         RowDragPayload {
-            source: Id::new("other"),
+            source: Id::unique("other"),
             items: DragItems::Rows(vec![7]),
         },
     );
@@ -250,7 +250,7 @@ fn empty_table_is_one_empty_zone() {
     DragAndDrop::set_payload(
         rig.ctx(),
         RowDragPayload {
-            source: Id::new("other"),
+            source: Id::unique("other"),
             items: DragItems::Rows(vec![1]),
         },
     );
@@ -348,7 +348,7 @@ fn drag_label_follows_target_and_permission() {
     let rig = rig();
     let mut h = H::new(3);
     h.policy.label = true;
-    h.policy.deny_empty_from = Some(Id::new("never"));
+    h.policy.deny_empty_from = Some(Id::unique("never"));
     h.step(&rig, vec![]);
     h.start_drag(&rig, row_center(0), row_center(1));
 
@@ -491,7 +491,7 @@ fn theme_paint_drag_label_matches_widget_label_style() {
         let out = rig.frame(vec![], |ui| {
             theme.paint_drag_label(
                 ui.ctx(),
-                Id::new("host"),
+                Id::unique("host"),
                 Pos2::new(50.0, 50.0),
                 "3 — сюда",
                 allowed,

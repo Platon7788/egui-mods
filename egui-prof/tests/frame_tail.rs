@@ -54,7 +54,7 @@ fn frames(
     let theme = ProfTheme::dark();
     let mut st = ProfState::new();
     st.set_paused(true);
-    let id = Id::new("prof");
+    let id = Id::unique("prof");
     for i in 0..4 {
         let mut out = ctx.run_ui(input(), |ui| {
             {

@@ -50,7 +50,7 @@ fn draw(
     rig.frame(vec![], |ui| {
         virtual_tree(
             ui,
-            Id::new("stage2"),
+            Id::unique("stage2"),
             arena,
             &cols,
             cfg,
@@ -202,7 +202,7 @@ fn owned_copy_column_set_replaces_the_static_one_without_box_leak() {
     let mut state = TreeState::new();
     state.select(ids[1]);
     let cfg = TreeConfig::default();
-    let id = Id::new("stage2");
+    let id = Id::unique("stage2");
     let mods = Modifiers {
         ctrl: true,
         ..Default::default()
@@ -249,8 +249,10 @@ fn triangle_accessibility_name_comes_from_the_labels_in_the_config() {
             .expect("AccessKit включён")
             .nodes
             .iter()
-            .any(|(_, n)| n.role() == accesskit::Role::Button && n.label() == Some(expected));
-        assert!(found, "кнопка-треугольник должна называться {expected:?}");
+            .any(|(_, n)| {
+                n.role() == accesskit::Role::DisclosureTriangle && n.label() == Some(expected)
+            });
+        assert!(found, "треугольник должен называться {expected:?}");
     }
 }
 
@@ -302,7 +304,7 @@ fn duplicate_key_refuses_a_public_start_editing_with_ambiguous_identity() {
         rig.frame(vec![], |ui| {
             let ev = virtual_tree(
                 ui,
-                Id::new("stage2"),
+                Id::unique("stage2"),
                 &mut arena,
                 &cols,
                 &cfg,
@@ -341,7 +343,7 @@ fn wheel_in_the_cut_corner_of_a_rounded_tree_is_ignored_like_in_the_table() {
             rig.frame(ev, |ui| {
                 virtual_tree(
                     ui,
-                    Id::new("stage2"),
+                    Id::unique("stage2"),
                     arena,
                     &cols,
                     &cfg,

@@ -162,20 +162,15 @@ impl eframe::App for Demo {
             let ctx = ui.ctx();
             self.frames += 1;
             if self.frames == 10 {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-            }
-            let image = ctx.input(|i| {
-                i.events.iter().find_map(|event| match event {
-                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                    _ => None,
-                })
-            });
-            if let Some(image) = image {
-                match save_png(path, &image) {
-                    Ok(()) => eprintln!("Screenshot saved: {path}"),
-                    Err(error) => eprintln!("Screenshot failed: {error}"),
-                }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                let (path, done) = (path.clone(), ctx.clone());
+                ctx.request_screenshot(move |image| {
+                    match save_png(&path, &image) {
+                        Ok(()) => eprintln!("Screenshot saved: {path}"),
+                        Err(error) => eprintln!("Screenshot failed: {error}"),
+                    }
+                    done.send_viewport_cmd(egui::ViewportCommand::Close);
+                    done.request_repaint();
+                });
             } else if self.frames > 180 {
                 eprintln!("Screenshot timeout");
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);

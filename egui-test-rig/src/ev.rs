@@ -4,7 +4,9 @@
 //! для одного кадра; одиночные события (`pointer_button`, `key_event`,
 //! `wheel`) — чтобы собрать нестандартную последовательность руками.
 
-use egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2};
+use egui::{
+    Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, PointerButton, Pos2, TouchPhase, Vec2,
+};
 
 /// Нажатие (`pressed = true`) или отпускание кнопки мыши в `pos`.
 #[must_use]
@@ -96,13 +98,14 @@ pub fn text(s: &str) -> Vec<Event> {
 }
 
 /// Прокрутка колесом на `delta` точек (`MouseWheelUnit::Point`,
-/// `TouchPhase::Move`).
+/// `TouchPhase::Move`, `MouseWheelSource::Wheel`).
 #[must_use]
 pub fn wheel(delta: Vec2, m: Modifiers) -> Event {
     Event::MouseWheel {
         unit: MouseWheelUnit::Point,
         delta,
         phase: TouchPhase::Move,
+        source: MouseWheelSource::Wheel,
         modifiers: m,
     }
 }

@@ -407,7 +407,7 @@ fn splits_input_ready(ui: &Ui) -> bool {
         && ui.ctx().memory(|m| m.is_above_modal_layer(ui.layer_id()))
 }
 
-/// egui 0.36 завершает drag при release любой кнопки. Возвращаем
+/// egui 0.37 (как и 0.36) завершает drag при release любой кнопки. Возвращаем
 /// доказанного прежнего владельца, пока Primary ещё зажата.
 fn restore_owner_after_secondary_release(ctx: &egui::Context, owner: Id, release: Option<Pos2>) {
     if release.is_none()
@@ -720,7 +720,7 @@ fn show_group<T: TabItem, V: DockViewer<T> + ?Sized>(
         UiBuilder::new()
             // Id не зависит от места в дереве: группа, вынесенная в окно и
             // возвращённая, сохраняет состояние ленты и прокрутки.
-            .id(env.area_id.with(("dock-group", gid.0)))
+            .scope_id(env.area_id.with(("dock-group", gid.0)))
             .max_rect(rect)
             .layout(Layout::top_down(Align::Min)),
     );
@@ -836,7 +836,7 @@ fn show_group<T: TabItem, V: DockViewer<T> + ?Sized>(
         });
         let mut cui = gui.new_child(
             UiBuilder::new()
-                .id(env.area_id.with(("dock-panel", pid.0)))
+                .scope_id(env.area_id.with(("dock-panel", pid.0)))
                 .max_rect(body)
                 .layout(Layout::top_down(Align::Min)),
         );
@@ -1218,7 +1218,7 @@ fn handle_drag<T: TabItem>(
         None => state.group(op.source).is_some_and(Group::all_can_dock),
     };
     let release = primary_release(&ctx);
-    // egui 0.36 завершает drag при release любой кнопки. Восстанавливаем
+    // egui 0.37 (как и 0.36) завершает drag при release любой кнопки. Восстанавливаем
     // только доказанного прежнего владельца, пока Primary ещё зажата.
     if let Some(owner) = op.owner {
         restore_owner_after_secondary_release(&ctx, owner, release);

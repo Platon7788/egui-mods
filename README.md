@@ -1,6 +1,6 @@
 # egui-custom-mods
 
-Workspace of focused UI components for **[egui](https://github.com/emilk/egui) 0.36**,
+Workspace of focused UI components for **[egui](https://github.com/emilk/egui) 0.37**,
 ported and rearchitected from a Dear ImGui codebase for a reverse-engineering
 tool (VectRE). Every crate has a README and a CHANGELOG; every widget crate
 also has an `examples/` demo. Crates are pulled in via `path`-deps (all are
@@ -35,7 +35,7 @@ feature).
 ## Stack
 
 - Rust 1.99.0 (edition 2024, resolver 3; pinned in `rust-toolchain.toml`)
-- `egui = "0.36.2"`, `epaint = "0.36.2"`, `emath = "0.36.2"` (consumer pins `=0.36.2`)
+- `egui = "0.37.0"`, `epaint = "0.37.0"`, `emath = "0.37.0"` (consumer pins `=0.37.0`)
 - `unsafe_code = "deny"` by default; narrowly scoped exceptions require a concrete
   benefit over a safe alternative and documented safety invariants (see `AGENTS.md`)
 

@@ -103,12 +103,12 @@ fn frame(
                     ui.add_space(1000.0);
                 })
                 .state
-                .offset
+                .clamped_offset()
                 .y;
             calls.borrow_mut().push(Call {
                 tab,
                 ctx,
-                ui_id: ui.id(),
+                ui_id: ui.scope_id(),
                 enabled: ui.is_enabled(),
                 tagged: ui.stack().iter().any(|f| f.tags().contains(PREVIEW_TAG)),
                 button,

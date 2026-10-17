@@ -158,7 +158,7 @@ impl Arm {
         }
         arm.rig
             .ctx()
-            .memory_mut(|m| m.request_focus(Id::new("tree-stream")));
+            .memory_mut(|m| m.request_focus(Id::unique("tree-stream")));
         arm.state.select(*arm.fifo.back().unwrap());
         for _ in 0..3 {
             drop(arm.render());
@@ -170,7 +170,7 @@ impl Arm {
         let output = self.rig.frame(Vec::new(), |ui| {
             shown = egui_vtree::virtual_tree(
                 ui,
-                Id::new("tree-stream"),
+                Id::unique("tree-stream"),
                 &mut self.arena,
                 &self.cols,
                 &self.cfg,

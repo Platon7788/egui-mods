@@ -424,7 +424,7 @@ fn d10_views_of_a_frozen_window_do_not_rebuild_from_new_data() {
         let _ = rig.frame_dt(1.0, vec![], |ui| {
             let _ = common::show_id(
                 ui,
-                Id::new("prof"),
+                Id::unique("prof"),
                 live.cap(),
                 &cfg,
                 &ProfTheme::dark(),
@@ -439,7 +439,7 @@ fn d10_views_of_a_frozen_window_do_not_rebuild_from_new_data() {
             let _ = rig.frame_dt(0.5, vec![], |ui| {
                 let _ = common::show_id(
                     ui,
-                    Id::new("prof"),
+                    Id::unique("prof"),
                     live.cap(),
                     &cfg,
                     &ProfTheme::dark(),
@@ -460,7 +460,7 @@ fn d10_views_of_a_frozen_window_do_not_rebuild_from_new_data() {
             let _ = rig.frame_dt(0.5, vec![], |ui| {
                 let _ = common::show_id(
                     ui,
-                    Id::new("prof"),
+                    Id::unique("prof"),
                     live.cap(),
                     &cfg,
                     &ProfTheme::dark(),
@@ -488,7 +488,7 @@ fn frozen_live_panel_repaints_only_on_data_and_goes_quiet() {
         zone(&p, &mut s, "work", 16 * MS);
     }
     live.flush();
-    let mut panel = ProfPanel::new(Id::new("frozen")).with_live(live);
+    let mut panel = ProfPanel::new(Id::unique("frozen")).with_live(live);
     panel.state.set_view(ProfView::Stats);
     let rig = Rig::new([1200.0, 800.0]);
     let show = |panel: &mut ProfPanel, dt: f64| {
@@ -640,7 +640,7 @@ fn memory_lane_scale_is_stable_grows_at_once_and_shrinks_after_hold() {
     let theme = ProfTheme::dark();
     let step = |st: &mut ProfState, dt: f64| {
         rig.frame_dt(dt, vec![], |ui| {
-            let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, st);
+            let _ = common::show_id(ui, Id::unique("prof"), &cap, &cfg, &theme, st);
         })
     };
     let t0 = cap.start_ns();

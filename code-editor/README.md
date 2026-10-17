@@ -1,6 +1,6 @@
 # code-editor
 
-A code editor for egui 0.36.2 built around `TextEdit`. It retains egui's
+A code editor for egui 0.37 built around `TextEdit`. It retains egui's
 input, selection, clipboard, IME and undo machinery, adding syntax highlighting,
 a fixed gutter, markers, navigation, and literal find/replace.
 
@@ -184,8 +184,9 @@ with independent Contexts sharing an OS UI thread should coordinate layout
 policy at the host level. The crate does not force English back after a manual
 layout change during the same focus session.
 Background viewport passes do not release another viewport's active lease.
-IME tracking follows accepted input/selection transitions; egui 0.36.2 keeps
-its native composition purpose private, so upgrade reviews must verify this
+IME tracking follows accepted input/selection transitions (including egui
+0.37 middle-click PRIMARY paste and AccessKit `ReplaceSelectedText`); egui
+0.37.0 keeps its native composition purpose private, so upgrade reviews must verify this
 adapter against the new input implementation. Unknown commands are handled
 conservatively without guessing that composition ended.
 

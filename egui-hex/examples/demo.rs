@@ -534,21 +534,16 @@ impl App {
         }
         if shot.frame > 60 && ctx.input(|i| i.time) > 1.5 && !shot.requested {
             shot.requested = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-        }
-        let image = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
-                egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                _ => None,
-            })
-        });
-        if let Some(img) = image {
-            let png = encode_png(img.width(), img.height(), img.as_raw());
-            match std::fs::write(&shot.path, png) {
-                Ok(()) => eprintln!("screenshot saved: {}", shot.path),
-                Err(e) => eprintln!("screenshot failed: {e}"),
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            let (path, done) = (shot.path.clone(), ctx.clone());
+            ctx.request_screenshot(move |img| {
+                let png = encode_png(img.width(), img.height(), img.as_raw());
+                match std::fs::write(&path, png) {
+                    Ok(()) => eprintln!("screenshot saved: {path}"),
+                    Err(e) => eprintln!("screenshot failed: {e}"),
+                }
+                done.send_viewport_cmd(egui::ViewportCommand::Close);
+                done.request_repaint();
+            });
         }
     }
 
@@ -810,7 +805,7 @@ impl eframe::App for App {
                         let ev = match self.tab {
                             Tab::Image => hex_inspector(
                                 ui,
-                                egui::Id::new("insp_img"),
+                                egui::Id::unique("insp_img"),
                                 &self.image.source,
                                 &self.cfg,
                                 &self.theme,
@@ -821,7 +816,7 @@ impl eframe::App for App {
                             ),
                             Tab::Memory => hex_inspector(
                                 ui,
-                                egui::Id::new("insp_mem"),
+                                egui::Id::unique("insp_mem"),
                                 &self.memory,
                                 &self.cfg,
                                 &self.theme,
@@ -830,7 +825,7 @@ impl eframe::App for App {
                             ),
                             Tab::Sparse => hex_inspector(
                                 ui,
-                                egui::Id::new("insp_sparse"),
+                                egui::Id::unique("insp_sparse"),
                                 &Sparse,
                                 &self.cfg,
                                 &self.theme,
@@ -854,7 +849,7 @@ impl eframe::App for App {
             .show(ui, |ui| match self.tab {
                 Tab::Image => hex_view(
                     ui,
-                    egui::Id::new("hex_img"),
+                    egui::Id::unique("hex_img"),
                     &self.image.source,
                     &self.image.regions,
                     &self.cfg,
@@ -867,7 +862,7 @@ impl eframe::App for App {
                 ),
                 Tab::Memory => hex_view(
                     ui,
-                    egui::Id::new("hex_mem"),
+                    egui::Id::unique("hex_mem"),
                     &self.memory,
                     &HexRegions::new(),
                     &self.cfg,
@@ -882,7 +877,7 @@ impl eframe::App for App {
                     cfg.collapse_holes = true;
                     hex_view(
                         ui,
-                        egui::Id::new("hex_sparse"),
+                        egui::Id::unique("hex_sparse"),
                         &Sparse,
                         &HexRegions::new(),
                         &cfg,
@@ -914,7 +909,7 @@ impl eframe::App for App {
         }
         if let Some((target, pos)) = self.context {
             let mut close = false;
-            egui::Area::new(egui::Id::new("ctx_menu"))
+            egui::Area::new(egui::Id::unique("ctx_menu"))
                 .order(egui::Order::Foreground)
                 .fixed_pos(pos)
                 .show(ui.ctx(), |ui| {
@@ -959,7 +954,7 @@ impl eframe::App for App {
             let clicked_outside = ui.input(|i| i.pointer.any_pressed())
                 && !ui
                     .ctx()
-                    .memory(|m| m.area_rect(egui::Id::new("ctx_menu")))
+                    .memory(|m| m.area_rect(egui::Id::unique("ctx_menu")))
                     .is_some_and(|r| {
                         ui.input(|i| i.pointer.interact_pos())
                             .is_some_and(|p| r.contains(p))

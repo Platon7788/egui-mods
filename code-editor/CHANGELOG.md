@@ -2,6 +2,11 @@
 
 ## Не выпущено
 
+### egui 0.37 (2026-10-17)
+
+- Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
+- IME: композицию завершают и новые пути `TextEdit` 0.37 — вставка PRIMARY средней кнопкой (`Event::MiddleClickPaste`) и AccessKit `ReplaceSelectedText`.
+
 ### Область ввода (2026-10-16)
 
 - TextEdit занимает весь viewport: пустота справа и снизу короткого/пустого

@@ -14,7 +14,7 @@ fn frame(rig: &Rig, arena: &mut TreeArena<Row>, state: &mut TreeState) -> FrameO
     rig.frame(vec![], |ui| {
         egui_vtree::virtual_tree(
             ui,
-            Id::new("accessible-tree"),
+            Id::unique("accessible-tree"),
             arena,
             &[ColumnDef::new("name").fixed(250.)],
             &TreeConfig::default(),
@@ -71,7 +71,7 @@ fn parent_and_child_report_tree_levels_selection_expansion_and_button_action() {
     assert!(child_node.supports_action(accesskit::Action::Click));
     let collapse = all
         .iter()
-        .find(|n| n.role() == accesskit::Role::Button && n.label() == Some("Collapse"))
+        .find(|n| n.role() == accesskit::Role::DisclosureTriangle && n.label() == Some("Collapse"))
         .expect("треугольник имеет доступное имя");
     assert!(collapse.supports_action(accesskit::Action::Click));
 
@@ -96,7 +96,7 @@ fn parent_and_child_report_tree_levels_selection_expansion_and_button_action() {
     );
     let expand = all
         .iter()
-        .find(|n| n.role() == accesskit::Role::Button && n.label() == Some("Expand"))
+        .find(|n| n.role() == accesskit::Role::DisclosureTriangle && n.label() == Some("Expand"))
         .expect("доступное действие изменилось после collapse");
     assert!(expand.supports_action(accesskit::Action::Click));
     assert!(

@@ -638,6 +638,7 @@ impl Wheel {
                         delta,
                         phase: egui::TouchPhase::Move,
                         modifiers,
+                        ..
                     } => {
                         let d = match unit {
                             egui::MouseWheelUnit::Point => *delta,

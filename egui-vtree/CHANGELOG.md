@@ -2,6 +2,11 @@
 
 ## Не выпущено
 
+### egui 0.37 (2026-10-17)
+
+- Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
+- AccessKit: треугольник раскрытия — `Role::DisclosureTriangle` (было `Button`). Эталоны `frame_snapshot` пересняты (`Glyph::is_color` в epaint 0.37).
+
 ### Паритет с vtable и удобство (2026-10-16)
 
 - Identity строки по `TreeNode::key`: нажатие, начатое до **пересборки

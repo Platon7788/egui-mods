@@ -44,11 +44,20 @@ fn nested_frame(rig: &Rig, rows: &[Row], state: &mut TableState, events: Vec<egu
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.allocate_ui(Vec2::new(380.0, 200.0), |ui| {
-                    virtual_table(ui, Id::new("nested"), rows, 0, &cols, &cfg, &theme, state);
+                    virtual_table(
+                        ui,
+                        Id::unique("nested"),
+                        rows,
+                        0,
+                        &cols,
+                        &cfg,
+                        &theme,
+                        state,
+                    );
                 });
                 ui.add_space(800.0);
             });
-        offset = out.state.offset.y;
+        offset = out.state.clamped_offset().y;
     });
     offset
 }
@@ -114,7 +123,7 @@ fn copy_of_one_selected_row_stops_scanning_after_it_in_a_sorted_table() {
     let mut state = TableState::new();
     state.set_sort(Some((0, false)));
     state.select(4_999); // при убывающей сортировке — первая в виде
-    let id = Id::new("b1");
+    let id = Id::unique("b1");
     let mut event = TableEvents::default();
     let mut frame = |events: Vec<egui::Event>| {
         rig.frame(events, |ui| {
@@ -175,7 +184,7 @@ fn kframe(
     rig.frame(vec![], |ui| {
         events = virtual_table(
             ui,
-            Id::new("keys"),
+            Id::unique("keys"),
             rows,
             version,
             &cols,
@@ -277,7 +286,7 @@ fn context_menu_stays_reachable_when_every_column_is_hidden() {
     let _ = state.set_column_hidden(1, true);
     let frame = |events: Vec<egui::Event>, state: &mut TableState| {
         rig.frame(events, |ui| {
-            virtual_table(ui, Id::new("b5"), &rows, 0, &cols, &cfg, &theme, state);
+            virtual_table(ui, Id::unique("b5"), &rows, 0, &cols, &cfg, &theme, state);
         })
     };
     frame(vec![], &mut state);
@@ -305,7 +314,7 @@ fn menu_refuses_to_hide_the_last_visible_column() {
     let _ = state.set_column_hidden(0, true);
     let frame = |events: Vec<egui::Event>, state: &mut TableState| {
         rig.frame(events, |ui| {
-            virtual_table(ui, Id::new("b5b"), &rows, 0, &cols, &cfg, &theme, state);
+            virtual_table(ui, Id::unique("b5b"), &rows, 0, &cols, &cfg, &theme, state);
         })
     };
     frame(vec![], &mut state);

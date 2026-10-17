@@ -19,7 +19,7 @@ fn imported_closed_state_still_unregisters_and_closes_own_popup() {
     snapshot.was_closed = true;
     snapshot.collapsed = true;
     WindowPanel::set_state(rig.ctx(), "hidden", snapshot);
-    let popup = Id::new(("egui-window", "hidden"))
+    let popup = Id::unique(("egui-window", "hidden"))
         .with(("viewport", egui::ViewportId::ROOT))
         .with("overflow")
         .with("popup");
@@ -74,7 +74,7 @@ fn first_hide_cancels_once_and_preserves_pending_front_request() {
     let hidden = frame(vec![], false);
     assert!(hidden.drag_cancelled && !hidden.drag_finished);
     assert_eq!(hidden.requested_state.pos, active.requested_state.pos);
-    let front = Id::new(("egui-window", "hide-drag"))
+    let front = Id::unique(("egui-window", "hide-drag"))
         .with(("viewport", egui::ViewportId::ROOT))
         .with("bring_to_front");
     // Проверяется собственный temp intent: скрытие не должно его потреблять.

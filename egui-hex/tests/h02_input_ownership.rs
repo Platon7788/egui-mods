@@ -17,7 +17,7 @@ fn focused() -> (Rig, HexState, Vec<u8>) {
 fn show(rig: &Rig, ui: &mut egui::Ui, source: &[u8], state: &mut HexState) -> HexEvents {
     hex_view(
         ui,
-        Id::new("hex"),
+        Id::unique("hex"),
         &source,
         &rig.regions,
         &rig.cfg,
@@ -47,7 +47,7 @@ fn h02_native_blur_does_not_navigate_retained_widget_focus() {
     rig.rig.frame(key(Key::ArrowRight, Modifiers::NONE), |ui| {
         // Проверяем границу native-фокуса независимо от текущей политики
         // egui по хранению widget-фокуса при потере фокуса ОС.
-        ui.memory_mut(|m| m.request_focus(Id::new("hex")));
+        ui.memory_mut(|m| m.request_focus(Id::unique("hex")));
         show(&rig, ui, &source, &mut state);
         remaining = ui.input(|i| i.events.clone());
     });
@@ -68,7 +68,7 @@ fn h02_disabled_widget_does_not_navigate_or_consume_key() {
     let mut remaining = Vec::new();
     rig.rig.frame(key(Key::ArrowRight, Modifiers::NONE), |ui| {
         ui.disable();
-        ui.memory_mut(|m| m.request_focus(Id::new("hex")));
+        ui.memory_mut(|m| m.request_focus(Id::unique("hex")));
         show(&rig, ui, &source, &mut state);
         remaining = ui.input(|i| i.events.clone());
     });
@@ -117,7 +117,7 @@ fn h02_foreign_enter_after_focus_transfer_does_not_submit_goto() {
     state.request_goto();
     rig.idle(&source, &mut state, 2);
     rig.frame(&source, &mut state, text("0x20"));
-    let foreign = Id::new("foreign-editor");
+    let foreign = Id::unique("foreign-editor");
     rig.ctx().memory_mut(|m| m.request_focus(foreign));
     let mut foreign_text = String::new();
     rig.rig.frame(key(Key::Enter, Modifiers::NONE), |ui| {
@@ -181,7 +181,7 @@ fn h02_foreign_f3_does_not_navigate_search_overlay_or_consume_event() {
     state.request_search(None);
     rig.idle(&source, &mut state, 2);
     let before = state.search().current;
-    let foreign = Id::new("foreign-search-command-owner");
+    let foreign = Id::unique("foreign-search-command-owner");
     rig.ctx().memory_mut(|m| m.request_focus(foreign));
     let mut remaining = Vec::new();
     let mut foreign_text = String::new();
@@ -222,14 +222,14 @@ fn h02_search_chrome_focus_owns_f3_after_pointer_submit() {
         .ctx()
         .memory(|m| m.focused())
         .expect("pointer submit focuses button");
-    assert_ne!(owner, Id::new("hex").with("search_edit"));
+    assert_ne!(owner, Id::unique("hex").with("search_edit"));
     let response = rig
         .ctx()
         .read_response(owner)
         .expect("actual chrome response");
     assert_eq!(
         response.layer_id,
-        egui::LayerId::new(egui::Order::Foreground, Id::new("hex").with("search"))
+        egui::LayerId::new(egui::Order::Foreground, Id::unique("hex").with("search"))
     );
     rig.frame(&source, &mut state, key(Key::F3, Modifiers::NONE));
     rig.frame(&source, &mut state, vec![]);

@@ -207,7 +207,7 @@ mod tests {
                     .rect;
             });
         }
-        let id = Id::new(("egui-window", "tiny")).with(("viewport", egui::ViewportId::ROOT));
+        let id = Id::unique(("egui-window", "tiny")).with(("viewport", egui::ViewportId::ROOT));
         let mut controls = 0;
         for name in ["close", "maximize", "collapse", "overflow"] {
             if let Some(response) = rig.ctx().read_response(id.with(name)) {
@@ -239,7 +239,7 @@ mod tests {
                     .show(ui.ctx(), |_| {});
             });
         }
-        let id = Id::new(("egui-window", "closed")).with(("viewport", egui::ViewportId::ROOT));
+        let id = Id::unique(("egui-window", "closed")).with(("viewport", egui::ViewportId::ROOT));
         let p = rig
             .ctx()
             .read_response(id.with("close"))

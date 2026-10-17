@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use egui::epaint::Mesh;
 use egui::{
-    Id, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
-    WidgetType, pos2, vec2,
+    Id, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
+    pos2, vec2,
 };
 use egui_mods_core::text::ink_center_y;
 use prof_core::{CallTree, Capture, LocationId, TimeRange};
@@ -241,8 +241,8 @@ pub(crate) fn show(
             }
             _ => true,
         };
-        // Допуск — кадр (см. `ProfState::wake_slack`).
-        if urgent || (fv.pending.is_none() && elapsed >= throttle - st.wake_slack) {
+        // Допуск — `state::WAKE_SLACK` (дрожание таймера).
+        if urgent || (fv.pending.is_none() && elapsed >= throttle - crate::state::WAKE_SLACK) {
             fv.pending = None;
             fv.pending_context = Some((
                 cap.generation(),
@@ -309,9 +309,7 @@ pub(crate) fn show(
     }
 
     let resp = ui.interact(canvas, id.with("flame"), Sense::click());
-    resp.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Other, true, theme.strings.a11y_flame.as_ref())
-    });
+    resp.widget_info(|| WidgetInfo::labeled(Role::Canvas, true, theme.strings.a11y_flame.as_ref()));
     if resp.contains_pointer() {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy != 0.0 {

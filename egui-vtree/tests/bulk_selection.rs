@@ -45,7 +45,7 @@ fn ctrl_a_on_empty_filtered_view_clears_hidden_selection_once() {
     };
     frame(&rig, &mut arena, &mut state, &cfg, vec![]);
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("bulk-tree")));
+        .memory_mut(|m| m.request_focus(Id::unique("bulk-tree")));
     let ctrl = Modifiers {
         ctrl: true,
         ..Default::default()
@@ -70,7 +70,7 @@ fn frame(
     rig.frame(input, |ui| {
         event = egui_vtree::virtual_tree(
             ui,
-            Id::new("bulk-tree"),
+            Id::unique("bulk-tree"),
             a,
             &[ColumnDef::new("name").fixed(200.)],
             cfg,
@@ -175,7 +175,7 @@ fn ctrl_a_replaces_with_only_visible_filtered_nodes_and_first_display_anchor() {
     let cfg = TreeConfig::default();
     frame(&rig, &mut a, &mut s, &cfg, vec![]);
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("bulk-tree")));
+        .memory_mut(|m| m.request_focus(Id::unique("bulk-tree")));
     let ctrl = Modifiers {
         ctrl: true,
         ..Default::default()
@@ -259,7 +259,7 @@ fn primary_drop_uses_release_position_before_later_hover_and_secondary_cancels()
         egui::DragAndDrop::set_payload(
             rig.ctx(),
             egui_vtree::RowDragPayload {
-                source: Id::new("external"),
+                source: Id::unique("external"),
                 items: egui_vtree::DragItems::Rows(vec![9]),
             },
         )

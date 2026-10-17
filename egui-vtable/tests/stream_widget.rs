@@ -76,7 +76,7 @@ fn frame<S: TableSource<Row = Row> + ?Sized>(
     rig.frame(input, |ui| {
         event = egui_vtable::virtual_table(
             ui,
-            Id::new("stream-widget"),
+            Id::unique("stream-widget"),
             source,
             0,
             &[ColumnDef::new("name").fixed(220.)],
@@ -343,7 +343,7 @@ fn ctrl_a_on_hundred_thousand_rows_stays_compressed_and_wrap_does_not_scan_keys(
         vec![],
     );
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("stream-widget")));
+        .memory_mut(|m| m.request_focus(Id::unique("stream-widget")));
     counts.reset();
     let event = frame(
         &rig,
@@ -407,7 +407,7 @@ fn source_reset_cancels_actual_own_drag_and_does_not_apply_old_indices() {
     frame(&rig, &source, &mut state, &cfg, vec![]);
     let rect = rig
         .ctx()
-        .read_response(Id::new("stream-widget"))
+        .read_response(Id::unique("stream-widget"))
         .unwrap()
         .rect;
     let first = rect.left_top() + egui::vec2(80., 30.);
@@ -429,7 +429,7 @@ fn source_reset_cancels_actual_own_drag_and_does_not_apply_old_indices() {
     assert_eq!(started.drag_started, Some(0));
     let payload = egui::DragAndDrop::payload::<egui_vtable::RowDragPayload>(rig.ctx())
         .expect("настоящий own drag");
-    assert_eq!(payload.source, Id::new("stream-widget"));
+    assert_eq!(payload.source, Id::unique("stream-widget"));
     assert_eq!(
         payload.rows_iter().map(Iterator::collect::<Vec<_>>),
         Some(vec![0])
@@ -469,11 +469,11 @@ fn source_reset_keeps_foreign_drag_payload_and_accepts_its_actual_release() {
     frame(&rig, &source, &mut state, &cfg, vec![]);
     let rect = rig
         .ctx()
-        .read_response(Id::new("stream-widget"))
+        .read_response(Id::unique("stream-widget"))
         .unwrap()
         .rect;
     let target = rect.left_top() + egui::vec2(80., 30.);
-    let external = Id::new("foreign-source");
+    let external = Id::unique("foreign-source");
     egui::DragAndDrop::set_payload(
         rig.ctx(),
         egui_vtable::RowDragPayload {
@@ -521,7 +521,7 @@ fn fifo_eviction_cancels_actual_own_drag_before_indices_can_alias() {
     frame(&rig, &source, &mut state, &cfg, vec![]);
     let rect = rig
         .ctx()
-        .read_response(Id::new("stream-widget"))
+        .read_response(Id::unique("stream-widget"))
         .unwrap()
         .rect;
     let first = rect.left_top() + egui::vec2(80., 30.);
@@ -543,7 +543,7 @@ fn fifo_eviction_cancels_actual_own_drag_before_indices_can_alias() {
     assert_eq!(started.drag_started, Some(0));
     let payload = egui::DragAndDrop::payload::<egui_vtable::RowDragPayload>(rig.ctx())
         .expect("настоящий own drag");
-    assert_eq!(payload.source, Id::new("stream-widget"));
+    assert_eq!(payload.source, Id::unique("stream-widget"));
     assert_eq!(
         payload.rows_iter().map(Iterator::collect::<Vec<_>>),
         Some(vec![0])

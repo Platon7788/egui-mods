@@ -27,7 +27,7 @@ fn frame(
     rig.frame(input, |ui| {
         egui_vtable::virtual_table(
             ui,
-            Id::new("follow-input"),
+            Id::unique("follow-input"),
             rows,
             0,
             &[ColumnDef::new("name").fixed(200.)],
@@ -74,7 +74,7 @@ fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_fol
         assert!(before > 80., "исходный viewport действительно на дне");
         let rect = rig
             .ctx()
-            .read_response(Id::new("follow-input"))
+            .read_response(Id::unique("follow-input"))
             .unwrap()
             .rect;
         rows.push(Row(100)).unwrap();
@@ -90,7 +90,7 @@ fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_fol
             }
             _ => {
                 rig.ctx()
-                    .memory_mut(|m| m.request_focus(Id::new("follow-input")));
+                    .memory_mut(|m| m.request_focus(Id::unique("follow-input")));
                 ev::key(Key::Home, Modifiers::NONE)
             }
         };

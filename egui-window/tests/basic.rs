@@ -282,7 +282,7 @@ fn fixed_axis_has_no_handle() {
                 .show(ctx, |_| {});
         });
     }
-    let id = Id::new(("egui-window", "fx")).with(("viewport", egui::ViewportId::ROOT));
+    let id = Id::unique(("egui-window", "fx")).with(("viewport", egui::ViewportId::ROOT));
     for h in ["l", "r"] {
         assert!(
             rig.ctx().read_response(id.with(("resize", h))).is_none(),
@@ -314,7 +314,7 @@ fn all_edges_and_corners_are_registered_when_free() {
                 .show(ctx, |_| {});
         });
     }
-    let id = Id::new(("egui-window", "free")).with(("viewport", egui::ViewportId::ROOT));
+    let id = Id::unique(("egui-window", "free")).with(("viewport", egui::ViewportId::ROOT));
     for h in ["l", "r", "t", "b", "nw", "ne", "sw", "se"] {
         assert!(
             rig.ctx().read_response(id.with(("resize", h))).is_some(),
@@ -426,7 +426,7 @@ fn reopen_expands_collapsed_window() {
 // ─── Аудит: кламп, состояние, auto_height, новые возможности ──────────
 
 fn win_id(salt: &str) -> Id {
-    Id::new(("egui-window", salt)).with(("viewport", egui::ViewportId::ROOT))
+    Id::unique(("egui-window", salt)).with(("viewport", egui::ViewportId::ROOT))
 }
 
 #[test]
@@ -946,7 +946,7 @@ fn rects(shapes: &[ClippedShape]) -> Vec<egui::epaint::RectShape> {
 #[test]
 fn escape_in_focused_text_edit_only_unfocuses_then_closes_window() {
     let rig = Rig::new(Vec2::new(800.0, 600.0));
-    let te = Id::new("search-field");
+    let te = Id::unique("search-field");
     let mut open = true;
     let mut text = String::new();
     let mut run = |events: Vec<egui::Event>| {
@@ -980,7 +980,7 @@ fn escape_under_modal_does_not_close_window() {
                 .open(&mut open)
                 .close_on_escape(true)
                 .show(ctx, |_| {});
-            egui::Modal::new(Id::new("modal")).show(ctx, |ui| {
+            egui::Modal::new(Id::unique("modal")).show(ctx, |ui| {
                 ui.label("modal");
             });
         });
@@ -1025,7 +1025,7 @@ fn plain_middle_area_does_not_steal_is_top_or_escape() {
                 .show(ctx, |_| {})
                 .is_top;
             // HUD — обычная `Area` того же `Order::Middle`, показана позже.
-            egui::Area::new(Id::new("hud")).show(ctx, |ui| {
+            egui::Area::new(Id::unique("hud")).show(ctx, |ui| {
                 ui.label("hud");
             });
         });
@@ -1433,6 +1433,7 @@ fn scroll_wraps_body_in_scroll_area() {
         unit: egui::MouseWheelUnit::Point,
         delta: Vec2::new(0.0, -120.0),
         phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
         modifiers: egui::Modifiers::NONE,
     });
     run(ev);

@@ -37,7 +37,7 @@ fn frame<S: TableSource<Row = Row> + ?Sized>(
     let output = rig.frame(input, |ui| {
         events = egui_vtable::virtual_table(
             ui,
-            Id::new("source-table"),
+            Id::unique("source-table"),
             rows,
             version,
             &[ColumnDef::new("name").fixed(220.)],
@@ -84,7 +84,7 @@ fn wrapped_stream_filter_sort_mask_and_clipboard_match_slice_oracle() {
     );
     assert_eq!(state.view(), slice_state.view());
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("source-table")));
+        .memory_mut(|m| m.request_focus(Id::unique("source-table")));
     let (text, event) = frame(
         &rig,
         &ring,

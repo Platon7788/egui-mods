@@ -21,7 +21,7 @@ fn show(
     rig.frame(vec![], |ui| {
         let _ = prof_workspace(
             ui,
-            Id::new("guided"),
+            Id::unique("guided"),
             cap,
             &ProfConfig {
                 live: false,
@@ -120,7 +120,7 @@ fn ctrl_f_opens_collapsed_navigation_and_focuses_search() {
     rig.frame(events, |ui| {
         let _ = prof_workspace(
             ui,
-            Id::new("guided"),
+            Id::unique("guided"),
             &cap,
             &ProfConfig {
                 live: false,
@@ -134,7 +134,7 @@ fn ctrl_f_opens_collapsed_navigation_and_focuses_search() {
     });
     assert_eq!(
         rig.ctx().memory(|m| m.focused()),
-        Some(Id::new("guided").with("tool").with("search"))
+        Some(Id::unique("guided").with("tool").with("search"))
     );
 }
 
@@ -227,7 +227,7 @@ fn hot_source_inspector_uses_query_object_instead_of_previous_selection() {
 fn panel_rebinding_source_does_not_reuse_selection_or_baseline() {
     let cap = Capture::new();
     let rig = Rig::new([1100.0, 800.0]);
-    let mut panel = egui_prof::ProfPanel::new(Id::new("legacy-source"));
+    let mut panel = egui_prof::ProfPanel::new(Id::unique("legacy-source"));
     panel
         .workspace
         .set_source(SourceInfo::new("a", "A", SourceKind::File));
@@ -348,7 +348,7 @@ fn read_only_source_cannot_enable_recording_controls_by_config() {
     let output = rig.frame(vec![], |ui| {
         let events = prof_workspace(
             ui,
-            Id::new("readonly"),
+            Id::unique("readonly"),
             &cap,
             &ProfConfig::default(),
             &theme,
@@ -397,7 +397,7 @@ fn clear_requires_second_click_and_revoked_capability_cancels_confirmation() {
     let output = rig.frame(egui_test_rig::ev::click(at, egui::Modifiers::NONE), |ui| {
         requested = prof_workspace(
             ui,
-            Id::new("guided"),
+            Id::unique("guided"),
             &cap,
             &ProfConfig {
                 live: false,
@@ -439,7 +439,7 @@ fn late_baseline_from_previous_source_is_not_applied() {
     prof_core::export::save_capture(&baseline, &mut bytes).unwrap();
     std::fs::write(&file, bytes).unwrap();
     let rig = Rig::new([1100.0, 800.0]);
-    let mut panel = egui_prof::ProfPanel::new(Id::new("source-bound-baseline"));
+    let mut panel = egui_prof::ProfPanel::new(Id::unique("source-bound-baseline"));
     panel.theme = ProfTheme::dark().english();
     panel
         .workspace
@@ -507,7 +507,7 @@ fn source_card_shows_loss_counts_with_a_hover_explanation() {
     let _ = rig.frame(vec![egui::Event::PointerMoved(at)], |ui| {
         let _ = prof_workspace(
             ui,
-            Id::new("guided"),
+            Id::unique("guided"),
             &cap,
             &ProfConfig {
                 live: false,
@@ -581,7 +581,7 @@ fn freeze_view_and_follow_buttons_drive_the_live_view() {
         rig.frame(events, |ui| {
             let _ = prof_workspace(
                 ui,
-                Id::new("guided"),
+                Id::unique("guided"),
                 &cap,
                 &cfg,
                 &theme,

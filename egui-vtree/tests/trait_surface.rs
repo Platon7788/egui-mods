@@ -205,7 +205,7 @@ impl TreeNodeCtx<u8> for Direct {
 
 fn payload() -> RowDragPayload {
     RowDragPayload {
-        source: egui::Id::new("src"),
+        source: egui::Id::unique("src"),
         items: egui_vtree::DragItems::Nodes(vec![0]),
     }
 }

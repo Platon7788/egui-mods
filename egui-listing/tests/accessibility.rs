@@ -134,7 +134,7 @@ fn assert_readonly_bounds(nodes: &[(accesskit::NodeId, accesskit::Node)], clip: 
 fn million_rows_are_bounded_stable_and_readonly_with_no_idle_source_builds() {
     let rig = Rig::new([700.0, 300.0]).with_accesskit();
     let source = Source::new(1_000_000);
-    let id = Id::new("million-accessibility");
+    let id = Id::unique("million-accessibility");
     let cfg = ListingConfig {
         sticky_header: false,
         ..Default::default()
@@ -174,7 +174,7 @@ fn partially_visible_wrapped_row_has_one_node_and_scroll_removes_old_rows() {
         sticky_header: true,
         ..Default::default()
     };
-    let id = Id::new("wrapped-accessibility");
+    let id = Id::unique("wrapped-accessibility");
     let mut state = ListingState::new();
     frame(&rig, id, &source, &cfg, &mut state);
     assert!(
@@ -198,7 +198,7 @@ fn duplicate_addresses_have_distinct_index_nodes_and_reset_publishes_fresh_text(
     let rig = Rig::new([700.0, 300.0]).with_accesskit();
     let mut source = Source::new(20);
     source.duplicate_addresses = true;
-    let id = Id::new("duplicate-accessibility");
+    let id = Id::unique("duplicate-accessibility");
     let cfg = ListingConfig {
         sticky_header: false,
         ..Default::default()
@@ -230,7 +230,7 @@ fn sticky_header_does_not_publish_an_offscreen_duplicate() {
     let rig = Rig::new([700.0, 300.0]).with_accesskit();
     let mut source = Source::new(100);
     source.header = true;
-    let id = Id::new("sticky-accessibility");
+    let id = Id::unique("sticky-accessibility");
     let cfg = ListingConfig {
         sticky_header: true,
         ..Default::default()
@@ -258,7 +258,7 @@ fn sticky_header_does_not_publish_an_offscreen_duplicate() {
 fn cursor_selection_bookmark_and_mark_are_text_without_interactive_actions() {
     let rig = Rig::new([700.0, 300.0]).with_accesskit();
     let source = Source::new(10);
-    let id = Id::new("status-accessibility");
+    let id = Id::unique("status-accessibility");
     let cfg = ListingConfig {
         sticky_header: false,
         line_tags: true,
@@ -317,7 +317,7 @@ fn two_panels_use_disjoint_ids_and_disabled_accesskit_has_no_tree() {
                 ui.allocate_ui(Vec2::new(350.0, 250.0), |ui| {
                     listing(
                         ui,
-                        Id::new(name),
+                        Id::unique(name),
                         &source,
                         &cfg,
                         &ListingTheme::default(),
@@ -330,9 +330,10 @@ fn two_panels_use_disjoint_ids_and_disabled_accesskit_has_no_tree() {
     });
     let nodes = rows(&output);
     for name in ["left-a11y", "right-a11y"] {
-        assert!(nodes.iter().any(
-            |(node_id, _)| *node_id == Id::new(name).with(("a11y-row", 0_usize)).accesskit_id()
-        ));
+        assert!(
+            nodes.iter().any(|(node_id, _)| *node_id
+                == Id::unique(name).with(("a11y-row", 0_usize)).accesskit_id())
+        );
     }
     let mut ids = nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>();
     ids.sort();
@@ -343,7 +344,7 @@ fn two_panels_use_disjoint_ids_and_disabled_accesskit_has_no_tree() {
     assert!(
         frame(
             &disabled,
-            Id::new("disabled-a11y"),
+            Id::unique("disabled-a11y"),
             &source,
             &cfg,
             &mut state

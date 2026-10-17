@@ -33,7 +33,7 @@ fn deep_indent_marker_normalizes_hostile_font_without_changing_depth() {
         let output = rig.frame(vec![], |ui| {
             egui_vtree::virtual_tree(
                 ui,
-                egui::Id::new("hostile-indent"),
+                egui::Id::unique("hostile-indent"),
                 &mut arena,
                 &[ColumnDef::new("name").fixed(50.)],
                 &TreeConfig {

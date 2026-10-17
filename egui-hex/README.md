@@ -1,6 +1,6 @@
 # egui-hex
 
-Hex viewer and editor for egui 0.36: `address │ data │ text`, colored layers
+Hex viewer and editor for egui 0.37: `address │ data │ text`, colored layers
 (byte categories, consumer regions, auto-detected strings/pointers/entropy,
 patches, search matches), an overview strip of the whole source, a data
 inspector, goto/search with masks and a time budget, selection and 8 copy
@@ -48,7 +48,7 @@ impl App {
     fn ui(&mut self, ui: &mut egui::Ui) {
         let events = hex_view(
             ui,
-            egui::Id::new("hex"),
+            egui::Id::unique("hex"),
             &self.source,
             &self.regions,
             &self.cfg,
@@ -64,7 +64,7 @@ impl App {
             // Патчи — в `self.state.patches()`; источник не тронут.
         }
         // Инспектор — отдельный виджет на том же состоянии, ставьте куда угодно.
-        let ie = hex_inspector(ui, egui::Id::new("insp"), &self.source, &self.cfg, &self.theme, &mut self.state, &NoView);
+        let ie = hex_inspector(ui, egui::Id::unique("insp"), &self.source, &self.cfg, &self.theme, &mut self.state, &NoView);
         if let Some(addr) = ie.follow {
             self.state.goto_offset(addr.wrapping_sub(self.source.base));
         }

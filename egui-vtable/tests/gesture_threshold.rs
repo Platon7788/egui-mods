@@ -27,7 +27,7 @@ fn exercise(start_drag: bool, primary_first: bool) {
             let painter = ui.painter_at(rect);
             resized = egui_vtable::paint::draw_header_rounded(
                 ui,
-                Id::new("threshold"),
+                Id::unique("threshold"),
                 &painter,
                 rect,
                 &[0, 1],

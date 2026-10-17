@@ -283,7 +283,7 @@ impl<'a> WindowPanel<'a> {
         }
 
         // Поднимать наверх по нажатию `Area` умеет сама
-        // (`pointer_pressed_on_area` в egui 0.36).
+        // (`pointer_pressed_on_area` в egui 0.37).
         egui::Area::new(id)
             .order(Order::Middle)
             .fixed_pos(draw.pos)
@@ -295,7 +295,7 @@ impl<'a> WindowPanel<'a> {
             .show(ctx, |ui| {
                 // AccessKit: окно — узел Role::Window с заголовком. Свой
                 // виджет `Area` регистрирует под `id.with("move")`
-                // (egui 0.36, `Area::begin`).
+                // (egui 0.37, `Area::begin`).
                 ui.ctx().accesskit_node_builder(id.with("move"), |n| {
                     n.set_role(egui::accesskit::Role::Window);
                     n.set_label(title.as_ref());
@@ -332,7 +332,7 @@ impl<'a> WindowPanel<'a> {
                 };
                 let title_resp = ui.interact(title_rect, id.with("drag"), sense);
                 title_resp.widget_info(|| {
-                    WidgetInfo::labeled(WidgetType::Other, ui.is_enabled(), title.as_ref())
+                    WidgetInfo::labeled(Role::TitleBar, ui.is_enabled(), title.as_ref())
                 });
                 // ── Кнопки справа налево: [collapse] [maximize] [close] ─
                 let cy = title_rect.center().y;
@@ -357,7 +357,7 @@ impl<'a> WindowPanel<'a> {
                     if slot.width() > 0.0 {
                         let mut child = ui.new_child(
                             UiBuilder::new()
-                                .id(id.with("title-extra"))
+                                .scope_id(id.with("title-extra"))
                                 .max_rect(slot)
                                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
                         );
@@ -407,7 +407,7 @@ impl<'a> WindowPanel<'a> {
                 let enabled = ui.is_enabled();
                 let button = |r: Rect, name: &str, label: &str| {
                     let resp = ui.interact(r, id.with(name), Sense::click());
-                    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+                    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
                     if resp.has_focus() {
                         paint::focus_ring(&painter, r, pal.focus);
                     }
@@ -490,7 +490,7 @@ impl<'a> WindowPanel<'a> {
                     );
                     let mut body_ui = ui.new_child(
                         UiBuilder::new()
-                            .id(id.with("body"))
+                            .scope_id(id.with("body"))
                             .max_rect(body_rect)
                             .layout(egui::Layout::top_down(egui::Align::Min)),
                     );

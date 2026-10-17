@@ -1011,7 +1011,7 @@ fn inspector_shows_values_and_selection_summary() {
     let out = run_frame(rig.ctx(), tall_input(), |ui| {
         let ev = egui_hex::hex_inspector(
             ui,
-            egui::Id::new("i"),
+            egui::Id::unique("i"),
             &src,
             &cfg,
             &theme,
@@ -1045,7 +1045,7 @@ fn inspector_shows_values_and_selection_summary() {
     let out = run_frame(rig.ctx(), tall_input(), |ui| {
         egui_hex::hex_inspector(
             ui,
-            egui::Id::new("i"),
+            egui::Id::unique("i"),
             &src,
             &cfg,
             &theme,
@@ -1434,7 +1434,7 @@ fn inspector_never_outgrows_its_container() {
             let before = ui.min_rect();
             egui_hex::hex_inspector(
                 ui,
-                egui::Id::new("i"),
+                egui::Id::unique("i"),
                 &src,
                 &cfg,
                 &theme,

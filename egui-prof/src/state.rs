@@ -25,6 +25,10 @@ use crate::stats::StatsView;
 use crate::theme::ProfTheme;
 use crate::timeline::TimelineCache;
 
+/// Допуск будильников троттлинга, с: таймер ОС может разбудить чуть раньше
+/// срока (`request_repaint_after` в egui 0.37 срок не сдвигает).
+pub(crate) const WAKE_SLACK: f64 = 0.002;
+
 /// Флаги дорожки потока. Порядок дорожек — порядок появления потоков
 /// (стабилен: поток, ушедший в простой, не перескакивает), закреплённые —
 /// сверху.
@@ -327,10 +331,6 @@ pub struct ProfState {
     locs_revision: Option<(u64, u64)>,
     pub(crate) last_generation: u64,
     pub(crate) now_time: f64,
-    /// Допуск будильников троттлинга, с: предсказанная длительность кадра
-    /// egui (`request_repaint_after` будит раньше срока на неё) — срок,
-    /// до которого осталось меньше кадра, считается наступившим.
-    pub(crate) wake_slack: f64,
 
     pub(crate) labels: LabelCache,
     pub(crate) timeline: TimelineCache,
@@ -529,7 +529,6 @@ impl ProfState {
             locs_revision: None,
             last_generation: 0,
             now_time: 0.0,
-            wake_slack: 0.0,
             labels: LabelCache::default(),
             timeline: TimelineCache::default(),
             stats: StatsView::default(),
@@ -2845,13 +2844,13 @@ mod tests {
         let at = hit.pos + hit.galley.rect.center().to_vec2();
         drop(rig.frame(vec![egui::Event::PointerMoved(at)], |ui| {
             let _ =
-                crate::widget::render(ui, egui::Id::new("prof"), &cap, &cfg, &theme, &mut state);
+                crate::widget::render(ui, egui::Id::unique("prof"), &cap, &cfg, &theme, &mut state);
         }));
         drop(
             rig.frame(egui_test_rig::ev::click(at, egui::Modifiers::NONE), |ui| {
                 let _ = crate::widget::render(
                     ui,
-                    egui::Id::new("prof"),
+                    egui::Id::unique("prof"),
                     &cap,
                     &cfg,
                     &theme,
@@ -2975,7 +2974,7 @@ mod tests {
         drop(rig.frame_dt(0.0, vec![], |ui| {
             let _ = crate::prof_workspace(
                 ui,
-                egui::Id::new("integrity"),
+                egui::Id::unique("integrity"),
                 &cap,
                 &cfg,
                 &theme,
@@ -2997,7 +2996,7 @@ mod tests {
         drop(rig.frame_dt(0.0, vec![], |ui| {
             let _ = crate::prof_workspace(
                 ui,
-                egui::Id::new("integrity"),
+                egui::Id::unique("integrity"),
                 &cap,
                 &cfg,
                 &theme,
@@ -3141,8 +3140,14 @@ mod tests {
         state.set_window(cap.time_range());
         let draw = |cap: &Capture, theme: &ProfTheme, state: &mut ProfState| {
             rig.frame_dt(0.0, vec![], |ui| {
-                let _ =
-                    crate::widget::render(ui, egui::Id::new("late-label"), cap, &cfg, theme, state);
+                let _ = crate::widget::render(
+                    ui,
+                    egui::Id::unique("late-label"),
+                    cap,
+                    &cfg,
+                    theme,
+                    state,
+                );
             })
         };
         let _ = draw(&cap, &theme, &mut state);
@@ -3357,8 +3362,14 @@ mod tests {
             );
             let draw = |state: &mut ProfState| {
                 rig.frame_dt(0.0, vec![], |ui| {
-                    let _ =
-                        crate::widget::render(ui, egui::Id::new("prof"), &cap, &cfg, &theme, state);
+                    let _ = crate::widget::render(
+                        ui,
+                        egui::Id::unique("prof"),
+                        &cap,
+                        &cfg,
+                        &theme,
+                        state,
+                    );
                 })
             };
             drop(draw(&mut state));
@@ -3490,7 +3501,7 @@ mod tests {
     fn frame(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
         let theme = ProfTheme::dark();
         rig.frame(vec![], |ui| {
-            let _ = crate::widget::render(ui, egui::Id::new("prof"), cap, cfg, &theme, st);
+            let _ = crate::widget::render(ui, egui::Id::unique("prof"), cap, cfg, &theme, st);
         })
     }
 

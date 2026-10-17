@@ -27,7 +27,7 @@ fn selected_body_above_default_copy_budget_does_not_replace_host_clipboard() {
     rig.frame(vec![], |ui| {
         let _ = graph_view(
             ui,
-            Id::new("copy-budget"),
+            Id::unique("copy-budget"),
             &graph,
             &cfg,
             &GraphTheme::dark(),
@@ -36,19 +36,19 @@ fn selected_body_above_default_copy_budget_does_not_replace_host_clipboard() {
     });
     state.select_only(node);
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("copy-budget")));
+        .memory_mut(|m| m.request_focus(Id::unique("copy-budget")));
     let mut host_clipboard = "existing host clipboard".to_owned();
     let out = rig.frame(vec![Event::Copy], |ui| {
         let _ = graph_view(
             ui,
-            Id::new("copy-budget"),
+            Id::unique("copy-budget"),
             &graph,
             &cfg,
             &GraphTheme::dark(),
             &mut state,
         );
     });
-    assert!(rig.ctx().memory(|m| m.has_focus(Id::new("copy-budget"))));
+    assert!(rig.ctx().memory(|m| m.has_focus(Id::unique("copy-budget"))));
     let copied = out.copied_text();
     if let Some(text) = copied.as_ref() {
         host_clipboard.clone_from(text);
@@ -89,7 +89,7 @@ fn unicode_copy_exact_threshold_and_node_limit_are_atomic_one_shot() {
         let out = rig.frame(events, |ui| {
             result = graph_view(
                 ui,
-                Id::new("small-copy"),
+                Id::unique("small-copy"),
                 &graph,
                 cfg,
                 &GraphTheme::dark(),
@@ -102,7 +102,7 @@ fn unicode_copy_exact_threshold_and_node_limit_are_atomic_one_shot() {
     state.select(a);
     state.select(b);
     rig.ctx()
-        .memory_mut(|m| m.request_focus(Id::new("small-copy")));
+        .memory_mut(|m| m.request_focus(Id::unique("small-copy")));
     let chord = Event::Key {
         key: egui::Key::C,
         physical_key: Some(egui::Key::C),

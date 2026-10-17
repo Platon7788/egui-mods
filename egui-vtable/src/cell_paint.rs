@@ -242,7 +242,7 @@ pub fn meter_widget_info_with(
     // Подпись и суффикс ограничены порознь: итог не длиннее 1078 символов.
     let mut label: String = label.chars().take(1014).collect();
     label.extend(suffix.chars().take(MAX_SUFFIX_CHARS));
-    let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, enabled, label);
+    let mut info = egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, enabled, label);
     info.value = match state {
         MeterState::Fraction(v) => Some(v),
         _ => None,

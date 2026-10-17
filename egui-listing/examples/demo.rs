@@ -939,7 +939,7 @@ impl eframe::App for App {
             .show(ui, |ui| {
                 let ev = listing(
                     ui,
-                    Id::new("listing"),
+                    Id::unique("listing"),
                     &self.src,
                     &self.cfg,
                     &self.theme,

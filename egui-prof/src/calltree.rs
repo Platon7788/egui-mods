@@ -714,8 +714,8 @@ pub(crate) fn show(
             }
             _ => true,
         };
-        // Допуск — кадр (см. `ProfState::wake_slack`).
-        if urgent || (tv.pending.is_none() && elapsed >= throttle - st.wake_slack) {
+        // Допуск — `state::WAKE_SLACK` (дрожание таймера).
+        if urgent || (tv.pending.is_none() && elapsed >= throttle - crate::state::WAKE_SLACK) {
             let garbage = st.range_jobs.cancel_tree_take_ready();
             tv.pending = None;
             if let Some(garbage) = garbage {
@@ -950,7 +950,8 @@ mod pilot_tests {
         state.set_tree_scope(ViewScope::History);
         let frame = |cap: &Capture, state: &mut ProfState| {
             rig.frame_dt(0.0, vec![], |ui| {
-                let _ = crate::widget::render(ui, Id::new("stream-tree"), cap, &cfg, &theme, state);
+                let _ =
+                    crate::widget::render(ui, Id::unique("stream-tree"), cap, &cfg, &theme, state);
             })
         };
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1173,8 +1174,14 @@ mod pilot_tests {
         state.set_view(crate::ProfView::CallTree);
         let frame = |state: &mut ProfState| {
             rig.frame_dt(0.0, vec![], |ui| {
-                let _ =
-                    crate::widget::render(ui, Id::new("deferred-tree"), &cap, &cfg, &theme, state);
+                let _ = crate::widget::render(
+                    ui,
+                    Id::unique("deferred-tree"),
+                    &cap,
+                    &cfg,
+                    &theme,
+                    state,
+                );
             })
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -1411,7 +1418,7 @@ mod pilot_tests {
                     let _ = rig.frame_dt(0.0, vec![], |ui| {
                         let _ = virtual_tree_with(
                             ui,
-                            Id::new("mask-pilot"),
+                            Id::unique("mask-pilot"),
                             &mut view.arena,
                             &Ctx {
                                 cap: &cap,
@@ -1441,7 +1448,7 @@ mod pilot_tests {
                     let _ = rig.frame_dt(0.0, vec![], |ui| {
                         let _ = virtual_tree_with(
                             ui,
-                            Id::new("mask-pilot"),
+                            Id::unique("mask-pilot"),
                             &mut view.arena,
                             &Ctx {
                                 cap: &cap,
@@ -1462,7 +1469,7 @@ mod pilot_tests {
                     let _ = rig.frame_dt(0.0, vec![], |ui| {
                         let _ = virtual_tree_with(
                             ui,
-                            Id::new("mask-pilot"),
+                            Id::unique("mask-pilot"),
                             &mut view.arena,
                             &Ctx {
                                 cap: &cap,

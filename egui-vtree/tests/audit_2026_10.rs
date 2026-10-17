@@ -48,7 +48,7 @@ fn start_editing_on_offscreen_node_requests_a_repaint_for_the_deferred_scroll() 
     let mut state = TreeState::new();
     let mut frame = |state: &mut TreeState| {
         rig.frame(vec![], |ui| {
-            virtual_tree(ui, Id::new("t"), &mut arena, &cols, &cfg, &theme, state);
+            virtual_tree(ui, Id::unique("t"), &mut arena, &cols, &cfg, &theme, state);
         })
         .repaint_delay()
     };
@@ -85,7 +85,7 @@ fn changed_visible_len_requests_one_repaint_for_count_shown_before_tree() {
     let mut frame = |state: &mut TreeState, shown: &mut Vec<usize>| {
         rig.frame(vec![], |ui| {
             shown.push(state.visible_len());
-            virtual_tree(ui, Id::new("c"), &mut arena, &cols, &cfg, &theme, state);
+            virtual_tree(ui, Id::unique("c"), &mut arena, &cols, &cfg, &theme, state);
         })
         .repaint_delay()
     };
@@ -121,11 +121,11 @@ fn nested_frame(
             .auto_shrink(false)
             .show(ui, |ui| {
                 ui.allocate_ui(Vec2::new(380.0, 200.0), |ui| {
-                    virtual_tree(ui, Id::new("nested"), arena, &cols, &cfg, &theme, state);
+                    virtual_tree(ui, Id::unique("nested"), arena, &cols, &cfg, &theme, state);
                 });
                 ui.add_space(800.0);
             });
-        offset = out.state.offset.y;
+        offset = out.state.clamped_offset().y;
     });
     offset
 }
@@ -197,7 +197,7 @@ fn copy_of_one_selected_node_stops_scanning_after_it() {
     let mut state = TreeState::new();
     let first = arena.roots()[2];
     state.select(first);
-    let id = Id::new("b1-tree");
+    let id = Id::unique("b1-tree");
     let mut rejected = None;
     let mut frame = |events: Vec<egui::Event>| {
         rig.frame(events, |ui| {

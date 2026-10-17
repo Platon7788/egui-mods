@@ -1,7 +1,7 @@
 //! Превью содержимого вкладки при наведении и отрисовка тела
 //! ([`TabControl::show_with_content`]).
 //!
-//! Как устроено (egui 0.36):
+//! Как устроено (egui 0.37):
 //! - содержимое рисуется тем же колбэком, что и тело, в отдельном
 //!   [`Area`] слоя [`Order::Tooltip`] в **исходных** координатах области
 //!   содержимого, а слой уменьшается `Context::set_transform_layer`
@@ -110,7 +110,7 @@ impl<T: TabItem> TabControl<T> {
     /// Действителен после первого [`Self::show`] (зависит от id родителя).
     ///
     /// Следствие: вкладку нельзя нарисовать дважды за кадр; глобальные
-    /// `Id::new(..)` внутри содержимого этим не изолируются.
+    /// `Id::unique(..)` внутри содержимого этим не изолируются.
     #[must_use]
     pub fn content_id(&self, id: TabId) -> Id {
         self.base_id.with(("content", id))
@@ -166,7 +166,7 @@ impl<T: TabItem> TabControl<T> {
                 };
                 let id = self.content_id(a);
                 let item = &mut self.entries[idx].item;
-                ui.scope_builder(UiBuilder::new().id(id).max_rect(rect), |ui| {
+                ui.scope_builder(UiBuilder::new().scope_id(id).max_rect(rect), |ui| {
                     content(ui, a, item, cc);
                 });
             }
@@ -309,7 +309,7 @@ impl<T: TabItem> TabControl<T> {
                 let visible = ui.is_visible() && !ui.is_sizing_pass();
                 if render_now {
                     ui.scope_builder(
-                        UiBuilder::new().id(content_id).max_rect(content_rect),
+                        UiBuilder::new().scope_id(content_id).max_rect(content_rect),
                         |ui| content(ui, tab, item, cc),
                     );
                 }

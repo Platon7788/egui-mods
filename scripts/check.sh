@@ -77,12 +77,12 @@ cargo check -p egui-host --no-default-features --features system-fonts
 cargo test -p egui-host --no-default-features --features system-fonts --lib
 cargo test -p egui-host --no-default-features --doc
 cargo test -p egui-theme-kit --no-default-features --test t04_splitter
-if cargo tree -p egui-host --no-default-features --edges normal --depth 1 | rg -q 'skrifa'; then
-    echo "egui-host без system-fonts подключает skrifa" >&2
+if cargo tree -p egui-host --no-default-features --edges normal | rg -q 'egui_system_font_provider|fontique'; then
+    echo "egui-host без system-fonts подключает поиск системных шрифтов" >&2
     exit 1
 fi
-# Парсер шрифтов host обязан совпадать с версией epaint: у потребителей
-# (VectRE) cargo deny с multiple-versions = "deny".
+# Провайдер системных шрифтов не должен приносить второй skrifa/read-fonts
+# рядом с epaint: у потребителей (VectRE) cargo deny с multiple-versions = "deny".
 for feats in system-fonts tray,system-fonts; do
     if cargo tree -d -e normal -p egui-host --no-default-features --features "$feats" | rg -q '^(skrifa|read-fonts) '; then
         echo "egui-host ($feats): второй skrifa/read-fonts в графе" >&2

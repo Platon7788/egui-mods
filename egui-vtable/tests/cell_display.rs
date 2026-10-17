@@ -100,7 +100,7 @@ fn frame(
         }
         egui_vtable::virtual_table(
             ui,
-            Id::new("display"),
+            Id::unique("display"),
             source,
             0,
             &[ColumnDef::new("value").fixed(width).min(0.0)],
@@ -175,7 +175,7 @@ fn utf8_preview_colors_do_not_truncate_raw_clipboard_or_editor() {
             .any(|section| section.format.color == Color32::RED)
     );
     rig.ctx()
-        .memory_mut(|memory| memory.request_focus(Id::new("display")));
+        .memory_mut(|memory| memory.request_focus(Id::unique("display")));
     let copy = frame(&rig, &src, &mut state, 150.0, None, vec![Event::Copy], true);
     assert_eq!(copy.copied_text(), Some(format!("{raw}\n")));
     assert!(state.start_editing(0, 0, raw.clone()));

@@ -98,7 +98,16 @@ fn t1_visible_rows_only_10k() {
     let theme = theme();
     let mut state = TableState::new();
     let shapes = rig.frame(vec![], |ui| {
-        virtual_table(ui, Id::new("t1"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        virtual_table(
+            ui,
+            Id::unique("t1"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
     let texts = shapes.text_hits();
     // Максимум по 20 текстов на колонку → 2 колонки * 20 = 40 верхний потолок.
@@ -119,7 +128,16 @@ fn t2_no_shape_outside_rect() {
     let theme = theme();
     let mut state = TableState::new();
     let shapes = rig.frame(vec![], |ui| {
-        virtual_table(ui, Id::new("t2"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        virtual_table(
+            ui,
+            Id::unique("t2"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
     let outer = Rect::from_min_size(Pos2::ZERO, rig.size());
     let mut worst_over = 0.0_f32;
@@ -147,14 +165,32 @@ fn t4_header_click_toggles_sort() {
 
     // Первый кадр — виджет размещается, ловим позицию первой колонки заголовка.
     let _ = rig.frame(vec![], |ui| {
-        virtual_table(ui, Id::new("t4"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        virtual_table(
+            ui,
+            Id::unique("t4"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
 
     // Клик в центр первой колонки заголовка (~(40, 9) с row_h=18).
     let click_pos = Pos2::new(40.0, 9.0);
     let click_events = ev::click(click_pos, Modifiers::NONE);
     let _ = rig.frame(click_events, |ui| {
-        virtual_table(ui, Id::new("t4"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        virtual_table(
+            ui,
+            Id::unique("t4"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
     assert_eq!(
         state.sort(),
@@ -165,7 +201,16 @@ fn t4_header_click_toggles_sort() {
     // Ещё раз — инвертирует.
     let click_events2 = ev::click(click_pos, Modifiers::NONE);
     let _ = rig.frame(click_events2, |ui| {
-        virtual_table(ui, Id::new("t4"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        virtual_table(
+            ui,
+            Id::unique("t4"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
     assert_eq!(
         state.sort(),
@@ -189,7 +234,16 @@ fn t7_resize_clamps_to_min() {
     // Программный ресайз в 5 px — должен подняться до min=50.
     let _ = state.set_column_width(0, 5.0);
     let _ = rig.frame(vec![], |ui| {
-        virtual_table(ui, Id::new("t7"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        virtual_table(
+            ui,
+            Id::unique("t7"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
     // Ширина в state остаётся как задали; компонент, однако, не должен рисовать
     // ниже min — этот аспект проверяем по факту, что и хранение override, и
@@ -212,7 +266,7 @@ fn t9a_empty_table_no_panic() {
     let shapes = rig.frame(vec![], |ui| {
         virtual_table(
             ui,
-            Id::new("t9a"),
+            Id::unique("t9a"),
             &rows,
             0,
             &cols,
@@ -240,7 +294,7 @@ fn t9b_single_row_no_panic() {
     let _ = rig.frame(vec![], |ui| {
         virtual_table(
             ui,
-            Id::new("t9b"),
+            Id::unique("t9b"),
             &rows,
             0,
             &cols,
@@ -295,12 +349,30 @@ fn t8_index_cache_not_rebuilt_on_same_key() {
 
     // Прогреваем.
     let _ = rig.frame(vec![], |ui| {
-        virtual_table(ui, Id::new("t8"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        virtual_table(
+            ui,
+            Id::unique("t8"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
 
     let a = std::time::Instant::now();
     let _ = rig.frame(vec![], |ui| {
-        virtual_table(ui, Id::new("t8"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        virtual_table(
+            ui,
+            Id::unique("t8"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
     let hot = a.elapsed();
 
@@ -340,7 +412,7 @@ fn t10_keyboard_nav_keeps_focus_across_frames() {
     let mut state = TableState::new();
     let run = |ev: Vec<egui::Event>, state: &mut TableState| {
         let _ = rig.frame(ev, |ui| {
-            virtual_table(ui, Id::new("t10"), &rows, 0, &cols, &cfg, &theme, state);
+            virtual_table(ui, Id::unique("t10"), &rows, 0, &cols, &cfg, &theme, state);
         });
     };
     run(vec![], &mut state);
@@ -390,7 +462,7 @@ fn t11_inline_edit_commits_on_enter() {
     let mut last = None;
     let run = |ev: Vec<egui::Event>, state: &mut TableState, last: &mut Option<String>| {
         let _ = rig.frame(ev, |ui| {
-            let e = virtual_table(ui, Id::new("t11"), &rows, 0, &cols, &cfg, &theme, state);
+            let e = virtual_table(ui, Id::unique("t11"), &rows, 0, &cols, &cfg, &theme, state);
             if let Some((_, _, v)) = e.cell_edit_committed {
                 *last = Some(v);
             }
@@ -511,7 +583,7 @@ fn t12_ctx_rows_chars_sizing_nulls_last_view_shown() {
         let shapes = rig.frame(events, |ui| {
             ev = egui_vtable::virtual_table_with(
                 ui,
-                Id::new("t12"),
+                Id::unique("t12"),
                 &rows,
                 &ctx,
                 0,
@@ -566,7 +638,7 @@ fn t13_selection_follows_keys_across_versions() {
         rig.frame(vec![], |ui| {
             let _ = egui_vtable::virtual_table_with(
                 ui,
-                Id::new("t13"),
+                Id::unique("t13"),
                 rows,
                 &ctx,
                 version,
@@ -610,7 +682,7 @@ fn t14_external_sort_keeps_order_and_snap_scroll() {
     state.set_sort(Some((0, false)));
     let run = |state: &mut TableState| {
         let shapes = rig.frame(vec![], |ui| {
-            let _ = virtual_table(ui, Id::new("t14"), &rows, 0, &cols, &cfg, &theme, state);
+            let _ = virtual_table(ui, Id::unique("t14"), &rows, 0, &cols, &cfg, &theme, state);
         });
         shapes
     };
@@ -642,7 +714,7 @@ fn t14_external_sort_keeps_order_and_snap_scroll() {
         |ui| {
             let _ = virtual_table(
                 ui,
-                Id::new("t14"),
+                Id::unique("t14"),
                 &rows,
                 0,
                 &cols,
@@ -676,7 +748,7 @@ fn t15_hovered_event_and_hover_text() {
         let shapes = rig.frame(events, |ui| {
             ev = egui_vtable::virtual_table_with(
                 ui,
-                Id::new("t15"),
+                Id::unique("t15"),
                 &rows,
                 &ctx,
                 0,
@@ -767,7 +839,7 @@ fn t16_arrow_cell_is_vector_not_glyph() {
     let out = rig.frame(vec![], |ui| {
         let _ = virtual_table(
             ui,
-            Id::new("t16"),
+            Id::unique("t16"),
             &rows,
             0,
             &cols,
@@ -804,7 +876,7 @@ fn t17_cell_texture_shifts_text_and_yields_in_narrow_column() {
         let out = rig.frame(vec![], |ui| {
             let _ = virtual_table(
                 ui,
-                Id::new("t17"),
+                Id::unique("t17"),
                 &rows,
                 0,
                 &cols,
@@ -879,7 +951,7 @@ fn t18_badge_renders_as_pill_with_explicit_colors_and_hugs_text() {
     let out = rig.frame(vec![], |ui| {
         let _ = virtual_table(
             ui,
-            Id::new("t18"),
+            Id::unique("t18"),
             &rows,
             0,
             &cols,
@@ -937,7 +1009,7 @@ fn t18_badge_does_not_emit_cell_clicked() {
     rig.frame(vec![], |ui| {
         let _ = virtual_table(
             ui,
-            Id::new("t18c"),
+            Id::unique("t18c"),
             &rows,
             0,
             &cols,
@@ -951,7 +1023,7 @@ fn t18_badge_does_not_emit_cell_clicked() {
     let events = rig.frame(ev::click(click_at, Modifiers::NONE), |ui| {
         ev = virtual_table(
             ui,
-            Id::new("t18c"),
+            Id::unique("t18c"),
             &rows,
             0,
             &cols,
@@ -978,7 +1050,16 @@ fn zero_or_nan_row_h_does_not_hang_or_panic() {
     let mut state = TableState::new();
     cfg.row_h = 0.0;
     rig.frame(vec![], |ui| {
-        let _ = virtual_table(ui, Id::new("z"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        let _ = virtual_table(
+            ui,
+            Id::unique("z"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
     assert!(
         state.scroll_row().is_finite(),
@@ -986,7 +1067,16 @@ fn zero_or_nan_row_h_does_not_hang_or_panic() {
     );
     cfg.row_h = f32::NAN;
     rig.frame(vec![], |ui| {
-        let _ = virtual_table(ui, Id::new("z"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        let _ = virtual_table(
+            ui,
+            Id::unique("z"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
     assert!(state.scroll_row().is_finite());
 }
@@ -1009,7 +1099,16 @@ fn ctrl_c_works_even_when_keyboard_nav_disabled() {
     // Прогрев фокуса.
     let center = Pos2::new(100.0, 100.0);
     rig.frame(ev::click(center, Modifiers::NONE), |ui| {
-        let _ = virtual_table(ui, Id::new("cc"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        let _ = virtual_table(
+            ui,
+            Id::unique("cc"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
     });
     // Ctrl+C
     let m = Modifiers {
@@ -1020,7 +1119,16 @@ fn ctrl_c_works_even_when_keyboard_nav_disabled() {
     rig.frame(
         vec![Event::ModifiersChanged(m), ev::key_event(Key::C, true, m)],
         |ui| {
-            let _ = virtual_table(ui, Id::new("cc"), &rows, 0, &cols, &cfg, &theme, &mut state);
+            let _ = virtual_table(
+                ui,
+                Id::unique("cc"),
+                &rows,
+                0,
+                &cols,
+                &cfg,
+                &theme,
+                &mut state,
+            );
             // Забираем copy-команду из output.
             commands.extend(ui.ctx().output(|o| o.commands.clone()));
         },
@@ -1060,8 +1168,17 @@ fn filtered_len_matches_rendered_rows_in_same_frame() {
         assert_eq!(n, expected, "filtered_len({filter:?})");
         let mut shown = usize::MAX;
         rig.frame(vec![], |ui| {
-            shown =
-                virtual_table(ui, Id::new("fl"), &rows, 0, &cols, &cfg, &theme, &mut state).shown;
+            shown = virtual_table(
+                ui,
+                Id::unique("fl"),
+                &rows,
+                0,
+                &cols,
+                &cfg,
+                &theme,
+                &mut state,
+            )
+            .shown;
         });
         assert_eq!(shown, n, "виджет рисует столько же, сколько посчитано");
         assert_eq!(state.visible_len(), n);
@@ -1114,7 +1231,7 @@ fn huge_table_far_scroll_paints_one_row_per_y() {
             out = Some(rig.frame(vec![], |ui| {
                 virtual_table(
                     ui,
-                    Id::new("huge"),
+                    Id::unique("huge"),
                     &rows,
                     0,
                     &cols,
@@ -1167,7 +1284,16 @@ fn changed_visible_len_requests_one_repaint_for_count_shown_before_table() {
     let frame = |rig: &Rig, state: &mut TableState, shown: &mut Vec<usize>| {
         rig.frame(vec![], |ui| {
             shown.push(state.visible_len());
-            virtual_table(ui, Id::new("count"), &rows, 0, &cols, &cfg, &theme, state);
+            virtual_table(
+                ui,
+                Id::unique("count"),
+                &rows,
+                0,
+                &cols,
+                &cfg,
+                &theme,
+                state,
+            );
         })
         .repaint_delay()
     };
@@ -1225,7 +1351,7 @@ fn run_label_frame(
     let cfg = TableConfig::default();
     let theme = theme();
     rig.frame(events, |ui| {
-        let _ = virtual_table(ui, Id::new("lbl"), rows, 0, &cols, &cfg, &theme, state);
+        let _ = virtual_table(ui, Id::unique("lbl"), rows, 0, &cols, &cfg, &theme, state);
     })
 }
 
@@ -1385,7 +1511,7 @@ fn keyed_rows_keep_click_and_double_click_across_data_revisions() {
     };
     let theme = theme();
     let cols = vec![ColumnDef::new("packet")];
-    let id = Id::new("stable_keys");
+    let id = Id::unique("stable_keys");
     for _ in 0..2 {
         rig.frame(vec![], |ui| {
             virtual_table(ui, id, &data, 0, &cols, &cfg, &theme, &mut state);

@@ -172,7 +172,7 @@ struct FocusTrace {
 }
 
 fn focus_key(ctx: &Context) -> Id {
-    Id::new(("egui-window::focus-trace", ctx.viewport_id()))
+    Id::unique(("egui-window::focus-trace", ctx.viewport_id()))
 }
 
 pub(crate) fn note_text_focus(ctx: &Context) {

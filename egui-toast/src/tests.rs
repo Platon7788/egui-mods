@@ -459,7 +459,7 @@ fn gap_between_cards_does_not_block_underlying() {
     let mut clicked = false;
     let frame = |toasts: &mut Toasts, evs: Vec<Event>, clicked: &mut bool| {
         rig.frame(evs, |ui| {
-            let r = ui.interact(rig.screen_rect(), Id::new("under"), Sense::click());
+            let r = ui.interact(rig.screen_rect(), Id::unique("under"), Sense::click());
             *clicked |= r.clicked();
             let _ = toasts.show(ui.ctx());
         });

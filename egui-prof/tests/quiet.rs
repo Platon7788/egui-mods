@@ -77,7 +77,7 @@ fn scenario(p: &Profiler) {
     st.set_paused(true);
     st.set_view(ProfView::Memory);
     let live = LiveCollector::new(p.clone()).expect("поток приёма");
-    let mut panel = ProfPanel::new(Id::new("panel")).with_live(live);
+    let mut panel = ProfPanel::new(Id::unique("panel")).with_live(live);
     panel.state.set_view(ProfView::Memory);
     // Счётчики целостности — после прогрева (первые кадры): блоки,
     // выделенные до установки профайлера (учёт ещё не писал), освобождаются
@@ -87,7 +87,7 @@ fn scenario(p: &Profiler) {
 
     // Id — до зоны: `Id::new` в отладочной сборке egui хранит строку
     // (выделение программы, а не панели).
-    let id = Id::new("prof");
+    let id = Id::unique("prof");
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut frames = 0;
     loop {

@@ -23,27 +23,16 @@ impl eframe::App for Demo {
                 ui.ctx().request_repaint();
             }
             if self.frames == 3 {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
-            }
-            let images = ui.input(|i| {
-                i.events
-                    .iter()
-                    .filter_map(|e| match e {
-                        egui::Event::Screenshot { image, .. } => Some(image.clone()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-            });
-            for image in images {
-                use std::io::Write;
                 let path = self.capture.take().expect("один снимок");
-                let mut file =
-                    std::io::BufWriter::new(std::fs::File::create(path).expect("файл снимка"));
-                writeln!(file, "P6\n{} {}\n255", image.width(), image.height()).unwrap();
-                for p in &image.pixels {
-                    file.write_all(&[p.r(), p.g(), p.b()]).unwrap();
-                }
+                ui.ctx().request_screenshot(move |image| {
+                    use std::io::Write;
+                    let mut file =
+                        std::io::BufWriter::new(std::fs::File::create(path).expect("файл снимка"));
+                    writeln!(file, "P6\n{} {}\n255", image.width(), image.height()).unwrap();
+                    for p in &image.pixels {
+                        file.write_all(&[p.r(), p.g(), p.b()]).unwrap();
+                    }
+                });
             }
         }
         if let Some(seconds) = self.seconds {
@@ -96,7 +85,7 @@ impl eframe::App for Demo {
         );
         let out = splitter(
             ui,
-            ui.id().with("column"),
+            ui.scope_id().with("column"),
             SplitAxis::Horizontal,
             &mut self.width,
             bar,
@@ -120,7 +109,7 @@ impl eframe::App for Demo {
         );
         let out = splitter(
             ui,
-            ui.id().with("rows"),
+            ui.scope_id().with("rows"),
             SplitAxis::Vertical,
             &mut self.height,
             bar,

@@ -74,7 +74,7 @@ fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
 fn live_panel_is_idle_without_data_and_repaints_on_data_events() {
     let p = manual();
     let live = LiveCollector::new(p.clone()).expect("поток приёма");
-    let mut panel = ProfPanel::new(Id::new("live-events")).with_live(live);
+    let mut panel = ProfPanel::new(Id::unique("live-events")).with_live(live);
     let rig = Rig::new([1000.0, 600.0]);
     let _ = show(&rig, &mut panel);
     panel.live().unwrap().flush();
@@ -147,7 +147,7 @@ fn self_profiling_ui_does_not_spin_the_live_panel() {
     let p = manual();
     let mut s = Slots::default();
     let live = LiveCollector::new(p.clone()).expect("поток приёма");
-    let mut panel = ProfPanel::new(Id::new("live-self")).with_live(live);
+    let mut panel = ProfPanel::new(Id::unique("live-self")).with_live(live);
     let rig = Rig::new([1000.0, 600.0]);
     let _ = show(&rig, &mut panel);
     for n in 1..=20u64 {
@@ -193,7 +193,7 @@ fn hidden_live_panel_detaches_history_and_stays_asleep() {
     let p = manual();
     let live = LiveCollector::new(p.clone()).expect("поток приёма");
     let sinks = p.sink_count();
-    let mut panel = ProfPanel::new(Id::new("live-hidden")).with_live(live);
+    let mut panel = ProfPanel::new(Id::unique("live-hidden")).with_live(live);
     let rig = Rig::new([1000.0, 600.0]);
     let _ = show(&rig, &mut panel);
     zone_elsewhere(&p);
@@ -251,7 +251,7 @@ fn hidden_live_panel_detaches_history_and_stays_asleep() {
     );
 
     // Без живого коллектора скрывать нечего.
-    let mut none = ProfPanel::new(Id::new("none-hidden"));
+    let mut none = ProfPanel::new(Id::unique("none-hidden"));
     assert!(!none.set_visible(false));
     assert!(none.is_visible());
 }
@@ -261,7 +261,7 @@ fn panel_saves_exports_and_loads_a_baseline_in_background() {
     let p = manual();
     let mut s = Slots::default();
     let live = LiveCollector::new(p.clone()).expect("поток приёма");
-    let mut panel = ProfPanel::new(Id::new("io")).with_live(live);
+    let mut panel = ProfPanel::new(Id::unique("io")).with_live(live);
     let rig = Rig::new([1000.0, 600.0]);
     let _ = show(&rig, &mut panel);
     for _ in 0..3 {
@@ -318,6 +318,6 @@ fn panel_saves_exports_and_loads_a_baseline_in_background() {
     let _ = std::fs::remove_dir_all(&dir);
 
     // Панели без своей истории сохранять нечего.
-    let mut empty = ProfPanel::new(Id::new("io-empty"));
+    let mut empty = ProfPanel::new(Id::unique("io-empty"));
     assert!(empty.save_to(dir.join("x.prof")).is_err());
 }
