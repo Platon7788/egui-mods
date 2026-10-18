@@ -346,7 +346,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "egui-vtable bounded streaming",
         eframe::NativeOptions {
-            renderer: eframe::Renderer::Glow,
             viewport: egui::ViewportBuilder::default().with_inner_size([1100., 700.]),
             ..Default::default()
         },

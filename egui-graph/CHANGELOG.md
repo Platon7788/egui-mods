@@ -4,6 +4,7 @@
 
 ### egui 0.37 (2026-10-17)
 
+- Демо: eframe на wgpu (DX12, `wgpu_no_default_features` + wgpu `dx12`/`wgsl`, как у egui-host) вместо glow — OpenGL из графа примеров убран.
 - Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
 - Во встроенных шрифтах egui 0.37 нет «⚠» — строки-предупреждения подсказки начинаются значком `ICON_WARNING` из `egui-icons` (`egui_icons::install` в `graph_view_with`).
 

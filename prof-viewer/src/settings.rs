@@ -924,7 +924,7 @@ mod tests {
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while writer.busy() {
             assert!(std::time::Instant::now() < until);
-            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(*revisions.lock().unwrap(), vec![1, latest]);
         let done = writer.take_done();

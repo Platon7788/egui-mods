@@ -22,36 +22,12 @@ useful-lib из её `NEXT.md`); правила — [`AGENTS.md`](../AGENTS.md).
 | Границы ресурсов | `egui-prof` | metadata COW / последние pending owners, общий RSS и весь кадр UI без жёсткого cap; хвосты времени на больших Unicode-входах; CLI auto-hot Source может сохранить шаг Scope (P2) |
 | Native acceptance | `egui-prof`, `prof-viewer` | полные PDB, живой SHM, IME/DPI, multi-viewport |
 
-## eframe/glow: PR #8461 в eframe 0.37.0 — осталась нативная проверка
+## OpenGL (glow) в workspace — снят (2026-10-18)
 
-[PR #8461](https://github.com/emilk/egui/pull/8461) слит 2026-10-06; итоговый
-[commit `0ac5a6a`](https://github.com/emilk/egui/commit/0ac5a6a7faf0ac6c8907890e88a02fb9b647383b)
-отслеживает viewport, на поверхности которого GL-контекст действительно сделан
-current, и учитывает уничтожение поверхности (переносить в приложение только
-shortcut «одно окно» нельзя). Workspace переведён на `eframe 0.37.0`: в его
-`native/glow_integration.rs` (строки 1123–1163) отслеживается `current_viewport`
-и сбрасывается в `None` при make-not-current — эквивалент `0ac5a6a`, сверено по
-исходнику релиза. Первые два пункта ниже выполнены; открыта нативная проверка.
-
-Область: `prof-viewer` и демо с eframe feature `glow` (`eframe::run_native`).
-`egui-host` и VectRE на wgpu не затронуты. Обновление одного `glow` eframe не
-заменяет. Политика — только released stable: без git/main override и
-локального patch.
-
-Приёмка (первые два пункта закрыты переходом на 0.37.0):
-
-- Проверить в исходнике конкретного релиза итоговый commit или эквивалент
-  (actual current viewport, инвалидация tracking при уничтожении поверхности);
-  ссылки на merged PR недостаточно.
-- Согласованно обновить egui/eframe-семейство и `Cargo.lock`, проверить
-  ограничения path-потребителей, пройти `bash scripts/check.sh`.
-- На Windows с настоящим eframe/glow: одно и несколько окон,
-  immediate/deferred viewports, закрытие и повторное открытие дочернего окна,
-  доступные suspend/resume; корректность изображения и lifecycle, CPU — парными
-  замерами до/после в одинаковой конфигурации. Недоступный переход отметить
-  непроверенным. Headless Rig native GL context switches не проверяет.
-
-Статус: **не применено; ожидает релиза и проверок**.
+`prof-viewer` на egui-host (wgpu: DX12 → WARP), все демо — eframe с
+`wgpu_no_default_features` и wgpu `dx12` + `wgsl` (как у egui-host): glow и
+GL-бэкенд wgpu-hal в графе отсутствуют. Прежний пункт про eframe/glow
+(PR #8461, нативная проверка переключения GL-контекста) снят вместе с glow.
 
 ## VectRE
 

@@ -62,8 +62,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
-use eframe::egui;
 use egui::{Id, RichText};
+use egui_host::chrome::{ChromeLabels, ChromeStyle, TitleBar};
 use egui_icons::icons::{ICON_ARROW_FORWARD, ICON_CLOSE};
 use egui_prof::prof_symbols::{ErrorKind, ModuleState, SymbolError, SymbolSource};
 use egui_prof::{
@@ -600,7 +600,7 @@ enum DialogAction {
     PickSymbolDir,
 }
 
-/// Только main владеет ожиданием: после возврата eframe, когда окно уже
+/// Только main владеет ожиданием: после возврата хоста, когда окно уже
 /// закрыто. Сервисы регистрируют handles без глобального реестра потоков.
 #[derive(Clone, Default)]
 struct ViewerShutdown(Arc<Mutex<ViewerShutdownState>>);
@@ -1882,11 +1882,40 @@ impl Drop for Viewer {
     }
 }
 
-impl eframe::App for Viewer {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl egui_host::HostApp for Viewer {
+    type Msg = ();
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut egui_host::Frame) {
         // Вьюер, собранный с `prof-alloc` (например, чтобы профилировать
         // его самого), не пишет свой кадр в учёт памяти.
         let _quiet = prof_core::mem::quiet();
+        // Окно без системных декораций: заголовок и края — `egui_host::chrome`.
+        let window_rect = ui.max_rect();
+        let style = ChromeStyle::from_visuals(ui.visuals());
+        let l = self.lang();
+        egui::Panel::top("titlebar")
+            .frame(egui::Frame::NONE)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                let bar = TitleBar {
+                    labels: ChromeLabels {
+                        minimize: tr!(l, "Свернуть", "Minimize"),
+                        maximize: tr!(l, "Развернуть", "Maximize"),
+                        restore: tr!(l, "Восстановить", "Restore"),
+                        close: tr!(l, "Закрыть", "Close"),
+                    },
+                    ..TitleBar::new("prof-viewer", &style)
+                };
+                egui_host::chrome::title_bar(ui, frame, &bar);
+            });
+        self.frame_ui(ui);
+        egui_host::chrome::resize_zones(ui, frame, window_rect, &style);
+    }
+}
+
+impl Viewer {
+    /// Содержимое окна под заголовком.
+    fn frame_ui(&mut self, ui: &mut egui::Ui) {
         self.screenshot(&ui.ctx().clone());
         self.poll_done();
         #[cfg(windows)]
@@ -2150,27 +2179,26 @@ fn args() -> (String, Vec<PathBuf>) {
     (lobby, files)
 }
 
-fn main() -> eframe::Result<()> {
+fn main() -> Result<(), String> {
     let (lobby, files) = args();
-    let opts = eframe::NativeOptions {
-        // Нужен возврат в main для drain принятых записей и BYE сессий.
-        run_and_return: true,
-        viewport: egui::ViewportBuilder::default()
-            .with_title("prof-viewer")
-            .with_inner_size([1440.0, 900.0]),
-        ..Default::default()
-    };
+    // egui-host: wgpu (DX12 → WARP), событийный темп кадров. `run`
+    // возвращается в main — нужно для drain принятых записей и BYE сессий.
+    let host = egui_host::Host::<()>::new().map_err(|e| e.to_string())?;
+    let config = egui_host::HostConfig::new("prof-viewer")
+        .size(egui::vec2(1440.0, 900.0))
+        .min_size(egui::vec2(640.0, 400.0));
     let shutdown = ViewerShutdown::default();
     let services = shutdown.clone();
-    let result = eframe::run_native(
-        "prof-viewer",
-        opts,
-        Box::new(move |cc| {
-            let mut viewer = Viewer::new(&cc.egui_ctx, lobby, files);
+    // `run` возвращает приложение: освободить Viewer до `shutdown.wait()` —
+    // его сервисы (I/O, запись настроек, сессии) завершаются по его Drop.
+    let result = host
+        .run(config, move |cc| {
+            let mut viewer = Viewer::new(cc.egui_ctx, lobby, files);
             viewer.register_shutdown(services);
-            Ok(Box::new(viewer))
-        }),
-    );
+            viewer
+        })
+        .map(drop)
+        .map_err(|e| e.to_string());
     // К этому моменту event loop закрыт: fsync/commit не задерживают кадр.
     // Принудительное завершение процесса этой гарантии не предоставляет.
     shutdown.wait();
@@ -2206,7 +2234,9 @@ mod tests {
                 std::time::Instant::now() < until,
                 "запись настроек не завершилась"
             );
-            std::thread::yield_now();
+            // Сон, а не yield: под полной загрузкой yield-цикл отнимает
+            // процессор у фонового потока, которого ждёт.
+            std::thread::sleep(Duration::from_millis(1));
         }
         viewer.poll_settings();
     }
@@ -2216,7 +2246,9 @@ mod tests {
         while viewer.io.busy() > 0 {
             viewer.poll_done();
             assert!(std::time::Instant::now() < until, "I/O не завершился");
-            std::thread::yield_now();
+            // Сон, а не yield: под полной загрузкой yield-цикл отнимает
+            // процессор у фонового потока, которого ждёт.
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
 
@@ -2664,7 +2696,9 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "старый сервис не освобождён"
             );
-            std::thread::yield_now();
+            // Сон, а не yield: под полной загрузкой yield-цикл отнимает
+            // процессор у фонового потока, которого ждёт.
+            std::thread::sleep(Duration::from_millis(1));
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2816,7 +2850,9 @@ mod tests {
                 v.poll_done();
             }
             assert!(std::time::Instant::now() < deadline, "итог не пришёл");
-            std::thread::yield_now();
+            // Сон, а не yield: под полной загрузкой yield-цикл отнимает
+            // процессор у фонового потока, которого ждёт.
+            std::thread::sleep(Duration::from_millis(1));
         }
         assert!(repaints.load(Ordering::Relaxed) > before, "кадр по событию");
         assert_eq!(v.tabs.iter().count(), 1, "{}", v.status);

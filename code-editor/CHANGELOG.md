@@ -4,6 +4,7 @@
 
 ### egui 0.37 (2026-10-17)
 
+- Демо: eframe на wgpu (DX12, `wgpu_no_default_features` + wgpu `dx12`/`wgsl`, как у egui-host) вместо glow — OpenGL из графа примеров убран.
 - Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
 - IME: композицию завершают и новые пути `TextEdit` 0.37 — вставка PRIMARY средней кнопкой (`Event::MiddleClickPaste`) и AccessKit `ReplaceSelectedText`.
 

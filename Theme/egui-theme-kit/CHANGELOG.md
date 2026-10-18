@@ -4,6 +4,7 @@
 
 ### egui 0.37 (2026-10-17)
 
+- Демо: eframe на wgpu (DX12, `wgpu_no_default_features` + wgpu `dx12`/`wgsl`, как у egui-host) вместо glow — OpenGL из графа примеров убран.
 - Фича `icons` — мост `widgets::icon_theme` к `egui-icons` (создание — `ok`, правка — `accent`, откат — `warn`, удаление — `danger`); `WidgetThemes::icons`; `ActiveTheme` кладёт тему значков в контекст при создании, смене пака и после правок `with_overrides`. Входит в `widgets`. Демо показывает значки в панели.
 - Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
 

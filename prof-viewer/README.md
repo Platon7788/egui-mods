@@ -4,6 +4,12 @@ External viewer for `prof-core` recordings: live applications over shared
 memory (`prof-shm`) and `.prof` files, every source in its own tab with the
 full `egui-prof` panel.
 
+The window runs on [`egui-host`](../egui-host): wgpu (DX12, falling back to
+WARP, so it opens over RDP and in VMs without a GPU), event-driven frame
+pacing (no frames while idle), skipping of unchanged frames, and the
+`egui_host::chrome` title bar and resize edges (window button names follow the
+viewer language).
+
 ```text
 cargo run -p prof-viewer --release -- [--lobby NAME] [FILE.prof …]
 ```
@@ -195,7 +201,8 @@ stacks of that call site as soon as one of its zones has a stack.
 
 `PROF_VIEWER_SCREENSHOT=out.png` (and `PROF_VIEWER_SCREENSHOT_AFTER_MS`,
 default 3000): the viewer takes a screenshot of its own window through egui
-(`ViewportCommand::Screenshot`), saves it as PNG and exits — used to verify
+(`Context::request_screenshot`, captured by egui-host from the frame it
+renders), saves it as PNG and exits — used to verify
 the live path end to end (demo with `--shm` + viewer). For example, the
 Stack / Source view with names from the demo's PDB:
 

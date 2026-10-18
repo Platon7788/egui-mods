@@ -26,7 +26,9 @@ serde = ["dep:serde"]
 egui-test-rig = { path = "../egui-test-rig" }
 # Значки в демо (во встроенных шрифтах egui 0.37 нет стрелок, «✓» и emoji).
 egui-icons    = { path = "../egui-icons" }
-eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
+# Бэкенд wgpu для демо — как у egui-host: DX12 (WARP — тот же DX12), без OpenGL.
+wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "wgsl"] }
 # JSON-roundtrip раскладки в тестах фичи `serde`.
 serde_json = "1.0.151"
 

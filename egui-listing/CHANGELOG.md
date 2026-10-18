@@ -4,6 +4,7 @@
 
 ### egui 0.37 (2026-10-17)
 
+- Демо: eframe на wgpu (DX12, `wgpu_no_default_features` + wgpu `dx12`/`wgsl`, как у egui-host) вместо glow — OpenGL из графа примеров убран.
 - Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
 - Во встроенных шрифтах egui 0.37 нет «→ ← ⏎ ⚠» в пропорциональном шрифте и «⏎ ⚠» в моноширинном — заголовки секций xrefs — `ICON_ARROW_FORWARD`/`ICON_ARROW_BACK`, кнопка «Поставить» — `ICON_KEYBOARD_RETURN` (имя AccessKit — «Поставить»), предупреждение в подсказке — `ICON_WARNING` из `egui-icons` (`egui_icons::install` в `listing`); тег анти-дизассемблера `knowledge` (уходит и в AccessKit) начинается ASCII «!» вместо «⚠».
 
