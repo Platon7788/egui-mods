@@ -40,7 +40,7 @@ use crate::session::{Recheck, RecheckGate, SessionState};
 const SESSION_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 #[cfg(feature = "tray")]
 use crate::tray::{Tray, TrayEvent};
-use crate::wake::{Inbox, Sender, WakeState, Waker, channel, install_repaint_callback, waker};
+use crate::wake::{Inbox, Sender, WakeState, Waker, channel, install_repaint_observer, waker};
 
 /// Отступ от краёв монитора при ограничении размера окна (логические
 /// пиксели): запас под панель задач и рамку.
@@ -354,7 +354,7 @@ impl<M: Send + 'static> Host<M> {
         let ctx = egui::Context::default();
         // До `create`: потоки, запущенные в нём, уже могут звать
         // `ctx.request_repaint()`. Этот поток и есть поток цикла.
-        install_repaint_callback(&ctx, &wake);
+        install_repaint_observer(&ctx, &wake);
         let driver = Driver::new(ctx.clone(), Arc::clone(&wake), inbox, &config.pacing);
         let mut runner = Runner {
             clear: config.clear_color,
@@ -384,6 +384,7 @@ impl<M: Send + 'static> Host<M> {
             last_cursor_icon: egui::CursorIcon::Default,
             last_ime: None,
             viewport_inited: false,
+            last_screen_rect: None,
             phases_warmup: false,
             started: false,
             shown: false,
@@ -487,6 +488,9 @@ struct Runner<A: HostApp, F> {
     last_ime: Option<egui::output::IMEOutput>,
     /// Информация о окне для egui уже передавалась (`is_init`).
     viewport_inited: bool,
+    /// Область окна последнего видимого кадра: свёрнутому окну Windows отдаёт
+    /// размер полоски (~160×28), и кадр скрытого окна раскладывается по ней.
+    last_screen_rect: Option<egui::Rect>,
     /// Следующий кадр первый после пересоздания устройства (`phases_outlier`).
     phases_warmup: bool,
     /// `resumed` уже отработал.
@@ -698,19 +702,8 @@ where
         // Ввод.
         #[cfg(feature = "prof")]
         let zone_input = prof_core::profile_scope!("input");
-        self.sync_predicted_dt();
-        let input = {
-            let Some(state) = self.egui_state.as_mut() else {
-                return;
-            };
-            let info = state
-                .egui_input_mut()
-                .viewports
-                .entry(ViewportId::ROOT)
-                .or_default();
-            egui_winit::update_viewport_info(info, &self.ctx, &window, !self.viewport_inited);
-            self.viewport_inited = true;
-            state.take_egui_input(&window)
+        let Some(input) = self.take_input(&window) else {
+            return;
         };
         #[cfg(feature = "prof")]
         drop(zone_input);
@@ -758,6 +751,83 @@ where
 
         #[cfg(feature = "prof")]
         let _zone_commands = prof_core::profile_scope!("platform_output");
+        self.apply(el, out.commands);
+        self.flush_background_output(&window);
+    }
+
+    /// Ввод кадра: темп egui, сведения окна и накопленные события.
+    fn take_input(&mut self, window: &Window) -> Option<egui::RawInput> {
+        self.sync_predicted_dt();
+        let state = self.egui_state.as_mut()?;
+        let info = state
+            .egui_input_mut()
+            .viewports
+            .entry(ViewportId::ROOT)
+            .or_default();
+        egui_winit::update_viewport_info(info, &self.ctx, window, !self.viewport_inited);
+        self.viewport_inited = true;
+        let mut input = state.take_egui_input(window);
+        if self.driver.pacer_ref().is_not_painting() {
+            // Кадр скрытого окна — в размере последнего видимого, а если окно
+            // ещё не показывалось — в размере поверхности (им же снимается).
+            let fallback = self.render.as_ref().map(|r| {
+                let [w, h] = r.size();
+                let ppp = self.ctx.pixels_per_point();
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32) / ppp)
+            });
+            if let Some(rect) = self.last_screen_rect.or(fallback) {
+                input.screen_rect = Some(rect);
+            }
+        } else if input.screen_rect.is_some() {
+            self.last_screen_rect = input.screen_rect;
+        }
+        Some(input)
+    }
+
+    /// Разовый кадр скрытого окна (`RequestPaintWhileHidden` или ожидающий
+    /// снимок): UI строится и вывод применяется (платформенный, команды,
+    /// дельты текстур), поверхность не трогается — у свёрнутого окна её нет.
+    /// Снимок рисуется в текстуру захвата; невыполнимый отбрасывается, чтобы
+    /// не просить кадр снова и снова.
+    fn paint_hidden(&mut self, el: &ActiveEventLoop) {
+        let now = Instant::now();
+        if el.exiting() || self.driver.poisoned().is_some() || self.egui_state.is_none() {
+            return;
+        }
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let Some(input) = self.take_input(&window) else {
+            return;
+        };
+        let Some(mut out) = self.driver.frame(input, now) else {
+            return;
+        };
+        let platform_output = std::mem::take(&mut out.output.platform_output);
+        self.last_cursor_icon = platform_output.cursor_icon;
+        self.last_ime = platform_output.ime;
+        if let Some(state) = self.egui_state.as_mut() {
+            state.handle_platform_output(&window, platform_output);
+        }
+        let mut shots = std::mem::take(&mut out.screenshots);
+        match self.render.as_mut() {
+            Some(render) => {
+                render.draw_offscreen(
+                    &self.ctx,
+                    std::mem::take(&mut out.output),
+                    self.clear,
+                    &mut shots,
+                );
+            }
+            None => out.output.textures_delta.clear(),
+        }
+        if !shots.is_empty() {
+            tracing::warn!("снимок скрытого окна не выполнен: запрос отброшен");
+        }
+        // Учёт `frames == presents + unchanged + skipped`: на экран не выведен.
+        let stats = self.driver.stats_mut();
+        stats.skipped += 1;
+        stats.drawn = false;
         self.apply(el, out.commands);
         self.flush_background_output(&window);
     }
@@ -1605,7 +1675,7 @@ where
         // Холостое пробуждение по сроку: ни кадра, ни фоновой работы.
         if std::mem::take(&mut self.probe.armed) {
             let stats = self.driver.stats();
-            let idle = next != Next::Paint
+            let idle = !matches!(next, Next::Paint | Next::PaintHidden)
                 && stats.frames == self.probe.frames
                 && stats.background_runs == self.probe.background_runs;
             if idle {
@@ -1613,6 +1683,9 @@ where
             }
         }
 
+        if next == Next::PaintHidden {
+            self.paint_hidden(el);
+        }
         if next == Next::Paint {
             match self.window.as_ref() {
                 // Невидимому окну `RedrawRequested` не придёт.

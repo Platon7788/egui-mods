@@ -13,7 +13,7 @@ use crate::config::PacingConfig;
 use crate::driver::{CloseOutcome, Driver, Next};
 use crate::info::{FrameCause, GpuInfo, HostStats};
 use crate::volume::VolumeChange;
-use crate::wake::{Inbox, Sender, WakeState, Waker, channel, install_repaint_callback, waker};
+use crate::wake::{Inbox, Sender, WakeState, Waker, channel, install_repaint_observer, waker};
 
 /// Защита от зацикливания: предел проходов цикла за один `advance`.
 const MAX_ITERATIONS: u32 = 1_000_000;
@@ -41,7 +41,7 @@ impl<A: HostApp> HarnessBuilder<A> {
         let ctx = egui::Context::default();
         // Тот же обратный вызов, что ставит `Host::run`: поток, собравший
         // `Harness`, считается потоком цикла.
-        install_repaint_callback(&ctx, &self.wake);
+        install_repaint_observer(&ctx, &self.wake);
         let app = Box::new(create(&ctx, waker(&self.wake), self.sender.clone()));
         let driver = Driver::new(
             ctx,
@@ -175,6 +175,18 @@ impl<A: HostApp> Harness<A> {
                         let stats = self.driver.stats_mut();
                         stats.presents += 1;
                         stats.drawn = true;
+                    }
+                }
+                Next::PaintHidden => {
+                    deadline_wake = false;
+                    let input = self.raw_input();
+                    // Кадр скрытого окна, как у хоста: UI построен, на экран
+                    // ничего не выводится (снимок — захват без поверхности).
+                    if let Some(mut out) = self.driver.frame(input, now) {
+                        out.output.textures_delta.clear();
+                        let stats = self.driver.stats_mut();
+                        stats.skipped += 1;
+                        stats.drawn = false;
                     }
                 }
                 Next::Sleep(deadline) => {

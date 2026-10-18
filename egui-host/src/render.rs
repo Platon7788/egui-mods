@@ -822,6 +822,41 @@ pub(crate) struct Render {
     budget: TextureBudget,
 }
 
+/// Проход egui в `view`: очистка цветом `clear` и примитивы кадра.
+fn egui_pass(
+    renderer: &egui_wgpu::Renderer,
+    encoder: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    jobs: &[egui::ClippedPrimitive],
+    screen: &ScreenDescriptor,
+    clear: egui::Color32,
+) {
+    let [r, g, b, a] = clear.to_normalized_gamma_f32();
+    let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("egui pass"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color {
+                    r: f64::from(r),
+                    g: f64::from(g),
+                    b: f64::from(b),
+                    a: f64::from(a),
+                }),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    let mut pass = pass.forget_lifetime();
+    renderer.render(&mut pass, jobs, screen);
+}
+
 /// Ограничение всех слоёв одним физическим damage rect сохраняет порядок
 /// смешивания: рисуются также неизменные фигуры, перекрывающие изменённые.
 fn restrict_jobs(jobs: &mut [egui::ClippedPrimitive], region: [u32; 4], p: f32) {
@@ -1060,6 +1095,12 @@ impl Render {
         true
     }
 
+    /// Размер поверхности в физических пикселях (последний ненулевой).
+    #[must_use]
+    pub fn size(&self) -> [u32; 2] {
+        [self.config.width, self.config.height]
+    }
+
     /// Максимальная сторона текстуры устройства.
     pub fn max_texture_side(&self) -> usize {
         self.device.limits().max_texture_dimension_2d as usize
@@ -1266,6 +1307,76 @@ impl Render {
         apply_free(renderer, textures_delta, &mut self.budget);
     }
 
+    /// Кадр скрытого окна: дельты текстур применяются, запросы снимка из
+    /// `shots` рисуются в текстуру захвата без поверхности
+    /// (`CaptureState::copy_textures(.., None, ..)`) и отдаются обратным
+    /// вызовам; на экран ничего не выводится. Невыполнимые запросы остаются в
+    /// `shots`. Память показанного кадра сбрасывается: атлас мог измениться.
+    pub fn draw_offscreen(
+        &mut self,
+        ctx: &egui::Context,
+        out: egui::FullOutput,
+        clear: egui::Color32,
+        shots: &mut Vec<egui::ScreenshotCallback>,
+    ) {
+        let egui::FullOutput {
+            shapes,
+            mut textures_delta,
+            pixels_per_point,
+            ..
+        } = out;
+        self.memo.invalidate();
+        self.damage.invalidate();
+        let capture = !shots.is_empty() && self.capture_supported();
+        let Some(renderer) = self.renderer.as_mut() else {
+            textures_delta.clear();
+            return;
+        };
+        apply_set(
+            renderer,
+            &self.device,
+            &self.queue,
+            &mut textures_delta,
+            &mut self.budget,
+        );
+        if capture {
+            let size = wgpu::Extent3d {
+                width: self.config.width,
+                height: self.config.height,
+                depth_or_array_layers: 1,
+            };
+            let (device, format) = (&self.device, self.config.format);
+            let state = self
+                .capture
+                .get_or_insert_with(|| egui_wgpu::capture::CaptureState::new(device, size, format));
+            state.update(device, size);
+            let jobs = ctx.tessellate(shapes, pixels_per_point);
+            let screen = ScreenDescriptor {
+                size_in_pixels: [size.width, size.height],
+                pixels_per_point,
+            };
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("egui hidden capture"),
+                });
+            let user_cmds =
+                renderer.update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &screen);
+            let view = state
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default());
+            egui_pass(renderer, &mut encoder, &view, &jobs, &screen, clear);
+            let buffer = state.copy_textures(&self.device, None, &mut encoder);
+            self.queue
+                .submit(user_cmds.into_iter().chain([encoder.finish()]));
+            state.read_screen_rgba(buffer, std::mem::take(shots));
+            if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+                tracing::warn!("снимок скрытого окна: ожидание GPU: {e}");
+            }
+        }
+        apply_free(renderer, &mut textures_delta, &mut self.budget);
+    }
+
     /// Рисует кадр и показывает его.
     ///
     /// Порядок: дельты текстур → буферы → проход → `submit` → освобождение
@@ -1404,32 +1515,7 @@ impl Render {
         };
         #[cfg(feature = "prof")]
         let zone_encode = prof_core::profile_scope!("encode");
-        let [r, g, b, a] = clear.to_normalized_gamma_f32();
-        {
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("egui pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: f64::from(r),
-                            g: f64::from(g),
-                            b: f64::from(b),
-                            a: f64::from(a),
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            let mut pass = pass.forget_lifetime();
-            renderer.render(&mut pass, &jobs, &screen);
-        }
+        egui_pass(renderer, &mut encoder, &view, &jobs, &screen, clear);
         let capture_buffer = match self.capture.as_mut() {
             Some(c) if capture => Some(c.copy_textures(&self.device, Some(&frame), &mut encoder)),
             _ => None,

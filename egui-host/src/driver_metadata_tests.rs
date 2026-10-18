@@ -1,4 +1,4 @@
-//! Регрессии оконных metadata в фоновой логике и пустом repaint-rearm.
+//! Регрессии оконных metadata в фоновой логике.
 use super::*;
 use crate::wake::channel;
 
@@ -62,28 +62,7 @@ fn background_keeps_actual_window_metadata() {
     assert_eq!(
         snapshot(&d.ctx),
         expected,
-        "rearm after background also preserves metadata"
-    );
-}
-
-#[test]
-fn empty_rearm_keeps_actual_window_metadata() {
-    let (mut d, _, expected) = seeded();
-    d.ctx.request_repaint();
-    assert!(
-        d.ctx.has_requested_repaint(),
-        "exercise actual rearm branch"
-    );
-    let mut commands = Vec::new();
-    d.rearm_repaint_gate(&mut commands);
-    assert_eq!(snapshot(&d.ctx), expected);
-    assert!(
-        d.app().unwrap().background.is_empty(),
-        "rearm is not app background"
-    );
-    assert!(
-        !d.ctx.has_requested_repaint(),
-        "worker repaint gate reopened"
+        "background keeps actual window metadata"
     );
 }
 

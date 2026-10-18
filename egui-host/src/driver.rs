@@ -30,6 +30,9 @@ mod driver_shutdown_tests;
 pub(crate) enum Next {
     /// Рисовать кадр сейчас.
     Paint,
+    /// Разовый кадр скрытого окна (`RequestPaintWhileHidden` или ожидающий
+    /// снимок): UI строится, поверхность не трогается.
+    PaintHidden,
     /// Спать до срока (`None` — до следующего события).
     Sleep(Option<Instant>),
 }
@@ -86,6 +89,12 @@ pub(crate) struct Driver<A: HostApp> {
     /// Запросы снимка, ждущие показанного кадра: из фоновых проходов (окно не
     /// рисует) и из кадров, которые показать не удалось.
     screenshots: Vec<egui::ScreenshotCallback>,
+    /// Пришёл `RequestPaintWhileHidden`: следующий кадр скрытого окна строит
+    /// UI. Разовый — снимается этим кадром (и любым видимым).
+    paint_hidden: bool,
+    /// Команду дал сам скрытый кадр: следующий — не раньше этого срока
+    /// (фоновый темп или `repaint_delay` прохода), иначе цикл крутился бы.
+    hidden_paint_not_before: Option<Instant>,
     /// Изменения томов, ещё не доставленные в `on_volume` (в порядке прихода,
     /// без слияния).
     volumes: VecDeque<VolumeChange>,
@@ -117,16 +126,25 @@ pub(crate) fn panic_message(p: &(dyn Any + Send)) -> String {
 }
 
 /// Переводит `ViewportCommand` в команды окна; запросы снимка — в `shots`,
-/// неподдерживаемые — в журнал.
+/// `RequestPaintWhileHidden` — во флаг `paint_hidden`, неподдерживаемые — в
+/// журнал.
 fn map_viewport_commands<'a>(
     cmds: impl IntoIterator<Item = &'a egui::ViewportCommand>,
     out: &mut Vec<Command>,
     shots: &mut Vec<egui::ScreenshotCallback>,
+    paint_hidden: &mut bool,
 ) {
     for c in cmds {
-        if let egui::ViewportCommand::Screenshot(cb) = c {
-            shots.push(cb.clone());
-            continue;
+        match c {
+            egui::ViewportCommand::Screenshot(cb) => {
+                shots.push(cb.clone());
+                continue;
+            }
+            egui::ViewportCommand::RequestPaintWhileHidden => {
+                *paint_hidden = true;
+                continue;
+            }
+            _ => {}
         }
         match map_viewport_command(c) {
             Some(m) => out.push(m),
@@ -159,6 +177,8 @@ impl<A: HostApp> Driver<A> {
             screen_dirty: false,
             platform_output: egui::PlatformOutput::default(),
             screenshots: Vec::new(),
+            paint_hidden: false,
+            hidden_paint_not_before: None,
             volumes: VecDeque::new(),
             reported: Presence::Focused,
             recovery_now: false,
@@ -313,42 +333,7 @@ impl<A: HostApp> Driver<A> {
                 crate::wake::waker(&self.wake).wake();
             }
         }
-        let mut cmds = ctl.take_commands();
-        if self.rearm_repaint_gate(&mut cmds) {
-            cmds = normalize(cmds);
-        }
-        cmds
-    }
-
-    /// Пока окно не рисует, `request_repaint()` рабочего потока не должен
-    /// теряться: egui зовёт обратный вызов, только если задержка меньше
-    /// накопленной `repaint_delay`, а она сбрасывается лишь проходом, и после
-    /// кода приложения (`outstanding > 0`) остаётся нулевой. Пустые проходы
-    /// `run_logic` (без кода приложения, не кадры и не `background`) возвращают
-    /// её в `MAX`; обычно хватает двух, цикл ограничен тремя. Вывод проходов
-    /// (буфер обмена, команды окна) не теряется. `true` — в `cmds` добавлены
-    /// команды.
-    fn rearm_repaint_gate(&mut self, cmds: &mut Vec<Command>) -> bool {
-        if self.poisoned.is_some() || !self.pacer.is_not_painting() {
-            return false;
-        }
-        let before = cmds.len();
-        for _ in 0..3 {
-            if !self.ctx.has_requested_repaint() {
-                break;
-            }
-            let input = self.window_input();
-            self.wake.set_in_pass(true);
-            let out = self.ctx.run_logic(&input, |_| {});
-            self.wake.set_in_pass(false);
-            self.platform_output.append(out.platform_output);
-            map_viewport_commands(
-                out.viewport_commands.values().flatten(),
-                cmds,
-                &mut self.screenshots,
-            );
-        }
-        cmds.len() != before
+        ctl.take_commands()
     }
 
     /// Снимок только оконных сведений для `run_logic`: события и время UI
@@ -438,15 +423,8 @@ impl<A: HostApp> Driver<A> {
         if self.poisoned.is_some() {
             return (Next::Sleep(None), cmds);
         }
-        // Окно перестало рисовать сразу после кадра с вводом: шлюз egui ещё
-        // закрыт (`outstanding == 1`), и первый запрос потока был бы
-        // проглочен. Событийно: проход только когда цикл собирается заснуть, а
-        // при открытом шлюзе это одно чтение. Зацикливания нет: пустой проход
-        // отдаёт лишь накопленные команды (они потребляются), кода приложения
-        // нет, обратный вызов egui в проходе игнорируется (`in_pass`), а после
-        // прохода шлюз открыт и повторные проходы не запускаются.
-        if self.rearm_repaint_gate(&mut cmds) {
-            cmds = normalize(cmds);
+        if self.wants_hidden_paint(now) {
+            return (Next::PaintHidden, cmds);
         }
         if self.pacer.is_not_painting() {
             self.pending_cause = None;
@@ -496,8 +474,8 @@ impl<A: HostApp> Driver<A> {
                     out.viewport_commands.values().flatten(),
                     &mut cmds,
                     &mut self.screenshots,
+                    &mut self.paint_hidden,
                 );
-                self.rearm_repaint_gate(&mut cmds);
                 normalize(cmds)
             }
             Err(msg) => {
@@ -561,6 +539,16 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
+    /// Нужен разовый кадр скрытого окна: `RequestPaintWhileHidden` или
+    /// ожидающий снимок. Только для `Hidden` — у `Broken` рендер неисправен.
+    pub fn wants_hidden_paint(&self, now: Instant) -> bool {
+        self.poisoned.is_none()
+            && self.app.is_some()
+            && self.pacer.presence() == Presence::Hidden
+            && (self.paint_hidden || !self.screenshots.is_empty())
+            && self.hidden_paint_not_before.is_none_or(|t| now >= t)
+    }
+
     /// Возвращает запросы снимка непоказанного кадра: их выполнит следующий
     /// показанный.
     pub fn requeue_screenshots(&mut self, shots: Vec<egui::ScreenshotCallback>) {
@@ -613,17 +601,30 @@ impl<A: HostApp> Driver<A> {
     /// Рисует кадр UI. `None` — хост отравлен (или приложения нет).
     pub fn frame(&mut self, input: egui::RawInput, now: Instant) -> Option<FrameOut> {
         // Контракт HostApp::ui: скрытому окну (и окну с неисправным рендером)
-        // UI не строится.
-        if self.poisoned.is_some() || self.app.is_none() || self.pacer.is_not_painting() {
+        // UI не строится — кроме разового кадра по `RequestPaintWhileHidden`
+        // или ожидающему снимку. Такой кадр не трогает темп кадров: его
+        // продолжение не планируется (окно не рисует), следующий — по
+        // следующей команде.
+        let hidden = self.pacer.is_not_painting();
+        if self.poisoned.is_some()
+            || self.app.is_none()
+            || (hidden && !self.wants_hidden_paint(now))
+        {
             return None;
         }
+        self.paint_hidden = false;
+        self.hidden_paint_not_before = None;
         let presence_cmds = self.sync_presence();
         if self.poisoned.is_some() {
             return None;
         }
-        self.pacer.begin_paint(now);
+        if !hidden {
+            self.pacer.begin_paint(now);
+        }
         let (due, pending) = (self.due_cause.take(), self.pending_cause.take());
-        let screen_dirty = std::mem::take(&mut self.screen_dirty);
+        // Признак «экрану верить нельзя» — для видимого кадра; скрытый на
+        // экран ничего не выводит.
+        let screen_dirty = !hidden && std::mem::take(&mut self.screen_dirty);
         // Сильнейшая из причин: принудительной, срока и накопленных запросов
         // (ввод, пришедший к уже наступившему сроку, не должен прятаться за
         // `EguiRepaint`, а `OsRedraw` — за `Show`).
@@ -651,7 +652,12 @@ impl<A: HostApp> Driver<A> {
         commands.extend(frame.ctl.take_commands());
         let mut screenshots = std::mem::take(&mut self.screenshots);
         if let Some(v) = root {
-            map_viewport_commands(&v.commands, &mut commands, &mut screenshots);
+            map_viewport_commands(
+                &v.commands,
+                &mut commands,
+                &mut screenshots,
+                &mut self.paint_hidden,
+            );
         }
         let commands = normalize(commands);
         let anim = match guarded(|| app.animation()) {
@@ -663,9 +669,23 @@ impl<A: HostApp> Driver<A> {
                 return None;
             }
         };
-        self.pacer.end_paint(delay, anim, now);
+        if !hidden {
+            self.pacer.end_paint(delay, anim, now);
+        } else if self.paint_hidden {
+            // Команду дал сам скрытый кадр: следующий — по `repaint_delay`
+            // прохода, но не чаще фонового темпа; цикл проснётся к сроку.
+            let floor = self.pacer.hidden_paint_floor();
+            let wait = if delay == Duration::MAX {
+                floor
+            } else {
+                delay.max(floor)
+            };
+            self.hidden_paint_not_before = now.checked_add(wait);
+            self.pacer.request_background(wait, now);
+        }
+        // Иначе у скрытого кадра продолжения нет: следующий — по команде.
         // Продолжение после кадра: либо анимация приложения, либо запрос egui.
-        if delay != Duration::MAX || anim.is_some() {
+        if !hidden && (delay != Duration::MAX || anim.is_some()) {
             let next = if anim.is_some_and(|a| a <= delay) {
                 FrameCause::Animation
             } else {

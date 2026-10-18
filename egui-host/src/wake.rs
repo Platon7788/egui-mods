@@ -259,16 +259,22 @@ pub(crate) fn repaint_wake(
     }
 }
 
-/// Ставит обратный вызов egui: `ctx.request_repaint*()` из рабочих потоков
-/// будит цикл через `waker` (с тем же слиянием, что и у `Waker::wake`).
+/// Ставит наблюдатель egui: каждый `ctx.request_repaint*()` (рабочие потоки,
+/// код приложения вне прохода, обратные вызовы снимков) будит цикл через
+/// `waker` (с тем же слиянием, что и у `Waker::wake`; более поздний срок
+/// сливается с ранним). Именно наблюдатель (egui 0.37), а не
+/// `set_request_repaint_callback`: тот зовётся, только если задержка меньше
+/// накопленной `repaint_delay`, а она сбрасывается лишь проходом — у
+/// скрытого окна запрос рабочего потока после кадра с вводом терялся, и
+/// приходилось гонять пустые проходы `run_logic`.
 /// Вызывать в потоке цикла до создания приложения: он и считается потоком
-/// цикла. Обратный вызов исполняется под замком контекста egui, но `wake`
+/// цикла. Наблюдатель исполняется под замком контекста egui, но `wake`
 /// трогает только атомики и прокси цикла.
-pub(crate) fn install_repaint_callback(ctx: &egui::Context, state: &Arc<WakeState>) {
+pub(crate) fn install_repaint_observer(ctx: &egui::Context, state: &Arc<WakeState>) {
     let loop_thread = std::thread::current().id();
     let state = Arc::clone(state);
     let waker = waker(&state);
-    ctx.set_request_repaint_callback(move |info| {
+    ctx.set_repaint_observer(move |info| {
         let here = std::thread::current().id() == loop_thread;
         match repaint_wake(here, state.in_pass(), info.viewport_id, info.delay) {
             RepaintWake::Ignore => {}

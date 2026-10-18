@@ -83,6 +83,9 @@ struct Cli {
     /// Снимок окна в PPM (`--shot`): `Context::request_screenshot` на 20-м
     /// кадре, затем выход.
     shot: Option<String>,
+    /// `--shot-hidden`: снимок делается уже свёрнутым окном (кадр скрытого
+    /// окна, захват без поверхности).
+    shot_hidden: bool,
     /// Системные шрифты и строка-проверка (`--fonts`, фича `system-fonts`).
     fonts: bool,
 }
@@ -92,7 +95,7 @@ fn usage(msg: &str) -> ! {
     eprintln!(
         "использование: demo [--scenario idle|anim|anim-every|data|table|interactive] \
          [--seconds N] [--transparent] [--tray] [--minimize-after S] [--tray-after S] \
-         [--restore-after S] [--no-panel] [--prof FILE] [--shot FILE.ppm] [--fonts]"
+         [--restore-after S] [--no-panel] [--prof FILE] [--shot FILE.ppm] [--shot-hidden FILE.ppm] [--fonts]"
     );
     std::process::exit(2);
 }
@@ -115,6 +118,7 @@ fn parse_cli() -> Cli {
         no_panel: false,
         prof: None,
         shot: None,
+        shot_hidden: false,
         fonts: false,
     };
     let mut args = std::env::args().skip(1);
@@ -145,6 +149,13 @@ fn parse_cli() -> Cli {
                     usage("--fonts требует сборку с `--features system-fonts`");
                 }
             }
+            "--shot-hidden" => {
+                cli.shot = Some(
+                    args.next()
+                        .unwrap_or_else(|| usage("--shot-hidden ждёт путь к файлу")),
+                );
+                cli.shot_hidden = true;
+            }
             "--shot" => {
                 cli.shot = Some(
                     args.next()
@@ -165,6 +176,20 @@ fn parse_cli() -> Cli {
         }
     }
     cli
+}
+
+/// Снимок окна в PPM (`--shot`, `--shot-hidden`), затем выход.
+fn save_shot(ctx: &egui::Context, path: &str, image: &egui::ColorImage) {
+    use std::io::Write;
+    let [w, h] = image.size;
+    let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+    ppm.extend(image.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]));
+    match std::fs::File::create(path).and_then(|mut f| f.write_all(&ppm)) {
+        Ok(()) => println!("DEMO shot={path} size={w}x{h}"),
+        Err(e) => eprintln!("demo: снимок {path}: {e}"),
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    ctx.request_repaint();
 }
 
 /// Строка таблицы живых данных.
@@ -372,6 +397,7 @@ struct Demo {
     hidden: Duration,
     frames_while_hidden: u64,
     shot: Option<String>,
+    shot_hidden: bool,
     fonts: bool,
 }
 
@@ -529,28 +555,24 @@ impl HostApp for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
         self.ui_calls += 1;
         self.tick(frame);
-        if self.ui_calls == 20
+        // Обычный снимок — на 20-м кадре; снимок скрытого окна — свернуть на
+        // первом и попросить из другого потока.
+        let shot_frame = if self.shot_hidden { 1 } else { 20 };
+        if self.ui_calls == shot_frame
             && let Some(path) = self.shot.take()
         {
             let ctx = ui.ctx().clone();
-            ui.ctx().request_screenshot(move |image| {
-                use std::io::Write;
-                let [w, h] = image.size;
-                let mut ppm = format!(
-                    "P6
-{w} {h}
-255
-"
-                )
-                .into_bytes();
-                ppm.extend(image.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]));
-                match std::fs::File::create(&path).and_then(|mut f| f.write_all(&ppm)) {
-                    Ok(()) => println!("DEMO shot={path} size={w}x{h}"),
-                    Err(e) => eprintln!("demo: снимок {path}: {e}"),
-                }
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                ctx.request_repaint();
-            });
+            if self.shot_hidden {
+                frame.minimize();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let done = ctx.clone();
+                    ctx.request_screenshot(move |image| save_shot(&done, &path, &image));
+                });
+            } else {
+                let done = ctx.clone();
+                ctx.request_screenshot(move |image| save_shot(&done, &path, &image));
+            }
         }
         let stats = frame.stats().clone();
         self.sums.observe(&stats);
@@ -728,6 +750,7 @@ fn main() {
     let transparent = cli.transparent;
     let panel = !cli.no_panel;
     let shot = cli.shot.clone();
+    let shot_hidden = cli.shot_hidden;
     let fonts = cli.fonts;
     let result = host.run(config, move |cc| {
         #[cfg(feature = "system-fonts")]
@@ -793,6 +816,7 @@ fn main() {
             hidden: Duration::ZERO,
             frames_while_hidden: 0,
             shot: shot.clone(),
+            shot_hidden,
             fonts,
         }
     });

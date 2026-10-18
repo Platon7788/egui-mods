@@ -22,6 +22,8 @@ struct Probe {
     repaint_in_message: bool,
     /// Звать `ctx.request_repaint()` из `ui` (поток цикла).
     repaint_in_ui: bool,
+    /// Слать `RequestPaintWhileHidden` из каждого `ui` (как советует eframe).
+    paint_hidden_in_ui: bool,
     /// Журнал `on_presence`: (новое присутствие, присутствие по `ctl`, число
     /// `ui` и `background` к этому моменту).
     presences: Vec<(Presence, Presence, u32, u32)>,
@@ -44,6 +46,10 @@ impl HostApp for Probe {
         }
         if self.repaint_in_ui {
             ui.ctx().request_repaint();
+        }
+        if self.paint_hidden_in_ui {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         }
         ui.label("probe");
     }
@@ -785,4 +791,77 @@ fn set_gpu_info_is_visible_to_ui_and_background() {
     h.waker().wake();
     h.advance(S);
     assert_eq!(h.app().bg_transparent.last(), Some(&true));
+}
+
+#[test]
+fn request_paint_while_hidden_runs_ui_once_per_command() {
+    let (mut h, ctx) = idle_with_ctx();
+    h.minimize(true);
+    h.advance(S);
+    let calls = h.app().ui_calls;
+    // Инспектор шлёт команду с другого потока (как egui_inspection).
+    let c = ctx.clone();
+    std::thread::spawn(move || c.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden))
+        .join()
+        .unwrap();
+    h.advance(S);
+    assert_eq!(h.app().ui_calls, calls + 1, "один кадр скрытого окна");
+    h.advance(S);
+    assert_eq!(h.app().ui_calls, calls + 1, "команда держится один кадр");
+    // Без команды скрытое окно по-прежнему не строит UI даже по запросу.
+    ctx.request_repaint();
+    h.advance(S);
+    assert_eq!(h.app().ui_calls, calls + 1);
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+    h.advance(S);
+    assert_eq!(h.app().ui_calls, calls + 2, "повторная команда — ещё кадр");
+}
+
+#[test]
+fn screenshot_requested_while_hidden_runs_ui() {
+    let (mut h, ctx) = idle_with_ctx();
+    h.minimize(true);
+    h.advance(S);
+    let calls = h.app().ui_calls;
+    ctx.request_screenshot(|_| {});
+    h.advance(S);
+    assert_eq!(
+        h.app().ui_calls,
+        calls + 1,
+        "снимок скрытого окна требует кадра"
+    );
+    h.advance(S);
+    assert_eq!(
+        h.app().ui_calls,
+        calls + 1,
+        "запрос выполнен — кадров больше нет"
+    );
+}
+
+#[test]
+fn request_paint_while_hidden_from_inside_ui_repeats_at_the_background_pace() {
+    let mut h = Harness::new(|ctx, _, _| Probe {
+        ctx: Some(ctx.clone()),
+        paint_hidden_in_ui: true,
+        ..Probe::default()
+    });
+    h.advance(S);
+    h.minimize(true);
+    h.advance(S);
+    let ctx = h.app().ctx.clone().unwrap();
+    let calls = h.app().ui_calls;
+    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+    // Команда из самого скрытого кадра не должна ни заморозить цикл, ни
+    // крутить его: следующий кадр — не раньше фонового интервала.
+    h.advance(S);
+    let hidden = h.app().ui_calls - calls;
+    assert!(hidden > 1, "команда из ui повторяет кадр: {hidden}");
+    // Фоновый интервал по умолчанию — 33 мс: не больше ~30 кадров в секунду.
+    assert!(hidden <= 32, "не чаще фонового темпа: {hidden} за 1 с");
+    let s = h.stats();
+    assert_eq!(
+        s.frames,
+        s.presents + s.unchanged + s.skipped,
+        "учёт кадров"
+    );
 }

@@ -372,6 +372,13 @@ impl Pacer {
     }
 
     /// Запросить срок фоновой работы (кадр не рисуется; для скрытого окна).
+    /// Наименьший промежуток между скрытыми кадрами, которые просит сам
+    /// скрытый кадр (`RequestPaintWhileHidden` из `ui`): фоновый темп.
+    #[must_use]
+    pub fn hidden_paint_floor(&self) -> Duration {
+        self.background.max(self.refresh)
+    }
+
     pub fn request_background(&mut self, delay: Duration, now: Instant) {
         if self.poisoned {
             return;
