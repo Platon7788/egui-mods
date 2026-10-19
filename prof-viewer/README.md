@@ -14,6 +14,13 @@ viewer language).
 cargo run -p prof-viewer --release -- [--lobby NAME] [FILE.prof …]
 ```
 
+Building needs the shared xipc C core under `xshm` 1.1 (via `prof-shm`):
+set exactly one of `XIPC_SOURCE_DIR` (sources, `xhook/ipc`; CMake + MSVC)
+or `XIPC_SDK_PREFIX` (an installed SDK), see `useful-lib/prof-shm/README.md`.
+`scripts/check.sh` falls back to the sibling checkout
+`../../VsProjects/xhook/ipc`. Only `prof-viewer` and the `egui-prof`
+demo or tests need it — `egui-prof` itself does not depend on `prof-shm`.
+
 ## Live sessions
 
 Start the viewer, then any application with

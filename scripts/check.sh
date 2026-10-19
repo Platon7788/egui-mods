@@ -20,6 +20,19 @@ step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 # Инкрементальные кэши гейту не нужны (у каждой конфигурации фич свои копии),
 # а устаревшие артефакты cargo сам не удаляет: при превышении лимита — clean.
 export CARGO_INCREMENTAL=0
+
+# prof-shm → xshm 1.1 собирает общее C-ядро xipc: нужен ровно один из
+# XIPC_SOURCE_DIR / XIPC_SDK_PREFIX. Не задано — соседний checkout xhook.
+if [[ -z "${XIPC_SOURCE_DIR:-}" && -z "${XIPC_SDK_PREFIX:-}" ]]; then
+    xipc_src="$(cd .. && pwd)/../VsProjects/xhook/ipc"
+    if [[ -f "$xipc_src/CMakeLists.txt" ]]; then
+        export XIPC_SOURCE_DIR="$xipc_src"
+    else
+        echo "нет C-ядра xipc: задайте XIPC_SOURCE_DIR или XIPC_SDK_PREFIX (prof-shm, xshm README)" >&2
+        exit 1
+    fi
+fi
+
 target_mb() { if [[ -d target ]]; then du -sm target | cut -f1; else echo 0; fi; }
 limit_gb=${CHECK_TARGET_LIMIT_GB:-40}
 size_mb=$(target_mb)
