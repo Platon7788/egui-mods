@@ -204,6 +204,57 @@ enum WinButton {
 /// Если заголовок кладут в `Panel::top`, контейнеру нужен `Frame::NONE`:
 /// отступы рамки по умолчанию дают двухцветный край вокруг полосы.
 pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response {
+    title_bar_impl(ui, frame, bar, None::<(MenuSlot, fn(&mut Ui))>)
+}
+
+/// Где стоит слот приложения в полосе заголовка ([`title_bar_with`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MenuSlot {
+    /// Какую долю места правее иконки может занять название (0..=1). Остаток
+    /// достаётся слоту: название усекается «…» раньше, чем слот начнёт прятать
+    /// своё содержимое. По умолчанию 0.4.
+    pub title_share: f32,
+    /// Зазор между названием и слотом, точки. По умолчанию 6.
+    pub gap: f32,
+}
+
+impl Default for MenuSlot {
+    fn default() -> Self {
+        Self {
+            title_share: 0.4,
+            gap: 6.0,
+        }
+    }
+}
+
+/// [`title_bar`] со слотом между названием и кнопками системы — например, с
+/// полосой меню (`egui_menu::MenuBar`).
+///
+/// `slot` получает дочерний `Ui` на свободном участке полосы справа от
+/// названия: слева направо, по центру по вертикали, ширина — остаток до кнопок
+/// (`ui.available_width()`); рисовать вне его границ нельзя (клип). Что слот
+/// занял (`ui.min_rect()` после вызова), не перетаскивает окно и не
+/// сворачивает его двойным кликом — клики достаются слоту; слева от слота и
+/// правее него окно переносится как обычно. Слот должен занять свое место
+/// (`ui.allocate_*`, `ui.add`): виджеты, поставленные через `interact`/`put`
+/// без выделения места, зона переноса перекрыла бы. Всё остальное — как у
+/// [`title_bar`], который ведёт себя точно так же без слота.
+pub fn title_bar_with(
+    ui: &mut Ui,
+    frame: &mut Frame,
+    bar: &TitleBar<'_>,
+    slot: MenuSlot,
+    content: impl FnOnce(&mut Ui),
+) -> Response {
+    title_bar_impl(ui, frame, bar, Some((slot, content)))
+}
+
+fn title_bar_impl<F: FnOnce(&mut Ui)>(
+    ui: &mut Ui,
+    frame: &mut Frame,
+    bar: &TitleBar<'_>,
+    slot: Option<(MenuSlot, F)>,
+) -> Response {
     let labels = &bar.labels;
     let normalized = bar.style.normalized();
     let style = &normalized;
@@ -267,21 +318,69 @@ pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response
 
     // Пустая часть — всё левее кнопок. Двойной клик важнее начала переноса.
     let drag_rect = Rect::from_min_max(strip.min, pos2(strip.right() - bw * 3.0, strip.bottom()));
-    if drag_rect.width() > 0.0 {
-        let drag = ui.interact(drag_rect, base.with("drag"), Sense::click_and_drag());
-        if drag.double_clicked() {
-            frame.toggle_maximize();
-        } else if drag.drag_started_by(egui::PointerButton::Primary) {
-            frame.begin_drag();
+    // Слот занимает середину; перенос остаётся слева и справа от него.
+    let mut zones = [drag_rect, Rect::NOTHING];
+    match slot {
+        None => {
+            paint_title(&painter, drag_rect, &bar, None, 0.0);
+        }
+        Some((cfg, content)) => {
+            let share = clamp_or(cfg.title_share, 0.0, 1.0, MenuSlot::default().title_share);
+            let gap = non_negative_or(cfg.gap, MenuSlot::default().gap);
+            // Слоту всегда остаётся минимум — квадрат высоты полосы (гамбургер
+            // полосы меню): иначе при длинном названии меню пропало бы целиком.
+            let reserve = style.height.min(drag_rect.width()) + gap;
+            let title_end = paint_title(&painter, drag_rect, &bar, Some(share), reserve);
+            let left = (title_end + gap).min(drag_rect.right());
+            let slot_rect = Rect::from_min_max(
+                pos2(left, strip.top()),
+                pos2(drag_rect.right().max(left), strip.bottom()),
+            );
+            if slot_rect.is_finite() {
+                let mut child = ui.new_child(
+                    egui::UiBuilder::new()
+                        .id_salt("egui_host_titlebar_slot")
+                        .max_rect(slot_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                child.set_clip_rect(slot_rect.intersect(ui.clip_rect()));
+                content(&mut child);
+                let used = child.min_rect();
+                if used.width() > 0.0 {
+                    zones = [
+                        Rect::from_min_max(strip.min, pos2(left, strip.bottom())),
+                        Rect::from_min_max(
+                            pos2(used.right().min(drag_rect.right()), strip.top()),
+                            drag_rect.right_bottom(),
+                        ),
+                    ];
+                }
+            }
         }
     }
-
-    paint_title(&painter, drag_rect, &bar);
+    for (i, zone) in zones.into_iter().enumerate() {
+        if zone.is_finite() && zone.width() > 0.0 {
+            let drag = ui.interact(zone, base.with(("drag", i)), Sense::click_and_drag());
+            if drag.double_clicked() {
+                frame.toggle_maximize();
+            } else if drag.drag_started_by(egui::PointerButton::Primary) {
+                frame.begin_drag();
+            }
+        }
+    }
     strip_resp
 }
 
-/// Иконка и название слева; текст обрезается «…» по границе `area`.
-fn paint_title(painter: &Painter, area: Rect, bar: &TitleBar<'_>) {
+/// Иконка и название слева; текст обрезается «…» по границе `area` (с
+/// `share` — не шире этой доли места правее иконки и с запасом `reserve` справа).
+/// Возвращает правый край нарисованного.
+fn paint_title(
+    painter: &Painter,
+    area: Rect,
+    bar: &TitleBar<'_>,
+    share: Option<f32>,
+    reserve: f32,
+) -> f32 {
     let style = bar.style;
     let mut x = area.left() + 10.0;
     if let Some(tex) = bar.icon {
@@ -295,9 +394,13 @@ fn paint_title(painter: &Painter, area: Rect, bar: &TitleBar<'_>) {
         );
         x += side + 8.0;
     }
-    let wrap = area.right() - 8.0 - x;
+    let mut wrap = area.right() - 8.0 - x;
+    if let Some(share) = share {
+        wrap = wrap.min(((area.right() - x) * share).max(0.0));
+    }
+    wrap = wrap.min(area.right() - x - reserve);
     if wrap <= 0.0 || bar.title.is_empty() {
-        return;
+        return x;
     }
     let mut job = egui::text::LayoutJob::simple(
         bar.title.to_owned(),
@@ -309,7 +412,9 @@ fn paint_title(painter: &Painter, area: Rect, bar: &TitleBar<'_>) {
     job.wrap.break_anywhere = true;
     let galley = painter.layout_job(job);
     let y = area.center().y - galley.size().y / 2.0;
+    let end = x + galley.size().x;
     painter.galley(pos2(x, y), galley, style.fg);
+    end
 }
 
 fn window_button(

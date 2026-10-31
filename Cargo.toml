@@ -14,6 +14,7 @@ members = [
     "egui-modal",
     "egui-toast",
     "egui-icons",
+    "egui-menu",
     "egui-tabs",
     "egui-window",
     "egui-host",

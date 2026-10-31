@@ -23,11 +23,41 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, Stroke};
-use egui_host::chrome::{self, ChromeStyle, TitleBar};
+use egui_host::chrome::{self, ChromeStyle, MenuSlot, TitleBar};
 use egui_host::{
     ChromeConfig, Frame, Host, HostApp, HostConfig, HostStats, Presence, Published, TrayConfig,
     TrayMode, Waker, WindowCtl,
 };
+
+/// Действия меню демо.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Act {
+    Tray,
+    Quit,
+    Spin,
+    Spinner,
+}
+
+fn demo_menus() -> Vec<egui_menu::Menu<Act>> {
+    use egui::{Key, KeyboardShortcut, Modifiers};
+    use egui_menu::{Item, Menu};
+    vec![
+        Menu::new("Файл")
+            .item(
+                Item::new("В трей", Act::Tray)
+                    .shortcut(KeyboardShortcut::new(Modifiers::CTRL, Key::T)),
+            )
+            .separator()
+            .item(
+                Item::new("Выход", Act::Quit)
+                    .shortcut(KeyboardShortcut::new(Modifiers::CTRL, Key::Q)),
+            ),
+        Menu::new("Вид")
+            .item(Item::new("Анимация", Act::Spin))
+            .submenu(Menu::new("Индикаторы").item(Item::new("Spinner", Act::Spinner))),
+        Menu::new("Справка").item(Item::new("О программе", Act::Quit).enabled(false)),
+    ]
+}
 
 /// Предел «кольца» строк таблицы.
 const RING: usize = 10_000;
@@ -366,6 +396,7 @@ impl PhaseSums {
 }
 
 struct Demo {
+    menus: Vec<egui_menu::Menu<Act>>,
     scenario: Scenario,
     transparent: bool,
     // Переключатели (в `interactive` — чекбоксы, в остальных — по сценарию).
@@ -592,7 +623,32 @@ impl HostApp for Demo {
             .frame(egui::Frame::NONE)
             .show_separator_line(false)
             .show(ui, |ui| {
-                chrome::title_bar(ui, frame, &TitleBar::new(&title, &style));
+                let mut chosen = None;
+                chrome::title_bar_with(
+                    ui,
+                    frame,
+                    &TitleBar::new(&title, &style),
+                    MenuSlot::default(),
+                    |ui| {
+                        let menu_style = egui_menu::MenuStyle {
+                            fg: style.fg.gamma_multiply(0.8),
+                            fg_hover: style.hover,
+                            ..egui_menu::MenuStyle::from_visuals(ui.visuals())
+                        };
+                        chosen = egui_menu::MenuBar::new("demo")
+                            .style(menu_style)
+                            .alt_activation(true)
+                            .show(ui, &self.menus)
+                            .action;
+                    },
+                );
+                match chosen {
+                    Some(Act::Tray) => frame.hide_to_tray(),
+                    Some(Act::Quit) => frame.close(),
+                    Some(Act::Spin) => self.spin = !self.spin,
+                    Some(Act::Spinner) => self.spinner = !self.spinner,
+                    None => {}
+                }
             });
 
         if self.panel {
@@ -790,6 +846,7 @@ fn main() {
             cc.gpu.init.as_millis()
         );
         Demo {
+            menus: demo_menus(),
             scenario: sc,
             transparent,
             spin: sc == Scenario::Anim,

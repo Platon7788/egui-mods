@@ -956,6 +956,7 @@ name = "egui-host"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "egui-menu",
  "egui-mods-core",
  "egui-test-rig",
  "egui-wgpu",
@@ -1000,6 +1001,15 @@ dependencies = [
  "smallvec",
  "smol_str 0.3.6",
  "wgpu",
+]
+
+[[package]]
+name = "egui-menu"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui-mods-core",
+ "egui-test-rig",
 ]
 
 [[package]]
