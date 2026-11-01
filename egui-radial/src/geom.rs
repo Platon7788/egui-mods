@@ -1,0 +1,631 @@
+//! Чистая геометрия видов: полярные и осевые координаты, формы попадания,
+//! кольца сот, прижим чипов, классы размера и страницы.
+//!
+//! Модуль не знает ни `Ui`, ни контекста egui: только числа. Соглашения:
+//!
+//! - Экранные координаты, ось `y` вниз.
+//! - Угол в градусах задан как в математике на экране: `0` - вправо, `90` -
+//!   вниз, `180` - влево, `270` - вверх (то есть по часовой стрелке на экране).
+//!   «От верха» - это угол `-90`.
+//! - Шестигранник - «острием вверх» (pointy-top), `s` - радиус описанной
+//!   окружности; осевые координаты `(q, r)`: `x = s*sqrt(3)*(q + r/2)`,
+//!   `y = 1.5*s*r`.
+
+// Движок появится в следующих задачах; до тех пор часть API не используется.
+#![allow(dead_code)]
+
+use std::ops::Range;
+
+use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use egui_mods_core::sanitize::{finite_or, non_negative_or, positive_or};
+
+const SQRT_3: f32 = 1.732_050_8;
+
+/// Диаметр, с которого начинается класс [`Class::Full`].
+const FULL_MIN: f32 = 360.0;
+/// Диаметр, с которого начинается класс [`Class::Compact`].
+const COMPACT_MIN: f32 = 220.0;
+/// Диаметр, с которого начинается класс [`Class::Tiny`].
+const TINY_MIN: f32 = 160.0;
+/// Гистерезис границ классов, pt.
+const HYSTERESIS: f32 = 8.0;
+
+/// Точка на окружности: центр `(cx, cy)`, радиус `r`, угол `deg` (см. начало модуля).
+#[must_use]
+pub(crate) fn polar(cx: f32, cy: f32, r: f32, deg: f32) -> Pos2 {
+    let a = deg.to_radians();
+    pos2(cx + r * a.cos(), cy + r * a.sin())
+}
+
+/// Осевые координаты клетки -> смещение её центра от центра `(0, 0)`.
+#[must_use]
+pub(crate) fn axial_to_px(q: i32, r: i32, s: f32) -> Vec2 {
+    let (q, r) = (q as f32, r as f32);
+    vec2(s * SQRT_3 * (q + r * 0.5), 1.5 * s * r)
+}
+
+/// Смещение от центра `(0, 0)` -> осевые координаты ближайшей клетки.
+///
+/// Нулевой или нефинитный `s` (и точка) дают `(0, 0)`.
+#[must_use]
+pub(crate) fn px_to_axial(p: Vec2, s: f32) -> (i32, i32) {
+    let s = positive_or(s, f32::NAN);
+    if s.is_nan() || !p.x.is_finite() || !p.y.is_finite() {
+        return (0, 0);
+    }
+    let qf = (SQRT_3 / 3.0 * p.x - p.y / 3.0) / s;
+    let rf = (2.0 / 3.0 * p.y) / s;
+    // Округление в кубических координатах: пересчитываем ось с наибольшей ошибкой.
+    let sf = -qf - rf;
+    let (mut q, mut r, ss) = (qf.round(), rf.round(), sf.round());
+    let (dq, dr, ds) = ((q - qf).abs(), (r - rf).abs(), (ss - sf).abs());
+    if dq > dr && dq > ds {
+        q = -r - ss;
+    } else if dr > ds {
+        r = -q - ss;
+    }
+    (q as i32, r as i32)
+}
+
+/// Кольцо сот радиуса `n` вокруг `(0, 0)`: `6n` клеток (для `n = 0` - одна).
+///
+/// Порядок - по часовой стрелке на экране. Старт - верхняя клетка кольца:
+/// самая верхняя, а среди равных по высоте - первая по часовой от вертикали
+/// (при чётном `n` она лежит ровно над центром, при нечётном - чуть правее).
+#[must_use]
+pub(crate) fn ring(n: u32) -> Vec<(i32, i32)> {
+    if n == 0 {
+        return vec![(0, 0)];
+    }
+    let n = n as i32;
+    // Обход от левого верхнего угла кольца: E, SE, SW, W, NW, NE.
+    let dirs = [(1, 0), (0, 1), (-1, 1), (-1, 0), (0, -1), (1, -1)];
+    let mut cells = Vec::with_capacity(6 * n as usize);
+    let (mut q, mut r) = (0, -n);
+    for (dq, dr) in dirs {
+        for _ in 0..n {
+            cells.push((q, r));
+            q += dq;
+            r += dr;
+        }
+    }
+    // Верхний ряд (r = -n): первая клетка с неотрицательным x, т. е. 2q + r >= 0.
+    let start = (n + 1) / 2;
+    let idx = cells
+        .iter()
+        .position(|&c| c == (start, -n))
+        .unwrap_or_default();
+    cells.rotate_left(idx);
+    cells
+}
+
+/// Форма узла для попадания и ограничивающего прямоугольника.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Shape {
+    /// Круг.
+    Circle { c: Pos2, r: f32 },
+    /// Шестигранник «острием вверх»; `s` - радиус описанной окружности
+    /// (плитка - вся клетка; рисуемый шестигранник меньше, это забота рисования).
+    Hex { c: Pos2, s: f32 },
+    /// Кольцевой сектор: радиусы `r0..=r1`, углы `a0..=a1` градусов
+    /// (от `a0` до `a1` в сторону возрастания угла).
+    Sector {
+        c: Pos2,
+        r0: f32,
+        r1: f32,
+        a0: f32,
+        a1: f32,
+    },
+    /// Скруглённый прямоугольник (чип); радиус зажимается половиной меньшей стороны.
+    Pill { rect: Rect, r: f32 },
+}
+
+impl Shape {
+    /// Точка внутри формы (граница включена).
+    #[must_use]
+    pub(crate) fn contains(&self, p: Pos2) -> bool {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return false;
+        }
+        match *self {
+            Self::Circle { c, r } => (p - c).length_sq() <= r * r,
+            Self::Hex { c, s } => {
+                let d = p - c;
+                let (dx, dy) = (d.x.abs(), d.y.abs());
+                dx <= SQRT_3 * 0.5 * s && dy <= s - dx / SQRT_3
+            }
+            Self::Sector { c, r0, r1, a0, a1 } => {
+                let d = p - c;
+                let len = d.length();
+                if len < r0 || len > r1 {
+                    return false;
+                }
+                let span = a1 - a0;
+                if len == 0.0 || span >= 360.0 {
+                    return true;
+                }
+                let ang = d.y.atan2(d.x).to_degrees();
+                (ang - a0).rem_euclid(360.0) <= span
+            }
+            Self::Pill { rect, r } => {
+                if !rect.contains(p) {
+                    return false;
+                }
+                let r = r.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+                // Расстояние до внутреннего прямоугольника (центры скруглений).
+                let inner = rect.shrink(r);
+                let dx = (inner.min.x - p.x).max(p.x - inner.max.x).max(0.0);
+                let dy = (inner.min.y - p.y).max(p.y - inner.max.y).max(0.0);
+                dx * dx + dy * dy <= r * r
+            }
+        }
+    }
+
+    /// Ограничивающий прямоугольник формы.
+    #[must_use]
+    pub(crate) fn bounds(&self) -> Rect {
+        match *self {
+            Self::Circle { c, r } => Rect::from_center_size(c, Vec2::splat(2.0 * r)),
+            Self::Hex { c, s } => Rect::from_center_size(c, vec2(SQRT_3 * s, 2.0 * s)),
+            Self::Sector { c, r1, .. } => Rect::from_center_size(c, Vec2::splat(2.0 * r1)),
+            Self::Pill { rect, .. } => rect,
+        }
+    }
+}
+
+/// Прижать чип размера `size` с центром `center` к `bounds`, оставив `margin`
+/// от краёв. Если места не хватает по оси, чип центруется по этой оси.
+#[must_use]
+pub(crate) fn clamp_chip(center: Pos2, size: Vec2, bounds: Rect, margin: f32) -> Pos2 {
+    let margin = non_negative_or(margin, 0.0);
+    let axis = |v: f32, lo: f32, hi: f32, half: f32| {
+        let (lo, hi) = (lo + margin + half, hi - margin - half);
+        if lo > hi {
+            (lo + hi) * 0.5
+        } else {
+            finite_or(v, (lo + hi) * 0.5).clamp(lo, hi)
+        }
+    };
+    pos2(
+        axis(center.x, bounds.min.x, bounds.max.x, size.x * 0.5),
+        axis(center.y, bounds.min.y, bounds.max.y, size.y * 0.5),
+    )
+}
+
+/// Класс размера (деградация, спека 4.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Class {
+    /// От 360 pt: всё как в макете.
+    Full,
+    /// 220..360 pt.
+    Compact,
+    /// 160..220 pt.
+    Tiny,
+    /// Меньше 160 pt: рисуется только хаб.
+    Hub,
+}
+
+impl Class {
+    /// Полуоткрытый диапазон диаметров класса.
+    fn range(self) -> (f32, f32) {
+        match self {
+            Self::Full => (FULL_MIN, f32::INFINITY),
+            Self::Compact => (COMPACT_MIN, FULL_MIN),
+            Self::Tiny => (TINY_MIN, COMPACT_MIN),
+            Self::Hub => (f32::NEG_INFINITY, TINY_MIN),
+        }
+    }
+
+    fn plain(d: f32) -> Self {
+        if d >= FULL_MIN {
+            Self::Full
+        } else if d >= COMPACT_MIN {
+            Self::Compact
+        } else if d >= TINY_MIN {
+            Self::Tiny
+        } else {
+            Self::Hub
+        }
+    }
+}
+
+/// Класс по диаметру. С `prev` граница сдвигается на +-8 pt в пользу прежнего
+/// класса, чтобы дрожание размера на границе не мигало видом.
+#[must_use]
+pub(crate) fn class(diameter: f32, prev: Option<Class>) -> Class {
+    let d = finite_or(diameter, 0.0);
+    if let Some(p) = prev {
+        let (lo, hi) = p.range();
+        if d >= lo - HYSTERESIS && d < hi + HYSTERESIS {
+            return p;
+        }
+    }
+    Class::plain(d)
+}
+
+/// Диаметр квадрата `Size::Fit { min, max }` для доступной области `avail`.
+///
+/// Зажим только сверху (`<= max`). Меньше `min` возвращается сам доступный
+/// размер (класс `Hub` определяет [`class`]), поэтому `min` здесь не нужен.
+/// Нефинитный `avail` -> `max`.
+#[must_use]
+pub(crate) fn fit(avail: Vec2, _min: f32, max: f32) -> f32 {
+    let max = positive_or(max, 640.0);
+    if !avail.x.is_finite() || !avail.y.is_finite() {
+        return max;
+    }
+    avail.x.min(avail.y).max(0.0).min(max)
+}
+
+/// Разбиение `n` узлов на страницы.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Pages {
+    n: usize,
+    /// Узлов на странице (без циклического).
+    size: usize,
+    /// Число страниц (не меньше 1).
+    count: usize,
+}
+
+/// Страницы для `n` узлов при вместимости кольца `capacity` (меньше 2 -> 2).
+///
+/// Если `n <= capacity`, страница одна и без навигационного узла. Иначе на
+/// странице `capacity - 1` узел плюс один циклический («Ещё» / «К началу»).
+#[must_use]
+pub(crate) fn paginate(n: usize, capacity: usize) -> Pages {
+    let capacity = capacity.max(2);
+    if n <= capacity {
+        Pages {
+            n,
+            size: capacity,
+            count: 1,
+        }
+    } else {
+        let size = capacity - 1;
+        Pages {
+            n,
+            size,
+            count: n.div_ceil(size),
+        }
+    }
+}
+
+impl Pages {
+    /// Число страниц (не меньше 1).
+    #[must_use]
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+
+    /// Есть ли циклический навигационный узел.
+    #[must_use]
+    pub(crate) fn has_nav(&self) -> bool {
+        self.count > 1
+    }
+
+    /// Индексы узлов страницы `page` (за пределами - пустой диапазон).
+    #[must_use]
+    pub(crate) fn range(&self, page: usize) -> Range<usize> {
+        if page >= self.count {
+            return 0..0;
+        }
+        let lo = page * self.size;
+        lo..(lo + self.size).min(self.n)
+    }
+
+    /// Страница, на которой лежит узел `index` (для автоперехода фильтра).
+    #[must_use]
+    pub(crate) fn page_of(&self, index: usize) -> usize {
+        (index / self.size).min(self.count - 1)
+    }
+
+    /// Следующая страница по циклу (с последней - на первую).
+    #[must_use]
+    pub(crate) fn next(&self, page: usize) -> usize {
+        (page + 1) % self.count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Допуск оракула на граничных пикселях, pt.
+    const EPS: f32 = 0.5;
+    /// Шаг плотной сетки оракула, pt.
+    const STEP: f32 = 0.25;
+
+    /// Перебор плотной сетки вокруг формы: `contains` обязан совпасть со знаком
+    /// независимого оракула `signed` (внутри > 0) везде, кроме полосы +-`EPS`.
+    /// Возвращает число точек внутри.
+    fn scan(shape: Shape, signed: &dyn Fn(Pos2) -> f32) -> usize {
+        let b = shape.bounds().expand(3.0);
+        let (nx, ny) = ((b.width() / STEP) as i32, (b.height() / STEP) as i32);
+        let loose = shape.bounds().expand(1e-3);
+        let mut inside = 0;
+        for iy in 0..=ny {
+            for ix in 0..=nx {
+                let p = pos2(b.min.x + ix as f32 * STEP, b.min.y + iy as f32 * STEP);
+                let d = signed(p);
+                let got = shape.contains(p);
+                if d.abs() > EPS {
+                    assert_eq!(got, d > 0.0, "{shape:?} p={p:?} d={d}");
+                }
+                if got {
+                    inside += 1;
+                    assert!(loose.contains(p), "{shape:?}: {p:?} вне bounds");
+                }
+            }
+        }
+        inside
+    }
+
+    #[test]
+    fn axial_roundtrips_for_all_cells_ring0_to_ring4() {
+        for s in [10.0_f32, 37.5, 120.0] {
+            for n in 0..=4 {
+                for (q, r) in ring(n) {
+                    let p = axial_to_px(q, r, s);
+                    assert_eq!(px_to_axial(p, s), (q, r), "s={s} ({q},{r})");
+                    // Небольшой сдвиг внутри клетки не меняет клетку.
+                    let off = vec2(0.3 * s, -0.2 * s);
+                    assert_eq!(px_to_axial(p + off, s), (q, r), "s={s} off ({q},{r})");
+                }
+            }
+        }
+        assert_eq!(px_to_axial(vec2(1.0, 1.0), 0.0), (0, 0));
+        assert_eq!(px_to_axial(vec2(f32::NAN, 1.0), 10.0), (0, 0));
+    }
+
+    #[test]
+    fn ring_has_6n_unique_cells_in_clockwise_order_from_top() {
+        assert_eq!(ring(0), vec![(0, 0)]);
+        // Угол от верха по часовой, градусы [0, 360).
+        let ang = |(q, r): (i32, i32)| {
+            let v = axial_to_px(q, r, 1.0);
+            v.x.atan2(-v.y).to_degrees().rem_euclid(360.0)
+        };
+        for n in 1..=6u32 {
+            let cells = ring(n);
+            assert_eq!(cells.len(), 6 * n as usize);
+            let mut uniq = cells.clone();
+            uniq.sort_unstable();
+            uniq.dedup();
+            assert_eq!(uniq.len(), cells.len(), "n={n} повторы");
+            // Все клетки действительно на кольце n (шестигранное расстояние).
+            for &(q, r) in &cells {
+                assert_eq!((q.abs() + r.abs() + (q + r).abs()) / 2, n as i32);
+            }
+            // Старт - в верхнем ряду, не левее вертикали.
+            let top = cells
+                .iter()
+                .map(|&(_, r)| r)
+                .min()
+                .expect("кольцо не пусто");
+            assert_eq!(cells[0].1, top, "n={n} старт не сверху");
+            assert!(
+                2 * cells[0].0 + cells[0].1 >= 0,
+                "n={n} старт левее вертикали"
+            );
+            if n % 2 == 0 {
+                assert_eq!(2 * cells[0].0 + cells[0].1, 0, "n={n}: ровно над центром");
+            }
+            assert!(ang(cells[0]) < 31.0, "n={n} старт далеко от верха");
+            // Угол растёт по кругу: суммарный оборот ровно 360, каждый шаг < 180.
+            let mut total = 0.0;
+            for i in 0..cells.len() {
+                let (a, b) = (ang(cells[i]), ang(cells[(i + 1) % cells.len()]));
+                let d = (b - a).rem_euclid(360.0);
+                assert!(d > 0.0 && d < 180.0, "n={n} i={i} шаг {d}");
+                total += d;
+            }
+            assert!((total - 360.0).abs() < 1e-2, "n={n} оборот {total}");
+        }
+        assert_eq!(ring(1)[0], (1, -1));
+        assert_eq!(ring(1)[1], (1, 0), "после верха-справа идёт восток");
+        assert_eq!(ring(2)[0], (1, -2));
+    }
+
+    #[test]
+    fn hex_contains_matches_pixel_oracle_on_dense_grid() {
+        let s = 20.0_f32;
+        let c = pos2(3.1, -2.7);
+        let hex = Shape::Hex { c, s };
+        // Оракул независим от аналитики: рёбра между вершинами polar(), обход по часовой.
+        let verts: Vec<Pos2> = (0..6)
+            .map(|i| polar(c.x, c.y, s, -90.0 + 60.0 * i as f32))
+            .collect();
+        let signed = |p: Pos2| {
+            (0..6)
+                .map(|i| {
+                    let (a, b) = (verts[i], verts[(i + 1) % 6]);
+                    let e = b - a;
+                    let outward = vec2(e.y, -e.x).normalized();
+                    -((p - a).dot(outward))
+                })
+                .fold(f32::INFINITY, f32::min)
+        };
+        let inside = scan(hex, &signed);
+        assert!(inside > 10_000);
+        // Площадь = 3*sqrt(3)/2 * s^2.
+        let area = inside as f32 * STEP * STEP;
+        let want = 1.5 * SQRT_3 * s * s;
+        assert!((area - want).abs() / want < 0.01, "area {area} vs {want}");
+    }
+
+    #[test]
+    fn circle_sector_pill_contains_vs_oracle() {
+        let c = pos2(1.0, 2.0);
+        scan(Shape::Circle { c, r: 15.0 }, &|p| 15.0 - (p - c).length());
+
+        // Сектор, включая переходы через 0/360.
+        for (a0, a1) in [
+            (30.0_f32, 100.0),
+            (-60.0, 20.0),
+            (300.0, 400.0),
+            (170.0, 190.0),
+        ] {
+            let (r0, r1) = (8.0, 24.0);
+            let sh = Shape::Sector { c, r0, r1, a0, a1 };
+            let inside = scan(sh, &|p| {
+                let d = p - c;
+                let len = d.length();
+                let ang = d.y.atan2(d.x).to_degrees();
+                let radial = (len - r0).min(r1 - len);
+                // Длина дуги до ближайшего луча-края.
+                let to_edge = |a: f32| {
+                    let x = (ang - a).rem_euclid(360.0);
+                    x.min(360.0 - x).to_radians() * len
+                };
+                let edge = to_edge(a0).min(to_edge(a1));
+                if (ang - a0).rem_euclid(360.0) <= a1 - a0 {
+                    radial.min(edge)
+                } else {
+                    -edge
+                }
+            });
+            // Площадь кольцевого сектора.
+            let area = inside as f32 * STEP * STEP;
+            let want = 0.5 * (a1 - a0).to_radians() * (r1 * r1 - r0 * r0);
+            assert!(
+                (area - want).abs() / want < 0.02,
+                "{a0}..{a1}: {area} vs {want}"
+            );
+        }
+
+        // Скруглённый прямоугольник: знаковое расстояние (SDF).
+        for r in [0.0_f32, 6.0, 12.5, 40.0] {
+            let rect = Rect::from_min_max(pos2(-10.0, -5.0), pos2(30.0, 20.0));
+            let rr = r.min(12.5);
+            scan(Shape::Pill { rect, r }, &|p| {
+                let q = (p - rect.center()).abs() - rect.size() * 0.5 + Vec2::splat(rr);
+                let outside = vec2(q.x.max(0.0), q.y.max(0.0)).length();
+                let inside = q.x.max(q.y).min(0.0);
+                -(outside + inside - rr)
+            });
+        }
+    }
+
+    #[test]
+    fn clamp_chip_stays_inside_bounds_for_all_angles() {
+        let bounds = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 200.0));
+        let size = vec2(80.0, 24.0);
+        let margin = 4.0;
+        for deg in 0..360 {
+            for r in [0.0_f32, 90.0, 180.0, 400.0] {
+                let want = polar(150.0, 100.0, r, deg as f32);
+                let got = clamp_chip(want, size, bounds, margin);
+                let rect = Rect::from_center_size(got, size);
+                assert!(
+                    bounds.shrink(margin - 1e-3).contains_rect(rect),
+                    "deg={deg} r={r} {rect:?}"
+                );
+                if bounds
+                    .shrink(margin)
+                    .contains_rect(Rect::from_center_size(want, size))
+                {
+                    assert_eq!(got, want, "внутри - без сдвига");
+                }
+            }
+        }
+        // Мало места: центруется, без паники.
+        let tiny = Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 10.0));
+        assert_eq!(
+            clamp_chip(pos2(500.0, 500.0), size, tiny, 4.0),
+            tiny.center()
+        );
+        let nan = clamp_chip(pos2(f32::NAN, 1.0), size, bounds, margin);
+        assert!(nan.x.is_finite() && nan.y.is_finite());
+    }
+
+    #[test]
+    fn class_has_hysteresis_no_flicker_on_boundary_jitter() {
+        assert_eq!(class(480.0, None), Class::Full);
+        assert_eq!(class(359.9, None), Class::Compact);
+        assert_eq!(class(220.0, None), Class::Compact);
+        assert_eq!(class(219.9, None), Class::Tiny);
+        assert_eq!(class(160.0, None), Class::Tiny);
+        assert_eq!(class(159.9, None), Class::Hub);
+        assert_eq!(class(f32::NAN, None), Class::Hub);
+        // Дрожание +-5 pt около каждой границы: класс не меняется.
+        for edge in [FULL_MIN, COMPACT_MIN, TINY_MIN] {
+            for start in [class(edge + 20.0, None), class(edge - 20.0, None)] {
+                let mut cur = start;
+                for i in 0..200 {
+                    let d = edge + if i % 2 == 0 { 5.0 } else { -5.0 };
+                    cur = class(d, Some(cur));
+                    assert_eq!(cur, start, "edge={edge} мигает");
+                }
+            }
+        }
+        // Большой сдвиг класс меняет.
+        assert_eq!(class(340.0, Some(Class::Full)), Class::Compact);
+        assert_eq!(class(368.1, Some(Class::Compact)), Class::Full);
+        assert_eq!(class(100.0, Some(Class::Full)), Class::Hub);
+    }
+
+    #[test]
+    fn fit_clamps_only_from_above_and_handles_inf_nan() {
+        assert_eq!(fit(vec2(800.0, 500.0), 160.0, 640.0), 500.0);
+        assert_eq!(fit(vec2(2000.0, 3000.0), 160.0, 640.0), 640.0);
+        // Ниже min - сам доступный размер.
+        assert_eq!(fit(vec2(100.0, 300.0), 160.0, 640.0), 100.0);
+        assert_eq!(fit(vec2(0.0, 300.0), 160.0, 640.0), 0.0);
+        for bad in [f32::INFINITY, f32::NAN, f32::NEG_INFINITY] {
+            assert_eq!(fit(vec2(bad, 300.0), 160.0, 640.0), 640.0);
+            assert_eq!(fit(vec2(300.0, bad), 160.0, 640.0), 640.0);
+        }
+        // Мусорный max не рушит результат.
+        assert_eq!(fit(vec2(300.0, 300.0), 160.0, f32::NAN), 300.0);
+    }
+
+    #[test]
+    fn paginate_cycles_pages_and_handles_capacity_0_1_2_and_n_0_1() {
+        // Помещается: одна страница, без навигации.
+        let p = paginate(8, 8);
+        assert_eq!((p.count(), p.has_nav(), p.range(0)), (1, false, 0..8));
+        // 9 узлов при 8: страницы по 7 + «Ещё».
+        let p = paginate(9, 8);
+        assert!(p.has_nav());
+        assert_eq!((p.count(), p.range(0), p.range(1)), (2, 0..7, 7..9));
+        assert_eq!(p.next(0), 1);
+        assert_eq!(p.next(1), 0, "на последней - К началу");
+        assert_eq!(p.range(2), 0..0);
+        // Покрытие: каждый индекс ровно на одной странице, page_of согласован.
+        for cap in 0..=13 {
+            let eff = cap.max(2);
+            for n in 0..=40 {
+                let p = paginate(n, cap);
+                assert!(p.count() >= 1);
+                assert_eq!(p.has_nav(), n > eff, "cap={cap} n={n}");
+                let mut seen = vec![0; n];
+                for pg in 0..p.count() {
+                    let r = p.range(pg);
+                    let limit = if p.has_nav() { eff - 1 } else { eff };
+                    assert!(r.len() <= limit, "cap={cap} n={n}");
+                    for i in r {
+                        seen[i] += 1;
+                        assert_eq!(p.page_of(i), pg);
+                    }
+                }
+                assert!(seen.iter().all(|&c| c == 1), "cap={cap} n={n}");
+                // Цикл замыкается.
+                let mut pg = 0;
+                for _ in 0..p.count() {
+                    pg = p.next(pg);
+                }
+                assert_eq!(pg, 0);
+            }
+        }
+        // Крайние случаи без паники.
+        assert_eq!(paginate(0, 0).range(0), 0..0);
+        assert_eq!(paginate(1, 1).range(0), 0..1);
+        assert_eq!(paginate(3, 1), paginate(3, 2));
+        assert_eq!(
+            paginate(3, 0).count(),
+            3,
+            "capacity 2: по одному узлу + навигация"
+        );
+        assert_eq!(paginate(0, 8).page_of(5), 0);
+    }
+}
