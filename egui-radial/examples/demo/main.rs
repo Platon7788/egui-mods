@@ -28,7 +28,8 @@
 //! `RADIAL_DEMO_DOCK_OPEN=q.bag` / `RADIAL_DEMO_TAB_OPEN=q.bag` (раскрыть «Сумку» —
 //! 14 детей, в классе `Tiny` список), `RADIAL_DEMO_TAB_D=<pt>` и
 //! `RADIAL_DEMO_TAB_PIN=tl|tr|bl|br` (размер и угол HUD вкладки-родителя),
-//! `RADIAL_DEMO_HUD_D=<pt>` (размер HUD автобоя).
+//! `RADIAL_DEMO_HUD_D=<pt>` (размер HUD автобоя), `RADIAL_DEMO_DOCK_FOCUS=1` (фокус
+//! клавиатуры у док-панели в первом кадре).
 //!
 //! Приёмка (Task 19): `RADIAL_DEMO_TRACE=<файл>` — покадровый журнал
 //! (`pointer_over`, `is_pointer_over_egui`, фокус, счётчики мира, события),

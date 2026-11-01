@@ -22,7 +22,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextWrapping};
-use egui::{Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, vec2};
+use egui::{Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, vec2};
 
 use super::{ink, mul};
 use crate::engine::controls::ValueText;
@@ -387,24 +387,118 @@ pub(super) fn value_text(
     color: Color32,
     max_w: f32,
 ) {
-    let align = Align2::CENTER_CENTER;
+    value_text_at(
+        tc,
+        painter,
+        pos,
+        Align2::CENTER_CENTER,
+        (value, step),
+        size,
+        color,
+        max_w,
+    );
+}
+
+/// Как [`value_text`], с якорем `align`; возвращает занятый прямоугольник.
+#[expect(clippy::too_many_arguments, reason = "плоские параметры текста")]
+pub(super) fn value_text_at(
+    tc: &TextCell,
+    painter: &Painter,
+    pos: Pos2,
+    align: Align2,
+    (value, step): (Option<f32>, f32),
+    size: f32,
+    color: Color32,
+    max_w: f32,
+) -> Rect {
     match value {
         Some(v) => {
             let args = format_args!("{}", ValueText { v, step });
-            text_fmt(tc, painter, pos, align, args, size, color, max_w);
+            text_fmt(tc, painter, pos, align, args, size, color, max_w)
         }
-        None => {
+        None => text(
+            tc,
+            painter,
+            pos,
+            align,
+            TEXT_NO_VALUE,
+            size,
+            None,
+            color,
+            max_w,
+        ),
+    }
+}
+
+/// Бейдж внутри строки списка: правым краем в `right` (центр по высоте),
+/// без кольца-обводки (он не сидит на краю формы). «Подпрыгивание» `bump`
+/// растит его от центра, не сдвигая раскладку строки (подпись не меняет
+/// ширину обрезки — новых галлей нет). Возвращает место бейджа без
+/// подпрыгивания.
+pub(super) fn badge_inline(
+    tc: &TextCell,
+    painter: &Painter,
+    right: Pos2,
+    b: Badge,
+    st: &RadialStyle,
+    bump: f32,
+    a: f32,
+) -> Rect {
+    let inf = f32::INFINITY;
+    let center = Align2::CENTER_CENTER;
+    match b {
+        Badge::Count(n) => {
+            let galley = |size: f32| {
+                let font = FontId::proportional(font_size(size));
+                if n > 99 {
+                    tc.borrow_mut().galley(painter, "99+", &font, inf)
+                } else {
+                    tc.borrow_mut()
+                        .galley_fmt(painter, format_args!("{n}"), &font, inf)
+                }
+            };
+            let (h, fs) = (16.0, 10.5);
+            let g = galley(fs);
+            let w = (g.size().x + 10.0).max(h);
+            let slot = Align2::RIGHT_CENTER.anchor_size(right, vec2(w, h));
+            let (rect, g) = if (bump - 1.0).abs() > 1e-3 {
+                let rect = Rect::from_center_size(slot.center(), slot.size() * bump);
+                (rect, galley(fs * bump))
+            } else {
+                (slot, g)
+            };
+            painter.rect_filled(rect, rect.height() * 0.5, mul(st.warn, a));
+            place(painter, rect.center(), center, g, mul(ink(st.warn), a));
+            slot
+        }
+        Badge::Dot => {
+            let r = 3.5;
+            let c = right - vec2(r, 0.0);
+            painter.circle_filled(c, r * bump, mul(st.accent, a));
+            Rect::from_center_size(c, Vec2::splat(2.0 * r))
+        }
+        Badge::Warning | Badge::Critical => {
+            let col = if b == Badge::Warning {
+                st.warn
+            } else {
+                st.critical
+            };
+            let r = 7.0;
+            let c = right - vec2(r, 0.0);
+            let rb = r * bump;
+            painter.circle_filled(c, rb, mul(col, a));
             text(
                 tc,
                 painter,
-                pos,
-                align,
-                TEXT_NO_VALUE,
-                size,
+                c,
+                center,
+                "!",
+                rb * 1.5,
                 None,
-                color,
-                max_w,
+                mul(ink(col), a),
+                inf,
             );
+            Rect::from_center_size(c, Vec2::splat(2.0 * r))
         }
     }
 }

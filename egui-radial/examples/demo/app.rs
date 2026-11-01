@@ -110,6 +110,9 @@ pub struct App {
     anim_speed: f32,
     slow: bool,
     shortcuts: bool,
+    /// Фокус клавиатуры док-панели в первом кадре (`RADIAL_DEMO_DOCK_FOCUS`,
+    /// снимки контура фокуса строк списка).
+    dock_focus: bool,
     nav_state: RadialState,
     battle_state: RadialState,
     quick_state: RadialState,
@@ -250,6 +253,7 @@ impl App {
             anim_speed: num("RADIAL_DEMO_SPEED", 1.0),
             slow: flag("RADIAL_DEMO_SLOW"),
             shortcuts: true,
+            dock_focus: flag("RADIAL_DEMO_DOCK_FOCUS"),
             nav_state,
             battle_state,
             quick_state: RadialState::default(),
@@ -1050,6 +1054,7 @@ impl App {
                     .labels(self.labels)
                     .animate(self.animate)
                     .animation_speed(self.speed())
+                    .request_focus(std::mem::take(&mut self.dock_focus))
                     .hub(
                         egui_radial::Hub::new()
                             .glyph(crate::model::glyph(egui_icons::icons::ICON_BOLT)),

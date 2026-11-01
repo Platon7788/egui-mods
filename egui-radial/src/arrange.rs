@@ -232,13 +232,16 @@ pub(crate) fn layout_chips(
 
 /// Высота строки списка детей класса `Tiny`, pt (не масштабируется: список
 /// читается как меню при любом диаметре панели).
-pub(crate) const LIST_ROW_H: f32 = 26.0;
-/// Зазор между строками списка, pt (внутри подложки — поглощается ею).
-pub(crate) const LIST_ROW_GAP: f32 = 2.0;
+pub(crate) const LIST_ROW_H: f32 = 28.0;
+/// Зазор между строками списка, pt (строки меню идут вплотную, без
+/// разделителей).
+pub(crate) const LIST_ROW_GAP: f32 = 0.0;
+/// Скругление строки списка, pt (фон наведения и фокуса — внутри подложки).
+pub(crate) const LIST_ROW_R: f32 = 5.0;
 /// Внутренний отступ подложки списка, pt.
 pub(crate) const LIST_PAD: f32 = 4.0;
 /// Ширина подложки списка, pt (уже — только если не помещается в рамку).
-pub(crate) const LIST_W: f32 = 176.0;
+pub(crate) const LIST_W: f32 = 196.0;
 /// Зазор между узлом и подложкой списка, pt.
 pub(crate) const LIST_GAP: f32 = 6.0;
 /// Отступ подложки от края рамки, pt.
@@ -373,7 +376,7 @@ pub(crate) fn layout_list(
                 egui::pos2(card.left() + LIST_PAD, top),
                 egui::vec2(row_w, LIST_ROW_H),
             ),
-            r: LIST_ROW_H * 0.5,
+            r: LIST_ROW_R,
         });
     }
     ListLayout {
