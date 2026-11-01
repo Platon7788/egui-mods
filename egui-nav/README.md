@@ -10,7 +10,12 @@ theme bridge, `Rail` and `Switcher` land in the following stages.
 
 - Modes are stored per view in `NavState` (`set_mode(view, mode)`); the width
   change between modes is animated with `animate_value_with_time` and stops
-  by itself. `NavOutput::width` is the width to give your panel this frame.
+  by itself. `NavOutput::width` is the width the sidebar wants this frame,
+  independent of the `Ui` it was given: feed it to your panel every frame
+  (`Panel::exact_width(out.width)`), and it reaches its target even when the
+  panel's inner `Ui` is narrower by the frame margins. When it changes, the
+  sidebar requests a frame so the panel can apply it; a stable width costs no
+  frames. `NavOutput::used_rect` is what was actually drawn.
 - In `Mini` icons stay on the same axis as in `Expanded`; labels and numeric
   badges are hidden (a count becomes a dot), group headers become a thin
   separator, an item without an icon shows the first letter of its label, and
@@ -19,10 +24,13 @@ theme bridge, `Rail` and `Switcher` land in the following stages.
   to the rail).
 - `Hidden` draws nothing and reports zero width.
 - Opt-in builders (all off by default): `.collapsible(true)` — a header button
-  toggles `Expanded`/`Mini` and sets `NavOutput::mode_changed`;
+  toggles `Expanded`/`Mini` and sets `NavOutput::mode_changed` (its
+  accessible names default to Russian «Свернуть панель» / «Развернуть
+  панель»; set your own with `.toggle_labels(collapse, expand)`);
   `.tooltips_in_mini(true)` — item names next to rail rows;
   `.resizable(true)` with `.snap(Some(step))` — drag the inner 4 pt edge; the
-  width is clamped to `min_width..=max_width` and stored in `NavState`;
+  width is clamped to `min_width..=max_width` and stored in `NavState` (the
+  edge is mouse-only and is not a Tab stop);
   `.auto_hide(true)` — in `Hidden` a 4 pt zone at the edge brings back the
   last visible mode on hover.
 

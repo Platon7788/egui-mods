@@ -42,9 +42,11 @@ pub(super) fn edge(
         Side::Right => rect.left(),
     };
     let er = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
-    // Клик тоже забирается: под кромкой строка не должна выбираться.
+    // Клик тоже забирается: под кромкой строка не должна выбираться. Без
+    // `FOCUSABLE` (его ставят `Sense::drag()`/`click_and_drag()`): кромка —
+    // не точка остановки Tab, клавиатурного действия у неё нет.
     let resp = ui
-        .interact(er, id, Sense::click_and_drag())
+        .interact(er, id, Sense::CLICK | Sense::DRAG)
         .on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
     if resp.hovered() || resp.dragged() {
         let lx = match side {

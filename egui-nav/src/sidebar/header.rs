@@ -16,10 +16,17 @@ use crate::style::Side;
 use super::Header;
 use super::row::{self, Look, paint_glyph};
 
-/// Доступное имя кнопки в развёрнутой панели.
+/// Доступное имя кнопки в развёрнутой панели (по умолчанию).
 pub(super) const COLLAPSE_LABEL: &str = "Свернуть панель";
-/// Доступное имя кнопки в рейке.
+/// Доступное имя кнопки в рейке (по умолчанию).
 pub(super) const EXPAND_LABEL: &str = "Развернуть панель";
+
+/// Кнопка сворачивания: id и доступные имена «свернуть» / «развернуть».
+pub(super) struct Toggle<'a> {
+    pub id: Id,
+    pub collapse: &'a str,
+    pub expand: &'a str,
+}
 
 /// Наибольшая сторона кнопки сворачивания.
 const BUTTON: f32 = 24.0;
@@ -30,21 +37,21 @@ const GAP: f32 = 6.0;
 /// Скругление формы кнопки.
 const RADIUS: u8 = 4;
 
-/// Рисует заголовок в `rect`. `toggle` — id кнопки сворачивания (`None` —
+/// Рисует заголовок в `rect`. `toggle` — кнопка сворачивания (`None` —
 /// панель не сворачивается). Возвращает отклик кнопки.
 pub(super) fn paint(
     ui: &Ui,
     rect: Rect,
     header: Option<&Header>,
     look: &Look<'_>,
-    toggle: Option<Id>,
+    toggle: Option<Toggle<'_>>,
 ) -> Option<Response> {
     let st = look.style;
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     let g = row_geom(rect, 0, st, look.has_icons);
     let cy = rect.center().y;
 
-    let button = toggle.map(|id| {
+    let button = toggle.map(|t| {
         let r = if look.mini {
             rect.shrink2(vec2(INSET, 1.0))
         } else {
@@ -54,12 +61,8 @@ pub(super) fn paint(
                 vec2(side, side),
             )
         };
-        let resp = ui.interact(r, id, Sense::click());
-        let label = if look.mini {
-            EXPAND_LABEL
-        } else {
-            COLLAPSE_LABEL
-        };
+        let resp = ui.interact(r, t.id, Sense::click());
+        let label = if look.mini { t.expand } else { t.collapse };
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
         resp
     });

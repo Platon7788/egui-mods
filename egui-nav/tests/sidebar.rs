@@ -1372,3 +1372,113 @@ fn modified_arrows_keep_focus_in_panel() {
     assert!(s.actions.is_empty());
     assert!(!s.state.is_open(&id("Анализ/Ветка")));
 }
+
+#[test]
+fn reported_width_fed_back_to_panel_converges_and_idles() {
+    // Как `Panel::exact_width(out.width)`: в следующем кадре `Ui` панели —
+    // прошлая ширина минус внутренние отступы рамки (8 pt с каждой стороны).
+    const MARGIN: f32 = 8.0;
+    let st = style();
+    let rig = Rig::new([800.0, 420.0]).warmed_up();
+    let nav = sample();
+    let mut state = NavState::default();
+    let sidebar = collapsible();
+    let mut panel_w = 100.0_f32; // ширина `Panel` до первого кадра — любая
+    let mut run = |state: &mut NavState, frames: usize| {
+        let mut last = None;
+        for _ in 0..frames {
+            let inner = Rect::from_min_size(
+                Pos2::new(MARGIN, MARGIN),
+                egui::vec2((panel_w - 2.0 * MARGIN).max(0.0), 420.0 - 2.0 * MARGIN),
+            );
+            let mut out = None;
+            let f = rig.frame(vec![], |ui| {
+                let r = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                    sidebar.show(ui, &nav, state)
+                });
+                out = Some(r.inner);
+            });
+            let out = out.expect("кадр");
+            // Ширину применяют только в следующем кадре.
+            panel_w = out.width + 2.0 * MARGIN;
+            last = Some((f, out));
+        }
+        last.expect("кадры были")
+    };
+    let (f, out) = run(&mut state, 40);
+    assert_eq!(out.width, st.width, "развёрнутая дорастает до цели");
+    assert!((out.used_rect.width() - st.width).abs() < 0.5);
+    assert_eq!(f.repaint_delay(), Duration::MAX, "устоялась — кадров нет");
+
+    for (mode, target) in [
+        (NavMode::Mini, st.mini_width),
+        (NavMode::Expanded, st.width),
+        (NavMode::Hidden, 0.0),
+        (NavMode::Expanded, st.width),
+    ] {
+        state.set_mode("t", mode);
+        let (f, out) = run(&mut state, 40);
+        assert_eq!(out.width, target, "{mode:?}");
+        assert!(
+            (out.used_rect.width() - target).abs() < 0.5,
+            "{mode:?}: {:?}",
+            out.used_rect
+        );
+        assert_eq!(f.repaint_delay(), Duration::MAX, "{mode:?}: кадров нет");
+    }
+}
+
+#[test]
+fn reported_width_change_asks_for_a_frame_then_idles() {
+    // Кадр, в котором ширина сменилась, просит следующий (приложение
+    // применит её только в нём). egui превращает один `request_repaint` в
+    // два кадра (`outstanding = 1`, egui 0.37); дальше кадров нет.
+    let mut s = Stand::new([320.0, 420.0]);
+    s.settle_anim();
+    s.state.set_width("t", 300.0);
+    let out = s.frame(vec![]);
+    assert_eq!(s.last().width, 300.0);
+    assert_eq!(out.repaint_delay(), Duration::ZERO, "смена ширины — кадр");
+    s.frame(vec![]);
+    let out = s.frame(vec![]);
+    assert_eq!(out.repaint_delay(), Duration::MAX, "дальше кадров нет");
+}
+
+#[test]
+fn resize_edge_is_not_a_tab_stop() {
+    let sidebar = Sidebar::new("t").style(style()).resizable(true);
+    let mut s = Stand::with_sidebar(sample(), [600.0, 420.0], sidebar);
+    let out = s.key(Key::Tab);
+    assert_eq!(focused_label(&out).as_deref(), Some("Анализ"));
+    s.key(Key::Tab);
+    assert_eq!(
+        s.rig.ctx().memory(|m| m.focused()),
+        Some(other()),
+        "Tab из панели — к следующему виджету, не на кромку"
+    );
+    // И обратно Shift+Tab — сразу в строку панели.
+    let out = s.settle(ev::key(Key::Tab, Modifiers::SHIFT));
+    assert_eq!(focused_label(&out).as_deref(), Some("Анализ"));
+}
+
+#[test]
+fn toggle_labels_are_configurable() {
+    // По умолчанию — прежние имена.
+    let mut s = Stand::with_sidebar(sample(), [320.0, 420.0], collapsible());
+    let out = s.frame(vec![]);
+    assert!(button_rect(&out, "Свернуть панель").is_some());
+
+    let sidebar = collapsible().toggle_labels("Collapse sidebar", "Expand sidebar");
+    let mut s = Stand::with_sidebar(sample(), [320.0, 420.0], sidebar);
+    let out = s.frame(vec![]);
+    assert!(button_rect(&out, "Свернуть панель").is_none());
+    let b = button_rect(&out, "Collapse sidebar").expect("своё имя «свернуть»");
+    s.settle(ev::click(b.center(), Modifiers::NONE));
+    let out = s.settle_anim();
+    assert_eq!(s.state.mode("t"), NavMode::Mini);
+    assert!(
+        button_rect(&out, "Expand sidebar").is_some(),
+        "своё имя «развернуть»"
+    );
+    assert!(button_rect(&out, "Развернуть панель").is_none());
+}

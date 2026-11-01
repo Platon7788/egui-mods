@@ -69,6 +69,9 @@ struct Mem {
     anim: Option<(NavMode, f32)>,
     /// Строка рейки под курсором и время начала наведения (подсказка).
     tip: Option<(NavId, f64)>,
+    /// `NavOutput::width` прошлого кадра: при смене — один кадр, чтобы
+    /// приложение успело применить новую ширину к своей `Panel`.
+    last_width: Option<f32>,
 }
 
 /// Заголовок панели: логотип (необязательно) и название.
@@ -112,11 +115,14 @@ pub struct NavOutput<A> {
     /// Ширина, которую панель хочет занять в этом кадре (с анимацией
     /// перехода): в `Expanded` — сохранённая в `NavState` или
     /// `NavStyle::width`, зажатая в `min_width..=max_width`; в `Mini` —
-    /// `mini_width`; в `Hidden` — 0 (с `auto_hide` — ширина зоны). Под неё
-    /// приложение задаёт ширину своей `Panel`; если `Ui` уже, панель
-    /// рисуется по ширине `Ui`.
+    /// `mini_width`; в `Hidden` — 0 (с `auto_hide` — ширина зоны). Не
+    /// зависит от ширины переданного `Ui`: её можно каждый кадр отдавать
+    /// своей `Panel` (`exact_width`), и панель дорастёт до цели, даже если
+    /// `Ui` уже на внутренние отступы рамки. Когда значение меняется,
+    /// панель просит ровно один следующий кадр — чтобы новая ширина успела
+    /// примениться; устоявшееся значение кадров не просит.
     pub width: f32,
-    /// Занятый панелью прямоугольник.
+    /// Занятый панелью прямоугольник (не шире `Ui`).
     pub used_rect: Rect,
 }
 
@@ -139,6 +145,7 @@ pub struct Sidebar {
     snap: Option<f32>,
     auto_hide: bool,
     tooltips_in_mini: bool,
+    toggle_labels: [String; 2],
 }
 
 impl Sidebar {
@@ -165,7 +172,20 @@ impl Sidebar {
             snap: None,
             auto_hide: false,
             tooltips_in_mini: false,
+            toggle_labels: [
+                header::COLLAPSE_LABEL.to_owned(),
+                header::EXPAND_LABEL.to_owned(),
+            ],
         }
+    }
+
+    /// Доступные имена (AccessKit) кнопки сворачивания: «свернуть» в
+    /// развёрнутой панели и «развернуть» в рейке. По умолчанию —
+    /// «Свернуть панель» / «Развернуть панель».
+    #[must_use]
+    pub fn toggle_labels(mut self, collapse: impl Into<String>, expand: impl Into<String>) -> Self {
+        self.toggle_labels = [collapse.into(), expand.into()];
+        self
     }
 
     /// В `Expanded` ширина тянется мышью за внутреннюю кромку (4 pt; по
@@ -277,6 +297,7 @@ impl Sidebar {
                 state.set_mode(&self.key, mem.last_visible.unwrap_or_default());
                 ctx.request_repaint();
             }
+            report_width(&ctx, &mut mem, rect.width());
             ctx.data_mut(|d| d.insert_temp(mem_id, mem));
             return NavOutput {
                 action: None,
@@ -426,7 +447,11 @@ impl Sidebar {
                 header_rect,
                 self.header.as_ref(),
                 &look,
-                self.collapsible.then(|| self.id.with("toggle")),
+                self.collapsible.then(|| header::Toggle {
+                    id: self.id.with("toggle"),
+                    collapse: &self.toggle_labels[0],
+                    expand: &self.toggle_labels[1],
+                }),
             )
         } else {
             None
@@ -565,6 +590,7 @@ impl Sidebar {
             ctx.request_repaint();
         }
         mini::finish(&ctx, &mut mem, &pop, esc, |r| self.row_id(r));
+        report_width(&ctx, &mut mem, anim_w);
         ctx.data_mut(|d| d.insert_temp(mem_id, mem));
 
         let selected_changed = s.state.selected() != before.as_ref();
@@ -572,9 +598,21 @@ impl Sidebar {
             action: s.action,
             selected_changed,
             mode_changed,
-            width: drawn_w,
+            width: anim_w,
             used_rect: rect,
         }
+    }
+}
+
+/// Запомнить ширину для `NavOutput::width`; если она сменилась с прошлого
+/// кадра — попросить один кадр (приложение применит её к `Panel` только в
+/// следующем). Во время анимации кадры и так идут; устоявшаяся ширина
+/// кадров не просит. Первый кадр тоже просит следующий: приложению нужен
+/// кадр, чтобы применить ширину впервые.
+fn report_width(ctx: &egui::Context, mem: &mut Mem, width: f32) {
+    if mem.last_width != Some(width) {
+        ctx.request_repaint();
+        mem.last_width = Some(width);
     }
 }
 
