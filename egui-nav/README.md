@@ -223,16 +223,23 @@ it, filling the given `Ui` (it does not own a `Panel`). Same `Nav`, same
   first selectable match; with an empty query it starts on the selected item.
   The cursor row is scrolled into view.
 - **No result**: a dim message, `Enter` does nothing.
-- **Cost**: only the visible rows are laid out (10 000 items are fine). The
-  filter result is cached in egui memory and recomputed only when the query
-  text or the item paths / action presence change (a hash of them is checked
-  every frame), so a changed `Nav` never shows a stale list.
+- **Cost**: only the visible rows are laid out (the list is virtualised). The
+  filter is linear in the total label length and its result is cached in egui
+  memory, recomputed only when the query text or the item paths / action
+  presence change (a hash of them is checked every frame), so a changed `Nav`
+  never shows a stale list. But every frame the switcher draws (hover,
+  typing) it walks the whole `Nav` like the other views: O(items), plus
+  O(k²) for the repeat numbering of auto ids within one list of k siblings.
+  That is fine for realistic navigation — up to a few hundred items per
+  group; 10 000 siblings cost ~150 ms per frame in a debug build. Optimising
+  the walk is planned.
 - **AccessKit**: the field is a `TextInput` named by the placeholder, with
   `active_descendant` on the cursor row; the list is a `ListBox` of
   `ListBoxOption`s (`selected`, disabled); the empty-result message is a
   `Label`. Rows scrolled out of view are not in the tree.
-- **Idle**: no repaint requests without focus; while the field has focus egui
-  blinks its text cursor.
+- **Idle**: no repaint requests, also while the field has focus: the switcher
+  draws a steady (non-blinking) text cursor, because egui's blinking cursor
+  wakes the app twice a second, so a focused palette costs zero frames at idle.
 
 | Builder | Default | Effect |
 |---------|---------|--------|

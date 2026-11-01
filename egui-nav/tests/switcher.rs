@@ -507,6 +507,25 @@ fn idle_asks_for_no_repaint() {
 }
 
 #[test]
+fn idle_with_focused_field_asks_for_no_repaint() {
+    let mut s = Stand::new();
+    // Клик по полю, как у пользователя, затем ввод символа.
+    s.focus_field();
+    s.typed("о");
+    let out = s.settle(vec![]);
+    assert!(s.field_focused(), "фокус всё ещё в поле");
+    assert_eq!(
+        out.repaint_delay(),
+        Duration::MAX,
+        "поле с фокусом в простое кадров не просит (курсор не мигает)"
+    );
+    // Курсор поля нарисован (ровно, без мигания) и в кадре простоя.
+    let out = s.frame(vec![]);
+    assert!(s.field_focused());
+    assert_eq!(out.repaint_delay(), Duration::MAX);
+}
+
+#[test]
 fn hostile_inputs() {
     // NaN и прочие враждебные метрики.
     let mut st = style();
