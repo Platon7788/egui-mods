@@ -297,7 +297,7 @@ square equals the available size. Infinite or NaN sides (a vertical
 |---------|----------|---------------|
 | `Full` | >= 360 pt | as designed: labels, chips on an arc, status line |
 | `Compact` | 220..360 | labels only for `Labels::Auto`, shorter status line |
-| `Tiny` | 160..220 | no labels, nodes never smaller than 28 pt (the rest go to pages) |
+| `Tiny` | 160..220 | no labels, nodes never smaller than 28 pt (the rest go to pages); children open as a **list** next to the node (see below) |
 | `Hub` | < 160 | only the hub; a press yields `RadialEvent::HubClicked` |
 
 The class is reported in `RadialOutput::class` and has +-8 pt hysteresis, so it
@@ -321,6 +321,26 @@ does not flicker at a boundary. Selection and page survive a class change.
   form: glyph and switch mark on the left, the stepper value with "-"/"+", the
   gauge value as "NN %" instead of the label, a bottom bar for progress and
   gauge, the badge at the right end.
+- **`Tiny` child list.** In the `Tiny` class the children of the open node are
+  not chips on an arc but a menu-like list next to the node: the same pill rows
+  at scale 1 (26 pt rows, 176 pt wide card) on an opaque card, in **its own
+  layer** (`Order::Tooltip`, raised every frame). It sits beyond the panel's
+  square on the side of the node (the ring stays visible), flips to the other
+  side and then hugs the node when there is no room, and always stays inside the
+  window (`show`, `show_in`, popup) or the HUD's `Host` frame - a narrow dock
+  panel does not clip it. At most 12 rows are visible; the rest scrolls with the
+  wheel over the card (a stepper row with `wheel_step` under the pointer steps
+  instead) and follows the keyboard (Up/Down, Home/End scroll the focused row
+  into view). The card absorbs presses, the space around it passes them to the
+  world. Rows have full chip parity (glyph and switch mark, stepper "-"/"+",
+  "NN %", badge, progress bar, `hold_to_confirm`, live values, disabled) because
+  they are the engine's own chip targets registered in the list layer: focus,
+  AccessKit (a `Menu` under the open node, rows are menu items; up to 64 rows
+  are all in the tree), hold and wheel are shared with chips. The list closes
+  like chips (press outside, Esc with panel focus, page change) and also on Esc
+  when nothing has keyboard focus, on `WindowFocused(false)` and when keyboard
+  focus moves from the panel to another widget; it closes instantly, like a
+  menu, and opens with a stagger of the visible rows. No builder is needed.
 - Pages: with more nodes than `capacity` (default 8) the ring shows
   `capacity - 1` nodes plus one cycling node ("More" / "Back to start").
   `RadialEvent::PageChanged` reports changes.
@@ -364,6 +384,7 @@ AccessKit tree (nodes are real child widgets, so the tree is valid):
 | gauge | `ProgressIndicator` | - |
 | container / node with children | `MenuItem` with `expanded` | `Expand`, `Collapse` |
 | chip | its kind's role, in a nested group under the open node | as its kind |
+| `Tiny` list row | menu item of its kind (`MenuItem`, `MenuItemCheckBox`, `MenuItemRadio`; stepper - `SpinButton`) under a `Menu` whose parent is the open node | as its kind |
 | hub | the focusable element, sets `active_descendant`; "k of n" positions; description = hub status (`Hub` badge and progress, e.g. "Счётчик: 3, Прогресс: 45 %") | `Click` |
 
 `hold_to_confirm` through AccessKit `Click` needs two clicks within 3 s (the
@@ -500,7 +521,11 @@ a click outside, filter, page, badge/progress, comet, hold completion and every
 cancel including Esc and window focus loss, popup open/close by Esc and by a
 click outside, focus return, HUD drag, collapse, pin and unpin, size-class
 change, Tab focus, roving, shortcut, stepper click and wheel, a wheel over a
-non-stepper node, switch, AccessKit `Click`, `Expand` and `Focus`). There is no
+non-stepper node, switch, AccessKit `Click`, `Expand` and `Focus`), plus a
+`Tiny` list table (open, close by a click outside, wheel scroll, Esc, page
+change with the list open, stepper input in a row, Down with scroll-into-view;
+the frames after a wheel are egui's own scroll smoothing - exactly as many as
+after a wheel over the empty world, `wheel_frames_are_eguis_own`). There is no
 infinite animation anywhere. Pinning ghosts and the magnet exist only during a
 drag. `tests/stress.rs` drives all four placements with a deterministic random
 event and data generator (hostile numbers, membership changes, resizes) and
@@ -528,8 +553,6 @@ checks for panics, non-finite shapes and growth of live memory.
 - **Touch is not claimed.** Taps are known to work on the first frame because
   every node is registered, but touch has not been tested on a device and is not
   part of the contract.
-- **`Tiny` child list is not implemented.** In the `Tiny` class children still
-  open as chips on an arc (the specification calls for a `Popup`-style list).
 - **No debug warning for a changed id.** Duplicate explicit ids panic in debug,
   but a changed id of the selected/open node is silently dropped by `clamp_to`.
 - **egui's own per-id bookkeeping is not collected.** The panel's instance
@@ -562,6 +585,9 @@ and `cargo test --release -p egui-radial --lib engine_frame_budget -- --ignored 
 | Idle CPU of the real window, % of all cores | ≈ 0 | 0.000 |
 | Panel time in the real window at 120 fps (p50) | — | 22–30 µs per frame (≈ 0.02 % of all cores) |
 | Live memory growth over 36 000 frames of open/close/filter/page cycles | 0 | 0 |
+| Whole egui frame with an open `Tiny` list of 32 children (p50) | ≤ 1 ms | 46.5 µs |
+| Panel allocations with the list open, 8 vs 32 rows | 0 per row | 2 vs 2 |
+| `ctx.data` entries after 10 000 distinct ids in a row | bounded | ≤ 300 (TTL 16 passes) |
 
 ¹ Progress and gauge arcs: egui's `PathShape` owns its point vector, one
 allocation per drawn arc. Texts are cached per instance (`Arc<Galley>` keyed by
@@ -595,6 +621,8 @@ reproducible screenshots:
 | `RADIAL_DEMO_BATTLE=1` | autobattle running |
 | `RADIAL_DEMO_HOST_W=<0.3..1>`, `RADIAL_DEMO_HOST_H=<0.3..1>`, `RADIAL_DEMO_INNER=2` | host-tab frame size / second inner tab |
 | `RADIAL_DEMO_PINMODE=off\|corners\|grid` | pinning mode (default: nine anchors) |
+| `RADIAL_DEMO_DOCK_OPEN=q.bag`, `RADIAL_DEMO_TAB_OPEN=q.bag` | open the "Bag" (14 children; a list in the `Tiny` class) in the dock / host tab |
+| `RADIAL_DEMO_TAB_D=<pt>`, `RADIAL_DEMO_TAB_PIN=tl\|tr\|bl\|br`, `RADIAL_DEMO_HUD_D=<pt>` | host-tab HUD size and corner, autobattle HUD size (180 / 190 - `Tiny`) |
 
 The README snippets are compile-checked as doc-tests of the crate
 (`cargo test -p egui-radial --all-features --doc`).
