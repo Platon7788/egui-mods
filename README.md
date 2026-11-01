@@ -25,6 +25,7 @@ feature).
 | [`egui-modal`](egui-modal/) | Modal dialog with backdrop, shadow, focus trap, Enter/Esc |
 | [`egui-toast`](egui-toast/) | Toast notifications: queue, info/success/warning/error, action buttons, auto-expire with hover pause, anchor corner, theme, AccessKit; no repaints while idle |
 | [`egui-menu`](egui-menu/) | Menu bar on stock egui popups: data instead of callbacks (typed actions), overflow into `…` / hamburger, Windows-style keyboard (Alt / F10 tap, Left/Right, Esc with focus return), global shortcuts; sits in the `egui-host` title bar slot |
+| [`egui-nav`](egui-nav/) | Navigation panel: `Sidebar` with groups, nested items, badges, pinned bottom group, `Expanded` / `Mini` (icon rail on the same axis) / `Hidden` modes, item shortcuts, resizable edge, single-Tab-stop keyboard, AccessKit, theme bridge; `Rail` and `Switcher` to follow; opt-in capabilities, no repaints while idle |
 | [`egui-icons`](egui-icons/) | Material Symbols Rounded icons: `ICON_*` constants for the whole font, font via egui `FontProvider` (survives `set_fonts`), icon colours by action role from the theme (`egui-theme-kit` feature `icons`) |
 | [`egui-tabs`](egui-tabs/) | Tab strip: trapezoid tabs, drag-reorder, overflow dropdown, pinned tabs, badges, status dots, keyboard (Ctrl+Tab MRU), AccessKit |
 | [`egui-window`](egui-window/) | Floating tool window: drag, resize, collapse, snapping, themeable, persistable state |

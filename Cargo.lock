@@ -1043,11 +1043,16 @@ dependencies = [
 name = "egui-nav"
 version = "0.1.0"
 dependencies = [
+ "eframe",
  "egui",
+ "egui-icons",
  "egui-mods-core",
+ "egui-nav",
  "egui-test-rig",
+ "egui-theme-kit",
  "serde",
  "serde_json",
+ "wgpu",
 ]
 
 [[package]]
