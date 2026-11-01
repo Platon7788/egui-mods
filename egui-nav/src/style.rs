@@ -79,7 +79,7 @@ impl NavStyle {
             icon_size: 16.0,
             indent: 14.0,
             width: 224.0,
-            mini_width: 48.0,
+            mini_width: 36.0,
             min_width: 160.0,
             max_width: 360.0,
             header_height: 36.0,
@@ -119,7 +119,7 @@ impl NavStyle {
         s.max_width = a.max(b);
         let default_width = 224.0_f32.clamp(s.min_width, s.max_width);
         s.width = clamp_or(s.width, s.min_width, s.max_width, default_width);
-        s.mini_width = non_negative_or(s.mini_width, 48.0).max(s.icon_size + 8.0);
+        s.mini_width = non_negative_or(s.mini_width, 36.0).max(s.icon_size + 8.0);
         s
     }
 }
