@@ -1,0 +1,26 @@
+[package]
+name         = "egui-radial"
+version      = "0.1.0"
+description  = "Круговые и сотовые панели для egui: орбита, соты, веер, колесо"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+publish.workspace      = true
+
+[dependencies]
+egui.workspace = true
+egui-mods-core = { path = "../egui-mods-core" }
+serde          = { version = "1.0.229", features = ["derive"], optional = true }
+
+[dev-dependencies]
+egui-test-rig = { path = "../egui-test-rig" }
+# Проверка формата состояния (фича `serde`): JSON-roundtrip.
+serde_json    = "1.0.151"
+
+[features]
+serde = ["dep:serde", "egui/serde"]
+
+[lints]
+workspace = true

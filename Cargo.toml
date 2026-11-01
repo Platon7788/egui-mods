@@ -16,6 +16,7 @@ members = [
     "egui-icons",
     "egui-menu",
     "egui-nav",
+    "egui-radial",
     "egui-tabs",
     "egui-window",
     "egui-host",

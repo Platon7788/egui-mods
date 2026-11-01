@@ -1074,6 +1074,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-radial"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui-mods-core",
+ "egui-test-rig",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "egui-tabs"
 version = "0.1.0"
 dependencies = [
