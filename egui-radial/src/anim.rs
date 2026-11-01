@@ -1,0 +1,171 @@
+//! Чистые анимационные функции: ступенчатый прогресс, пружина с перелётом,
+//! кратчайшая разность углов. Без `Ui` и контекста: время `t` в долях 0..=1
+//! подаёт движок.
+
+// Движок появится в следующих задачах; до тех пор функции не используются.
+#![allow(dead_code)]
+
+/// Наименьшая доля времени на один узел: при `per = 0` ступенька вырождалась бы.
+const MIN_PER: f32 = 0.01;
+/// Параметр пружины: перелёт около 13 % (< 15 %).
+const SPRING_S: f32 = 2.0;
+
+/// Прогресс узла `i` из `n` при общем прогрессе `t`.
+///
+/// `per` (0..1) - доля общего времени, занимаемая анимацией одного узла;
+/// старты узлов равномерно разнесены так, что последний заканчивается ровно
+/// в `t = 1`. `t` зажимается в 0..=1 (NaN -> 0). Результат 0..=1, монотонен
+/// по `t`; `t = 0 -> 0`, `t = 1 -> 1` для любых `i`, `n` (включая `n = 0`).
+#[must_use]
+pub(crate) fn stagger(t: f32, i: usize, n: usize, per: f32) -> f32 {
+    let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let per = if per.is_nan() {
+        1.0
+    } else {
+        per.clamp(MIN_PER, 1.0)
+    };
+    let frac = if n > 1 {
+        i.min(n - 1) as f32 / (n - 1) as f32
+    } else {
+        0.0
+    };
+    let delay = (1.0 - per) * frac;
+    ((t - delay) / per).clamp(0.0, 1.0)
+}
+
+/// Пружина (ease-out-back): `0` при `t <= 0`, ровно `1` при `t >= 1`,
+/// по пути перелёт до ~13 %. NaN -> 0.
+#[must_use]
+pub(crate) fn spring_overshoot(t: f32) -> f32 {
+    if t.is_nan() || t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let u = t - 1.0;
+    1.0 + (SPRING_S + 1.0) * u * u * u + SPRING_S * u * u
+}
+
+/// Кратчайшая разность углов `to - from` в градусах, в диапазоне `(-180, 180]`.
+/// Нефинитный ввод -> 0.
+#[must_use]
+pub(crate) fn shortest_angle_delta(from_deg: f32, to_deg: f32) -> f32 {
+    if !from_deg.is_finite() || !to_deg.is_finite() {
+        return 0.0;
+    }
+    let d = (to_deg - from_deg).rem_euclid(360.0);
+    if d > 180.0 { d - 360.0 } else { d }
+}
+
+/// Накапливаемый угол: сдвигает `current` (не приведён к 0..360) к `target`
+/// по кратчайшей дуге, без скачка на переходе через 0/360.
+#[must_use]
+pub(crate) fn accumulate_angle(current: f32, target: f32) -> f32 {
+    current + shortest_angle_delta(current, target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stagger_is_monotone_and_bounded() {
+        for n in [0usize, 1, 2, 5, 12] {
+            for i in 0..n.max(1) + 2 {
+                for per in [0.0_f32, 0.1, 0.35, 0.5, 1.0, 2.0, f32::NAN] {
+                    let mut prev = 0.0;
+                    for k in 0..=200 {
+                        let v = stagger(k as f32 / 200.0, i, n, per);
+                        assert!((0.0..=1.0).contains(&v), "v={v}");
+                        assert!(v >= prev, "немонотонно i={i} n={n} per={per}");
+                        prev = v;
+                    }
+                }
+            }
+        }
+        // Задержки разнесены: первый узел стартует раньше последнего.
+        assert!(stagger(0.3, 0, 5, 0.4) > stagger(0.3, 4, 5, 0.4));
+        // Вне диапазона и NaN зажимаются.
+        assert_eq!(stagger(-1.0, 0, 3, 0.5), 0.0);
+        assert_eq!(stagger(2.0, 2, 3, 0.5), 1.0);
+        assert_eq!(stagger(f32::NAN, 1, 3, 0.5), 0.0);
+    }
+
+    #[test]
+    fn stagger_endpoints_exact_for_any_i_n() {
+        for n in 0..=40usize {
+            for i in 0..=n + 1 {
+                for per in [0.0_f32, 0.01, 0.3, 0.77, 1.0] {
+                    assert_eq!(stagger(0.0, i, n, per), 0.0);
+                    assert_eq!(stagger(1.0, i, n, per), 1.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spring_ends_at_one_and_never_nan() {
+        assert_eq!(spring_overshoot(0.0), 0.0);
+        assert_eq!(spring_overshoot(-3.0), 0.0);
+        assert_eq!(spring_overshoot(1.0), 1.0);
+        assert_eq!(spring_overshoot(7.0), 1.0);
+        assert_eq!(spring_overshoot(f32::NAN), 0.0);
+        assert_eq!(spring_overshoot(f32::INFINITY), 1.0);
+        assert_eq!(spring_overshoot(f32::NEG_INFINITY), 0.0);
+        let mut peak = 0.0_f32;
+        for k in 0..=10_000 {
+            let v = spring_overshoot(k as f32 / 10_000.0);
+            assert!(v.is_finite());
+            peak = peak.max(v);
+        }
+        assert!(peak > 1.0, "перелёта нет: {peak}");
+        assert!(peak <= 1.15, "перелёт больше 15 %: {peak}");
+    }
+
+    #[test]
+    fn shortest_angle_never_exceeds_180_and_accumulates_without_wrap_jump() {
+        let mut worst = 0.0_f32;
+        for from in (-720..=720).step_by(7) {
+            for to in (-720..=720).step_by(11) {
+                let d = shortest_angle_delta(from as f32, to as f32);
+                assert!(d > -180.0 && d <= 180.0, "{from}->{to}: {d}");
+                // Результат ведёт в ту же точку окружности.
+                let end = (from as f32 + d).rem_euclid(360.0);
+                let want = (to as f32).rem_euclid(360.0);
+                let e = (end - want).abs();
+                assert!(e.min(360.0 - e) < 1e-3, "{from}->{to}");
+                worst = worst.max(d.abs());
+            }
+        }
+        assert_eq!(worst, 180.0);
+        assert_eq!(shortest_angle_delta(350.0, 10.0), 20.0);
+        assert_eq!(shortest_angle_delta(10.0, 350.0), -20.0);
+        assert_eq!(shortest_angle_delta(0.0, 180.0), 180.0);
+        assert_eq!(shortest_angle_delta(0.0, -180.0), 180.0);
+        assert_eq!(shortest_angle_delta(f32::NAN, 5.0), 0.0);
+
+        // Цель делает три полных оборота по 5 градусов: накопленный угол
+        // растёт плавно (каждый шаг +5), без скачков на границе 360 -> 0.
+        let mut acc = 0.0_f32;
+        for k in 1..=216 {
+            let next = accumulate_angle(acc, (5 * k) as f32 % 360.0);
+            assert!((next - acc - 5.0).abs() < 1e-3, "шаг {k}: {}", next - acc);
+            acc = next;
+        }
+        assert!((acc - 1080.0).abs() < 1e-2);
+        // Обратное вращение.
+        let mut acc = 0.0_f32;
+        for k in 1..=72_i32 {
+            let next = accumulate_angle(acc, (-5 * k).rem_euclid(360) as f32);
+            assert!((next - acc + 5.0).abs() < 1e-3);
+            acc = next;
+        }
+    }
+}

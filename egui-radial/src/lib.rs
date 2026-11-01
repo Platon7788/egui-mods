@@ -6,6 +6,7 @@
 //!
 //! Состояние: этапы 0-1 в работе; пока готов только [`style::RadialStyle`].
 
+mod anim;
 mod geom;
 pub mod style;
 
