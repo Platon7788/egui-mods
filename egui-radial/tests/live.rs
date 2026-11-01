@@ -345,7 +345,9 @@ fn live_state_survives_page_change() {
         "A с бейджем на странице 0"
     );
 
+    // Смена страницы анимирована (вылет узлов новой страницы): ждём покоя.
     s.state.borrow_mut().page = 1;
+    let _ = s.run_until_idle();
     let _ = s.settle();
     // Смена данных невидимого узла кадров не просит.
     s.v.count.set(Some(9));
@@ -367,6 +369,7 @@ fn live_state_survives_page_change() {
 
     // Туда и обратно без смены данных — без подпрыгивания.
     s.state.borrow_mut().page = 1;
+    let _ = s.run_until_idle();
     let _ = s.settle();
     s.state.borrow_mut().page = 0;
     let (_, outs) = s.run_until_idle();

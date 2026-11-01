@@ -226,7 +226,9 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
         e.frame().collapsed || self.class == Class::Hub
     }
 
-    /// Прогнать команды на движке (если есть); `true` — состояние изменилось.
+    /// Прогнать команды на движке (если есть) без повторной сборки кадра
+    /// (кадр собран первым `Engine::run` этого же вызова); `true` —
+    /// состояние изменилось.
     fn run(
         &self,
         inst: &mut Instance,
@@ -235,7 +237,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
         out: &mut RadialOutput<A>,
     ) -> bool {
         !cmds.is_empty()
-            && inst.engine.run(
+            && inst.engine.run_more(
                 &OrbitArrangement,
                 self.params,
                 self.radial,
@@ -344,11 +346,19 @@ pub(crate) fn panel<A: Clone>(
 ) -> (RadialOutput<A>, Extra) {
     let square = place.square;
     let ctx = ui.ctx().clone();
-    let mut inst: Instance = ctx
-        .data_mut(|d| d.remove_temp(instance))
-        .unwrap_or_default();
+    // Запись экземпляра забирается из своего места `IdTypeMap` и в конце
+    // кладётся обратно (без `remove_temp`/`insert_temp`: те упаковывали бы
+    // `Instance` в новый `Box` каждый кадр). В месте на время кадра остаётся
+    // пустая запись с номером прохода — для обнаружения двойников.
     let pass_nr = ctx.cumulative_pass_nr();
-    if cfg!(debug_assertions) && inst.pass == Some(pass_nr) {
+    let (mut inst, twin) = ctx.data_mut(|d| {
+        let slot = d.get_temp_mut_or_default::<Instance>(instance);
+        let twin = slot.pass == Some(pass_nr);
+        let inst = std::mem::take(slot);
+        slot.pass = Some(pass_nr);
+        (inst, twin)
+    });
+    if cfg!(debug_assertions) && twin {
         panic!(
             "egui-radial: два экземпляра панели на один Id {instance:?} в одном проходе — \
              задайте разные Orbit::new(..)"
@@ -550,6 +560,6 @@ pub(crate) fn panel<A: Clone>(
     out.used_rect = square;
     out.class = class;
     out.focused = focused;
-    ctx.data_mut(|d| d.insert_temp(instance, inst));
+    ctx.data_mut(|d| *d.get_temp_mut_or_default::<Instance>(instance) = inst);
     (out, extra)
 }

@@ -146,7 +146,8 @@ impl Orbit<'_> {
             layer::set_state(ctx, layer, extra.hot_rect.filter(|_| open), square);
             ctx.move_to_top(layer);
         }
-        ctx.data_mut(|m| m.insert_temp(mem_id, pm));
+        // Запись на место: `insert_temp` упаковывал бы значение заново каждый кадр.
+        ctx.data_mut(|m| *m.get_temp_mut_or_default::<PopupMemory>(mem_id) = pm);
         out.layer = Some(layer);
         out
     }

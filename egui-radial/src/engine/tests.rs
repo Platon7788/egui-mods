@@ -1109,3 +1109,55 @@ fn filter_autojumps_when_membership_moves_match_off_page() {
     assert!(ev.is_empty(), "{ev:?}");
     assert_eq!(st.page, 1);
 }
+
+/// Бенч кадра движка (Task 18, спека §10): `Engine::run` — сборка кадра,
+/// фильтр, приведение состояния, раскладка мест и чипов — на 8/32/64/128
+/// узлах; фильтр меняется каждые 3 кадра, чипы узла 0 открыты. Бюджет —
+/// p50 ≤ 300 мкс на 64 узлах в release. Запуск:
+/// `cargo test --release -p egui-radial --lib engine_frame_budget -- --ignored --nocapture`.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn engine_frame_budget() {
+    const QUERIES: [&str; 6] = ["", "у", "уз", "узе", "узел 1", "узел 12"];
+    let st = style480();
+    let p = params(&st);
+    println!("| узлов | p50 мкс | p95 мкс | p99 мкс |");
+    for n in [8usize, 32, 64, 128] {
+        let labels: Vec<String> = (0..n).map(|i| format!("Узел {i}")).collect();
+        let mut r = Radial::new();
+        for (i, l) in labels.iter().enumerate() {
+            r.push(
+                Node::new(l.as_str(), Act::N(i))
+                    .id(("n", i))
+                    .child(Child::new("Пункт", Act::Child).id(("c", i)))
+                    .child(Child::new("Ещё пункт", Act::Child).id(("d", i))),
+            );
+        }
+        let mut state = RadialState::default();
+        state.set_open(Some(nid(0)));
+        let mut engine = Engine::default();
+        let mut ev = Vec::new();
+        let mut us = Vec::new();
+        for f in 0..3000 {
+            let fin = FrameInput::new(8, QUERIES[(f / 3) % QUERIES.len()]);
+            let t0 = std::time::Instant::now();
+            let _ = engine.run(&OrbitArrangement, &p, &r, &mut state, &fin, &[], &mut ev);
+            let dt = t0.elapsed().as_secs_f64() * 1e6;
+            ev.clear();
+            if f >= 300 {
+                us.push(dt);
+            }
+        }
+        us.sort_by(f64::total_cmp);
+        let pct = |q: f64| us[((us.len() - 1) as f64 * q).round() as usize];
+        println!(
+            "| {n:>5} | {:>7.1} | {:>7.1} | {:>7.1} |",
+            pct(0.5),
+            pct(0.95),
+            pct(0.99)
+        );
+        if !cfg!(debug_assertions) && n == 64 {
+            assert!(pct(0.5) <= 300.0, "кадр движка 64: {} мкс", pct(0.5));
+        }
+    }
+}

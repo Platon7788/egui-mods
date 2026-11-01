@@ -1,0 +1,266 @@
+//! Режим замера демо (Task 18, `docs/RADIAL-PERF.md`): `RADIAL_DEMO_PERF=<сценарий>`.
+//!
+//! Сценарии:
+//! - `idle` — ничего не подаётся и кадров не просится: демо обязано стоять
+//!   (кадров 0, CPU ≈ 0); число кадров дописывается в отчёт на каждом кадре;
+//! - `hud` — вкладка HUD над радаром, хост перерисовывает каждый кадр
+//!   (как игра), указатель стоит над пустым радаром;
+//! - `hover` — вкладка орбиты, указатель обходит кольцо узлов каждый кадр;
+//! - `anim` — вкладка орбиты, клик по хабу каждые 1,5 с (раскрытие и
+//!   сворачивание с анимацией), кадры идут непрерывно;
+//! - `filter` — вкладка орбиты, строка фильтра меняется каждые 6 кадров;
+//! - `soak` — всё сразу для долгого прогона утечек: обход кольца указателем,
+//!   клик по хабу и по узлу под указателем (выбор, чипы, «Ещё») по очереди
+//!   каждые 2 с, фильтр каждые 6 кадров.
+//!
+//! `RADIAL_DEMO_PERF_NOPANEL=1` — те же кадры без панелей (база для
+//! вычитания цены мода), `RADIAL_DEMO_PERF_SECS` — длительность (по
+//! умолчанию 20 с, первые 3 с — разогрев, не в статистике),
+//! `RADIAL_DEMO_PERF_OUT` — файл отчёта (дописывается). По окончании окно
+//! закрывается само (кроме `idle`: его закрывает скрипт замера).
+//!
+//! Время кадра — работа `App::ui` (CPU потока UI до тесселяции), время
+//! панелей — сумма вызовов `Orbit::show*` в нём, интервал — между началами
+//! кадров (vsync). Подвисание — кадр не короче двух медиан.
+
+use std::io::Write as _;
+use std::time::{Duration, Instant};
+
+use egui::{Context, Event, Modifiers, PointerButton, Pos2, RawInput, ViewportCommand};
+
+/// Сценарий замера.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Scenario {
+    Idle,
+    Hud,
+    Hover,
+    Anim,
+    Filter,
+    Soak,
+}
+
+/// Строки фильтра сценария `filter`.
+const QUERIES: [&str; 6] = ["", "п", "па", "пам", "про", "з"];
+/// Разогрев, с.
+const WARMUP: f64 = 3.0;
+
+pub struct Perf {
+    pub scenario: Scenario,
+    /// Кадры без панелей (база).
+    pub no_panel: bool,
+    secs: f64,
+    out: Option<String>,
+    start: Instant,
+    frames: u64,
+    frame_t0: Option<Instant>,
+    panel_acc: Duration,
+    last_start: Option<Instant>,
+    frame_us: Vec<f64>,
+    panel_us: Vec<f64>,
+    interval_ms: Vec<f64>,
+    /// Центр хаба и радиус кольца орбиты прошлого кадра.
+    pub hub: Option<(Pos2, f32)>,
+    done: bool,
+}
+
+impl Perf {
+    /// Режим из окружения (нет переменной — замера нет).
+    pub fn from_env() -> Option<Self> {
+        let env = |n: &str| std::env::var(n).ok();
+        let scenario = match env("RADIAL_DEMO_PERF")?.as_str() {
+            "idle" => Scenario::Idle,
+            "hud" => Scenario::Hud,
+            "hover" => Scenario::Hover,
+            "anim" => Scenario::Anim,
+            "filter" => Scenario::Filter,
+            "soak" => Scenario::Soak,
+            _ => return None,
+        };
+        Some(Self {
+            scenario,
+            no_panel: env("RADIAL_DEMO_PERF_NOPANEL").is_some_and(|v| v == "1"),
+            secs: env("RADIAL_DEMO_PERF_SECS")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(20.0),
+            out: env("RADIAL_DEMO_PERF_OUT"),
+            start: Instant::now(),
+            frames: 0,
+            frame_t0: None,
+            panel_acc: Duration::ZERO,
+            last_start: None,
+            frame_us: Vec::with_capacity(4096),
+            panel_us: Vec::with_capacity(4096),
+            interval_ms: Vec::with_capacity(4096),
+            hub: None,
+            done: false,
+        })
+    }
+
+    /// Вкладка сценария: `true` — HUD над радаром.
+    pub fn wants_hud_tab(&self) -> bool {
+        self.scenario == Scenario::Hud
+    }
+
+    /// Строка фильтра этого кадра (сценарий `filter`).
+    pub fn query(&self) -> Option<&'static str> {
+        matches!(self.scenario, Scenario::Filter | Scenario::Soak)
+            .then(|| QUERIES[(self.frames as usize / 6) % 6])
+    }
+
+    /// Подать синтетический ввод кадра.
+    pub fn input(&mut self, raw: &mut RawInput) {
+        let Some((hub, ring)) = self.hub else {
+            return;
+        };
+        let m = Modifiers::NONE;
+        match self.scenario {
+            Scenario::Hover => {
+                let a = (self.frames as f32 * 5.0).to_radians();
+                let p = hub + ring * egui::vec2(a.cos(), a.sin());
+                raw.events.push(Event::PointerMoved(p));
+            }
+            Scenario::Anim => {
+                let k = self.frames % 90;
+                if k == 0 || k == 1 {
+                    raw.events.push(Event::PointerMoved(hub));
+                    raw.events.push(Event::PointerButton {
+                        pos: hub,
+                        button: PointerButton::Primary,
+                        pressed: k == 0,
+                        modifiers: m,
+                    });
+                }
+            }
+            Scenario::Soak => {
+                let a = (self.frames as f32 * 5.0).to_radians();
+                let on_ring = hub + ring * egui::vec2(a.cos(), a.sin());
+                let k = self.frames % 240;
+                let p = if k < 2 { hub } else { on_ring };
+                raw.events.push(Event::PointerMoved(p));
+                if matches!(k, 0 | 1 | 120 | 121) {
+                    raw.events.push(Event::PointerButton {
+                        pos: p,
+                        button: PointerButton::Primary,
+                        pressed: k.is_multiple_of(2),
+                        modifiers: m,
+                    });
+                }
+            }
+            Scenario::Idle | Scenario::Hud | Scenario::Filter => {}
+        }
+    }
+
+    /// Начало кадра `App::ui`.
+    pub fn begin(&mut self) {
+        let now = Instant::now();
+        if let Some(prev) = self.last_start {
+            self.interval_ms.push((now - prev).as_secs_f64() * 1e3);
+        }
+        self.last_start = Some(now);
+        self.frame_t0 = Some(now);
+        self.panel_acc = Duration::ZERO;
+    }
+
+    /// Засечь вызов панели.
+    pub fn panel<R>(&mut self, f: impl FnOnce() -> R) -> R {
+        let t0 = Instant::now();
+        let r = f();
+        self.panel_acc += t0.elapsed();
+        r
+    }
+
+    /// Конец кадра: статистика, непрерывные кадры, по окончании — отчёт.
+    pub fn end(&mut self, ctx: &Context) {
+        self.frames += 1;
+        let elapsed = self.start.elapsed().as_secs_f64();
+        if let Some(t0) = self.frame_t0.take()
+            && elapsed > WARMUP
+        {
+            self.frame_us.push(t0.elapsed().as_secs_f64() * 1e6);
+            self.panel_us.push(self.panel_acc.as_secs_f64() * 1e6);
+        } else if elapsed <= WARMUP {
+            self.interval_ms.clear();
+        }
+        if self.scenario == Scenario::Idle {
+            // Кто просил кадр (пусто — ввод от ОС: движение мыши, фокус).
+            let causes: Vec<String> = ctx
+                .repaint_causes()
+                .iter()
+                .map(|c| {
+                    format!(
+                        "{}:{}",
+                        c.file.rsplit(['/', '\\']).next().unwrap_or(c.file),
+                        c.line
+                    )
+                })
+                .collect();
+            let events = ctx.input(|i| i.raw.events.len());
+            self.write(&format!(
+                "idle: кадров {} t={elapsed:.2} событий {events} причины [{}]\n",
+                self.frames,
+                causes.join(", ")
+            ));
+            return;
+        }
+        if self.done {
+            return;
+        }
+        if elapsed >= self.secs {
+            self.done = true;
+            let report = self.report();
+            self.write(&report);
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        } else {
+            ctx.request_repaint();
+        }
+    }
+
+    fn write(&self, s: &str) {
+        let Some(path) = &self.out else {
+            print!("{s}");
+            return;
+        };
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = f.write_all(s.as_bytes());
+        }
+    }
+
+    fn report(&self) -> String {
+        let pct = |v: &[f64], p: f64| {
+            let mut s = v.to_vec();
+            s.sort_by(f64::total_cmp);
+            s.get(((s.len().max(1) - 1) as f64 * p).round() as usize)
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let spikes = |v: &[f64]| {
+            let m = pct(v, 0.5);
+            v.iter().filter(|&&x| x >= 2.0 * m).count()
+        };
+        let (f, p, i) = (&self.frame_us, &self.panel_us, &self.interval_ms);
+        format!(
+            "{:?}{}: кадров {} | кадр мкс p50 {:.0} p95 {:.0} p99 {:.0} (≥2×: {}) | панели мкс p50 {:.0} p95 {:.0} p99 {:.0} | интервал мс p50 {:.2} p99 {:.2} (≥2×: {})\n",
+            self.scenario,
+            if self.no_panel {
+                " без панелей"
+            } else {
+                ""
+            },
+            f.len(),
+            pct(f, 0.5),
+            pct(f, 0.95),
+            pct(f, 0.99),
+            spikes(f),
+            pct(p, 0.5),
+            pct(p, 0.95),
+            pct(p, 0.99),
+            pct(i, 0.5),
+            pct(i, 0.99),
+            spikes(i),
+        )
+    }
+}

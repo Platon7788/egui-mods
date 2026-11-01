@@ -539,18 +539,32 @@ pub(crate) fn decimals(step: f32) -> usize {
     6
 }
 
-/// Значение шага текстом: `Display` с числом знаков по шагу (без локали:
-/// разделитель — точка), без «−0».
+/// Значение шага для `Display`: число знаков по шагу (без локали:
+/// разделитель — точка), без «−0»; не конечное — пусто. Рисование пишет его
+/// в переиспользуемый буфер (без `String` на кадр).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ValueText {
+    pub(crate) v: f32,
+    pub(crate) step: f32,
+}
+
+impl std::fmt::Display for ValueText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if !self.v.is_finite() {
+            return Ok(());
+        }
+        let d = decimals(self.step);
+        let p = 10f64.powi(d as i32);
+        let r = (f64::from(self.v) * p).round() / p;
+        let r = if r == 0.0 { 0.0 } else { r };
+        write!(f, "{r:.d$}")
+    }
+}
+
+/// Значение шага текстом (см. [`ValueText`]).
 #[must_use]
 pub(crate) fn format_value(v: f32, step: f32) -> String {
-    if !v.is_finite() {
-        return String::new();
-    }
-    let d = decimals(step);
-    let p = 10f64.powi(d as i32);
-    let r = (f64::from(v) * p).round() / p;
-    let r = if r == 0.0 { 0.0 } else { r };
-    format!("{r:.d$}")
+    ValueText { v, step }.to_string()
 }
 
 #[cfg(test)]

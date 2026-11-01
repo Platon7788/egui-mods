@@ -180,7 +180,8 @@ impl Orbit<'_> {
             .hot_rect
             .or_else(|| hm.dragging.then_some(extra.hub_rect));
         layer::set_state(ctx, layer, hot, square);
-        ctx.data_mut(|m| m.insert_temp(mem_id, hm));
+        // Запись на место: `insert_temp` упаковывал бы значение заново каждый кадр.
+        ctx.data_mut(|m| *m.get_temp_mut_or_default::<HudMemory>(mem_id) = hm);
 
         if !events_before.is_empty() {
             events_before.append(&mut out.events);

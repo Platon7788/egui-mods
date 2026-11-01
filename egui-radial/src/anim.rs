@@ -37,7 +37,9 @@ pub(crate) fn stagger(t: f32, i: usize, n: usize, per: f32) -> f32 {
 }
 
 /// Пружина (ease-out-back): `0` при `t <= 0`, ровно `1` при `t >= 1`,
-/// по пути перелёт до ~13 %. NaN -> 0.
+/// по пути перелёт до ~13 %. NaN -> 0. Рисование зовёт
+/// [`spring_overshoot_with`] с силой по длительности; эта — эталон тестов.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn spring_overshoot(t: f32) -> f32 {
     if t.is_nan() || t <= 0.0 {
@@ -48,6 +50,43 @@ pub(crate) fn spring_overshoot(t: f32) -> f32 {
     }
     let u = t - 1.0;
     1.0 + (SPRING_S + 1.0) * u * u * u + SPRING_S * u * u
+}
+
+/// Пружина силы `strength` (0..=1): `1` — [`spring_overshoot`] (перелёт
+/// ~13 %), `0` — `cubic_out` без перелёта; между ними перелёт плавно
+/// убывает. Концы те же: `0` при `t <= 0`, ровно `1` при `t >= 1`. NaN → 0.
+#[must_use]
+pub(crate) fn spring_overshoot_with(t: f32, strength: f32) -> f32 {
+    if t.is_nan() || t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let s = SPRING_S
+        * if strength.is_nan() {
+            1.0
+        } else {
+            strength.clamp(0.0, 1.0)
+        };
+    let u = t - 1.0;
+    1.0 + (s + 1.0) * u * u * u + s * u * u
+}
+
+/// Короче этого (с) перелёт не виден: укладывается в 1–2 кадра при 60 Гц.
+const SPRING_FADE_LO: f32 = 0.08;
+/// Длиннее этого (с) — полный перелёт.
+const SPRING_FADE_HI: f32 = 0.25;
+
+/// Сила пружины для анимации длительностью `secs`: на коротких (скорость
+/// ×5 — узел 0,11 с, около 7 кадров) перелёт за 1–2 кадра читается как
+/// рывок, поэтому он плавно убывает до нуля. Мусор → полная сила.
+#[must_use]
+pub(crate) fn spring_strength(secs: f32) -> f32 {
+    if !secs.is_finite() {
+        return 1.0;
+    }
+    ((secs - SPRING_FADE_LO) / (SPRING_FADE_HI - SPRING_FADE_LO)).clamp(0.0, 1.0)
 }
 
 /// Кратчайшая разность углов `to - from` в градусах, в диапазоне `(-180, 180]`.
@@ -85,6 +124,32 @@ pub(crate) fn normalize_accumulated(angle: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spring_strength_fades_overshoot_on_short_animations() {
+        // Полная сила совпадает с прежней пружиной.
+        for k in 0..=100 {
+            let t = k as f32 / 100.0;
+            assert!((spring_overshoot_with(t, 1.0) - spring_overshoot(t)).abs() < 1e-6);
+            // Без силы — монотонно, без перелёта.
+            assert!(spring_overshoot_with(t, 0.0) <= 1.0);
+        }
+        let peak = |s: f32| {
+            (0..=1000)
+                .map(|k| spring_overshoot_with(k as f32 / 1000.0, s))
+                .fold(0.0_f32, f32::max)
+        };
+        assert!(peak(1.0) > 1.1 && peak(1.0) < 1.15);
+        assert!(peak(0.5) < peak(1.0) && peak(0.5) > 1.0);
+        assert_eq!(spring_overshoot_with(1.0, 0.3), 1.0);
+        assert_eq!(spring_overshoot_with(0.0, 0.3), 0.0);
+        assert_eq!(spring_overshoot_with(f32::NAN, 0.3), 0.0);
+        // Скорость 1 (0,55 с) — полная сила; ×5 (0,11 с) — слабая; мусор — полная.
+        assert_eq!(spring_strength(0.55), 1.0);
+        assert!(spring_strength(0.11) < 0.25);
+        assert_eq!(spring_strength(0.05), 0.0);
+        assert_eq!(spring_strength(f32::NAN), 1.0);
+    }
 
     #[test]
     fn stagger_is_monotone_and_bounded() {

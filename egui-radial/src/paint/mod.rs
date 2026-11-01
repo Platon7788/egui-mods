@@ -2,7 +2,8 @@
 //! выбору), трек и прорисовывающееся кольцо, комета, узлы (значок, бейдж,
 //! кольцо прогресса; у шага — значение со знаками «−»/«+» по половинам, у
 //! переключателя — отметка внутри формы, у удерживаемого — кольцо удержания
-//! внутри кольца прогресса), подписи, хаб, чипы, строка состояния.
+//! внутри кольца прогресса), подписи, хаб; чипы — [`chip`], строка
+//! состояния — [`status`], тексты и их кэш — [`text`].
 //!
 //! Правила проекта: состояния — только сменой цвета внутри формы (наведение
 //! светлит фон и значок, выбор — акцентный контур и значок), форма не
@@ -14,39 +15,46 @@
 //! Анимация — на `animate_*` контекста (кадры просит сам egui и только пока
 //! значение не дошло до цели):
 //! - раскрытие — один `animate_bool_with_time` на `!collapsed`; кольцо, узлы
-//!   (`anim::stagger` + пружина `anim::spring_overshoot`) и хаб берут свою
-//!   долю из него;
-//! - чипы — один `animate_value_with_time` на «фазу» 0/1, которая
-//!   переключается при каждой смене раскрытого узла (открытие и закрытие
-//!   играют одну и ту же анимацию в разные стороны);
-//! - комета — `animate_value_with_time` на накопленный угол
-//!   (`anim::accumulate_angle`): кратчайшая дуга без скачка через 0/360;
-//!   когда комета стоит, угол приводится `anim::normalize_accumulated` с
-//!   нулевым временем (без кадра).
-//!
+//!   (`anim::stagger` + пружина `anim::spring_overshoot_with`) и хаб берут
+//!   свою долю из него;
+//! - смена страницы — свой прогресс 0 → 1 (сброс с нулевым временем при
+//!   смене `page`): узлы новой страницы вылетают той же ступенькой, кольцо и
+//!   хаб не трогаются;
+//! - чипы — два значения: открытие раскрытого (0 → 1, с нуля при каждой
+//!   смене раскрытого узла) и закрытие прошлого (с той доли, что успели
+//!   показать, → 0). Смена посреди анимации не дёргает ни те, ни другие;
+//! - комета — параметр 0 → 1 с `cubic_in_out` между углами «откуда» и
+//!   «куда» (кратчайшая дуга, `anim::accumulate_angle`); смена цели посреди
+//!   пути продолжает с текущего положения; когда выбранного нет на
+//!   странице — гаснет на месте и появляется снова;
 //! - живые значения (`engine::live`) — кольцо прогресса/индикатора и статус
 //!   хаба развёртываются `animate_value_with_time` к новому значению, бейдж
 //!   «подпрыгивает» одним затухающим значением; только при смене данных.
 //!
+//! Пружина ослабевает на коротких анимациях (скорость ×5): перелёт за 1–2
+//! кадра читается как рывок (`anim::spring_strength`).
+//!
 //! `.animate(false)` и нулевой `anim_secs` передают нулевое время — итоговое
 //! состояние рисуется в том же кадре.
 
+mod chip;
+mod status;
+mod text;
+
 use egui::emath::easing;
 use egui::epaint::{CircleShape, PathShape};
-use egui::text::{LayoutJob, TextWrapping};
-use egui::{Align2, Color32, FontId, Id, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2, vec2};
+use egui::{Color32, Id, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, vec2};
 
 use crate::anim;
 use crate::arrange::{BASE_DIAMETER, Slot};
 use crate::engine::Engine;
-use crate::engine::controls;
-use crate::engine::frame::{
-    Flags, Frame, Item, ItemKind, StatusLive, StatusTitle, TargetKey, status,
-};
+use crate::engine::frame::{Flags, Frame, Item, ItemKind, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
 use crate::geom::{self, Class, Shape};
-use crate::model::{Badge, Glyph, Hub, Labels, NodeData, NodeKind, Radial, RadialId, Selection};
+use crate::model::{Badge, Hub, Labels, NodeData, NodeKind, Radial, RadialId, Selection};
 use crate::style::RadialStyle;
+
+use text::{TextCache, TextCell, icon, stepper_face};
 
 /// Доли длительностей от `anim_secs` (макет: узлы 0,55 с, кольцо 0,9 с,
 /// комета 0,8 с, чипы 0,45 с; задержка чипов 45 мс при 40 мс у узлов).
@@ -83,29 +91,40 @@ const LABEL_MAX_W: f32 = 140.0;
 /// Тексты панели. Локализация — дело следующих этапов (Task 16 документирует).
 const TEXT_MORE: &str = "Ещё";
 const TEXT_BACK: &str = "К началу";
-const TEXT_PICK: &str = "Выберите пункт";
-const TEXT_PICK_HINT: &str = "наведите или нажмите";
-const TEXT_ON: &str = "Вкл";
-const TEXT_OFF: &str = "Выкл";
-const TEXT_NOTHING: &str = "Ничего не найдено";
-const TEXT_NO_VALUE: &str = "—";
-/// Знаки половин шага.
-const TEXT_MINUS: &str = "−";
-const TEXT_PLUS: &str = "+";
-/// Префикс числа совпадений на других страницах (циклический узел).
-const TEXT_MATCHES_ELSEWHERE: &str = "совпадений на других страницах: ";
+
+/// Комета: угол «откуда» и «куда» (накопленные, градусы) текущего перелёта.
+#[derive(Clone, Copy, Debug)]
+struct Comet {
+    from: f32,
+    to: f32,
+}
+
+impl Comet {
+    /// Угол при доле перелёта `k` (одна функция времени — `cubic_in_out`).
+    fn at(self, k: f32) -> f32 {
+        self.from + (self.to - self.from) * easing::cubic_in_out(k.clamp(0.0, 1.0))
+    }
+}
 
 /// Память рисования экземпляра (внутри записи экземпляра в `Memory`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PaintMemory {
-    /// Цель анимации чипов: 0 или 1, переключается при смене раскрытого узла.
-    chip_phase: f32,
-    /// Раскрытый узел, для которого переключалась фаза.
+    /// Раскрытый узел, для которого запущено открытие чипов.
     chip_parent: Option<RadialId>,
-    /// Накопленный угол кометы (цель анимации), градусы.
-    comet: Option<f32>,
+    /// Узел, чьи чипы закрываются (повторное раскрытие продолжает с их доли).
+    closing_parent: Option<RadialId>,
+    /// Доля открытия чипов, показанная в прошлом кадре.
+    chip_shown: f32,
+    /// Страница, для которой запущен вылет узлов.
+    page: Option<usize>,
+    /// Перелёт кометы.
+    comet: Option<Comet>,
+    /// Комета полностью погасла в прошлом кадре (выбранного нет на странице).
+    comet_hidden: bool,
     /// Живые значения: последнее увиденное у узлов и хаба.
     live: LiveMemory,
+    /// Кэш галлей текстов.
+    texts: TextCache,
 }
 
 /// Вход рисования.
@@ -248,66 +267,12 @@ pub(crate) fn focus_outline(painter: &Painter, shape: Shape, color: Color32) {
 }
 
 // ---------------------------------------------------------------------------
-// Текст, дуги, значки, бейджи
+// Дуги, отметки
 // ---------------------------------------------------------------------------
 
-/// Размер шрифта, приведённый к полупунктам (не меньше 1 pt, мусор — 1 pt).
-///
-/// Каждый новый размер шрифта egui растеризует заново и хранит в атласе
-/// глифов навсегда: непрерывный размер (анимация масштаба, «подпрыгивание»
-/// бейджа) растил бы атлас без предела (нашёл стресс-тест `tests/stress.rs`).
-/// Полупункты ограничивают набор размеров при любой анимации. Сверху —
-/// [`MAX_FONT`]: глифы огромной панели (диаметр до 16384) заполняли бы атлас
-/// за кадр, а egui чистит заполненный больше чем на 80 % атлас в начале
-/// каждого прохода — растеризация заново каждый кадр.
-fn font_size(size: f32) -> f32 {
-    let s = (size * 2.0).round() * 0.5;
-    if s.is_finite() {
-        s.clamp(1.0, MAX_FONT)
-    } else {
-        1.0
-    }
-}
-
-/// Наибольший размер шрифта панели, pt.
-const MAX_FONT: f32 = 96.0;
-
-/// Однострочный текст `s` с якорем `align` в `pos`, обрезанный многоточием по
-/// `max_w`. Галлея раскладывается цветом-заглушкой: смена цвета (наведение,
-/// анимация прозрачности) не плодит новых галлей в кэше egui. Размер шрифта —
-/// в полупунктах ([`font_size`]).
-#[expect(clippy::too_many_arguments, reason = "плоские параметры текста")]
-fn text(
-    painter: &Painter,
-    pos: Pos2,
-    align: Align2,
-    s: &str,
-    size: f32,
-    font: Option<&FontId>,
-    color: Color32,
-    max_w: f32,
-) -> Rect {
-    if s.is_empty() || color.a() == 0 {
-        return Rect::NOTHING;
-    }
-    let font = font.cloned().map_or_else(
-        || FontId::proportional(font_size(size)),
-        |mut f| {
-            f.size = font_size(f.size);
-            f
-        },
-    );
-    let mut job = LayoutJob::simple_singleline(s.to_owned(), font, Color32::PLACEHOLDER);
-    if max_w.is_finite() {
-        job.wrap = TextWrapping::truncate_at_width(max_w.max(1.0));
-    }
-    let g = painter.layout_job(job);
-    let rect = align.anchor_size(pos, g.size());
-    painter.galley(rect.min, g, color);
-    rect
-}
-
 /// Дуга радиуса `r` от `from` (градусы, −90 — верх) на `sweep` по часовой.
+/// Точек — по длине дуги (не больше 65): `PathShape` владеет вектором, так
+/// что одно выделение на дугу неизбежно.
 fn arc(painter: &Painter, c: Pos2, r: f32, from: f32, sweep: f32, stroke: Stroke) {
     if sweep.is_nan() || sweep <= 0.0 || stroke.color.a() == 0 || r.is_nan() || r <= 0.0 {
         return;
@@ -336,117 +301,6 @@ fn progress_ring(painter: &Painter, c: Pos2, r: f32, v: f32, k: f32, color: Colo
     );
 }
 
-/// Значок: глиф узла (размер не больше `icon_size`) или первая буква подписи.
-fn icon(
-    painter: &Painter,
-    c: Pos2,
-    glyph: Option<&Glyph<'_>>,
-    label: &str,
-    size: f32,
-    color: Color32,
-) {
-    // Полшага pt: анимация масштаба не плодит галлеи на каждый кадр.
-    let size = ((size * 2.0).round() * 0.5).max(1.0);
-    let inf = f32::INFINITY;
-    match glyph {
-        Some(g) => {
-            // Размер шрифта глифа — из приложения: мусор (NaN, ±∞, 0,
-            // отрицательный) → размер значка, затем 1..=размер значка.
-            let font = g.font.clone().map(|mut f| {
-                f.size = egui_mods_core::sanitize::finite_or(f.size, size).clamp(1.0, size);
-                f
-            });
-            text(
-                painter,
-                c,
-                Align2::CENTER_CENTER,
-                &g.text,
-                size,
-                font.as_ref(),
-                color,
-                inf,
-            );
-        }
-        None => {
-            let mut buf = [0u8; 16];
-            let first: &str = match label.chars().next() {
-                Some(ch) => {
-                    let mut up = ch.to_uppercase();
-                    match (up.next(), up.next()) {
-                        (Some(u), None) => u.encode_utf8(&mut buf),
-                        _ => ch.encode_utf8(&mut buf),
-                    }
-                }
-                None => "",
-            };
-            text(
-                painter,
-                c,
-                Align2::CENTER_CENTER,
-                first,
-                size,
-                None,
-                color,
-                inf,
-            );
-        }
-    }
-}
-
-/// Бейдж в правом верхнем углу круга `c, r`.
-///
-/// Бейдж сидит на краю круга: его часть вне круга лежит в ограничивающем
-/// квадрате узла (виджет узла её поглощает без действия, как угол квадрата);
-/// за квадрат выходит только полоса до ~1 pt сверху и длинное число справа —
-/// там ввод проходит насквозь (тест `badge_is_absorbed_without_action`).
-fn badge(painter: &Painter, c: Pos2, r: f32, b: Badge, st: &RadialStyle, k: f32, a: f32) {
-    let at = geom::polar(c.x, c.y, r, -45.0);
-    let ring = Stroke::new(2.0 * k, mul(st.node_bg.to_opaque(), a));
-    match b {
-        Badge::Count(n) => {
-            let label = if n > 99 {
-                "99+".to_owned()
-            } else {
-                n.to_string()
-            };
-            let h = (16.0 * k).max(12.0);
-            let font = FontId::proportional(font_size((10.5 * k).max(8.0)));
-            let job = LayoutJob::simple_singleline(label, font, Color32::PLACEHOLDER);
-            let g = painter.layout_job(job);
-            let w = (g.size().x + 8.0 * k).max(h);
-            let rect = Rect::from_center_size(at, vec2(w, h));
-            painter.rect(rect, h * 0.5, mul(st.warn, a), ring, StrokeKind::Outside);
-            let pos = Align2::CENTER_CENTER
-                .anchor_size(rect.center(), g.size())
-                .min;
-            painter.galley(pos, g, mul(ink(st.warn), a));
-        }
-        Badge::Dot => {
-            painter.circle(at, (4.5 * k).max(3.0), mul(st.accent, a), ring);
-        }
-        Badge::Warning | Badge::Critical => {
-            let col = if b == Badge::Warning {
-                st.warn
-            } else {
-                st.critical
-            };
-            let rr = (7.0 * k).max(5.0);
-            painter.circle(at, rr, mul(col, a), ring);
-            let inf = f32::INFINITY;
-            text(
-                painter,
-                at,
-                Align2::CENTER_CENTER,
-                "!",
-                rr * 1.5,
-                None,
-                mul(ink(col), a),
-                inf,
-            );
-        }
-    }
-}
-
 /// Доля удержания цели `key`, если удерживают её.
 fn hold_of(inp: &PaintInput<'_, '_>, key: TargetKey) -> Option<f32> {
     inp.hold.filter(|&(k, _)| k == key).map(|(_, t)| t)
@@ -463,45 +317,9 @@ fn toggle_mark(painter: &Painter, at: Pos2, r: f32, on: bool, st: &RadialStyle, 
     }
 }
 
-/// Лицо шага в круге `c, rr`: значение по центру, «−» слева и «+» справа
-/// (половины формы — уменьшить/увеличить). Неизвестное значение — «—».
-fn stepper_face(
-    painter: &Painter,
-    c: Pos2,
-    rr: f32,
-    (value, step): (Option<f32>, f32),
-    u: f32,
-    (fg, dim): (Color32, Color32),
-) {
-    let s = value.map_or_else(
-        || TEXT_NO_VALUE.to_owned(),
-        |v| controls::format_value(v, step),
-    );
-    let size = ((11.0 * u).max(6.0) * 2.0).round() * 0.5;
-    text(
-        painter,
-        c,
-        Align2::CENTER_CENTER,
-        &s,
-        size,
-        None,
-        fg,
-        rr * 1.1,
-    );
-    let inf = f32::INFINITY;
-    let side = rr * 0.72;
-    for (dx, sign) in [(-side, TEXT_MINUS), (side, TEXT_PLUS)] {
-        text(
-            painter,
-            c + vec2(dx, 0.0),
-            Align2::CENTER_CENTER,
-            sign,
-            size,
-            None,
-            dim,
-            inf,
-        );
-    }
+/// Бейдж сцены (кэш текстов и стиль — из неё).
+fn badge_of<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2, r: f32, b: Badge, k: f32, a: f32) {
+    text::badge(sc.tc, sc.painter, c, r, b, sc.st, k, a);
 }
 
 // ---------------------------------------------------------------------------
@@ -516,6 +334,8 @@ struct Scene<'p, 'f, 'r, 'a, A> {
     frame: &'f Frame,
     slots: &'f [Slot],
     radial: &'r Radial<'a, A>,
+    /// Кэш галлей кадра.
+    tc: &'p TextCell,
     center: Pos2,
     k: f32,
     /// Множитель выключенной панели.
@@ -532,9 +352,18 @@ struct Timing {
     /// Общий прогресс узлов для `stagger`, доля одного узла.
     nodes: f32,
     per: f32,
+    /// Вылет узлов после смены страницы (тот же масштаб, что `nodes`).
+    page: f32,
+    /// Сила пружины узлов (`anim::spring_strength`).
+    spring: f32,
     /// Открытие чипов 0..=1 и доля одного чипа.
     chips: f32,
     chip_per: f32,
+    /// Закрытие прошлых чипов (1 → 0) и доля одного чипа.
+    closing: f32,
+    closing_per: f32,
+    /// Сила пружины чипов.
+    chip_spring: f32,
 }
 
 /// Нарисовать кадр панели. Зовётся после ввода и команд (кадр движка уже
@@ -549,6 +378,8 @@ pub(crate) fn paint<A>(
 ) -> f32 {
     let inp = *inp;
     let painter = ui.painter();
+    let tc = TextCell::new(std::mem::take(&mut mem.texts));
+    tc.borrow_mut().begin(painter);
     let sc = Scene {
         painter,
         st: inp.style,
@@ -556,6 +387,7 @@ pub(crate) fn paint<A>(
         frame: engine.frame(),
         slots: engine.slots(),
         radial,
+        tc: &tc,
         center: inp.square.center(),
         k: scale_of(inp.square.width()),
         fade: if inp.enabled { 1.0 } else { PANEL_DISABLED },
@@ -586,12 +418,13 @@ pub(crate) fn paint<A>(
     }
     mem.live.prune(radial);
     if !hub_class {
-        paint_chips(ctx, &sc, engine, &mut mem.live, lt, t);
+        chip::paint_chips(ctx, &sc, engine, &mut mem.live, lt, t);
         if !sc.frame.collapsed && t.expand > 0.0 {
-            paint_status(&sc, engine.chip_shapes(), t.expand);
+            status::paint_status(&sc, engine.chip_shapes(), t.expand);
         }
     }
-    let closing_done = t.chips >= 1.0 && !engine.closing_chips().is_empty();
+    mem.texts = tc.into_inner();
+    let closing_done = t.closing <= 0.0 && !engine.closing_chips().is_empty();
     if closing_done {
         engine.end_closing();
     }
@@ -604,7 +437,15 @@ pub(crate) fn expand_id(instance: Id) -> Id {
     instance.with("egui-radial.expand")
 }
 
-/// Доли анимаций: раскрытие (одно значение), чипы (фаза на смену раскрытия).
+/// Начать значение анимации `id` с `from` (нулевое время — без кадра) и
+/// вести к `to` за `secs`. Возвращает текущее значение (`from`).
+fn restart(ctx: &egui::Context, id: Id, from: f32, to: f32, secs: f32) -> f32 {
+    let _ = ctx.animate_value_with_time(id, from, 0.0);
+    ctx.animate_value_with_time(id, to, secs)
+}
+
+/// Доли анимаций: раскрытие (одно значение), смена страницы, чипы
+/// (открытие и закрытие — свои значения).
 fn timing<A>(
     ctx: &egui::Context,
     sc: &Scene<'_, '_, '_, '_, A>,
@@ -629,25 +470,56 @@ fn timing<A>(
     };
     let tt = expand * total;
 
-    let m = frame.chips.len().max(engine.closing_chips().len());
+    // Смена страницы: узлы новой страницы вылетают заново той же ступенькой.
+    let page_id = inp.instance.with("egui-radial.page");
+    let page = if mem.page.is_some_and(|p| p != frame.page) {
+        restart(ctx, page_id, 0.0, 1.0, secs(node_span))
+    } else {
+        ctx.animate_value_with_time(page_id, 1.0, secs(node_span))
+    };
+    mem.page = Some(frame.page);
+
+    // Чипы: открытие раскрытого и закрытие прошлого — свои значения.
     let chip_secs = a * CHIP_K;
-    let chip_span = chip_secs + st.stagger_ms * 0.001 * CHIP_STAGGER_K * m.saturating_sub(1) as f32;
-    if frame.open != mem.chip_parent {
+    let span =
+        |m: usize| chip_secs + st.stagger_ms * 0.001 * CHIP_STAGGER_K * m.saturating_sub(1) as f32;
+    let open_span = span(frame.chips.len());
+    let close_span = span(engine.closing_chips().len());
+    let open_id = inp.instance.with("egui-radial.chips");
+    let close_id = inp.instance.with("egui-radial.chips.close");
+    let mut closing = ctx.animate_value_with_time(close_id, 0.0, secs(close_span));
+    let chips = if frame.open == mem.chip_parent {
+        ctx.animate_value_with_time(open_id, 1.0, secs(open_span))
+    } else {
+        // Повторное раскрытие закрывающегося узла продолжает с его доли;
+        // иначе новые чипы — с нуля (не с «зеркала» прошлых).
+        let reopen = frame.open.is_some() && frame.open == mem.closing_parent;
+        let start = if reopen { closing } else { 0.0 };
+        // Прошлые чипы закрываются с той доли, что успели показать.
+        let from = if mem.chip_parent.is_some() {
+            mem.chip_shown
+        } else {
+            0.0
+        };
+        closing = restart(ctx, close_id, from, 0.0, secs(close_span));
+        mem.closing_parent = mem.chip_parent;
         mem.chip_parent = frame.open;
-        mem.chip_phase = 1.0 - mem.chip_phase;
-    }
-    let v = ctx.animate_value_with_time(
-        inp.instance.with("egui-radial.chips"),
-        mem.chip_phase,
-        secs(chip_span),
-    );
+        restart(ctx, open_id, start, 1.0, secs(open_span))
+    };
+    mem.chip_shown = if frame.open.is_some() { chips } else { 0.0 };
+
     Timing {
         expand,
         ring: easing::cubic_out((tt / ring_secs).clamp(0.0, 1.0)),
         nodes: (tt / node_span).clamp(0.0, 1.0),
         per: a / node_span,
-        chips: (1.0 - (mem.chip_phase - v).abs()).clamp(0.0, 1.0),
-        chip_per: chip_secs / chip_span,
+        page,
+        spring: anim::spring_strength(a),
+        chips,
+        chip_per: chip_secs / open_span,
+        closing,
+        closing_per: chip_secs / close_span,
+        chip_spring: anim::spring_strength(chip_secs),
     }
 }
 
@@ -678,7 +550,9 @@ fn paint_ring<A>(sc: &Scene<'_, '_, '_, '_, A>, t: Timing) {
     arc(p, sc.center, ring, -90.0, 360.0 * t.ring, draw);
 }
 
-/// Комета к выбранному (`Selection::Persistent`; выбран ребёнок — к родителю).
+/// Комета к выбранному (`Selection::Persistent`; выбран ребёнок — к
+/// родителю). Едет по кольцу одной функцией времени (`cubic_in_out`) от
+/// текущего положения; выбранного нет на странице — гаснет на месте.
 fn paint_comet<A>(
     ctx: &egui::Context,
     sc: &Scene<'_, '_, '_, '_, A>,
@@ -688,43 +562,71 @@ fn paint_comet<A>(
     if sc.inp.selection != Selection::Persistent {
         return;
     }
-    let Some(target) = sc
+    let target = sc
         .frame
         .items
         .iter()
         .zip(sc.slots)
         .find(|(it, _)| it.flags.selected || it.flags.child_selected)
-        .map(|(_, s)| s.angle)
-    else {
+        .map(|(_, s)| s.angle);
+    let st = sc.st;
+    let secs = |s: f32| if sc.inp.animate { s } else { 0.0 };
+    let cid = sc.inp.instance.with("egui-radial.comet");
+    // Гаснет и появляется плавно только при смене страницы (идёт её
+    // вылет); первый выбор и снятие выбора — сразу, как раньше.
+    let fade_secs = if t.page < 1.0 { st.anim_secs } else { 0.0 };
+    let vis = ctx.animate_bool_with_time(cid.with("vis"), target.is_some(), secs(fade_secs));
+    let move_secs = secs(st.anim_secs * COMET_K);
+    if let Some(target) = target {
+        match mem.comet {
+            // Первое появление или возвращение погасшей — сразу на месте.
+            None => {
+                mem.comet = Some(Comet {
+                    from: target,
+                    to: target,
+                });
+                let _ = ctx.animate_value_with_time(cid, 1.0, 0.0);
+            }
+            Some(_) if mem.comet_hidden => {
+                mem.comet = Some(Comet {
+                    from: target,
+                    to: target,
+                });
+                let _ = ctx.animate_value_with_time(cid, 1.0, 0.0);
+            }
+            Some(c) if anim::shortest_angle_delta(c.to, target).abs() >= 1e-3 => {
+                // Новая цель: перелёт с текущего положения.
+                let cur = c.at(ctx.animate_value_with_time(cid, 1.0, move_secs));
+                mem.comet = Some(Comet {
+                    from: cur,
+                    to: anim::accumulate_angle(cur, target),
+                });
+                let _ = ctx.animate_value_with_time(cid, 0.0, 0.0);
+            }
+            Some(_) => {}
+        }
+    }
+    mem.comet_hidden = vis <= 0.0;
+    let Some(c) = mem.comet else {
         return;
     };
-    let (st, k) = (sc.st, sc.k);
-    let cid = sc.inp.instance.with("egui-radial.comet");
-    let acc = match mem.comet {
-        None => {
-            let _ = ctx.animate_value_with_time(cid, target, 0.0);
-            target
-        }
-        Some(acc) if anim::shortest_angle_delta(acc, target).abs() < 1e-3 => acc,
-        Some(acc) => anim::accumulate_angle(acc, target),
-    };
-    mem.comet = Some(acc);
-    let secs = if sc.inp.animate {
-        st.anim_secs * COMET_K
-    } else {
-        0.0
-    };
-    let mut v = ctx.animate_value_with_time(cid, acc, secs);
-    if v == acc && !(0.0..360.0).contains(&acc) {
-        // Комета стоит: вернуть угол в [0, 360) без анимации и кадра.
-        let norm = anim::normalize_accumulated(acc);
-        let _ = ctx.animate_value_with_time(cid, norm, 0.0);
-        mem.comet = Some(norm);
+    if vis <= 0.0 {
+        return;
+    }
+    let k_move = ctx.animate_value_with_time(cid, 1.0, move_secs);
+    let mut v = c.at(k_move);
+    if k_move >= 1.0 && !(0.0..360.0).contains(&c.to) {
+        // Комета стоит: вернуть угол в [0, 360) (видимый тот же).
+        let norm = anim::normalize_accumulated(c.to);
+        mem.comet = Some(Comet {
+            from: norm,
+            to: norm,
+        });
         v = norm;
     }
-    let c = sc.center;
-    let pos = geom::polar(c.x, c.y, st.ring_radius, v);
-    let a = t.ring * sc.fade;
+    let (center, k) = (sc.center, sc.k);
+    let pos = geom::polar(center.x, center.y, st.ring_radius, v);
+    let a = t.ring * sc.fade * vis;
     for (rr, glow) in [(14.0, 0.06), (10.0, 0.12), (7.0, 0.22)] {
         sc.painter
             .circle_filled(pos, rr * k, mul(st.accent, glow * a));
@@ -769,35 +671,35 @@ fn paint_nodes<A>(
     let n = sc.frame.items.len().min(sc.slots.len());
     let nodes = sc.radial.nodes_slice();
     for (i, (slot, item)) in sc.slots.iter().zip(&sc.frame.items).enumerate() {
-        let p = anim::stagger(t.nodes, i, n, t.per);
+        // Раскрытие и вылет после смены страницы — одна ступенька; узел
+        // берёт меньшую из двух долей. Смена страницы двигает узел от центра
+        // и проявляет его, но не масштабирует: значок и бейдж своего размера
+        // («подпрыгивание» бейджа остаётся признаком смены данных).
+        let p_open = anim::stagger(t.nodes, i, n, t.per);
+        let p = p_open.min(anim::stagger(t.page, i, n, t.per));
         if p <= 0.0 {
             continue;
         }
         let key = item.id.map_or(TargetKey::Nav, TargetKey::Node);
         let f = item.flags;
         let on = matches!(item.kind, ItemKind::Nav { .. }) || f.enabled;
-        let q = anim::spring_overshoot(p);
-        let scale = NODE_SCALE0 + (1.0 - NODE_SCALE0) * q;
+        let q = anim::spring_overshoot_with(p, t.spring);
+        let scale =
+            NODE_SCALE0 + (1.0 - NODE_SCALE0) * anim::spring_overshoot_with(p_open, t.spring);
         let (c, _) = circle_of(slot.shape);
         let data = match item.kind {
             ItemKind::Node { index } => nodes.get(index).map(|nd| nd.data()),
             ItemKind::Nav { .. } => None,
         };
         let live = match data {
-            Some(d) => {
-                let ring = match *d.kind() {
-                    NodeKind::Gauge { value } => value,
-                    _ => d.progress(),
-                };
-                lm.see(
-                    ctx,
-                    sc.inp.instance,
-                    LiveKey::Node(d.id()),
-                    ring,
-                    d.badge(),
-                    lt,
-                )
-            }
+            Some(d) => lm.see(
+                ctx,
+                sc.inp.instance,
+                LiveKey::Node(d.id()),
+                chip::ring_of(d),
+                d.badge(),
+                lt,
+            ),
             None => Live {
                 ring: None,
                 bump: 0.0,
@@ -882,7 +784,7 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
             }
             if matches_elsewhere > 0 {
                 let count = u32::try_from(matches_elsewhere).unwrap_or(u32::MAX);
-                badge(p, pos, rr, Badge::Count(count), st, u, a);
+                badge_of(sc, pos, rr, Badge::Count(count), u, a);
             }
         }
         ItemKind::Node { .. } => {
@@ -892,9 +794,17 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
             match *d.kind() {
                 NodeKind::Stepper { value, step, .. } => {
                     let dim = mul(st.fg_dim, a);
-                    stepper_face(p, pos, rr, (value, step), u, (fg, dim));
+                    stepper_face(sc.tc, p, pos, rr, (value, step), u, (fg, dim));
                 }
-                _ => icon(p, pos, d.glyph(), d.label(), st.icon_size * np.scale, fg),
+                _ => icon(
+                    sc.tc,
+                    p,
+                    pos,
+                    d.glyph(),
+                    d.label(),
+                    st.icon_size * np.scale,
+                    fg,
+                ),
             }
             if let NodeKind::Toggle { on } = *d.kind() {
                 let at = pos + vec2(0.0, rr * 0.62);
@@ -909,7 +819,7 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
             }
             if let Some(b) = d.badge() {
                 let u = u * live::bump_scale(np.live.bump, BUMP_AMP);
-                badge(p, pos, rr, b, st, u, a);
+                badge_of(sc, pos, rr, b, u, a);
             }
         }
     }
@@ -965,7 +875,8 @@ fn paint_label<A>(
     let max_w = (room - EDGE * k).min(LABEL_MAX_W * k);
     let lp = sc.center + (anchor.pos - sc.center) * np.q;
     let col = mul(if np.on { sc.st.fg } else { sc.st.fg_disabled }, np.alpha);
-    text(
+    text::text(
+        sc.tc,
         sc.painter,
         lp,
         anchor.align,
@@ -997,7 +908,7 @@ fn paint_hub<A>(sc: &Scene<'_, '_, '_, '_, A>, hc: Pos2, hr: f32, expand: f32, l
     if let Some(g) = &hub.glyph {
         let ga = (1.0 - 2.0 * e).max(0.0);
         if ga > 0.0 {
-            icon(p, hc, Some(g), "", st.icon_size, mul(fg, ga));
+            icon(sc.tc, p, hc, Some(g), "", st.icon_size, mul(fg, ga));
         }
     }
     let pa = if hub.glyph.is_some() {
@@ -1019,433 +930,7 @@ fn paint_hub<A>(sc: &Scene<'_, '_, '_, '_, A>, hc: Pos2, hr: f32, expand: f32, l
     }
     if let Some(b) = hub.badge {
         let u = k * live::bump_scale(live.bump, BUMP_AMP);
-        badge(p, hc, hr, b, st, u, fade);
-    }
-}
-
-/// Чипы раскрытого узла (вылет от родителя) и закрывающиеся (обратная
-/// ступенька на месте).
-fn paint_chips<A>(
-    ctx: &egui::Context,
-    sc: &Scene<'_, '_, '_, '_, A>,
-    engine: &Engine,
-    lm: &mut LiveMemory,
-    lt: LiveTimes,
-    t: Timing,
-) {
-    let frame = sc.frame;
-    let nodes = sc.radial.nodes_slice();
-    let parent_c = frame
-        .open_slot
-        .and_then(|i| sc.slots.get(i))
-        .map_or(sc.center, |s| circle_of(s.shape).0);
-    let m = frame.chips.len();
-    for (j, (shape, ch)) in engine.chip_shapes().iter().zip(&frame.chips).enumerate() {
-        let p = anim::stagger(t.chips, j, m, t.chip_per);
-        let data = nodes
-            .get(ch.node_index)
-            .and_then(|nd| nd.children().get(ch.child_index))
-            .map(|c| c.data());
-        let key = TargetKey::Chip(ch.id);
-        // Живые значения ребёнка — как у узла: развёртка кольца и
-        // «подпрыгивание» бейджа только при смене данных.
-        let live = data.map_or(
-            Live {
-                ring: None,
-                bump: 0.0,
-            },
-            |d| {
-                lm.see(
-                    ctx,
-                    sc.inp.instance,
-                    LiveKey::Node(d.id()),
-                    ring_of(d),
-                    d.badge(),
-                    lt,
-                )
-            },
-        );
-        let cs = ChipState {
-            hot: sc.inp.enabled && sc.inp.hovered == Some(key),
-            focused: sc.inp.focus == Some(key),
-            hold: hold_of(sc.inp, key),
-            live,
-        };
-        chip(sc, *shape, parent_c, p, ch.flags, cs, data);
-    }
-    let closing = engine.closing_chips();
-    let mc = closing.len();
-    for (j, cc) in closing.iter().enumerate() {
-        let p = anim::stagger(1.0 - t.chips, j, mc, t.chip_per);
-        let data = sc.radial.find(cc.id).map(|v| v.data);
-        // Закрывающийся чип — последние данные без анимации.
-        let cs = ChipState {
-            hot: false,
-            focused: false,
-            hold: None,
-            live: Live {
-                ring: data.and_then(ring_of).filter(|v| v.is_finite()),
-                bump: 0.0,
-            },
-        };
-        chip(
-            sc,
-            cc.shape,
-            cc.shape.bounds().center(),
-            p,
-            cc.flags,
-            cs,
-            data,
-        );
-    }
-}
-
-/// Состояние чипа в кадре.
-#[derive(Clone, Copy, Debug)]
-struct ChipState {
-    hot: bool,
-    focused: bool,
-    /// Доля идущего удержания.
-    hold: Option<f32>,
-    /// Живые значения ребёнка (прогресс/индикатор, «подпрыгивание» бейджа).
-    live: Live,
-}
-
-/// Значение кольца данных: индикатор — его доля, иначе прогресс.
-fn ring_of<A>(d: &NodeData<'_, A>) -> Option<f32> {
-    match *d.kind() {
-        NodeKind::Gauge { value } => value,
-        _ => d.progress(),
-    }
-}
-
-/// Полоса доли `t` по нижнему краю внутри пилюли `rect` (скругление `rad`).
-fn bottom_bar(painter: &Painter, rect: Rect, rad: f32, t: f32, w: f32, color: Color32) {
-    let y = rect.bottom() - 0.5 - w * 0.5 - 1.0;
-    let (x0, x1) = (rect.left() + rad, rect.right() - rad);
-    if x1 > x0 && t > 0.0 && y.is_finite() {
-        let xe = x0 + (x1 - x0) * t.clamp(0.0, 1.0);
-        painter.line_segment(
-            [egui::pos2(x0, y), egui::pos2(xe, y)],
-            Stroke::new(w, color),
-        );
-    }
-}
-
-/// Чип: пилюля, вылетающая из `from` к своей форме с перелётом; прижата к
-/// квадрату на каждом кадре (перелёт не выносит чип за край).
-///
-/// Содержимое по данным ребёнка (то же, что у узла, в форме пилюли): значок
-/// (`glyph`) слева, отметка переключателя слева, у шага — значение с «−» и
-/// «+» у краёв, у индикатора — значение «NN %» вместо подписи и полоса доли
-/// по нижнему краю, у прогресса — такая же полоса (удержание её
-/// перекрывает), бейдж — в правом верхнем углу пилюли.
-fn chip<A>(
-    sc: &Scene<'_, '_, '_, '_, A>,
-    shape: Shape,
-    from: Pos2,
-    p: f32,
-    f: Flags,
-    cs: ChipState,
-    data: Option<&NodeData<'_, A>>,
-) {
-    let (st, k) = (sc.st, sc.k);
-    let (hot, focused) = (cs.hot, cs.focused);
-    let Shape::Pill { rect, r } = shape else {
-        return;
-    };
-    if p <= 0.0 {
-        return;
-    }
-    let q = anim::spring_overshoot(p);
-    let scale = CHIP_SCALE0 + (1.0 - CHIP_SCALE0) * q;
-    let size: Vec2 = rect.size() * scale;
-    let c = geom::clamp_chip(from + (rect.center() - from) * q, size, sc.inp.square, 2.0);
-    let rect = Rect::from_center_size(c, size);
-    let rad = (r * scale).min(size.y * 0.5);
-    let bg_a = (p * 2.5).min(1.0) * sc.fade;
-    let a = bg_a * if f.dimmed { DIM } else { 1.0 };
-    let bg = if hot { st.node_bg } else { st.node_bg_hover };
-    // Фон приглушённого чипа сплошной (как у узла): приглушается содержимое.
-    let bg = mul(
-        bg,
-        st.fill_opacity * bg_a * if f.enabled { 1.0 } else { NODE_DISABLED_BG },
-    );
-    let matched = f.matched && !f.dimmed;
-    let line = if f.selected || matched {
-        st.accent
-    } else if hot {
-        st.fg_dim
-    } else {
-        st.line
-    };
-    if matched {
-        let halo = Stroke::new(3.0 * k, mul(st.accent, 0.16 * a));
-        sc.painter.rect_stroke(
-            rect.expand(2.5 * k),
-            rad + 2.5 * k,
-            halo,
-            StrokeKind::Middle,
-        );
-    }
-    fill_shape(sc.painter, Shape::Pill { rect, r: rad }, bg, mul(line, a));
-    if focused {
-        focus_outline(
-            sc.painter,
-            Shape::Pill { rect, r: rad },
-            mul(st.focus_ring, a),
-        );
-    }
-    let fg = if !f.enabled {
-        st.fg_disabled
-    } else if f.selected || f.checked == Some(true) {
-        st.accent
-    } else if hot {
-        st.fg_hover
-    } else {
-        st.fg
-    };
-    let size_pt = ((11.5 * k).max(8.0) * scale * 2.0).round() * 0.5;
-    let u = k * scale;
-    let kind = data.map(|d| d.kind());
-    let mut max_w = rect.width() - 16.0 * k;
-    let mut label_c = rect.center();
-    let left = egui::pos2(rect.left() + rect.height() * 0.5, rect.center().y);
-    if let Some(&NodeKind::Toggle { on }) = kind {
-        // Отметка слева внутри пилюли; подпись — правее неё.
-        toggle_mark(sc.painter, left, (3.0 * u).max(1.5), on, st, a);
-        max_w -= rect.height() * 0.5;
-        label_c.x += rect.height() * 0.25;
-    } else if let Some(d) = data
-        && let Some(g) = d.glyph()
-        && !matches!(kind, Some(NodeKind::Stepper { .. }))
-    {
-        // Значок слева внутри пилюли (не больше её высоты); подпись правее.
-        let isz = (st.icon_size * scale).min(rect.height() * 0.7);
-        icon(sc.painter, left, Some(g), "", isz, mul(fg, a));
-        max_w -= rect.height() * 0.5;
-        label_c.x += rect.height() * 0.25;
-    }
-    if let Some(&NodeKind::Stepper { value, step, .. }) = kind {
-        // Шаг-чип: значение, «−» и «+» у краёв (половины пилюли).
-        let s = value.map_or_else(
-            || TEXT_NO_VALUE.to_owned(),
-            |v| controls::format_value(v, step),
-        );
-        let inset = rect.height() * 0.5;
-        text(
-            sc.painter,
-            rect.center(),
-            Align2::CENTER_CENTER,
-            &s,
-            size_pt,
-            None,
-            mul(fg, a),
-            rect.width() - 4.0 * inset,
-        );
-        let inf = f32::INFINITY;
-        for (x, sign) in [
-            (rect.left() + inset, TEXT_MINUS),
-            (rect.right() - inset, TEXT_PLUS),
-        ] {
-            let at = egui::pos2(x, rect.center().y);
-            let dim = mul(st.fg_dim, a);
-            text(
-                sc.painter,
-                at,
-                Align2::CENTER_CENTER,
-                sign,
-                size_pt,
-                None,
-                dim,
-                inf,
-            );
-        }
-    } else if let Some(&NodeKind::Gauge { .. }) = kind {
-        // Индикатор-чип: значение вместо подписи (подпись — в строке
-        // состояния при наведении).
-        let s = cs.live.ring.map_or_else(
-            || TEXT_NO_VALUE.to_owned(),
-            |v| format!("{:.0} %", v.clamp(0.0, 1.0) * 100.0),
-        );
-        text(
-            sc.painter,
-            label_c,
-            Align2::CENTER_CENTER,
-            &s,
-            size_pt,
-            None,
-            mul(fg, a),
-            max_w,
-        );
-    } else {
-        let label = data.map_or("", |d| d.label());
-        text(
-            sc.painter,
-            label_c,
-            Align2::CENTER_CENTER,
-            label,
-            size_pt,
-            None,
-            mul(fg, a),
-            max_w,
-        );
-    }
-    let w = 2.0 * u.max(0.5);
-    if let Some(t) = cs.hold {
-        // Удержание — полоса по нижнему краю внутри пилюли.
-        bottom_bar(sc.painter, rect, rad, t, w, mul(st.fg_hover, a));
-    } else if let Some(v) = cs.live.ring {
-        // Прогресс или доля индикатора — та же полоса цветом акцента.
-        bottom_bar(sc.painter, rect, rad, v, w, mul(st.accent, a));
-    }
-    if let Some(b) = data.and_then(|d| d.badge()) {
-        // Бейдж — на правом торце пилюли (угол «правый верх», как у узла).
-        let ub = u * live::bump_scale(cs.live.bump, BUMP_AMP);
-        let end = egui::pos2(rect.right() - rad, rect.center().y);
-        badge(sc.painter, end, rad, b, st, ub, a);
-    }
-}
-
-/// Полуширина полосы строки состояния для проверки столкновения с чипами
-/// (pt при 480; типичная подпись, а не вся ширина квадрата).
-const STATUS_HALF_W: f32 = 80.0;
-
-/// Чипы (итоговые формы) заходят в полосу строки состояния внизу квадрата.
-fn status_hits_chips<A>(
-    sc: &Scene<'_, '_, '_, '_, A>,
-    chips: &[Shape],
-    small: f32,
-    big: f32,
-) -> bool {
-    let (k, sq) = (sc.k, sc.inp.square);
-    if sc.frame.chips.is_empty() || !sq.is_finite() {
-        return false;
-    }
-    let bottom = sq.bottom() - 12.0 * k;
-    let h = big * 1.3 + small * 1.3 + 2.0 * k;
-    let half = STATUS_HALF_W * k;
-    let band = Rect::from_min_max(
-        egui::pos2(sc.center.x - half, bottom - h),
-        egui::pos2(sc.center.x + half, bottom),
-    );
-    chips.iter().any(|s| s.bounds().intersects(band))
-}
-
-/// Строка состояния внизу квадрата (название и живая часть); если её
-/// закрывают чипы нижнего узла — вверху квадрата.
-fn paint_status<A>(sc: &Scene<'_, '_, '_, '_, A>, chips: &[Shape], expand: f32) {
-    let (p, st, k, sq) = (sc.painter, sc.st, sc.k, sc.inp.square);
-    let focus = sc
-        .inp
-        .hovered
-        .or(sc.inp.focus)
-        .and_then(|key| sc.frame.resolve_key(key));
-    let s = status(sc.radial, sc.frame, focus);
-    let title = match s.title {
-        StatusTitle::Label(l) => l,
-        StatusTitle::More { .. } => TEXT_MORE,
-        StatusTitle::BackToStart { .. } => TEXT_BACK,
-        StatusTitle::None => TEXT_PICK,
-    };
-    let live = live_text(&s.live, s.title, s.hint);
-    let a = expand * sc.fade;
-    let max_w = sq.width() - 2.0 * EDGE * k;
-    let small = (12.0 * k).max(9.0);
-    let big = (14.0 * k).max(10.0);
-    let tiny = sc.inp.class == Class::Tiny;
-    if status_hits_chips(sc, chips, small, big) {
-        // Чипы нижнего узла легли на строку состояния — она уходит наверх
-        // квадрата (сверху в этот момент свободно: чипы — у одного узла).
-        let top = sq.top() + 12.0 * k;
-        let top = if top.is_finite() { top } else { 0.0 };
-        let r = text(
-            p,
-            egui::pos2(sc.center.x, top),
-            Align2::CENTER_TOP,
-            title,
-            big,
-            None,
-            mul(st.fg, a),
-            max_w,
-        );
-        if !tiny {
-            let y = if r.is_positive() {
-                r.bottom() + 2.0 * k
-            } else {
-                top + big * 1.3 + 2.0 * k
-            };
-            text(
-                p,
-                egui::pos2(sc.center.x, y),
-                Align2::CENTER_TOP,
-                &live,
-                small,
-                None,
-                mul(st.fg_dim, a),
-                max_w,
-            );
-        }
-        return;
-    }
-    let bottom = sq.bottom() - 12.0 * k;
-    let bottom = if bottom.is_finite() { bottom } else { 0.0 };
-    let base = egui::pos2(sc.center.x, bottom);
-    let title_bottom = if tiny {
-        bottom
-    } else {
-        let dim = mul(st.fg_dim, a);
-        let r = text(
-            p,
-            base,
-            Align2::CENTER_BOTTOM,
-            &live,
-            small,
-            None,
-            dim,
-            max_w,
-        );
-        // Высота строки — по шрифту, даже если живой части нет.
-        if r.is_positive() {
-            r.top() - 2.0 * k
-        } else {
-            bottom - small * 1.3 - 2.0 * k
-        }
-    };
-    let pos = egui::pos2(sc.center.x, title_bottom);
-    text(
-        p,
-        pos,
-        Align2::CENTER_BOTTOM,
-        title,
-        big,
-        None,
-        mul(st.fg, a),
-        max_w,
-    );
-}
-
-/// Живая часть строки состояния.
-fn live_text(live: &StatusLive, title: StatusTitle<'_>, hint: Option<&str>) -> String {
-    match *live {
-        StatusLive::NothingFound => TEXT_NOTHING.to_owned(),
-        StatusLive::Toggle(on) => (if on { TEXT_ON } else { TEXT_OFF }).to_owned(),
-        StatusLive::Value {
-            value: Some(v),
-            step,
-        } => controls::format_value(v, step),
-        StatusLive::Gauge(Some(v)) | StatusLive::Progress(v) => format!("{:.0} %", v * 100.0),
-        StatusLive::Value { value: None, .. } | StatusLive::Gauge(None) => TEXT_NO_VALUE.to_owned(),
-        StatusLive::None => match (hint, title) {
-            (Some(h), _) => h.to_owned(),
-            (None, StatusTitle::None) => TEXT_PICK_HINT.to_owned(),
-            (None, StatusTitle::More { matches } | StatusTitle::BackToStart { matches })
-                if matches > 0 =>
-            {
-                format!("{TEXT_MATCHES_ELSEWHERE}{matches}")
-            }
-            _ => String::new(),
-        },
+        badge_of(sc, hc, hr, b, u, fade);
     }
 }
 

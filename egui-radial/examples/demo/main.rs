@@ -24,15 +24,26 @@
 //! `RADIAL_DEMO_HOST_W=<0.3..1>` / `RADIAL_DEMO_HOST_H=<0.3..1>` (размер рамки
 //! вкладки-родителя), `RADIAL_DEMO_INNER=2` (вторая внутренняя вкладка),
 //! `RADIAL_DEMO_PINMODE=off|corners|grid` (по умолчанию магнит к 9 якорям).
+//!
+//! Замер (Task 18, `docs/RADIAL-PERF.md`): `RADIAL_DEMO_PERF=idle|hud|hover|anim|filter|soak`,
+//! `RADIAL_DEMO_PERF_NOPANEL=1`, `RADIAL_DEMO_PERF_SECS`, `RADIAL_DEMO_PERF_OUT` —
+//! см. `perf.rs`.
 
 mod app;
 mod model;
+mod perf;
 
 use egui::Ui;
 
 impl eframe::App for app::App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(p) = &mut self.perf {
+            p.input(raw_input);
+        }
     }
 }
 

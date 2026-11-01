@@ -1,0 +1,577 @@
+//! Бюджет кадра и выделений (план, Task 18; спека §10 «производительность»).
+//!
+//! Все тесты — `#[ignore]`: цифры имеют смысл только в release и на
+//! свободной машине. Запуск:
+//!
+//! ```text
+//! cargo test --release -p egui-radial --test budget -- --ignored --nocapture --test-threads=1
+//! ```
+//!
+//! Что меряется (таблицы печатаются в stdout, методика — `docs/RADIAL-PERF.md`):
+//! - **модель** — сборка `Radial` из 8/32/64/128 узлов на буфере прошлого
+//!   кадра (`with_buffer`), с явными id и без них: время и выделения;
+//! - **панель** — время вызова `Orbit::show_in` (движок, ввод, рисование до
+//!   фигур egui) и выделения внутри него по сценариям: покой при
+//!   перерисовке хостом, наведение по узлам, раскрытие/сворачивание,
+//!   набор фильтра, удержание, чипы, HUD над холстом; узлы все на кольце
+//!   (`capacity = n`, худший случай рисования) и страницами по 8;
+//! - **кадр целиком** — `ctx.run_ui` + `ctx.tessellate` с панелью минус тот
+//!   же кадр без неё (цена панели в кадре egui);
+//! - **утечки** — ускоренные циклы открытия/закрытия/фильтра/страниц: живые
+//!   байты по четвертям прогона.
+//!
+//! Выделения считает глобальный аллокатор только на потоке теста, пока
+//! включён флаг (потоки каркаса libtest не мешают).
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+use egui::{Event, Modifiers, Pos2, Rect, Sense, Ui, vec2};
+use egui_radial::{
+    Badge, Child, Glyph, Labels, Node, Orbit, Radial, RadialBuffer, RadialState, RadialStyle, Size,
+};
+use egui_test_rig::{Rig, ev};
+
+// ---------------------------------------------------------------------------
+// Счётный аллокатор
+
+thread_local! {
+    /// Счёт включён на этом потоке.
+    static ON: Cell<bool> = const { Cell::new(false) };
+    /// Выделения (alloc + realloc) на этом потоке, пока счёт включён.
+    static CALLS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Живые байты процесса (все потоки).
+static LIVE: AtomicI64 = AtomicI64::new(0);
+
+struct Counter;
+
+#[global_allocator]
+static GLOBAL: Counter = Counter;
+
+fn note_alloc() {
+    // `try_with`: при разрушении потока локальные уже недоступны.
+    let _ = ON.try_with(|on| {
+        if on.get() {
+            let _ = CALLS.try_with(|c| c.set(c.get() + 1));
+        }
+    });
+}
+
+// SAFETY: аргументы, владение и выравнивание без изменений передаются
+// System; счётчики — атомик и `const`-локальные потока, сами память не
+// выделяют.
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for Counter {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        note_alloc();
+        // SAFETY: `layout` от вызывающего, контракт `GlobalAlloc::alloc` тот же.
+        let p = unsafe { System.alloc(layout) };
+        if !p.is_null() {
+            LIVE.fetch_add(layout.size() as i64, Relaxed);
+        }
+        p
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size() as i64, Relaxed);
+        // SAFETY: `ptr` выделен этим же аллокатором (то есть System) с `layout`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        note_alloc();
+        // SAFETY: `ptr`/`layout` — от System через этот аллокатор, `new_size`
+        // проверен вызывающим по контракту `GlobalAlloc::realloc`.
+        let p = unsafe { System.realloc(ptr, layout, new_size) };
+        if !p.is_null() {
+            LIVE.fetch_add(new_size as i64 - layout.size() as i64, Relaxed);
+        }
+        p
+    }
+}
+
+/// Время и число выделений внутри `f` (на этом потоке).
+fn measure<R>(f: impl FnOnce() -> R) -> (R, Duration, u64) {
+    CALLS.with(|c| c.set(0));
+    ON.with(|on| on.set(true));
+    let t0 = Instant::now();
+    let r = f();
+    let dt = t0.elapsed();
+    ON.with(|on| on.set(false));
+    (r, dt, CALLS.with(Cell::get))
+}
+
+// ---------------------------------------------------------------------------
+// Статистика
+
+#[derive(Default)]
+struct Stats {
+    us: Vec<f64>,
+    allocs: Vec<u64>,
+}
+
+impl Stats {
+    fn push(&mut self, dt: Duration, allocs: u64) {
+        self.us.push(dt.as_secs_f64() * 1e6);
+        self.allocs.push(allocs);
+    }
+    fn pct(v: &[f64], p: f64) -> f64 {
+        let mut s = v.to_vec();
+        s.sort_by(f64::total_cmp);
+        if s.is_empty() {
+            return 0.0;
+        }
+        let i = ((s.len() - 1) as f64 * p).round() as usize;
+        s[i]
+    }
+    fn p50(&self) -> f64 {
+        Self::pct(&self.us, 0.5)
+    }
+    fn p95(&self) -> f64 {
+        Self::pct(&self.us, 0.95)
+    }
+    fn p99(&self) -> f64 {
+        Self::pct(&self.us, 0.99)
+    }
+    /// Кадров не меньше двух медиан (подвисания).
+    fn spikes(&self) -> usize {
+        let m = self.p50();
+        self.us.iter().filter(|&&u| u >= 2.0 * m).count()
+    }
+    fn allocs_median(&self) -> u64 {
+        let mut s = self.allocs.clone();
+        s.sort_unstable();
+        s.get(s.len() / 2).copied().unwrap_or(0)
+    }
+    fn allocs_max(&self) -> u64 {
+        self.allocs.iter().copied().max().unwrap_or(0)
+    }
+    fn row(&self, name: &str) {
+        println!(
+            "| {name:<34} | {:>8.1} | {:>8.1} | {:>8.1} | {:>4} | {:>6} | {:>6} |",
+            self.p50(),
+            self.p95(),
+            self.p99(),
+            self.spikes(),
+            self.allocs_median(),
+            self.allocs_max(),
+        );
+    }
+}
+
+fn header(title: &str) {
+    println!("\n### {title}\n");
+    println!(
+        "| {:<34} | {:>8} | {:>8} | {:>8} | {:>4} | {:>6} | {:>6} |",
+        "сценарий", "p50 мкс", "p95 мкс", "p99 мкс", "≥2×", "выд.50", "выд.max"
+    );
+    println!(
+        "|{:-<36}|{:->10}|{:->10}|{:->10}|{:->6}|{:->8}|{:->8}|",
+        "", "", "", "", "", "", ""
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Данные
+
+const M: Modifiers = Modifiers::NONE;
+const SIZES: [usize; 4] = [8, 32, 64, 128];
+/// Площадь панели: квадрат 480 с центром `C` (масштаб 1).
+const C: Pos2 = Pos2::new(300.0, 300.0);
+const D: f32 = 480.0;
+/// Кадров замера на сценарий (после разогрева).
+const FRAMES: usize = 600;
+const WARMUP: usize = 120;
+
+#[derive(Clone, Copy, Debug)]
+struct Act(#[allow(dead_code, reason = "действие приложения, бенчу не нужно")] usize);
+
+/// Подписи узлов (владеет приложение; модель их занимает).
+fn labels(n: usize) -> Vec<String> {
+    (0..n).map(|i| format!("Узел {i}")).collect()
+}
+
+/// Кадр приложения: `n` узлов разных видов, бейджи, прогресс, значки; у
+/// каждого четвёртого два ребёнка (`INLINE_CHILDREN`, без выделения).
+/// `ids` — явные id у всех (иначе авто-id по подписям).
+fn build<'a>(mut r: Radial<'a, Act>, names: &'a [String], v: f32, ids: bool) -> Radial<'a, Act> {
+    for (i, name) in names.iter().enumerate() {
+        let mut n = match i % 4 {
+            0 => Node::new(name.as_str(), Act(i)).progress(v),
+            1 => Node::toggle(name.as_str(), i % 2 == 0),
+            2 => Node::stepper(name.as_str(), v, 0.0..=1.0, 0.05),
+            _ => Node::gauge(name.as_str(), v),
+        }
+        .glyph(Glyph::new("\u{2605}"))
+        .hint("подсказка")
+        .badge(Badge::count(i as u32 % 120));
+        if ids {
+            n = n.id(("n", i));
+        }
+        if i % 4 == 0 {
+            n = n
+                .child(Child::new("Пункт", Act(1000 + i)))
+                .child(Child::gauge("Уровень", v));
+        }
+        r.push(n);
+    }
+    r
+}
+
+/// Точка на кольце узлов под углом `deg` (−90 — верх).
+fn ring_point(deg: f32) -> Pos2 {
+    let r = RadialStyle::from_visuals(&egui::Visuals::dark()).ring_radius;
+    let a = deg.to_radians();
+    C + r * vec2(a.cos(), a.sin())
+}
+
+// ---------------------------------------------------------------------------
+// Модель
+
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn model_build_budget() {
+    header("Модель: сборка Radial на буфере прошлого кадра");
+    for ids in [true, false] {
+        for &n in &SIZES {
+            let names = labels(n);
+            let mut buf: RadialBuffer<Act> = build(Radial::new(), &names, 0.5, ids).into_buffer();
+            let mut st = Stats::default();
+            for f in 0..(WARMUP + FRAMES * 4) {
+                let v = (f % 100) as f32 * 0.01;
+                let (b, dt, a) = measure(|| {
+                    let r = build(Radial::with_buffer(buf), &names, v, ids);
+                    assert_eq!(r.len(), n);
+                    r.into_buffer()
+                });
+                buf = b;
+                if f >= WARMUP {
+                    st.push(dt, a);
+                }
+            }
+            let name = format!("{n} узлов, {}", if ids { "явные id" } else { "авто-id" });
+            st.row(&name);
+            if !cfg!(debug_assertions) && n == 64 {
+                assert!(st.p50() <= 300.0, "модель 64: {} мкс", st.p50());
+            }
+            assert_eq!(st.allocs_max(), 0, "модель {n}: выделения на буфере");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Панель
+
+/// Сценарий кадра панели.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scenario {
+    /// Раскрыта, ничего не меняется, хост перерисовывает каждый кадр.
+    Steady,
+    /// Указатель обходит кольцо (наведение меняется).
+    Hover,
+    /// Клик по хабу каждые 70 кадров (раскрытие/сворачивание с анимацией).
+    Expand,
+    /// Строка фильтра меняется каждые 3 кадра.
+    Filter,
+    /// Чипы узла открываются и закрываются каждые 40 кадров.
+    Chips,
+    /// Удержание узла идёт (кнопка зажата).
+    Hold,
+    /// Живые значения меняются каждый кадр (прогресс, бейджи).
+    Live,
+}
+
+impl Scenario {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Steady => "покой (хост рисует)",
+            Self::Hover => "наведение по кольцу",
+            Self::Expand => "раскрытие/сворачивание",
+            Self::Filter => "набор фильтра",
+            Self::Chips => "чипы открыть/закрыть",
+            Self::Hold => "удержание идёт",
+            Self::Live => "живые значения",
+        }
+    }
+}
+
+const FILTERS: [&str; 6] = ["", "у", "уз", "узе", "узел 1", "узел 12"];
+
+/// Прогнать сценарий: `n` узлов, `cap` мест, подписи `labels`. Возвращает
+/// статистику вызова `show_in`.
+fn run_panel(sc: Scenario, n: usize, cap: usize, labels_mode: Labels) -> Stats {
+    let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+    let names = labels(n);
+    let state = RefCell::new(RadialState::default());
+    state
+        .borrow_mut()
+        .select(egui_radial::RadialId::new(("n", 0usize)));
+    let buf: RefCell<Option<RadialBuffer<Act>>> = RefCell::new(Some(RadialBuffer::default()));
+    let filter: RefCell<&str> = RefCell::new("");
+    let value = Cell::new(0.5f32);
+    let st = RefCell::new(Stats::default());
+    let recording = Cell::new(false);
+    let hold_node = Node::new("Огонь", Act(9999))
+        .id("hold")
+        .hold_to_confirm(Duration::from_secs(36_000));
+    let rect = Rect::from_center_size(C, vec2(D, D));
+
+    let frame = |rig: &Rig, events: Vec<Event>| {
+        rig.frame(events, |ui: &mut Ui| {
+            // Холст мира под панелью (как у приложения).
+            let _ = ui.interact(
+                ui.max_rect(),
+                ui.scope_id().with("world"),
+                Sense::click_and_drag(),
+            );
+            let b = buf.borrow_mut().take().unwrap_or_default();
+            let mut r = Radial::with_buffer(b);
+            if sc == Scenario::Hold {
+                // Узел удержания — первым (верх кольца на любой странице 0).
+                r.push(hold_node.clone());
+            }
+            let r = build(r, &names, value.get(), true);
+            let q = *filter.borrow();
+            let mut s = state.borrow_mut();
+            let (_, dt, a) = measure(|| {
+                Orbit::new("bench")
+                    .size(Size::Fixed(D))
+                    .capacity(cap)
+                    .labels(labels_mode)
+                    .filter(q)
+                    .show_in(ui, rect, &r, &mut s)
+            });
+            if recording.get() {
+                st.borrow_mut().push(dt, a);
+            }
+            *buf.borrow_mut() = Some(r.into_buffer());
+        });
+    };
+
+    let total = WARMUP + FRAMES;
+    for f in 0..total {
+        recording.set(f >= WARMUP);
+        let mut events = Vec::new();
+        match sc {
+            Scenario::Steady => {}
+            Scenario::Hover => {
+                let deg = -90.0 + (f as f32 * 7.0) % 360.0;
+                events.push(Event::PointerMoved(ring_point(deg)));
+            }
+            Scenario::Expand => {
+                if f % 70 == 0 {
+                    events.extend(ev::click(C, M));
+                }
+            }
+            Scenario::Filter => {
+                if f % 3 == 0 {
+                    *filter.borrow_mut() = FILTERS[(f / 3) % FILTERS.len()];
+                }
+            }
+            Scenario::Chips => {
+                if f % 40 == 0 {
+                    let mut s = state.borrow_mut();
+                    let open = s
+                        .open_id()
+                        .is_none()
+                        .then(|| egui_radial::RadialId::new(("n", 0usize)));
+                    s.set_open(open);
+                }
+            }
+            Scenario::Hold => {
+                // Нажать на узел удержания (верх кольца) и держать.
+                if f == 0 {
+                    let p = ring_point(-90.0);
+                    events.push(Event::PointerMoved(p));
+                    events.push(ev::pointer_button(p, egui::PointerButton::Primary, true, M));
+                }
+            }
+            Scenario::Live => {
+                value.set((f % 100) as f32 * 0.01);
+            }
+        }
+        frame(&rig, events);
+    }
+    st.into_inner()
+}
+
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn panel_frame_budget() {
+    let scenarios = [
+        Scenario::Steady,
+        Scenario::Hover,
+        Scenario::Expand,
+        Scenario::Filter,
+        Scenario::Chips,
+        Scenario::Hold,
+        Scenario::Live,
+    ];
+    for (title, all_on_ring) in [
+        (
+            "Панель show_in: capacity = n + 1 (раскладка зажимает до вместимости кольца)",
+            true,
+        ),
+        ("Панель show_in: страницы по 8", false),
+    ] {
+        header(title);
+        for &n in &SIZES {
+            let cap = if all_on_ring { n + 1 } else { 8 };
+            for sc in scenarios {
+                let s = run_panel(sc, n, cap, Labels::Auto);
+                s.row(&format!("{n:>3}: {}", sc.name()));
+                if !cfg!(debug_assertions) && n == 64 {
+                    assert!(s.p50() <= 1000.0, "{n} {sc:?}: p50 {} мкс", s.p50());
+                }
+            }
+        }
+    }
+    header("Панель show_in: Labels::Always, страницы по 8");
+    for &n in &SIZES {
+        for sc in [Scenario::Steady, Scenario::Hover, Scenario::Expand] {
+            run_panel(sc, n, 8, Labels::Always).row(&format!("{n:>3}: {}", sc.name()));
+        }
+    }
+}
+
+/// Выделения в покое не растут с числом узлов модели (0 на узел): видимых
+/// мест одинаково (страница 8), узлов в модели 8 и 128.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn steady_allocations_do_not_scale_with_nodes() {
+    let small = run_panel(Scenario::Steady, 8, 8, Labels::Always).allocs_median();
+    let big = run_panel(Scenario::Steady, 128, 8, Labels::Always).allocs_median();
+    println!("выделений в покое: 8 узлов — {small}, 128 узлов — {big}");
+    assert!(
+        big <= small + 8,
+        "выделения растут с узлами: 8 → {small}, 128 → {big}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Кадр целиком
+
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn full_frame_budget() {
+    header("Кадр egui целиком (run_ui + tessellate), с панелью и без");
+    for &n in &[8usize, 64, 128] {
+        for with_panel in [false, true] {
+            for anim in [false, true] {
+                if !with_panel && anim {
+                    continue;
+                }
+                let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+                let names = labels(n);
+                let mut state = RadialState::default();
+                let mut buf = Some(RadialBuffer::<Act>::default());
+                let mut st = Stats::default();
+                let rect = Rect::from_center_size(C, vec2(D, D));
+                for f in 0..(WARMUP + FRAMES) {
+                    let mut events = Vec::new();
+                    if anim && f % 70 == 0 {
+                        events.extend(ev::click(C, M));
+                    }
+                    let input = rig.input_at(Some(f as f64 / 60.0), events);
+                    let (_, dt, a) = measure(|| {
+                        let out = rig.ctx().run_ui(input, |ui| {
+                            let _ = ui.interact(
+                                ui.max_rect(),
+                                ui.scope_id().with("world"),
+                                Sense::click_and_drag(),
+                            );
+                            if with_panel {
+                                let b = buf.take().unwrap_or_default();
+                                let r = build(Radial::with_buffer(b), &names, 0.5, true);
+                                let _ = Orbit::new("bench")
+                                    .size(Size::Fixed(D))
+                                    .capacity(n + 1)
+                                    .show_in(ui, rect, &r, &mut state);
+                                buf = Some(r.into_buffer());
+                            }
+                        });
+                        let ppp = out.pixels_per_point;
+                        rig.ctx().tessellate(out.shapes, ppp)
+                    });
+                    if f >= WARMUP {
+                        st.push(dt, a);
+                    }
+                }
+                let name = match (with_panel, anim) {
+                    (false, _) => format!("{n:>3}: без панели"),
+                    (true, false) => format!("{n:>3}: панель, покой"),
+                    (true, true) => format!("{n:>3}: панель, анимация"),
+                };
+                st.row(&name);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Утечки
+
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn open_close_filter_cycles_do_not_leak() {
+    // Ускоренные «10 минут»: 36 000 кадров (10 мин при 60 Гц) циклов
+    // раскрытия, чипов, фильтра и страниц.
+    let frames: usize = std::env::var("RADIAL_BUDGET_LEAK_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(36_000);
+    let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+    let names = labels(64);
+    let mut state = RadialState::default();
+    let mut buf = Some(RadialBuffer::<Act>::default());
+    let rect = Rect::from_center_size(C, vec2(D, D));
+    let mut quarters = [0i64; 4];
+    let mut counts = [0i64; 4];
+    for f in 0..frames {
+        let mut events = Vec::new();
+        match f % 240 {
+            0 | 120 => events.extend(ev::click(C, M)),
+            40 => state.set_open(Some(egui_radial::RadialId::new(("n", 0usize)))),
+            80 => state.set_open(None),
+            160 => state.set_page(1),
+            200 => state.set_page(0),
+            _ => {}
+        }
+        events.push(Event::PointerMoved(ring_point(f as f32 * 3.0)));
+        let q = FILTERS[(f / 5) % FILTERS.len()];
+        rig.frame(events, |ui| {
+            let b = buf.take().unwrap_or_default();
+            let r = build(
+                Radial::with_buffer(b),
+                &names,
+                (f % 100) as f32 * 0.01,
+                true,
+            );
+            let _ = Orbit::new("bench")
+                .size(Size::Fixed(D))
+                .filter(q)
+                .show_in(ui, rect, &r, &mut state);
+            buf = Some(r.into_buffer());
+        });
+        let qi = f * 4 / frames;
+        quarters[qi] += LIVE.load(Relaxed);
+        counts[qi] += 1;
+    }
+    let avg: Vec<i64> = quarters
+        .iter()
+        .zip(&counts)
+        .map(|(s, c)| s / (*c).max(1))
+        .collect();
+    println!(
+        "живые байты по четвертям ({frames} кадров): {:?} КБ",
+        avg.iter().map(|b| b / 1024).collect::<Vec<_>>()
+    );
+    assert!(
+        avg[3] <= avg[1] + 256 * 1024,
+        "рост живых байт: {} → {} КБ",
+        avg[1] / 1024,
+        avg[3] / 1024
+    );
+}

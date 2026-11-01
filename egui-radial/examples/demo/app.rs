@@ -16,6 +16,7 @@ use egui_radial::{
 };
 
 use crate::model::{Act, Camera, Mode, Model};
+use crate::perf::Perf;
 
 /// Сколько строк журнала показывать.
 const LOG_LEN: usize = 12;
@@ -132,6 +133,16 @@ pub struct App {
     /// Время кадров за последнюю секунду (счётчик простоя).
     frames: VecDeque<f64>,
     frame_total: u64,
+    /// Режим замера (`RADIAL_DEMO_PERF`, Task 18).
+    pub perf: Option<Perf>,
+}
+
+/// Засечь вызов панели в режиме замера.
+fn timed<R>(perf: &mut Option<Perf>, f: impl FnOnce() -> R) -> R {
+    match perf {
+        Some(p) => p.panel(f),
+        None => f(),
+    }
 }
 
 /// Что получил мир (радар): доказательство сквозного ввода.
@@ -180,6 +191,7 @@ impl App {
             anchor: Anchor::BottomRight,
             margin: 12.0,
         });
+        let perf = Perf::from_env();
         let mut model = Model::new();
         if flag("RADIAL_DEMO_BATTLE") {
             model.battle_on = true;
@@ -189,6 +201,7 @@ impl App {
         Self {
             model,
             tab: match env("RADIAL_DEMO_TAB").as_deref() {
+                _ if perf.as_ref().is_some_and(Perf::wants_hud_tab) => Tab::Hud,
                 Some("hud") => Tab::Hud,
                 Some("popup") => Tab::Popup,
                 Some("dock") => Tab::Dock,
@@ -245,6 +258,7 @@ impl App {
             dock_class: Class::Full,
             frames: VecDeque::new(),
             frame_total: 0,
+            perf,
         }
     }
 
@@ -271,6 +285,14 @@ impl App {
     /// Один кадр.
     pub fn frame(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        if let Some(p) = &mut self.perf {
+            p.begin();
+            if let Some(q) = p.query()
+                && self.query != q
+            {
+                q.clone_into(&mut self.query);
+            }
+        }
         self.count_frame(&ctx);
         self.app_shortcuts(&ctx);
 
@@ -292,6 +314,9 @@ impl App {
             self.huds(&ctx);
         }
         self.popup(&ctx);
+        if let Some(p) = &mut self.perf {
+            p.end(&ctx);
+        }
     }
 
     /// Счётчик кадров за последнюю секунду.
@@ -646,7 +671,15 @@ impl App {
             .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
             .badge(egui_radial::Badge::count(self.model.downloads.max(1)))
             .progress(self.model.profiler);
-        let out = Orbit::new("nav")
+        if self.perf.as_ref().is_some_and(|p| p.no_panel) {
+            // База замера: тот же кадр без панели.
+            let c = ui.available_rect_before_wrap().center();
+            if let Some(p) = &mut self.perf {
+                p.hub = Some((c, self.style.ring_radius));
+            }
+            return;
+        }
+        let orbit = Orbit::new("nav")
             .style(self.style())
             .size(Size::Fit {
                 min: 160.0,
@@ -659,8 +692,14 @@ impl App {
             .animation_speed(self.speed())
             .backdrop(self.backdrop)
             .shortcuts(self.shortcuts)
-            .hub(hub)
-            .show(ui, &radial, &mut self.nav_state);
+            .hub(hub);
+        let out = timed(&mut self.perf, || {
+            orbit.show(ui, &radial, &mut self.nav_state)
+        });
+        if let Some(p) = &mut self.perf {
+            let d = out.used_rect.width();
+            p.hub = Some((out.used_rect.center(), self.style.ring_radius * d / 480.0));
+        }
         self.nav_class = out.class;
         self.log_events("орбита", &radial, &out.events);
         self.apply_nav(&out.events);
@@ -830,10 +869,13 @@ impl App {
     /// U8: две независимые панели над радаром, у каждой свой `Id` и
     /// `RadialState`.
     fn huds(&mut self, ctx: &Context) {
+        if self.perf.as_ref().is_some_and(|p| p.no_panel) {
+            return;
+        }
         let r = self.radar_rect;
         let battle_d = 360.0_f32.min(r.height() - 40.0).max(160.0);
         let radial = self.model.battle();
-        let out = Orbit::new("battle")
+        let orbit = Orbit::new("battle")
             .style(self.style())
             .size(Size::Fixed(battle_d))
             .selection(Selection::None)
@@ -846,14 +888,17 @@ impl App {
             .pinning(Pinning::snap())
             .wheel_step(true)
             .hub(self.model.battle_hub())
-            .anchor(pos2(r.left() + battle_d * 0.5 + 24.0, r.center().y))
-            .show_hud(ctx, self.battle_id, &radial, &mut self.battle_state);
+            .anchor(pos2(r.left() + battle_d * 0.5 + 24.0, r.center().y));
+        let id = self.battle_id;
+        let out = timed(&mut self.perf, || {
+            orbit.show_hud(ctx, id, &radial, &mut self.battle_state)
+        });
         self.log_events("автобой", &radial, &out.events);
         self.apply_battle(&out.events);
 
         let quick_d = 300.0_f32.min(r.height() * 0.5).max(160.0);
         let radial = self.model.quick();
-        let out = Orbit::new("quick")
+        let orbit = Orbit::new("quick")
             .style(self.style())
             .size(Size::Fixed(quick_d))
             .selection(Selection::Momentary)
@@ -862,8 +907,11 @@ impl App {
             .animation_speed(self.speed())
             .backdrop(self.backdrop)
             .hub(egui_radial::Hub::new().glyph(crate::model::glyph(egui_icons::icons::ICON_BOLT)))
-            .anchor(r.right_bottom() - vec2(quick_d * 0.5 + 24.0, quick_d * 0.5 + 34.0))
-            .show_hud(ctx, self.quick_id, &radial, &mut self.quick_state);
+            .anchor(r.right_bottom() - vec2(quick_d * 0.5 + 24.0, quick_d * 0.5 + 34.0));
+        let id = self.quick_id;
+        let out = timed(&mut self.perf, || {
+            orbit.show_hud(ctx, id, &radial, &mut self.quick_state)
+        });
         self.log_events("быстрые", &radial, &out.events);
         self.apply_quick(&out.events);
     }

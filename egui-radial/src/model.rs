@@ -755,6 +755,37 @@ impl<'a, A> Child<'a, A> {
 pub struct Radial<'a, A> {
     nodes: Vec<Node<'a, A>>,
     total: usize,
+    /// Фильтр подписей узлов верхнего уровня: нет бита подписи — такой
+    /// подписи раньше не было, номер повтора 0 без обхода (иначе сборка без
+    /// `.id` — O(n²) сравнений подписей за кадр).
+    labels: BitFilter,
+    /// Фильтр id (только debug): нет бита — повтора нет, обход для проверки
+    /// уникальности не нужен.
+    #[cfg(debug_assertions)]
+    ids: BitFilter,
+}
+
+/// Битовый фильтр на 512 бит (без выделений): «точно не было» или «может
+/// быть было».
+#[derive(Clone, Copy, Debug, Default)]
+struct BitFilter([u64; 8]);
+
+impl BitFilter {
+    /// Отметить хеш `h`; `true` — бит уже стоял (значение могло быть).
+    fn insert(&mut self, h: u64) -> bool {
+        let bit = (h % 512) as usize;
+        let (w, m) = (bit / 64, 1u64 << (bit % 64));
+        let seen = self.0[w] & m != 0;
+        self.0[w] |= m;
+        seen
+    }
+}
+
+/// Хеш подписи для фильтра (FNV-1a; к `RadialId` отношения не имеет).
+fn label_hash(label: &str) -> u64 {
+    label.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 impl<A> Default for Radial<'_, A> {
@@ -799,29 +830,31 @@ impl<'a, A> Radial<'a, A> {
     /// Пустая панель.
     #[must_use]
     pub fn new() -> Self {
+        Self::on(Vec::new())
+    }
+
+    /// Пустая панель на векторе узлов `nodes` (пустом).
+    fn on(nodes: Vec<Node<'a, A>>) -> Self {
         Self {
-            nodes: Vec::new(),
+            nodes,
             total: 0,
+            labels: BitFilter::default(),
+            #[cfg(debug_assertions)]
+            ids: BitFilter::default(),
         }
     }
 
     /// Пустая панель с местом под `n` узлов верхнего уровня (одно выделение).
     #[must_use]
     pub fn with_capacity(n: usize) -> Self {
-        Self {
-            nodes: Vec::with_capacity(n),
-            total: 0,
-        }
+        Self::on(Vec::with_capacity(n))
     }
 
     /// Пустая панель на памяти прошлого кадра: сборка без выделений, пока
     /// узлов не больше прошлой вместимости.
     #[must_use]
     pub fn with_buffer(buffer: RadialBuffer<A>) -> Self {
-        Self {
-            nodes: recycle(buffer.nodes),
-            total: 0,
-        }
+        Self::on(recycle(buffer.nodes))
     }
 
     /// Освободить узлы и вернуть память для следующего кадра.
@@ -842,12 +875,17 @@ impl<'a, A> Radial<'a, A> {
     /// Добавить узел (в цикле). Вычисляет id узла и детей без явного id; в
     /// debug паникует при повторе id.
     pub fn push(&mut self, mut node: Node<'a, A>) {
+        let maybe_seen = self.labels.insert(label_hash(&node.data.label));
         if !node.data.explicit_id {
-            let repeat = self
-                .nodes
-                .iter()
-                .filter(|n| n.data.label == node.data.label)
-                .count();
+            // Обход для номера повтора — только если подпись могла быть.
+            let repeat = if maybe_seen {
+                self.nodes
+                    .iter()
+                    .filter(|n| n.data.label == node.data.label)
+                    .count()
+            } else {
+                0
+            };
             node.data.id = RadialId::from_label_path(None, &node.data.label, repeat);
         }
         let parent = node.data.id;
@@ -870,10 +908,15 @@ impl<'a, A> Radial<'a, A> {
 
     /// Повтор id (явного или совпавшего хеша) — ошибка приложения: выбор и
     /// раскрытие стали бы неоднозначны.
+    /// Полный обход — только для id, чей бит фильтра уже стоял (иначе
+    /// O(total²) сравнений за кадр в debug).
     #[cfg(debug_assertions)]
-    fn debug_check_unique(&self, node: &Node<'a, A>) {
+    fn debug_check_unique(&mut self, node: &Node<'a, A>) {
         let new = std::iter::once(&node.data).chain(node.children.iter().map(|c| &c.data));
         for (k, d) in new.enumerate() {
+            if !self.ids.insert(d.id.0) {
+                continue;
+            }
             let earlier_in_node = std::iter::once(&node.data)
                 .chain(node.children.iter().map(|c| &c.data))
                 .take(k)

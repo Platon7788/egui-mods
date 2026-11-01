@@ -110,6 +110,40 @@ impl Engine {
         cmds: &[Command],
         events: &mut Vec<RadialEvent<A>>,
     ) -> bool {
+        self.run_inner(true, arr, params, radial, state, input, cmds, events)
+    }
+
+    /// Как [`Self::run`], но кадр в начале не пересобирается: размещение
+    /// зовёт его для команд клавиатуры и указателя **после** `run` того же
+    /// вызова панели с теми же моделью, состоянием и входом (кадр свежий:
+    /// между вызовами ни данные, ни состояние не менялись). Экономит сборку
+    /// кадра на каждом кадре с вводом.
+    #[expect(clippy::too_many_arguments, reason = "вход кадра — плоские данные")]
+    pub(crate) fn run_more<A: Clone>(
+        &mut self,
+        arr: &dyn Arrangement,
+        params: &Params<'_>,
+        radial: &Radial<'_, A>,
+        state: &mut RadialState,
+        input: &FrameInput<'_>,
+        cmds: &[Command],
+        events: &mut Vec<RadialEvent<A>>,
+    ) -> bool {
+        self.run_inner(false, arr, params, radial, state, input, cmds, events)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "вход кадра — плоские данные")]
+    fn run_inner<A: Clone>(
+        &mut self,
+        rebuild: bool,
+        arr: &dyn Arrangement,
+        params: &Params<'_>,
+        radial: &Radial<'_, A>,
+        state: &mut RadialState,
+        input: &FrameInput<'_>,
+        cmds: &[Command],
+        events: &mut Vec<RadialEvent<A>>,
+    ) -> bool {
         let before = snapshot(state);
         let input = FrameInput {
             capacity: input.capacity.min(arr.fit_capacity(params)).max(1),
@@ -134,7 +168,9 @@ impl Engine {
                 );
         }
 
-        self.frame.build(radial, state, &input, events);
+        if rebuild {
+            self.frame.build(radial, state, &input, events);
+        }
         for &cmd in cmds {
             if apply(cmd, radial, &self.frame, state, &input, events) {
                 self.frame.build(radial, state, &input, events);
