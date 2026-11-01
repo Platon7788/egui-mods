@@ -969,8 +969,54 @@ fn collapsed_hud_is_placed_and_clamped_by_hub_footprint() {
         margin: MARGIN,
     });
     fx.st.borrow_mut().collapsed = false;
-    let _ = rig.settle(3, &mut f);
+    // Перелёт центра идёт `anim_secs` (0,55 с); 60 кадров по 1/60 — с запасом.
+    let _ = rig.settle(60, &mut f);
     let c = fx.seen.borrow().used_rect.expect("кадр").center();
     let want = pos2(MARGIN + D * 0.5, MARGIN + D * 0.5);
     assert!(close(c, want), "{c:?} vs {want:?}");
+}
+
+/// Клик по хабу закреплённого в углу HUD: хаб не прыгает из-под указателя в
+/// угол на `(d − хаб)/2`, а плавно идёт туда за `anim_secs`, затем простой;
+/// раскрытие — так же обратно (приёмка T19, реальное окно).
+#[test]
+fn collapse_in_corner_glides_hub_without_jump() {
+    const HUB: f32 = 30.0;
+    let rig = rig();
+    let fx = Fx::new("collapse-glide", Host::Screen);
+    fx.st.borrow_mut().placement = Some(Placement::Pinned {
+        anchor: Anchor::TopLeft,
+        margin: MARGIN,
+    });
+    let fxs = [&fx];
+    let mut f = scene(&fxs, |o| o);
+    let _ = rig.settle(3, &mut f);
+    let open = pos2(MARGIN + D * 0.5, MARGIN + D * 0.5);
+    let folded = pos2(MARGIN + HUB * 0.5, MARGIN + HUB * 0.5);
+    assert!(close(fx.center(), open), "{:?}", fx.center());
+
+    for (from, to, want_collapsed) in [(open, folded, true), (folded, open, false)] {
+        let _ = rig.frame(ev::click(from, M), &mut f);
+        assert_eq!(fx.st.borrow().collapsed, want_collapsed);
+        // Кадр клика рисует прежнее положение.
+        assert!(close(fx.center(), from), "{:?} vs {from:?}", fx.center());
+        let mut prev = from;
+        let mut max_step = 0.0_f32;
+        let mut frames = 0;
+        loop {
+            let out = rig.frame(Vec::new(), &mut f);
+            let c = fx.center();
+            max_step = max_step.max(c.distance(prev));
+            prev = c;
+            frames += 1;
+            if out.repaint_delay() == Duration::MAX || frames > 120 {
+                break;
+            }
+        }
+        assert!(close(prev, to), "{prev:?} vs {to:?}");
+        // Путь ≈ 148 pt за ≈ 33 кадра (cubic_in_out, пик скорости ×3 ≈ 13 pt
+        // на кадр); без перелёта — один скачок на все 148 pt.
+        assert!(max_step < 20.0, "скачок {max_step} pt");
+        assert!(frames > 10 && frames <= 60, "кадров {frames}");
+    }
 }

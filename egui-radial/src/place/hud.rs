@@ -15,7 +15,8 @@
 //!   рамке, перенос и закрепление считаются по **занятому** — у свёрнутой
 //!   это хаб (свёрнутый HUD у угла стоит хабом в углу), у раскрытой —
 //!   весь квадрат. Раскрытие пересчитывает положение по квадрату (та же
-//!   доля хода / тот же якорь).
+//!   доля хода / тот же якорь); между двумя положениями центр идёт плавно
+//!   за `anim_secs` (хаб не прыгает в угол из-под указателя).
 //! - `Focus::Off` по умолчанию: клавиатура мира (WASD) не отбирается.
 //! - `Orbit::movable(true)`: тяга, начатая на хабе, двигает панель сразу под
 //!   указателем; `Orbit::pinning` — магнит к якорям с призраками (только во
@@ -118,7 +119,7 @@ impl Orbit<'_> {
         if state.placement.is_some_and(|p| !p.is_finite()) {
             state.placement = None;
         }
-        let rest = match state.placement.or(self.placement) {
+        let rest_for = |fd: f32| match state.placement.or(self.placement) {
             Some(p) => pin::to_abs(p, host, fd),
             None => pin::clamp_to_host(
                 self.anchor
@@ -127,6 +128,30 @@ impl Orbit<'_> {
                 fd,
                 host,
             ),
+        };
+        let mem_id = instance.with("egui-radial.hud");
+        let mut hm: HudMemory = ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default();
+        // Сворачивание и раскрытие меняют занятое (квадрат ↔ хаб), и центр у
+        // края рамки или якоря смещается на `(d − хаб)/2` по оси: без
+        // перелёта хаб прыгал бы из-под указателя в угол (приёмка T19).
+        // Центр плавно идёт между двумя положениями покоя за `anim_secs`
+        // (не дольше анимации раскрытия — кадров сверх неё не просит);
+        // во время тяги — сразу положение покоя.
+        let expanded = !state.collapsed;
+        let glide_secs = if super::animation_on(&self, &base) {
+            let speed = self
+                .animation_speed
+                .map_or(scaled.anim_speed, crate::style::sanitize_speed);
+            scaled.anim_secs / speed
+        } else {
+            0.0
+        };
+        let g = ctx.animate_bool_with_time(mem_id.with("glide"), expanded, glide_secs);
+        let rest = if hm.grab.is_some() || g == f32::from(u8::from(expanded)) {
+            rest_for(fd)
+        } else {
+            let e = egui::emath::easing::cubic_in_out(g);
+            rest_for(scaled.hub_size.min(d)).lerp(rest_for(d), e)
         };
 
         let mut events_before = Vec::new();
@@ -138,8 +163,6 @@ impl Orbit<'_> {
         }
 
         // Перенос — до раскладки: панель рисуется сразу под указателем.
-        let mem_id = instance.with("egui-radial.hud");
-        let mut hm: HudMemory = ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default();
         let pinning = self.pinning.sanitized();
         let drag = self.drag(ctx, &mut hm, state, pinning, host, fd, rest);
         let center = drag.center;

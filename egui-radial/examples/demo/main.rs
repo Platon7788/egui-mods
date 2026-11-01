@@ -23,7 +23,12 @@
 //! `RADIAL_DEMO_SPEED=<0.25..4>` (скорость анимаций), `RADIAL_DEMO_SLOW=1` (×0.25),
 //! `RADIAL_DEMO_HOST_W=<0.3..1>` / `RADIAL_DEMO_HOST_H=<0.3..1>` (размер рамки
 //! вкладки-родителя), `RADIAL_DEMO_INNER=2` (вторая внутренняя вкладка),
-//! `RADIAL_DEMO_PINMODE=off|corners|grid` (по умолчанию магнит к 9 якорям).
+//! `RADIAL_DEMO_PINMODE=off|corners|grid` (по умолчанию магнит к 9 якорям),
+//! `RADIAL_DEMO_LIVE=1` (живой радар: мир HUD перерисовывается каждый кадр).
+//!
+//! Приёмка (Task 19): `RADIAL_DEMO_TRACE=<файл>` — покадровый журнал
+//! (`pointer_over`, `is_pointer_over_egui`, фокус, счётчики мира, события),
+//! см. `trace.rs`.
 //!
 //! Замер (Task 18, `docs/RADIAL-PERF.md`): `RADIAL_DEMO_PERF=idle|hud|hover|anim|filter|soak`,
 //! `RADIAL_DEMO_PERF_NOPANEL=1`, `RADIAL_DEMO_PERF_SECS`, `RADIAL_DEMO_PERF_OUT` —
@@ -32,6 +37,7 @@
 mod app;
 mod model;
 mod perf;
+mod trace;
 
 use egui::Ui;
 

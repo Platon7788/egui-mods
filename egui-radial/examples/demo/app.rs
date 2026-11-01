@@ -12,11 +12,12 @@ use egui::{
 };
 use egui_radial::{
     Anchor, Anchors, Class, Host, Labels, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId,
-    RadialState, RadialStyle, Selection, Size,
+    RadialOutput, RadialState, RadialStyle, Selection, Size,
 };
 
 use crate::model::{Act, Camera, Mode, Model};
 use crate::perf::Perf;
+use crate::trace::Trace;
 
 /// Сколько строк журнала показывать.
 const LOG_LEN: usize = 12;
@@ -135,6 +136,10 @@ pub struct App {
     frame_total: u64,
     /// Режим замера (`RADIAL_DEMO_PERF`, Task 18).
     pub perf: Option<Perf>,
+    /// Живой радар: мир перерисовывается каждый кадр, как игра (луч обзора).
+    live: bool,
+    /// Покадровый журнал приёмки (`RADIAL_DEMO_TRACE`, Task 19).
+    trace: Option<Trace>,
 }
 
 /// Засечь вызов панели в режиме замера.
@@ -259,6 +264,8 @@ impl App {
             frames: VecDeque::new(),
             frame_total: 0,
             perf,
+            live: flag("RADIAL_DEMO_LIVE"),
+            trace: Trace::from_env(),
         }
     }
 
@@ -294,6 +301,9 @@ impl App {
             }
         }
         self.count_frame(&ctx);
+        if let Some(t) = &mut self.trace {
+            t.begin(&ctx);
+        }
         self.app_shortcuts(&ctx);
 
         Panel::left("radial-demo.controls")
@@ -314,6 +324,10 @@ impl App {
             self.huds(&ctx);
         }
         self.popup(&ctx);
+        if let Some(t) = &mut self.trace {
+            let w = &self.world;
+            t.end(&ctx, [w.clicks, w.drags, w.wheels, w.keys]);
+        }
         if let Some(p) = &mut self.perf {
             p.end(&ctx);
         }
@@ -542,6 +556,8 @@ impl App {
             ui.checkbox(&mut self.backdrop, "подложка");
             ui.checkbox(&mut self.animate, "анимация");
             ui.checkbox(&mut self.shortcuts, "сочетания F2/F3");
+            ui.checkbox(&mut self.live, "живой радар")
+                .on_hover_text("Мир HUD перерисовывается каждый кадр, как игра");
         });
         ui.add_space(4.0);
         if ui
@@ -806,6 +822,14 @@ impl App {
                 Stroke::new(1.0, st.line.gamma_multiply(0.55)),
             );
         }
+        if self.live {
+            // Живой мир: луч обзора крутится, кадр — каждый проход (как
+            // игра). Панели HUD при этом не должны терять ввод.
+            let a = (ui.input(|i| i.time) * 1.2) as f32;
+            let tip = me + 320.0 * cam.zoom * vec2(a.cos(), a.sin());
+            painter.line_segment([me, tip], Stroke::new(2.0, st.accent.gamma_multiply(0.6)));
+            ui.ctx().request_repaint();
+        }
         painter.add(Shape::convex_polygon(
             vec![
                 me + vec2(0.0, -9.0),
@@ -894,6 +918,7 @@ impl App {
             orbit.show_hud(ctx, id, &radial, &mut self.battle_state)
         });
         self.log_events("автобой", &radial, &out.events);
+        self.trace_hud(0, &radial, &out);
         self.apply_battle(&out.events);
 
         let quick_d = 300.0_f32.min(r.height() * 0.5).max(160.0);
@@ -913,7 +938,22 @@ impl App {
             orbit.show_hud(ctx, id, &radial, &mut self.quick_state)
         });
         self.log_events("быстрые", &radial, &out.events);
+        self.trace_hud(1, &radial, &out);
         self.apply_quick(&out.events);
+    }
+
+    /// Записать `pointer_over` и события HUD `i` в журнал приёмки.
+    fn trace_hud(&mut self, i: usize, radial: &Radial<'_, Act>, out: &RadialOutput<Act>) {
+        if let Some(t) = &mut self.trace {
+            t.over[i] = out.pointer_over;
+            t.layers[i] = out.layer;
+            let src = ["автобой", "быстрые"][i];
+            t.events.extend(
+                out.events
+                    .iter()
+                    .map(|e| format!("{src}:{}", describe(radial, e))),
+            );
+        }
     }
 
     /// U3: палитра у указателя. Вызывается каждый кадр: закрытая и
