@@ -203,9 +203,11 @@ pub(crate) fn clamp_chip(center: Pos2, size: Vec2, bounds: Rect, margin: f32) ->
     )
 }
 
-/// Класс размера (деградация, спека 4.3).
+/// Класс размера панели (деградация, спека §4.3): что рисуется при данном
+/// диаметре. Сообщается в [`crate::RadialOutput::class`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Class {
+#[non_exhaustive]
+pub enum Class {
     /// От 360 pt: всё как в макете.
     Full,
     /// 220..360 pt.

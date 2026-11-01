@@ -5,14 +5,19 @@
 //! Мост к темам — фича `radial` в `egui-theme-kit`.
 //!
 //! Состояние: этапы 0-1 в работе; готовы [`style::RadialStyle`] и модель
-//! данных [`model`], состояние [`state::RadialState`].
+//! данных [`model`], состояние [`state::RadialState`], события
+//! [`RadialEvent`] и выход [`RadialOutput`] (ядро движка без `Ui`).
 
 mod anim;
+mod arrange;
+mod engine;
 mod geom;
 pub mod model;
 pub mod state;
 pub mod style;
 
+pub use engine::events::{RadialEvent, RadialOutput};
+pub use geom::Class;
 pub use model::{
     Badge, Child, Focus, Glyph, Hub, Labels, Node, NodeData, NodeKind, Radial, RadialBuffer,
     RadialId, Selection,

@@ -882,6 +882,11 @@ impl<'a, A> Radial<'a, A> {
         self.nodes.iter()
     }
 
+    /// Узлы верхнего уровня срезом (индексный доступ движка).
+    pub(crate) fn nodes_slice(&self) -> &[Node<'a, A>] {
+        &self.nodes
+    }
+
     /// Число узлов верхнего уровня.
     #[must_use]
     pub fn len(&self) -> usize {

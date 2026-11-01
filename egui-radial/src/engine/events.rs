@@ -1,0 +1,101 @@
+//! События и выход панели (спека §5.5).
+
+use egui::{Pos2, Rect};
+
+use crate::geom::Class;
+use crate::model::RadialId;
+
+/// Событие панели за кадр. Действие `A` возвращается только у узла-действия;
+/// управляющие узлы шлют свои события (`Toggled`, `Stepped`).
+///
+/// `#[non_exhaustive]`: новые события не ломают `match` приложения — нужна
+/// ветка `_ => {}`.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum RadialEvent<A> {
+    /// Выбран узел-действие (или чип-действие).
+    Action(A),
+    /// Переключатель просит новое состояние `on` (приложение применяет сам).
+    Toggled {
+        /// Узел.
+        id: RadialId,
+        /// Новое состояние.
+        on: bool,
+    },
+    /// Шаг просит новое значение (уже зажато в диапазон).
+    Stepped {
+        /// Узел.
+        id: RadialId,
+        /// Новое значение.
+        value: f32,
+    },
+    /// Выбор (`Selection::Persistent` — при смене выбора, `Momentary` — при
+    /// каждом выборе, `None` — никогда).
+    Selected(RadialId),
+    /// Узел раскрыт (его дети показаны чипами).
+    Opened(RadialId),
+    /// Сменилась страница кольца (циклический узел, автопереход фильтра).
+    PageChanged(usize),
+    /// Запрошен пустой слот (`HexField::slots`).
+    SlotRequested(usize),
+    /// Панель свёрнута (`true`) или развёрнута.
+    Collapsed(bool),
+    /// HUD перенесён и отпущен в точке (для сохранения приложением).
+    Moved(Pos2),
+    /// Нажат хаб в классе `Hub` (что показать — решает приложение).
+    HubClicked,
+    /// Popup закрыт (Esc, клик вне, выбор).
+    Closed,
+    /// Идёт удержание узла с `hold_to_confirm`: доля `t` в `0..=1`.
+    HoldProgress {
+        /// Узел.
+        id: RadialId,
+        /// Доля удержания.
+        t: f32,
+    },
+    /// Удержание отменено.
+    HoldCancelled {
+        /// Узел.
+        id: RadialId,
+    },
+}
+
+/// Результат кадра панели.
+///
+/// `events` в простое пуст и памяти не выделяет (`Vec::new`).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct RadialOutput<A> {
+    /// События кадра по порядку.
+    pub events: Vec<RadialEvent<A>>,
+    /// Первое совпадение фильтра в порядке видимости (выключенные узлы
+    /// пропускаются).
+    pub first_match: Option<RadialId>,
+    /// Указатель над узлом или хабом — надёжный сигнал для хоста «клик —
+    /// панели, а не миру».
+    pub pointer_over: bool,
+    /// Занятая панелью площадь (у HUD считается самой панелью).
+    pub used_rect: Rect,
+    /// Класс размера.
+    pub class: Class,
+}
+
+impl<A> Default for RadialOutput<A> {
+    fn default() -> Self {
+        Self {
+            events: Vec::new(),
+            first_match: None,
+            pointer_over: false,
+            used_rect: Rect::NOTHING,
+            class: Class::Full,
+        }
+    }
+}
+
+impl<A> RadialOutput<A> {
+    /// Событий нет.
+    #[must_use]
+    pub fn is_idle(&self) -> bool {
+        self.events.is_empty()
+    }
+}
