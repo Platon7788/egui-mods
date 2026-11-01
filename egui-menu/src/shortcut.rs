@@ -1,42 +1,9 @@
 //! Глобальные сочетания клавиш пунктов меню.
 
-use egui::{Context, Event, Key, KeyboardShortcut};
+use egui::{Context, KeyboardShortcut};
+use egui_mods_core::shortcut::consume_first;
 
 use crate::model::{Entry, Menu};
-
-/// Модификаторы, по которым egui различает сочетания: лишние Shift и Alt он
-/// прощает (`matches_logically`), Ctrl/Command — нет. Поэтому «специфичнее» =
-/// больше Alt/Shift.
-fn specificity(sc: &KeyboardShortcut) -> u32 {
-    u32::from(sc.modifiers.alt) + u32::from(sc.modifiers.shift)
-}
-
-/// Клавиши, которыми управляет сам `TextEdit`: пока в поле идёт ввод,
-/// сочетания меню на них не перехватывают.
-fn text_edit_owns(key: Key) -> bool {
-    matches!(
-        key,
-        Key::A
-            | Key::C
-            | Key::V
-            | Key::X
-            | Key::Y
-            | Key::Z
-            | Key::Backspace
-            | Key::Delete
-            | Key::Home
-            | Key::End
-            | Key::Insert
-            | Key::ArrowLeft
-            | Key::ArrowRight
-            | Key::ArrowUp
-            | Key::ArrowDown
-            | Key::PageUp
-            | Key::PageDown
-            | Key::Enter
-            | Key::Tab
-    )
-}
 
 fn collect<'m, A>(menus: &'m [Menu<A>], out: &mut Vec<(KeyboardShortcut, &'m A)>) {
     for menu in menus.iter().filter(|m| m.enabled) {
@@ -52,24 +19,6 @@ fn collect<'m, A>(menus: &'m [Menu<A>], out: &mut Vec<(KeyboardShortcut, &'m A)>
             }
         }
     }
-}
-
-/// egui-winit превращает Ctrl+C/X/V в `Event::Copy/Cut/Paste` и `Event::Key`
-/// для них не создаёт — для таких сочетаний съедается это событие.
-fn consume_clipboard(ctx: &Context, sc: &KeyboardShortcut) -> bool {
-    if sc.modifiers.alt || sc.modifiers.shift || !(sc.modifiers.command || sc.modifiers.ctrl) {
-        return false;
-    }
-    let want = match sc.logical_key {
-        Key::C => |e: &Event| matches!(e, Event::Copy),
-        Key::X => |e: &Event| matches!(e, Event::Cut),
-        Key::V => |e: &Event| matches!(e, Event::Paste(_)),
-        _ => return false,
-    };
-    ctx.input_mut(|i| {
-        let pos = i.events.iter().position(want);
-        pos.map(|p| i.events.remove(p)).is_some()
-    })
 }
 
 /// Съедает сочетание клавиш этого кадра и возвращает действие его пункта.
@@ -93,18 +42,12 @@ fn consume_clipboard(ctx: &Context, sc: &KeyboardShortcut) -> bool {
 pub fn consume_shortcuts<A: Clone>(ctx: &Context, menus: &[Menu<A>]) -> Option<A> {
     let mut all = Vec::new();
     collect(menus, &mut all);
-    if all.is_empty() {
-        return None;
-    }
-    all.sort_by_key(|(sc, _)| std::cmp::Reverse(specificity(sc)));
-    let typing = ctx.text_edit_focused();
-    for (sc, action) in all {
-        if typing && (sc.modifiers.is_none() || text_edit_owns(sc.logical_key)) {
-            continue;
-        }
-        if consume_clipboard(ctx, &sc) || ctx.input_mut(|i| i.consume_shortcut(&sc)) {
-            return Some(action.clone());
-        }
-    }
-    None
+    // Политика разбора общая (`egui_mods_core::shortcut::consume_first`);
+    // туда уходят индексы, действие берётся из собранного списка.
+    let candidates: Vec<(KeyboardShortcut, usize)> = all
+        .iter()
+        .enumerate()
+        .map(|(i, (sc, _))| (*sc, i))
+        .collect();
+    consume_first(ctx, &candidates).map(|i| all[i].1.clone())
 }

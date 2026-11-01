@@ -1,0 +1,235 @@
+//! Глобальные сочетания клавиш: единая политика разбора для крейтов, у
+//! которых пункты несут `KeyboardShortcut` (`egui-menu`, `egui-nav`).
+
+use egui::{Context, Event, Key, KeyboardShortcut};
+
+/// Модификаторы, по которым egui различает сочетания: лишние Shift и Alt он
+/// прощает (`matches_logically`), Ctrl/Command — нет. Поэтому «специфичнее» =
+/// больше Alt/Shift.
+fn specificity(sc: &KeyboardShortcut) -> u32 {
+    u32::from(sc.modifiers.alt) + u32::from(sc.modifiers.shift)
+}
+
+/// Клавиши, которыми управляет сам `TextEdit`: пока в поле идёт ввод,
+/// сочетания на них не перехватываются.
+fn text_edit_owns(key: Key) -> bool {
+    matches!(
+        key,
+        Key::A
+            | Key::C
+            | Key::V
+            | Key::X
+            | Key::Y
+            | Key::Z
+            | Key::Backspace
+            | Key::Delete
+            | Key::Home
+            | Key::End
+            | Key::Insert
+            | Key::ArrowLeft
+            | Key::ArrowRight
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::PageUp
+            | Key::PageDown
+            | Key::Enter
+            | Key::Tab
+    )
+}
+
+/// egui-winit превращает Ctrl+C/X/V в `Event::Copy/Cut/Paste` и `Event::Key`
+/// для них не создаёт — для таких сочетаний съедается это событие.
+fn consume_clipboard(ctx: &Context, sc: &KeyboardShortcut) -> bool {
+    if sc.modifiers.alt || sc.modifiers.shift || !(sc.modifiers.command || sc.modifiers.ctrl) {
+        return false;
+    }
+    let want = match sc.logical_key {
+        Key::C => |e: &Event| matches!(e, Event::Copy),
+        Key::X => |e: &Event| matches!(e, Event::Cut),
+        Key::V => |e: &Event| matches!(e, Event::Paste(_)),
+        _ => return false,
+    };
+    ctx.input_mut(|i| {
+        let pos = i.events.iter().position(want);
+        pos.map(|p| i.events.remove(p)).is_some()
+    })
+}
+
+/// Съедает первое сработавшее в этом кадре сочетание из `candidates` и
+/// возвращает его значение.
+///
+/// Сначала проверяются сочетания с большим числом Alt/Shift (Ctrl/Command не
+/// считаются: их egui различает сам), поэтому `Ctrl+Shift+S` не съедается
+/// пунктом `Ctrl+S`, в каком бы порядке они ни шли. При равной специфичности
+/// выигрывает объявленное раньше. `Ctrl+C/X/V` ловятся и как
+/// `Event::Copy/Cut/Paste` (так их отдаёт egui-winit): совпавшее событие
+/// удаляется из `input.events`.
+///
+/// Пока фокус в текстовом поле (`Context::text_edit_focused`), сочетания без
+/// модификаторов и на клавиши самого поля (`Ctrl+Z/Y/A/C/X/V`, стрелки,
+/// Home/End, Backspace/Delete, Insert, PageUp/PageDown, Enter, Tab) не
+/// перехватываются — иначе пункт отбирал бы у поля ввод, отмену и выделение.
+///
+/// Сработавшее сочетание съедается, поэтому повторный вызов в том же кадре
+/// его уже не увидит. Отбор кандидатов (выключенные, невидимые пункты) —
+/// забота вызывающего; `T: Copy` — обычно индекс в его списке.
+pub fn consume_first<T: Copy>(ctx: &Context, candidates: &[(KeyboardShortcut, T)]) -> Option<T> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut order: Vec<&(KeyboardShortcut, T)> = candidates.iter().collect();
+    order.sort_by_key(|(sc, _)| std::cmp::Reverse(specificity(sc)));
+    let typing = ctx.text_edit_focused();
+    for &(sc, value) in order {
+        if typing && (sc.modifiers.is_none() || text_edit_owns(sc.logical_key)) {
+            continue;
+        }
+        if consume_clipboard(ctx, &sc) || ctx.input_mut(|i| i.consume_shortcut(&sc)) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Event, Key, KeyboardShortcut, Modifiers};
+    use egui_test_rig::{Rig, ev};
+
+    use super::consume_first;
+
+    /// `Ctrl`, как его отдаёт настоящий бэкенд на Windows/Linux.
+    const CTRL: Modifiers = Modifiers {
+        ctrl: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+
+    fn sc(m: Modifiers, k: Key) -> KeyboardShortcut {
+        KeyboardShortcut::new(m, k)
+    }
+
+    /// Кадр с событиями: результат `consume_first` (до любых виджетов).
+    fn run(rig: &Rig, events: Vec<Event>, cands: &[(KeyboardShortcut, u8)]) -> Option<u8> {
+        let mut r = None;
+        rig.frame(events, |ui| r = consume_first(ui.ctx(), cands));
+        r
+    }
+
+    #[test]
+    fn specificity_prefers_shift() {
+        // Объявлены «не в том» порядке: Ctrl+S раньше Ctrl+Shift+S.
+        let cands = [
+            (sc(Modifiers::COMMAND, Key::S), 1),
+            (sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::S), 2),
+        ];
+        let rig = Rig::new([200.0, 100.0]).warmed_up();
+        assert_eq!(
+            run(&rig, ev::key(Key::S, CTRL | Modifiers::SHIFT), &cands),
+            Some(2)
+        );
+        assert_eq!(run(&rig, ev::key(Key::S, CTRL), &cands), Some(1));
+        // Alt повышает специфичность так же: Ctrl+Alt+K раньше Ctrl+K.
+        let cands = [
+            (sc(Modifiers::COMMAND, Key::K), 1),
+            (sc(Modifiers::COMMAND | Modifiers::ALT, Key::K), 2),
+        ];
+        assert_eq!(
+            run(&rig, ev::key(Key::K, CTRL | Modifiers::ALT), &cands),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn clipboard_events_match_ctrl_c_x_v() {
+        let cands = [
+            (sc(Modifiers::COMMAND, Key::C), 1),
+            (sc(Modifiers::COMMAND, Key::X), 2),
+            (sc(Modifiers::CTRL, Key::V), 3),
+        ];
+        let rig = Rig::new([200.0, 100.0]).warmed_up();
+        // egui-winit превращает Ctrl+C/X/V в события буфера, без `Event::Key`.
+        assert_eq!(run(&rig, vec![Event::Copy], &cands), Some(1));
+        assert_eq!(run(&rig, vec![Event::Cut], &cands), Some(2));
+        assert_eq!(
+            run(&rig, vec![Event::Paste("t".to_owned())], &cands),
+            Some(3)
+        );
+        // Событие съедено: виджеты дальше по кадру его не видят.
+        let mut left = true;
+        rig.frame(vec![Event::Copy], |ui| {
+            assert_eq!(consume_first(ui.ctx(), &cands), Some(1));
+            left = ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)));
+        });
+        assert!(!left, "Event::Copy должен быть съеден");
+        // С Shift или Alt — уже не буфер обмена.
+        let shifted = [(sc(Modifiers::COMMAND | Modifiers::SHIFT, Key::C), 9)];
+        assert_eq!(run(&rig, vec![Event::Copy], &shifted), None);
+    }
+
+    #[test]
+    fn text_edit_blocks_bare_and_owned_keys() {
+        let cands = [
+            (sc(Modifiers::COMMAND, Key::Z), 1),
+            (sc(Modifiers::NONE, Key::F5), 2),
+            (sc(Modifiers::COMMAND, Key::S), 3),
+            (sc(Modifiers::COMMAND, Key::C), 4),
+        ];
+        let rig = Rig::new([300.0, 100.0]).warmed_up();
+        let mut text = String::new();
+        let mut run_te = |events: Vec<Event>| {
+            let mut r = None;
+            rig.frame(events, |ui| {
+                // Как у приложения: сочетания разбираются до виджетов кадра,
+                // `text_edit_focused` — по фокусу прошлого кадра.
+                r = consume_first(ui.ctx(), &cands);
+                ui.text_edit_singleline(&mut text).request_focus();
+            });
+            r
+        };
+        run_te(vec![]);
+        run_te(vec![]);
+        assert_eq!(run_te(ev::key(Key::Z, CTRL)), None, "Ctrl+Z — поля");
+        assert_eq!(
+            run_te(ev::key(Key::F5, Modifiers::NONE)),
+            None,
+            "без модификаторов"
+        );
+        assert_eq!(run_te(vec![Event::Copy]), None, "Ctrl+C — поля");
+        assert_eq!(
+            run_te(ev::key(Key::S, CTRL)),
+            Some(3),
+            "Ctrl+S полю не нужен"
+        );
+        // Без фокуса в поле те же сочетания работают.
+        let rig = Rig::new([300.0, 100.0]).warmed_up();
+        assert_eq!(
+            run(&rig, ev::key(Key::F5, Modifiers::NONE), &cands),
+            Some(2)
+        );
+        assert_eq!(run(&rig, ev::key(Key::Z, CTRL), &cands), Some(1));
+    }
+
+    #[test]
+    fn consumed_once_per_frame() {
+        let cands = [(sc(Modifiers::COMMAND, Key::N), 1)];
+        let rig = Rig::new([200.0, 100.0]).warmed_up();
+        let mut got = (None, None);
+        rig.frame(ev::key(Key::N, CTRL), |ui| {
+            got = (
+                consume_first(ui.ctx(), &cands),
+                consume_first(ui.ctx(), &cands),
+            );
+        });
+        assert_eq!(got, (Some(1), None), "второй вызов в том же кадре — пусто");
+        // Первое совпадение выигрывает при равной специфичности.
+        let dup = [
+            (sc(Modifiers::COMMAND, Key::N), 1),
+            (sc(Modifiers::COMMAND, Key::N), 2),
+        ];
+        assert_eq!(run(&rig, ev::key(Key::N, CTRL), &dup), Some(1));
+        // Пустой кадр и пустой список — ничего.
+        assert_eq!(run(&rig, vec![], &cands), None);
+        assert_eq!(run(&rig, ev::key(Key::N, CTRL), &[]), None);
+    }
+}

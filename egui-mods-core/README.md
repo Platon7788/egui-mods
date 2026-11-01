@@ -259,6 +259,19 @@ bytes column / copy.
 single source for the title bar of `egui-window` and of `egui-modal`'s
 window-style header.
 
+### `shortcut::consume_first(&Context, &[(KeyboardShortcut, T)]) -> Option<T>`
+
+The one policy for global item shortcuts (`egui-menu`, `egui-nav`): consumes
+the first shortcut pressed this frame and returns its value (`T: Copy`,
+usually an index into the caller's list). Shortcuts with more Alt/Shift are
+tried first (egui forgives extra Shift/Alt, so `Ctrl+Shift+S` must win over
+`Ctrl+S`; Ctrl/Command do not count), ties keep declaration order.
+`Ctrl+C/X/V` also match `Event::Copy/Cut/Paste` (egui-winit sends no key
+event for them), and the matched event is removed. While a `TextEdit` has
+focus, shortcuts without modifiers and keys the field owns (`A C V X Y Z`,
+arrows, Home/End, PageUp/PageDown, Backspace/Delete, Insert, Enter, Tab) are
+left to the field. Filtering out disabled or hidden items is up to the caller.
+
 ### `paint` — tiny painters
 
 `cross(painter, center, half, stroke)` — the "close" cross as two diagonals

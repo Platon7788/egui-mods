@@ -2,6 +2,10 @@
 
 ## Не выпущено
 
+### Общие сочетания клавиш (2026-11-01)
+
+- `shortcut::consume_first(ctx, &[(KeyboardShortcut, T)]) -> Option<T>` — единая политика глобальных сочетаний пунктов, вынесенная из `egui-menu` без изменения поведения (теперь и у `egui-nav`): сначала больше Alt/Shift, `Ctrl+C/X/V` по `Event::Copy/Cut/Paste`, при фокусе в `TextEdit` сочетания без модификаторов и клавиши поля не перехватываются, сработавшее съедается.
+
 ### egui 0.37 (2026-10-17)
 
 - Демо: eframe на wgpu (DX12, `wgpu_no_default_features` + wgpu `dx12`/`wgsl`, как у egui-host) вместо glow — OpenGL из графа примеров убран.
