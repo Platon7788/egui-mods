@@ -160,7 +160,9 @@ pub(crate) fn paint<A>(
         );
         painter.rect_filled(marker, CornerRadius::same(1), st.accent);
     }
-    if resp.has_focus() {
+    // Пока идёт перетаскивание, кольцо фокуса не рисуется: рамка `Into`
+    // той же формы иначе на нём не видна. Без `reorder(true)` — как прежде.
+    if resp.has_focus() && look.dnd.and_then(Frame::dragged).is_none() {
         painter.rect_stroke(
             shape,
             CornerRadius::same(RADIUS),

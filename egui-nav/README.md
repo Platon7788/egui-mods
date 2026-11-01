@@ -258,7 +258,8 @@ get no drag sense, no state is kept and nothing extra is drawn.
   the dragged row is dimmed, the cursor is `Grabbing`, and the drop place is
   marked in `NavStyle::accent` without any fill: a 2 px line inside the target
   row band (`Before` at its top, `After` at its bottom) or a 1 px outline
-  inside the row (`Into`). `Esc` cancels; releasing over no valid target, a
+  inside the row (`Into`); while a drag is in progress the keyboard focus ring
+  is hidden, so the drop mark is unambiguous. `Esc` cancels; releasing over no valid target, a
   secondary-button release or the window losing focus report nothing; if the
   dragged node disappears from `Nav` mid-drag the drag is cancelled silently.
   Near the top/bottom edge of a scrolling list the list scrolls (faster

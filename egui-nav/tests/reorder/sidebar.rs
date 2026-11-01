@@ -475,3 +475,54 @@ fn autoscroll_near_the_edge_while_dragging_then_idle_at_the_limit() {
         Some(reorder("Г/П0", "Г/П29", DropPosition::After))
     );
 }
+
+#[test]
+fn into_mark_is_not_hidden_by_the_focus_ring_of_the_target() {
+    let mut s = Stand::sidebar(nav(), on());
+    let st = style();
+    let out = s.frame(vec![]);
+    // Фокус в панели, затем клик по контейнеру переносит фокус на него.
+    let _ = s.frame(ev::key(Key::Tab, Modifiers::NONE));
+    let _ = s.frame(ev::click(rect(&out, T, "Папка").center(), Modifiers::NONE));
+    let out = s.quiet();
+    let p = rect(&out, T, "Папка");
+    let ring = outlines(&out, st.accent);
+    assert_eq!(ring.len(), 1, "кольцо фокуса на «Папка»: {ring:?}");
+    assert!(common::inside(p, ring[0].rect));
+
+    // Пока идёт перетаскивание, кольца фокуса нет — видна только рамка `Into`.
+    let held = s.hold(rect(&out, T, "А").center(), at(p, 0.5));
+    let os = outlines(&held, st.accent);
+    assert_eq!(os.len(), 1, "{os:?}");
+    assert!(common::inside(p, os[0].rect));
+    // Над другой целью (линия) рамки нет вовсе — значит, кольцо скрыто.
+    let over_b = s.frame(vec![Event::PointerMoved(at(rect(&out, T, "Б"), 0.9))]);
+    assert!(
+        outlines(&over_b, st.accent).is_empty(),
+        "кольцо фокуса скрыто"
+    );
+    let _ = s.frame(vec![Event::PointerMoved(at(p, 0.5))]);
+    let _ = s.frame(ev::release(at(p, 0.5), Modifiers::NONE));
+    assert_eq!(
+        s.last().reorder,
+        Some(reorder("Г/А", "Г/Папка", DropPosition::Into))
+    );
+    // После сброса кольцо фокуса снова на месте — одна обводка.
+    let after = s.quiet();
+    let os = outlines(&after, st.accent);
+    assert_eq!(os.len(), 1, "{os:?}");
+    assert!(common::inside(rect(&after, T, "Папка"), os[0].rect));
+
+    // После отмены Esc кольцо не скрыто: оно есть ровно тогда, когда фокус
+    // ещё у строки (сам egui в кадре Esc снимает фокус).
+    let _ = s.hold(rect(&after, T, "А").center(), at(p, 0.5));
+    let _ = s.frame(esc());
+    let _ = s.frame(ev::release(at(p, 0.5), Modifiers::NONE));
+    let after = s.quiet();
+    let focused = s.rig.ctx().memory(|m| m.focused()).is_some();
+    assert_eq!(outlines(&after, st.accent).len(), usize::from(focused));
+    // Фокус снова в панели (Tab) — кольцо рисуется, перетаскивания нет.
+    let after = s.frame(ev::key(Key::Tab, Modifiers::NONE));
+    assert!(s.rig.ctx().memory(|m| m.focused()).is_some());
+    assert_eq!(outlines(&after, st.accent).len(), 1);
+}
