@@ -9,13 +9,6 @@
 //! две реализации: [`OrbitArrangement`] и тестовую `HexRing`, чтобы граница
 //! абстракции проверялась с самого начала.
 
-// Соседи для стрелок, якоря подписей и `HexRing` ждут клавиатуры и рисования
-// (Task 9+); до тех пор их используют только тесты.
-#![cfg_attr(
-    not(test),
-    expect(dead_code, reason = "клавиатура и рисование — Task 9+")
-)]
-
 use std::f32::consts::PI;
 
 use egui::{Align2, Pos2, Rect, Vec2, vec2};
@@ -57,6 +50,7 @@ pub(crate) fn scaled_style(style: &RadialStyle, diameter: f32) -> RadialStyle {
 
 /// Направление навигации с клавиатуры.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "клавиатура — Task 10"))]
 pub(crate) enum Dir {
     Left,
     Right,
@@ -68,6 +62,7 @@ pub(crate) enum Dir {
 
 /// Куда ведёт стрелка.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), expect(dead_code, reason = "клавиатура — Task 10"))]
 pub(crate) enum Nav {
     /// На место кольца.
     Slot(usize),
@@ -121,6 +116,7 @@ pub(crate) enum Track {
     /// Окружность.
     Circle { c: Pos2, r: f32 },
     /// Ломаная по кольцу сот радиуса `n` (строит рисование по `geom::ring`).
+    #[cfg_attr(not(test), expect(dead_code, reason = "HexOrbit — этап 2"))]
     HexRing { c: Pos2, s: f32, n: u32 },
 }
 
@@ -137,6 +133,7 @@ pub(crate) struct Params<'s> {
     /// Центр панели.
     pub(crate) center: Pos2,
     /// Диаметр квадрата панели.
+    #[cfg_attr(not(test), expect(dead_code, reason = "Params::bounds — HUD, Task 11"))]
     pub(crate) diameter: f32,
     /// Стиль, уже приведённый [`scaled_style`] к `diameter`.
     pub(crate) style: &'s RadialStyle,
@@ -148,13 +145,14 @@ pub(crate) struct Params<'s> {
     /// `content_rect`).
     pub(crate) chip_bounds: Rect,
     /// Сдвиг поля (`HexField`; `Orbit` и `HexRing` не используют).
-    #[cfg_attr(test, expect(dead_code, reason = "HexField — этап 2"))]
+    #[expect(dead_code, reason = "HexField — этап 2")]
     pub(crate) pan: Vec2,
 }
 
 impl Params<'_> {
     /// Квадрат панели.
     #[must_use]
+    #[cfg_attr(not(test), expect(dead_code, reason = "HUD — Task 11"))]
     pub(crate) fn bounds(&self) -> Rect {
         Rect::from_center_size(self.center, Vec2::splat(self.diameter))
     }
@@ -177,6 +175,7 @@ pub(crate) trait Arrangement {
     /// Куда ведёт стрелка `dir` от места `i`. По умолчанию — кольцо в порядке
     /// обхода: ←/↑ назад, →/↓ вперёд (по кругу), Home/End — края; чипов
     /// стрелки не касаются (`IntoChips`/`OutOfChips` — у колеса).
+    #[cfg_attr(not(test), expect(dead_code, reason = "клавиатура — Task 10"))]
     fn neighbor(&self, slots: &[Slot], i: usize, dir: Dir) -> Nav {
         ring_neighbor(slots, i, dir).map_or(Nav::None, Nav::Slot)
     }
@@ -184,6 +183,7 @@ pub(crate) trait Arrangement {
 
 /// Сосед по кольцу в порядке `Slot::order` (см. [`Arrangement::neighbor`]).
 #[must_use]
+#[cfg_attr(not(test), expect(dead_code, reason = "клавиатура — Task 10"))]
 pub(crate) fn ring_neighbor(slots: &[Slot], i: usize, dir: Dir) -> Option<usize> {
     let n = slots.len();
     let cur = slots.get(i)?.order;

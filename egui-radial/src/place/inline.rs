@@ -19,7 +19,7 @@ use super::{panel, place_square};
 impl Orbit<'_> {
     /// Панель в потоке `ui`: квадрат по [`super::Size`] и `align` в доступной
     /// области выделяется (`allocate_rect`), панель рисуется в нём.
-    /// `Id` экземпляра — `ui.scope_id().with(id)`.
+    /// `Id` экземпляра — `ui.scope_id().with_salt(IdSalt::new(id))`.
     pub fn show<A: Clone>(
         self,
         ui: &mut Ui,

@@ -448,3 +448,177 @@ fn state_change_requests_one_repaint_then_idle() {
         "простой — 0 кадров"
     );
 }
+
+/// Кадр фикстуры U8 с настраиваемой панелью.
+fn scene_with<'a>(
+    seen: &'a RefCell<Seen>,
+    state: &'a RefCell<RadialState>,
+    query: &'a RefCell<String>,
+    backdrop: bool,
+    radial: fn() -> Radial<'static, u32>,
+) -> impl FnMut(&mut Ui) + 'a {
+    move |ui: &mut Ui| {
+        let canvas = ui.interact(ui.max_rect(), Id::unique("canvas"), Sense::click_and_drag());
+        let q = query.borrow();
+        let out = Orbit::new("u8")
+            .style(style())
+            .size(Size::Fixed(480.0))
+            .backdrop(backdrop)
+            .filter(&q)
+            .show_in(ui, square(), &radial(), &mut state.borrow_mut());
+        let mut s = seen.borrow_mut();
+        s.canvas_clicked |= canvas.clicked();
+        s.canvas_dragged |= canvas.dragged();
+        s.events.extend(out.events);
+        s.pointer_over = out.pointer_over;
+    }
+}
+
+#[test]
+fn backdrop_off_by_default_and_absorbs_when_on() {
+    for (backdrop, absorbed) in [(false, false), (true, true)] {
+        let rig = rig();
+        let (seen, state, q) = (RefCell::default(), RefCell::default(), RefCell::default());
+        let mut f = scene_with(&seen, &state, &q, backdrop, radial);
+        rig.frame(vec![], &mut f);
+        rig.frame(ev::click(EMPTY, M), &mut f);
+        let s = seen.borrow();
+        assert_eq!(s.canvas_clicked, !absorbed, "backdrop({backdrop})");
+        assert!(s.events.is_empty(), "без действия: {:?}", s.events);
+        assert_eq!(s.pointer_over, absorbed, "pointer_over над подложкой");
+    }
+}
+
+#[test]
+fn drag_started_on_node_keeps_pointer_over() {
+    let rig = rig();
+    let (seen, state) = (RefCell::default(), RefCell::default());
+    let mut f = scene(&seen, &state);
+    rig.frame(vec![], &mut f);
+    rig.frame(ev::press(node(0, 4), M), &mut f);
+    assert!(seen.borrow().pointer_over);
+    rig.frame(vec![Event::PointerMoved(EMPTY)], &mut f);
+    assert!(
+        seen.borrow().pointer_over,
+        "тяга с узла над пустым местом — всё ещё панель"
+    );
+    rig.frame(ev::release(EMPTY, M), &mut f);
+    rig.frame(vec![Event::PointerMoved(EMPTY + vec2(1.0, 0.0))], &mut f);
+    assert!(
+        !seen.borrow().pointer_over,
+        "после отпускания пустое место — миру"
+    );
+    assert!(!seen.borrow().canvas_dragged);
+}
+
+/// Бейдж сидит на краю круга: его часть вне круга лежит в квадрате узла и
+/// поглощается без действия (см. `paint::badge`).
+#[test]
+fn badge_is_absorbed_without_action() {
+    fn with_badge() -> Radial<'static, u32> {
+        Radial::new()
+            .node(Node::new("Один", 1).badge(egui_radial::Badge::count(5)))
+            .node(Node::new("Два", 2))
+            .node(Node::new("Три", 3))
+            .node(Node::new("Четыре", 4))
+    }
+    let rig = rig();
+    let (seen, state, q) = (RefCell::default(), RefCell::default(), RefCell::default());
+    let mut f = scene_with(&seen, &state, &q, false, with_badge);
+    rig.frame(vec![], &mut f);
+    // Центр бейджа — на круге под −45°; точка правее и выше — вне круга.
+    let p = node(0, 4)
+        + NODE_R
+            * vec2(
+                std::f32::consts::FRAC_1_SQRT_2,
+                -std::f32::consts::FRAC_1_SQRT_2,
+            )
+        + vec2(5.0, -4.0);
+    assert!((p - node(0, 4)).length() > NODE_R);
+    rig.frame(ev::click(p, M), &mut f);
+    let s = seen.borrow();
+    assert!(
+        !s.canvas_clicked,
+        "бейдж — нарисованное, мир не получает клик"
+    );
+    assert!(s.events.is_empty(), "{:?}", s.events);
+}
+
+/// Кадр с кликом запускает движок дважды; события не удваиваются, а
+/// автопереход фильтра в том же кадре даёт одно `PageChanged`.
+#[test]
+fn second_engine_run_on_click_frame_does_not_duplicate_events() {
+    fn ten() -> Radial<'static, u32> {
+        let mut r = Radial::new();
+        for i in 0..10u32 {
+            r.push(Node::new(format!("Пункт {i}"), i));
+        }
+        r.push(Node::new("Цель", 99));
+        r
+    }
+    let rig = rig();
+    let (seen, state, q) = (RefCell::default(), RefCell::default(), RefCell::default());
+    let mut f = scene_with(&seen, &state, &q, false, ten);
+    rig.frame(vec![], &mut f);
+    rig.frame(ev::click(node(0, 8), M), &mut f);
+    {
+        let s = seen.borrow();
+        assert_eq!(
+            s.events,
+            [
+                RadialEvent::Action(0),
+                RadialEvent::Selected(egui_radial::RadialId::from_label_path(None, "Пункт 0", 0))
+            ],
+            "ровно одно действие и один выбор"
+        );
+    }
+    seen.borrow_mut().events.clear();
+    // Фильтр уводит на вторую страницу, и в том же кадре — клик.
+    *q.borrow_mut() = "цель".to_owned();
+    rig.frame(ev::click(node(1, 8), M), &mut f);
+    let s = seen.borrow();
+    let pages = s
+        .events
+        .iter()
+        .filter(|e| matches!(e, RadialEvent::PageChanged(_)))
+        .count();
+    assert_eq!(pages, 1, "{:?}", s.events);
+    let actions = s
+        .events
+        .iter()
+        .filter(|e| matches!(e, RadialEvent::Action(_)))
+        .count();
+    assert!(actions <= 1, "{:?}", s.events);
+}
+
+/// Смена состояния просит ровно один кадр: считаем запросы перерисовки из
+/// кода крейта (`Context::repaint_causes` — причины запросов прошлого кадра),
+/// а не задержку: egui сам перерисовывает лишний кадр после ввода.
+#[test]
+fn state_change_requests_exactly_one_repaint() {
+    let requests_after = |pos: Pos2| {
+        let rig = rig();
+        let (seen, state) = (RefCell::default(), RefCell::default());
+        let mut inner = scene(&seen, &state);
+        let ours = Cell::new(0usize);
+        let mut f = |ui: &mut Ui| {
+            let n = ui
+                .ctx()
+                .repaint_causes()
+                .iter()
+                .filter(|c| c.file.contains("egui-radial"))
+                .count();
+            ours.set(ours.get() + n);
+            inner(ui);
+        };
+        rig.settle(3, &mut f);
+        ours.set(0);
+        let _ = rig.frame(ev::click(pos, M), &mut f);
+        for _ in 0..10 {
+            let _ = rig.frame(vec![], &mut f);
+        }
+        ours.get()
+    };
+    assert_eq!(requests_after(EMPTY), 0, "клик мимо — ни одного запроса");
+    assert_eq!(requests_after(node(0, 4)), 1, "выбор — ровно один запрос");
+}

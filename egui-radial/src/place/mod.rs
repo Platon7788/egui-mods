@@ -147,10 +147,21 @@ pub(crate) fn panel<A: Clone>(
     let mut changed = inst
         .engine
         .run(&arr, &params, radial, state, &fin, &[], &mut out.events);
+    // В выключенном родительском `Ui` egui кликов виджетам не даёт: панель
+    // рисуется приглушённо и команд не исполняет сама.
+    let enabled = orbit.enabled && ui.is_enabled();
+    let hub_only = inst.engine.frame().collapsed || class == Class::Hub;
     let opts = InputOptions {
-        hub_only: inst.engine.frame().collapsed || class == Class::Hub,
-        enabled: orbit.enabled,
+        hub_only,
+        enabled,
         focus: orbit.focus,
+        roving_index: None,
+        backdrop: (orbit.backdrop && !hub_only).then(|| {
+            Rect::from_center_size(
+                square.center(),
+                Vec2::splat(2.0 * paint::backdrop_radius(&style, d)),
+            )
+        }),
     };
     let io = input::register(ui, &inst.engine, &mut inst.input, instance, &opts);
     if !io.cmds.is_empty() {
@@ -176,10 +187,11 @@ pub(crate) fn panel<A: Clone>(
         class,
         labels: orbit.labels,
         selection: orbit.selection,
-        enabled: orbit.enabled,
+        enabled,
         animate: animation_on(orbit, &base),
+        backdrop: orbit.backdrop,
         hub: &orbit.hub,
-        hovered: io.hovered,
+        hovered: io.hovered_key(),
     };
     paint::paint(ui, &mut inst.engine, &mut inst.paint, radial, &pin);
 

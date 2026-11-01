@@ -11,9 +11,6 @@
 //!   окружности; осевые координаты `(q, r)`: `x = s*sqrt(3)*(q + r/2)`,
 //!   `y = 1.5*s*r`.
 
-// Движок появится в следующих задачах; до тех пор часть API не используется.
-#![cfg_attr(not(test), expect(dead_code, reason = "движок — Task 7+"))]
-
 use std::ops::Range;
 
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
@@ -39,6 +36,7 @@ pub(crate) fn polar(cx: f32, cy: f32, r: f32, deg: f32) -> Pos2 {
 
 /// Осевые координаты клетки -> смещение её центра от центра `(0, 0)`.
 #[must_use]
+#[cfg_attr(not(test), expect(dead_code, reason = "соты — этап 2"))]
 pub(crate) fn axial_to_px(q: i32, r: i32, s: f32) -> Vec2 {
     let (q, r) = (q as f32, r as f32);
     vec2(s * SQRT_3 * (q + r * 0.5), 1.5 * s * r)
@@ -48,6 +46,7 @@ pub(crate) fn axial_to_px(q: i32, r: i32, s: f32) -> Vec2 {
 ///
 /// Нулевой или нефинитный `s` (и точка) дают `(0, 0)`.
 #[must_use]
+#[cfg_attr(not(test), expect(dead_code, reason = "соты — этап 2"))]
 pub(crate) fn px_to_axial(p: Vec2, s: f32) -> (i32, i32) {
     let s = positive_or(s, f32::NAN);
     if s.is_nan() || !p.x.is_finite() || !p.y.is_finite() {
@@ -73,6 +72,7 @@ pub(crate) fn px_to_axial(p: Vec2, s: f32) -> (i32, i32) {
 /// самая верхняя, а среди равных по высоте - первая по часовой от вертикали
 /// (при чётном `n` она лежит ровно над центром, при нечётном - чуть правее).
 #[must_use]
+#[cfg_attr(not(test), expect(dead_code, reason = "соты — этап 2"))]
 pub(crate) fn ring(n: u32) -> Vec<(i32, i32)> {
     if n == 0 {
         return vec![(0, 0)];
@@ -106,10 +106,12 @@ pub(crate) enum Shape {
     Circle { c: Pos2, r: f32 },
     /// Шестигранник «острием вверх»; `s` - радиус описанной окружности
     /// (плитка - вся клетка; рисуемый шестигранник меньше, это забота рисования).
+    #[cfg_attr(not(test), expect(dead_code, reason = "соты — этап 2"))]
     Hex { c: Pos2, s: f32 },
     /// Кольцевой сектор: радиусы `r0..=r1`, углы `a0..=a1` градусов
     /// (от `a0` до `a1` в сторону возрастания угла; `a1 < a0` — дуга через
     /// 360, `a1 - a0 >= 360` — полное кольцо).
+    #[cfg_attr(not(test), expect(dead_code, reason = "колесо — этап 4"))]
     Sector {
         c: Pos2,
         r0: f32,

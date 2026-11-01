@@ -22,8 +22,10 @@ use egui_test_rig::{FrameOutput, Rig, ev};
 const M: Modifiers = Modifiers::NONE;
 const C: Pos2 = Pos2::new(300.0, 300.0);
 const RING: f32 = 124.0;
-const NODE_R: f32 = 25.0;
-const HUB_R: f32 = 30.0;
+/// Нарисованный радиус узла: контур 1 px внутри области попадания 25.
+const NODE_R: f32 = 24.5;
+/// Нарисованный радиус хаба (область попадания 30).
+const HUB_R: f32 = 29.5;
 /// Точка вне квадрата панели: указатель «ушёл».
 const AWAY: Pos2 = Pos2::new(595.0, 595.0);
 /// Строка состояния — ниже этой линии (подписи нижнего узла выше).
@@ -65,6 +67,7 @@ struct Cfg {
     filter: String,
     animate: bool,
     hub: Hub<'static>,
+    backdrop: bool,
 }
 
 impl Default for Cfg {
@@ -75,6 +78,7 @@ impl Default for Cfg {
             filter: String::new(),
             animate: true,
             hub: Hub::new(),
+            backdrop: false,
         }
     }
 }
@@ -92,6 +96,7 @@ fn show(
         .filter(&cfg.filter)
         .animate(cfg.animate)
         .hub(cfg.hub.clone())
+        .backdrop(cfg.backdrop)
         .show_in(ui, square(), radial, state)
 }
 
@@ -424,13 +429,13 @@ fn hub_shows_status_when_collapsed() {
         .find(|p| {
             p.points
                 .iter()
-                .all(|q| ((*q - C).length() - HUB_R).abs() < 0.05)
+                .all(|q| ((*q - C).length() - 29.0).abs() < 0.05)
         })
         .expect("кольцо прогресса хаба");
     // Половина круга: от верха по часовой до низа.
     let (first, last) = (arc.points[0], *arc.points.last().unwrap());
-    assert!((first - pos2(300.0, 270.0)).length() < 0.05, "{first:?}");
-    assert!((last - pos2(300.0, 330.0)).length() < 0.05, "{last:?}");
+    assert!((first - pos2(300.0, 271.0)).length() < 0.05, "{first:?}");
+    assert!((last - pos2(300.0, 329.0)).length() < 0.05, "{last:?}");
     assert_eq!(segments(&out), 0, "свёрнутая со значком — без плюса");
 
     // Развёрнута: плюс (×) вместо значка; бейдж и прогресс остаются.
@@ -520,6 +525,7 @@ fn fill_opacity_scales_background_only() {
             labels: Labels::Always,
             animate: false,
             hub: Hub::new().badge(Badge::count(7)),
+            backdrop: true,
             ..Cfg::default()
         };
         let mut state = RadialState::default();
@@ -745,5 +751,107 @@ fn animate_false_draws_final_state_in_one_frame() {
         let _ = rig.frame(vec![Event::PointerMoved(AWAY)], &mut f);
         let out = rig.settle(2, &mut f);
         assert_eq!(out.repaint_delay(), Duration::MAX, "{what}");
+    }
+}
+
+/// Наведение — только цвет внутри формы: радиус тот же, фон и значок светлее.
+/// Подложки по умолчанию нет.
+#[test]
+fn hover_changes_colour_only_and_no_backdrop_by_default() {
+    let rig = rig();
+    let st = style();
+    let cfg = Cfg {
+        labels: Labels::None,
+        ..Cfg::default()
+    };
+    let mut state = RadialState::default();
+    let mut f = |ui: &mut Ui| {
+        let _ = show(ui, &cfg, &actions(4), &mut state);
+    };
+    let calm = rig.frame(vec![], &mut f);
+    let hot = rig.frame(vec![Event::PointerMoved(node(0, 4))], &mut f);
+    let at = |out: &FrameOutput| {
+        node_circles(out)
+            .into_iter()
+            .find(|c| (c.center - node(0, 4)).length() < 0.01)
+            .expect("узел 0")
+    };
+    let (a, b) = (at(&calm), at(&hot));
+    assert_eq!(a.radius, b.radius, "форма не растёт");
+    assert!(
+        (b.radius + b.stroke.width * 0.5 - 25.0).abs() < 1e-4,
+        "контур внутри"
+    );
+    assert_eq!((a.fill, b.fill), (st.node_bg, st.node_bg_hover));
+    let fg = |out: &FrameOutput| out.find_text("П").expect("значок").color;
+    assert_eq!((fg(&calm), fg(&hot)), (st.fg, st.fg_hover));
+    let biggest = circles(&calm)
+        .into_iter()
+        .filter(|c| c.center == C && c.fill.a() > 0)
+        .map(|c| c.radius)
+        .fold(0.0, f32::max);
+    assert!(biggest <= HUB_R + 0.01, "подложки нет: {biggest}");
+}
+
+/// Пока нажатие держится на узле 0, сосед под указателем не подсвечивается.
+#[test]
+fn held_press_does_not_highlight_other_nodes() {
+    let rig = rig();
+    let st = style();
+    let cfg = Cfg::default();
+    let mut state = RadialState::default();
+    let mut f = |ui: &mut Ui| {
+        let _ = show(ui, &cfg, &actions(4), &mut state);
+    };
+    let _ = rig.frame(vec![], &mut f);
+    let _ = rig.frame(ev::press(node(0, 4), M), &mut f);
+    let out = rig.frame(vec![Event::PointerMoved(node(1, 4))], &mut f);
+    let n1 = node_circles(&out)
+        .into_iter()
+        .find(|c| (c.center - node(1, 4)).length() < 0.01)
+        .expect("узел 1");
+    assert_eq!(
+        n1.fill, st.node_bg,
+        "сосед во время чужой тяги не подсвечен"
+    );
+    let out = rig.frame(ev::release(node(1, 4), M), &mut f);
+    let _ = out;
+    let out = rig.frame(
+        vec![Event::PointerMoved(node(1, 4) + vec2(1.0, 0.0))],
+        &mut f,
+    );
+    let n1 = node_circles(&out)
+        .into_iter()
+        .find(|c| (c.center - node(1, 4)).length() < 0.01)
+        .expect("узел 1");
+    assert_eq!(
+        n1.fill, st.node_bg_hover,
+        "после отпускания — снова наведение"
+    );
+}
+
+/// Выключенный родительский `Ui`: панель приглушена и команд не исполняет.
+#[test]
+fn disabled_parent_ui_dims_and_ignores_clicks() {
+    let rig = rig();
+    let st = style();
+    let state = RefCell::new(RadialState::default());
+    let events = RefCell::new(Vec::new());
+    let mut f = |ui: &mut Ui| {
+        ui.add_enabled_ui(false, |ui| {
+            let out = show(ui, &Cfg::default(), &actions(4), &mut state.borrow_mut());
+            events.borrow_mut().extend(out.events);
+        });
+    };
+    let _ = rig.frame(vec![], &mut f);
+    let out = rig.frame(ev::click(node(0, 4), M), &mut f);
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    assert_eq!(state.borrow().selected, None);
+    let _ = rig.frame(ev::click(C, M), &mut f);
+    assert!(!state.borrow().collapsed, "хаб тоже не нажимается");
+    let fills: Vec<_> = node_circles(&out).iter().map(|c| c.fill).collect();
+    assert!(!fills.is_empty());
+    for fill in fills {
+        assert_ne!(fill, st.node_bg, "приглушено");
     }
 }

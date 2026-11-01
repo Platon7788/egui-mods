@@ -15,10 +15,6 @@
 //! Раскладки — в `crate::arrange`, размещения — в `crate::place`. Рисование,
 //! клавиатура и доступность подключаются в Task 9+.
 
-// Строка состояния, закрывающиеся чипы и признаки пропажи ждут рисования
-// (Task 9); до тех пор их используют только тесты.
-#![cfg_attr(not(test), expect(dead_code, reason = "рисование — Task 9+"))]
-
 pub(crate) mod command;
 pub mod events;
 pub(crate) mod filter;
@@ -168,6 +164,10 @@ impl Engine {
     }
 
     /// Кадр для забора признаков (`take_dropped`).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "предупреждение take_dropped — Task 13/17")
+    )]
     pub(crate) fn frame_mut(&mut self) -> &mut Frame {
         &mut self.frame
     }

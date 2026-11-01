@@ -1,12 +1,13 @@
-//! Рисование панели (спека §7.1, §7.2, §7.5, §7.10, §9.1): подложка, трек и
-//! прорисовывающееся кольцо, комета, узлы (значок, бейдж, кольцо прогресса),
-//! подписи, хаб, чипы, строка состояния.
+//! Рисование панели (спека §7.1, §7.2, §7.5, §7.10, §9.1): подложка (по
+//! выбору), трек и прорисовывающееся кольцо, комета, узлы (значок, бейдж,
+//! кольцо прогресса), подписи, хаб, чипы, строка состояния.
 //!
-//! Правила проекта: состояния — сменой цвета внутри формы (наведение светлит
-//! фон и значок, выбор — акцентный контур и значок), заливки акцентом нет;
-//! совпадение с фильтром — мягкое кольцо-ореол; приглушённое — 26 %
-//! непрозрачности; `fill_opacity` — только фоны (подложка, узлы, хаб, чипы),
-//! не значки, текст, контуры и бейджи.
+//! Правила проекта: состояния — только сменой цвета внутри формы (наведение
+//! светлит фон и значок, выбор — акцентный контур и значок), форма не
+//! растёт и совпадает с областью попадания; контур и фокус — 1 px внутри
+//! формы; заливки акцентом нет; совпадение с фильтром — мягкое кольцо-ореол;
+//! приглушённое — 26 % непрозрачности; `fill_opacity` — только фоны
+//! (подложка, узлы, хаб, чипы), не значки, текст, контуры и бейджи.
 //!
 //! Анимация — на `animate_*` контекста (кадры просит сам egui и только пока
 //! значение не дошло до цели):
@@ -25,14 +26,16 @@
 //! состояние рисуется в том же кадре.
 
 use egui::emath::easing;
-use egui::epaint::PathShape;
+use egui::epaint::{CircleShape, PathShape};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Id, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2, vec2};
 
 use crate::anim;
-use crate::arrange::BASE_DIAMETER;
+use crate::arrange::{BASE_DIAMETER, Slot};
 use crate::engine::Engine;
-use crate::engine::frame::{Flags, ItemKind, StatusLive, StatusTitle, TargetKey, status};
+use crate::engine::frame::{
+    Flags, Frame, Item, ItemKind, StatusLive, StatusTitle, TargetKey, status,
+};
 use crate::geom::{self, Class, Shape};
 use crate::model::{Badge, Glyph, Hub, Labels, NodeData, NodeKind, Radial, RadialId, Selection};
 use crate::style::RadialStyle;
@@ -49,8 +52,6 @@ const DIM: f32 = 0.26;
 const PANEL_DISABLED: f32 = 0.5;
 /// Множитель фона выключенного узла.
 const NODE_DISABLED_BG: f32 = 0.6;
-/// Увеличение наведённого узла.
-const HOVER_SCALE: f32 = 1.1;
 /// Начальный масштаб вылетающего узла / чипа.
 const NODE_SCALE0: f32 = 0.2;
 const CHIP_SCALE0: f32 = 0.4;
@@ -74,6 +75,8 @@ const TEXT_ON: &str = "Вкл";
 const TEXT_OFF: &str = "Выкл";
 const TEXT_NOTHING: &str = "Ничего не найдено";
 const TEXT_NO_VALUE: &str = "—";
+/// Префикс числа совпадений на других страницах (циклический узел).
+const TEXT_MATCHES_ELSEWHERE: &str = "совпадений на других страницах: ";
 
 /// Память рисования экземпляра (внутри записи экземпляра в `Memory`).
 #[derive(Clone, Debug, Default)]
@@ -96,10 +99,23 @@ pub(crate) struct PaintInput<'s, 'h> {
     pub(crate) class: Class,
     pub(crate) labels: Labels,
     pub(crate) selection: Selection,
+    /// Панель и родительский `Ui` включены.
     pub(crate) enabled: bool,
     pub(crate) animate: bool,
+    /// Рисовать подложку площади (`Orbit::backdrop`).
+    pub(crate) backdrop: bool,
     pub(crate) hub: &'s Hub<'h>,
     pub(crate) hovered: Option<TargetKey>,
+}
+
+/// Радиус подложки площади (диск под кольцом).
+#[must_use]
+pub(crate) fn backdrop_radius(st: &RadialStyle, diameter: f32) -> f32 {
+    st.ring_radius + st.node_size * 0.5 + BACKDROP_PAD * scale_of(diameter)
+}
+
+fn scale_of(diameter: f32) -> f32 {
+    (diameter / BASE_DIAMETER).clamp(0.1, 64.0)
 }
 
 /// Цвет с множителем непрозрачности (`1` — без изменений).
@@ -120,7 +136,11 @@ fn ink(bg: Color32) -> Color32 {
     }
 }
 
-/// Центр и радиус формы узла (у Orbit — круг).
+// ---------------------------------------------------------------------------
+// Формы (общие для видов)
+// ---------------------------------------------------------------------------
+
+/// Центр и радиус вписанного круга формы.
 fn circle_of(shape: Shape) -> (Pos2, f32) {
     match shape {
         Shape::Circle { c, r } => (c, r),
@@ -130,6 +150,73 @@ fn circle_of(shape: Shape) -> (Pos2, f32) {
         }
     }
 }
+
+/// Форма, перенесённая центром в `pos` и масштабированная на `scale`
+/// (анимация вылета). Сектор не переносится (колесо — этап 4).
+fn placed(shape: Shape, pos: Pos2, scale: f32) -> Shape {
+    match shape {
+        Shape::Circle { r, .. } => Shape::Circle {
+            c: pos,
+            r: r * scale,
+        },
+        Shape::Hex { s, .. } => Shape::Hex {
+            c: pos,
+            s: s * scale,
+        },
+        Shape::Pill { rect, r } => Shape::Pill {
+            rect: Rect::from_center_size(pos, rect.size() * scale),
+            r: r * scale,
+        },
+        sector @ Shape::Sector { .. } => sector,
+    }
+}
+
+/// Вершины шестигранника «острием вверх» с радиусом `s`.
+fn hex_points(c: Pos2, s: f32) -> Vec<Pos2> {
+    (0..6)
+        .map(|i| geom::polar(c.x, c.y, s, -90.0 + 60.0 * i as f32))
+        .collect()
+}
+
+/// Залить форму и обвести её 1 px **внутри** (внешний край контура = край
+/// формы = край области попадания).
+fn fill_shape(painter: &Painter, shape: Shape, fill: Color32, line: Color32) {
+    let stroke = Stroke::new(1.0, line);
+    match shape {
+        Shape::Circle { c, r } => {
+            painter.add(CircleShape {
+                center: c,
+                radius: (r - 0.5).max(0.0),
+                fill,
+                stroke,
+            });
+        }
+        Shape::Pill { rect, r } => {
+            painter.rect(rect, r, fill, stroke, StrokeKind::Inside);
+        }
+        Shape::Hex { c, s } => {
+            // Сдвиг вершины на 0,5 / cos 30° — контур целиком внутри.
+            let inset = 0.5 / (30.0_f32).to_radians().cos();
+            let pts = hex_points(c, (s - inset).max(0.0));
+            painter.add(PathShape::convex_polygon(pts, fill, stroke));
+        }
+        // TODO(этап 4): кольцевой сектор колеса; пока — ограничивающий
+        // прямоугольник.
+        Shape::Sector { .. } => {
+            painter.rect(shape.bounds(), 0.0, fill, stroke, StrokeKind::Inside);
+        }
+    }
+}
+
+/// Контур фокуса: 1 px по контуру внутри формы (фокус включает Task 10).
+#[cfg_attr(not(test), expect(dead_code, reason = "фокус с клавиатуры — Task 10"))]
+pub(crate) fn focus_outline(painter: &Painter, shape: Shape, color: Color32) {
+    fill_shape(painter, shape, Color32::TRANSPARENT, color);
+}
+
+// ---------------------------------------------------------------------------
+// Текст, дуги, значки, бейджи
+// ---------------------------------------------------------------------------
 
 /// Однострочный текст `s` с якорем `align` в `pos`, обрезанный многоточием по
 /// `max_w`. Галлея раскладывается цветом-заглушкой: смена цвета (наведение,
@@ -175,6 +262,19 @@ fn arc(painter: &Painter, c: Pos2, r: f32, from: f32, sweep: f32, stroke: Stroke
     painter.add(PathShape::line(pts, stroke));
 }
 
+/// Кольцо прогресса внутри края круга `c, r` (штрих 2·k целиком внутри).
+fn progress_ring(painter: &Painter, c: Pos2, r: f32, v: f32, k: f32, color: Color32) {
+    let w = 2.0 * k;
+    arc(
+        painter,
+        c,
+        r - w * 0.5,
+        -90.0,
+        360.0 * v,
+        Stroke::new(w, color),
+    );
+}
+
 /// Значок: глиф узла (размер не больше `icon_size`) или первая буква подписи.
 fn icon(
     painter: &Painter,
@@ -186,6 +286,7 @@ fn icon(
 ) {
     // Полшага pt: анимация масштаба не плодит галлеи на каждый кадр.
     let size = ((size * 2.0).round() * 0.5).max(1.0);
+    let inf = f32::INFINITY;
     match glyph {
         Some(g) => {
             let font = g.font.clone().map(|mut f| {
@@ -200,7 +301,7 @@ fn icon(
                 size,
                 font.as_ref(),
                 color,
-                f32::INFINITY,
+                inf,
             );
         }
         None => {
@@ -223,13 +324,18 @@ fn icon(
                 size,
                 None,
                 color,
-                f32::INFINITY,
+                inf,
             );
         }
     }
 }
 
 /// Бейдж в правом верхнем углу круга `c, r`.
+///
+/// Бейдж сидит на краю круга: его часть вне круга лежит в ограничивающем
+/// квадрате узла (виджет узла её поглощает без действия, как угол квадрата);
+/// за квадрат выходит только полоса до ~1 pt сверху и длинное число справа —
+/// там ввод проходит насквозь (тест `badge_is_absorbed_without_action`).
 fn badge(painter: &Painter, c: Pos2, r: f32, b: Badge, st: &RadialStyle, k: f32, a: f32) {
     let at = geom::polar(c.x, c.y, r, -45.0);
     let ring = Stroke::new(2.0 * k, mul(st.node_bg.to_opaque(), a));
@@ -241,16 +347,12 @@ fn badge(painter: &Painter, c: Pos2, r: f32, b: Badge, st: &RadialStyle, k: f32,
                 n.to_string()
             };
             let h = (16.0 * k).max(12.0);
-            let fill = mul(st.warn, a);
             let font = FontId::proportional((10.5 * k).max(8.0));
-            let g = painter.layout_job(LayoutJob::simple_singleline(
-                label,
-                font,
-                Color32::PLACEHOLDER,
-            ));
+            let job = LayoutJob::simple_singleline(label, font, Color32::PLACEHOLDER);
+            let g = painter.layout_job(job);
             let w = (g.size().x + 8.0 * k).max(h);
             let rect = Rect::from_center_size(at, vec2(w, h));
-            painter.rect(rect, h * 0.5, fill, ring, StrokeKind::Outside);
+            painter.rect(rect, h * 0.5, mul(st.warn, a), ring, StrokeKind::Outside);
             let pos = Align2::CENTER_CENTER
                 .anchor_size(rect.center(), g.size())
                 .min;
@@ -267,6 +369,7 @@ fn badge(painter: &Painter, c: Pos2, r: f32, b: Badge, st: &RadialStyle, k: f32,
             };
             let rr = (7.0 * k).max(5.0);
             painter.circle(at, rr, mul(col, a), ring);
+            let inf = f32::INFINITY;
             text(
                 painter,
                 at,
@@ -275,10 +378,43 @@ fn badge(painter: &Painter, c: Pos2, r: f32, b: Badge, st: &RadialStyle, k: f32,
                 rr * 1.5,
                 None,
                 mul(ink(col), a),
-                f32::INFINITY,
+                inf,
             );
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Кадр
+// ---------------------------------------------------------------------------
+
+/// Общее для всех слоёв кадра.
+struct Scene<'p, 'f, 'r, 'a, A> {
+    painter: &'p Painter,
+    st: &'p RadialStyle,
+    inp: &'p PaintInput<'p, 'p>,
+    frame: &'f Frame,
+    slots: &'f [Slot],
+    radial: &'r Radial<'a, A>,
+    center: Pos2,
+    k: f32,
+    /// Множитель выключенной панели.
+    fade: f32,
+}
+
+/// Доли анимаций кадра.
+#[derive(Clone, Copy, Debug)]
+struct Timing {
+    /// Раскрытие 0..=1 (линейно).
+    expand: f32,
+    /// Прорисовка кольца (`cubic_out`).
+    ring: f32,
+    /// Общий прогресс узлов для `stagger`, доля одного узла.
+    nodes: f32,
+    per: f32,
+    /// Открытие чипов 0..=1 и доля одного чипа.
+    chips: f32,
+    chip_per: f32,
 }
 
 /// Нарисовать кадр панели. Зовётся после ввода и команд (кадр движка уже
@@ -290,42 +426,56 @@ pub(crate) fn paint<A>(
     radial: &Radial<'_, A>,
     inp: &PaintInput<'_, '_>,
 ) {
-    let closing_done = draw(ui, engine, mem, radial, inp);
+    let inp = *inp;
+    let painter = ui.painter();
+    let sc = Scene {
+        painter,
+        st: inp.style,
+        inp: &inp,
+        frame: engine.frame(),
+        slots: engine.slots(),
+        radial,
+        center: inp.square.center(),
+        k: scale_of(inp.square.width()),
+        fade: if inp.enabled { 1.0 } else { PANEL_DISABLED },
+    };
+    let t = timing(ui.ctx(), &sc, engine, mem);
+    let hub_class = inp.class == Class::Hub;
+    if !hub_class && t.expand > 0.0 {
+        paint_ring(&sc, t);
+        paint_comet(ui.ctx(), &sc, mem, t);
+        paint_nodes(&sc, t);
+    }
+    if let Shape::Circle { c, r } = engine.decor().hub {
+        paint_hub(&sc, c, r, if hub_class { 0.0 } else { t.expand });
+    }
+    if !hub_class {
+        paint_chips(&sc, engine, t);
+        if !sc.frame.collapsed && t.expand > 0.0 {
+            paint_status(&sc, t.expand);
+        }
+    }
+    let closing_done = t.chips >= 1.0 && !engine.closing_chips().is_empty();
     if closing_done {
         engine.end_closing();
     }
 }
 
-/// Кадр рисования; `true` — анимация закрытия чипов кончилась.
-#[expect(clippy::too_many_lines, reason = "один проход по слоям панели")]
-fn draw<A>(
-    ui: &Ui,
+/// Доли анимаций: раскрытие (одно значение), чипы (фаза на смену раскрытия).
+fn timing<A>(
+    ctx: &egui::Context,
+    sc: &Scene<'_, '_, '_, '_, A>,
     engine: &Engine,
     mem: &mut PaintMemory,
-    radial: &Radial<'_, A>,
-    inp: &PaintInput<'_, '_>,
-) -> bool {
-    let ctx = ui.ctx();
-    let painter = ui.painter();
-    let st = inp.style;
-    let sq = inp.square;
-    let center = sq.center();
-    let k = (sq.width() / BASE_DIAMETER).clamp(0.1, 64.0);
-    let fade = if inp.enabled { 1.0 } else { PANEL_DISABLED };
-    let opacity = st.fill_opacity;
+) -> Timing {
+    let (st, inp, frame) = (sc.st, sc.inp, sc.frame);
     let secs = |s: f32| if inp.animate { s } else { 0.0 };
-    let hub_class = inp.class == Class::Hub;
-    let frame = engine.frame();
-    let slots = engine.slots();
-    let nodes = radial.nodes_slice();
-    let n = frame.items.len().min(slots.len());
-
-    // --- Раскрытие: одно значение на всё ---
-    let a_secs = st.anim_secs;
-    let node_span = a_secs + st.stagger_ms * 0.001 * n.saturating_sub(1) as f32;
-    let ring_secs = a_secs * RING_K;
+    let n = frame.items.len().min(sc.slots.len());
+    let a = st.anim_secs;
+    let node_span = a + st.stagger_ms * 0.001 * n.saturating_sub(1) as f32;
+    let ring_secs = a * RING_K;
     let total = node_span.max(ring_secs);
-    let expand = if hub_class {
+    let expand = if inp.class == Class::Hub {
         0.0
     } else {
         ctx.animate_bool_with_time(
@@ -335,384 +485,483 @@ fn draw<A>(
         )
     };
     let tt = expand * total;
-    let ring_t = easing::cubic_out((tt / ring_secs).clamp(0.0, 1.0));
-    let nodes_t = (tt / node_span).clamp(0.0, 1.0);
-    let per = a_secs / node_span;
 
-    // --- Чипы: фаза 0/1 на каждую смену раскрытого узла ---
-    let closing = engine.closing_chips();
-    let m_anim = frame.chips.len().max(closing.len());
-    let chip_secs = a_secs * CHIP_K;
-    let chip_stagger = st.stagger_ms * 0.001 * CHIP_STAGGER_K;
-    let chip_span = chip_secs + chip_stagger * m_anim.saturating_sub(1) as f32;
-    let chip_per = chip_secs / chip_span;
+    let m = frame.chips.len().max(engine.closing_chips().len());
+    let chip_secs = a * CHIP_K;
+    let chip_span = chip_secs + st.stagger_ms * 0.001 * CHIP_STAGGER_K * m.saturating_sub(1) as f32;
     if frame.open != mem.chip_parent {
         mem.chip_parent = frame.open;
         mem.chip_phase = 1.0 - mem.chip_phase;
     }
-    let phase_v = ctx.animate_value_with_time(
+    let v = ctx.animate_value_with_time(
         inp.instance.with("egui-radial.chips"),
         mem.chip_phase,
         secs(chip_span),
     );
-    let open_t = (1.0 - (mem.chip_phase - phase_v).abs()).clamp(0.0, 1.0);
-    let closing_done = open_t >= 1.0 && !closing.is_empty();
-
-    if !hub_class && expand > 0.0 {
-        // --- Подложка, трек, прорисовывающееся кольцо ---
-        let ring = st.ring_radius;
-        let backdrop_r = (ring + st.node_size * 0.5 + BACKDROP_PAD * k) * (0.6 + 0.4 * ring_t);
-        painter.circle_filled(center, backdrop_r, mul(st.bg, opacity * ring_t * fade));
-        painter.circle_stroke(
-            center,
-            ring + TRACK_GAP * k,
-            Stroke::new(1.0, mul(st.line, ring_t * fade)),
-        );
-        arc(
-            painter,
-            center,
-            ring,
-            -90.0,
-            360.0 * ring_t,
-            Stroke::new(1.2 * k.max(0.85), mul(st.fg_dim, 0.45 * fade)),
-        );
-
-        // --- Комета к выбранному ---
-        let selected_angle = (inp.selection == Selection::Persistent)
-            .then(|| {
-                frame
-                    .items
-                    .iter()
-                    .zip(slots)
-                    .find(|(it, _)| it.flags.selected || it.flags.child_selected)
-                    .map(|(_, s)| s.angle)
-            })
-            .flatten();
-        if let Some(target) = selected_angle {
-            let cid = inp.instance.with("egui-radial.comet");
-            let acc = match mem.comet {
-                None => {
-                    let _ = ctx.animate_value_with_time(cid, target, 0.0);
-                    target
-                }
-                Some(acc) if anim::shortest_angle_delta(acc, target).abs() < 1e-3 => acc,
-                Some(acc) => anim::accumulate_angle(acc, target),
-            };
-            mem.comet = Some(acc);
-            let mut v = ctx.animate_value_with_time(cid, acc, secs(a_secs * COMET_K));
-            if v == acc && !(0.0..360.0).contains(&acc) {
-                // Комета стоит: вернуть угол в [0, 360) без анимации и кадра.
-                let norm = anim::normalize_accumulated(acc);
-                let _ = ctx.animate_value_with_time(cid, norm, 0.0);
-                mem.comet = Some(norm);
-                v = norm;
-            }
-            let p = geom::polar(center.x, center.y, ring, v);
-            let a = ring_t * fade;
-            for (rr, glow) in [(14.0, 0.06), (10.0, 0.12), (7.0, 0.22)] {
-                painter.circle_filled(p, rr * k, mul(st.accent, glow * a));
-            }
-            painter.circle_filled(p, 5.0 * k, mul(st.accent, a));
-        }
-
-        // --- Узлы и подписи ---
-        let drill = frame.open.is_some();
-        let label_mode = match inp.class {
-            Class::Full => inp.labels,
-            Class::Compact if inp.labels == Labels::Always => Labels::Auto,
-            Class::Compact => inp.labels,
-            Class::Tiny | Class::Hub => Labels::None,
-        };
-        for (i, (slot, item)) in slots.iter().zip(&frame.items).enumerate() {
-            let p = anim::stagger(nodes_t, i, n, per);
-            if p <= 0.0 {
-                continue;
-            }
-            let key = item.id.map_or(TargetKey::Nav, TargetKey::Node);
-            let nav = matches!(item.kind, ItemKind::Nav { .. });
-            let f = item.flags;
-            let on = nav || f.enabled;
-            let hot = inp.enabled && on && inp.hovered == Some(key);
-            let (c, r) = circle_of(slot.shape);
-            let q = anim::spring_overshoot(p);
-            let pos = center + (c - center) * q;
-            let scale =
-                (NODE_SCALE0 + (1.0 - NODE_SCALE0) * q) * if hot { HOVER_SCALE } else { 1.0 };
-            let rr = r * scale;
-            let a = (p * 2.2).min(1.0) * fade * if f.dimmed { DIM } else { 1.0 };
-            let data: Option<&NodeData<'_, A>> = match item.kind {
-                ItemKind::Node { index } => nodes.get(index).map(|nd| nd.data()),
-                ItemKind::Nav { .. } => None,
-            };
-
-            let bg = if hot { st.node_bg_hover } else { st.node_bg };
-            let bg = mul(bg, opacity * a * if on { 1.0 } else { NODE_DISABLED_BG });
-            let marked = f.selected || f.child_selected;
-            let line = if marked || (f.matched && !f.dimmed) {
-                st.accent
-            } else if hot {
-                st.fg_dim
-            } else {
-                st.line
-            };
-            if f.matched && !f.dimmed {
-                painter.circle_stroke(
-                    pos,
-                    rr + 2.5 * k,
-                    Stroke::new(3.0 * k, mul(st.accent, 0.16 * a)),
-                );
-            }
-            painter.circle(pos, rr, bg, Stroke::new(1.0, mul(line, a)));
-
-            let fg = if !on {
-                st.fg_disabled
-            } else if marked || f.checked == Some(true) {
-                st.accent
-            } else if hot {
-                st.fg_hover
-            } else {
-                st.fg
-            };
-            let fg = mul(fg, a);
-            match item.kind {
-                ItemKind::Nav {
-                    back_to_start,
-                    matches_elsewhere,
-                    ..
-                } => {
-                    let u = k * scale;
-                    if back_to_start {
-                        let s = Stroke::new(1.6 * u.max(0.7), fg);
-                        let tip = pos + vec2(-4.0 * u, 0.0);
-                        painter.line_segment([pos + vec2(2.0 * u, -5.0 * u), tip], s);
-                        painter.line_segment([tip, pos + vec2(2.0 * u, 5.0 * u)], s);
-                    } else {
-                        for dx in [-6.0, 0.0, 6.0] {
-                            painter.circle_filled(pos + vec2(dx * u, 0.0), 1.8 * u, fg);
-                        }
-                    }
-                    if matches_elsewhere > 0 {
-                        badge(
-                            painter,
-                            pos,
-                            rr,
-                            Badge::Count(matches_elsewhere as u32),
-                            st,
-                            k * scale,
-                            a,
-                        );
-                    }
-                }
-                ItemKind::Node { .. } => {
-                    if let Some(d) = data {
-                        icon(painter, pos, d.glyph(), d.label(), st.icon_size * scale, fg);
-                        let ring_value = match *d.kind() {
-                            NodeKind::Gauge { value } => value,
-                            _ => d.progress(),
-                        };
-                        if let Some(v) = ring_value {
-                            arc(
-                                painter,
-                                pos,
-                                rr,
-                                -90.0,
-                                360.0 * v,
-                                Stroke::new(2.0 * k, mul(st.accent, a)),
-                            );
-                        }
-                        if let Some(b) = d.badge() {
-                            badge(painter, pos, rr, b, st, k * scale, a);
-                        }
-                    }
-                }
-            }
-
-            // Подпись снаружи кольца, привязанная к своей стороне.
-            let reason = hot || marked || (frame.filter_active && f.matched);
-            let show = !frame.collapsed
-                && !f.open
-                && match label_mode {
-                    Labels::Always => !drill || reason,
-                    Labels::Auto => reason,
-                    Labels::None => false,
-                };
-            if show {
-                let s = match (item.kind, data) {
-                    (ItemKind::Nav { back_to_start, .. }, _) => {
-                        if back_to_start {
-                            TEXT_BACK
-                        } else {
-                            TEXT_MORE
-                        }
-                    }
-                    (_, Some(d)) => d.label(),
-                    _ => "",
-                };
-                let anchor = slot.label;
-                let room = match anchor.align.x() {
-                    egui::Align::Min => sq.right() - anchor.pos.x,
-                    egui::Align::Max => anchor.pos.x - sq.left(),
-                    egui::Align::Center => {
-                        2.0 * (anchor.pos.x - sq.left()).min(sq.right() - anchor.pos.x)
-                    }
-                };
-                let max_w = (room - EDGE * k).min(LABEL_MAX_W * k);
-                let lp = center + (anchor.pos - center) * q;
-                let col = mul(if on { st.fg } else { st.fg_disabled }, a);
-                text(
-                    painter,
-                    lp,
-                    anchor.align,
-                    s,
-                    (12.0 * k).max(9.0),
-                    None,
-                    col,
-                    max_w,
-                );
-            }
-        }
+    Timing {
+        expand,
+        ring: easing::cubic_out((tt / ring_secs).clamp(0.0, 1.0)),
+        nodes: (tt / node_span).clamp(0.0, 1.0),
+        per: a / node_span,
+        chips: (1.0 - (mem.chip_phase - v).abs()).clamp(0.0, 1.0),
+        chip_per: chip_secs / chip_span,
     }
-
-    // --- Хаб ---
-    if let Shape::Circle { c: hc, r: hr } = engine.decor().hub {
-        let hot = inp.enabled && inp.hovered == Some(TargetKey::Hub);
-        let bg = mul(
-            if hot { st.node_bg_hover } else { st.node_bg },
-            opacity * fade,
-        );
-        painter.circle(hc, hr, bg, Stroke::new(1.0, mul(st.line, fade)));
-        let e = easing::cubic_out(expand);
-        let fg = mul(if hot { st.fg_hover } else { st.fg }, fade);
-        let has_glyph = inp.hub.glyph.is_some();
-        // Свёрнутая: значок-статус (если задан); раскрытая: плюс, повёрнутый в ×.
-        if let Some(g) = &inp.hub.glyph {
-            let ga = (1.0 - 2.0 * e).max(0.0);
-            if ga > 0.0 {
-                icon(painter, hc, Some(g), "", st.icon_size, mul(fg, ga));
-            }
-        }
-        let pa = if has_glyph {
-            (2.0 * e - 1.0).max(0.0)
-        } else {
-            1.0
-        };
-        if pa > 0.0 {
-            let arm = hr * 0.3;
-            let rot = egui::emath::Rot2::from_angle((HUB_TURN * e).to_radians());
-            let s = Stroke::new((1.6 * k).max(1.0), mul(fg, pa));
-            for v in [vec2(arm, 0.0), vec2(0.0, arm)] {
-                let v = rot * v;
-                painter.line_segment([hc - v, hc + v], s);
-            }
-        }
-        if let Some(p) = inp.hub.progress {
-            arc(
-                painter,
-                hc,
-                hr,
-                -90.0,
-                360.0 * p,
-                Stroke::new(2.0 * k, mul(st.accent, fade)),
-            );
-        }
-        if let Some(b) = inp.hub.badge {
-            badge(painter, hc, hr, b, st, k, fade);
-        }
-    }
-
-    if !hub_class {
-        // --- Чипы раскрытого узла (вылет от родителя с перелётом) ---
-        let parent_c = frame
-            .open_slot
-            .and_then(|i| slots.get(i))
-            .map_or(center, |s| circle_of(s.shape).0);
-        let m = frame.chips.len();
-        for (j, (shape, ch)) in engine.chip_shapes().iter().zip(&frame.chips).enumerate() {
-            let p = anim::stagger(open_t, j, m, chip_per);
-            let data = nodes
-                .get(ch.node_index)
-                .and_then(|nd| nd.children().get(ch.child_index))
-                .map(|c| c.data().label());
-            let hot = inp.enabled && inp.hovered == Some(TargetKey::Chip(ch.id));
-            chip(
-                painter,
-                *shape,
-                parent_c,
-                p,
-                ch.flags,
-                hot,
-                data.unwrap_or(""),
-                st,
-                k,
-                sq,
-                fade,
-            );
-        }
-        // Закрывающиеся чипы: та же анимация в обратную сторону, на месте.
-        let mc = closing.len();
-        for (j, cc) in closing.iter().enumerate() {
-            let p = anim::stagger(1.0 - open_t, j, mc, chip_per);
-            let c = cc.shape.bounds().center();
-            let label = radial.find(cc.id).map_or("", |v| v.data.label());
-            chip(
-                painter, cc.shape, c, p, cc.flags, false, label, st, k, sq, fade,
-            );
-        }
-
-        // --- Строка состояния ---
-        if !frame.collapsed && expand > 0.0 {
-            let focus = inp.hovered.and_then(|key| frame.resolve_key(key));
-            let s = status(radial, frame, focus);
-            let title = match s.title {
-                StatusTitle::Label(l) => l,
-                StatusTitle::More { .. } => TEXT_MORE,
-                StatusTitle::BackToStart { .. } => TEXT_BACK,
-                StatusTitle::None => TEXT_PICK,
-            };
-            let live = live_text(&s.live, s.title, s.hint);
-            let a = expand * fade;
-            let max_w = sq.width() - 2.0 * EDGE * k;
-            let small = (12.0 * k).max(9.0);
-            let big = (14.0 * k).max(10.0);
-            let bottom = pos_y(sq.bottom() - 12.0 * k);
-            let base = egui::pos2(center.x, bottom);
-            let title_bottom = if inp.class == Class::Tiny {
-                bottom
-            } else {
-                let r = text(
-                    painter,
-                    base,
-                    Align2::CENTER_BOTTOM,
-                    &live,
-                    small,
-                    None,
-                    mul(st.fg_dim, a),
-                    max_w,
-                );
-                // Высота строки — по шрифту, даже если живой части нет.
-                if r.is_positive() {
-                    r.top() - 2.0 * k
-                } else {
-                    bottom - small * 1.3 - 2.0 * k
-                }
-            };
-            text(
-                painter,
-                egui::pos2(center.x, title_bottom),
-                Align2::CENTER_BOTTOM,
-                title,
-                big,
-                None,
-                mul(st.fg, a),
-                max_w,
-            );
-        }
-    }
-    closing_done
 }
 
-fn pos_y(y: f32) -> f32 {
-    if y.is_finite() { y } else { 0.0 }
+/// Подложка (по выбору), трек и прорисовывающееся кольцо.
+fn paint_ring<A>(sc: &Scene<'_, '_, '_, '_, A>, t: Timing) {
+    let (p, st, k) = (sc.painter, sc.st, sc.k);
+    let ring = st.ring_radius;
+    if sc.inp.backdrop {
+        let r = backdrop_radius(st, sc.inp.square.width()) * (0.6 + 0.4 * t.ring);
+        p.circle_filled(sc.center, r, mul(st.bg, st.fill_opacity * t.ring * sc.fade));
+    }
+    let track = Stroke::new(1.0, mul(st.line, t.ring * sc.fade));
+    p.circle_stroke(sc.center, ring + TRACK_GAP * k, track);
+    let draw = Stroke::new(1.2 * k.max(0.85), mul(st.fg_dim, 0.45 * sc.fade));
+    arc(p, sc.center, ring, -90.0, 360.0 * t.ring, draw);
+}
+
+/// Комета к выбранному (`Selection::Persistent`; выбран ребёнок — к родителю).
+fn paint_comet<A>(
+    ctx: &egui::Context,
+    sc: &Scene<'_, '_, '_, '_, A>,
+    mem: &mut PaintMemory,
+    t: Timing,
+) {
+    if sc.inp.selection != Selection::Persistent {
+        return;
+    }
+    let Some(target) = sc
+        .frame
+        .items
+        .iter()
+        .zip(sc.slots)
+        .find(|(it, _)| it.flags.selected || it.flags.child_selected)
+        .map(|(_, s)| s.angle)
+    else {
+        return;
+    };
+    let (st, k) = (sc.st, sc.k);
+    let cid = sc.inp.instance.with("egui-radial.comet");
+    let acc = match mem.comet {
+        None => {
+            let _ = ctx.animate_value_with_time(cid, target, 0.0);
+            target
+        }
+        Some(acc) if anim::shortest_angle_delta(acc, target).abs() < 1e-3 => acc,
+        Some(acc) => anim::accumulate_angle(acc, target),
+    };
+    mem.comet = Some(acc);
+    let secs = if sc.inp.animate {
+        st.anim_secs * COMET_K
+    } else {
+        0.0
+    };
+    let mut v = ctx.animate_value_with_time(cid, acc, secs);
+    if v == acc && !(0.0..360.0).contains(&acc) {
+        // Комета стоит: вернуть угол в [0, 360) без анимации и кадра.
+        let norm = anim::normalize_accumulated(acc);
+        let _ = ctx.animate_value_with_time(cid, norm, 0.0);
+        mem.comet = Some(norm);
+        v = norm;
+    }
+    let c = sc.center;
+    let pos = geom::polar(c.x, c.y, st.ring_radius, v);
+    let a = t.ring * sc.fade;
+    for (rr, glow) in [(14.0, 0.06), (10.0, 0.12), (7.0, 0.22)] {
+        sc.painter
+            .circle_filled(pos, rr * k, mul(st.accent, glow * a));
+    }
+    sc.painter.circle_filled(pos, 5.0 * k, mul(st.accent, a));
+}
+
+/// Узел в кадре: где и как рисовать.
+struct NodePaint<'d, 'a, A> {
+    /// Форма в анимированном положении.
+    shape: Shape,
+    /// Масштаб вылета (бейдж, значок).
+    scale: f32,
+    /// Прозрачность (вылет, приглушение, выключенная панель).
+    alpha: f32,
+    /// Пружинная доля положения (для якоря подписи).
+    q: f32,
+    flags: Flags,
+    /// Включён (циклический узел — всегда).
+    on: bool,
+    hot: bool,
+    data: Option<&'d NodeData<'a, A>>,
+}
+
+/// Узлы кольца и их подписи.
+fn paint_nodes<A>(sc: &Scene<'_, '_, '_, '_, A>, t: Timing) {
+    let n = sc.frame.items.len().min(sc.slots.len());
+    let nodes = sc.radial.nodes_slice();
+    for (i, (slot, item)) in sc.slots.iter().zip(&sc.frame.items).enumerate() {
+        let p = anim::stagger(t.nodes, i, n, t.per);
+        if p <= 0.0 {
+            continue;
+        }
+        let key = item.id.map_or(TargetKey::Nav, TargetKey::Node);
+        let f = item.flags;
+        let on = matches!(item.kind, ItemKind::Nav { .. }) || f.enabled;
+        let q = anim::spring_overshoot(p);
+        let scale = NODE_SCALE0 + (1.0 - NODE_SCALE0) * q;
+        let (c, _) = circle_of(slot.shape);
+        let np = NodePaint {
+            shape: placed(slot.shape, sc.center + (c - sc.center) * q, scale),
+            scale,
+            alpha: (p * 2.2).min(1.0) * sc.fade * if f.dimmed { DIM } else { 1.0 },
+            q,
+            flags: f,
+            on,
+            hot: sc.inp.enabled && on && sc.inp.hovered == Some(key),
+            data: match item.kind {
+                ItemKind::Node { index } => nodes.get(index).map(|nd| nd.data()),
+                ItemKind::Nav { .. } => None,
+            },
+        };
+        paint_node(sc, item, &np);
+        paint_label(sc, slot, item, &np);
+    }
+}
+
+/// Один узел: фон и контур внутри формы, ореол совпадения, значок, кольцо
+/// прогресса/индикатора, бейдж.
+fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, '_, A>) {
+    let (p, st, k, a, f) = (sc.painter, sc.st, sc.k, np.alpha, np.flags);
+    let (pos, rr) = circle_of(np.shape);
+    let bg = if np.hot { st.node_bg_hover } else { st.node_bg };
+    let bg = mul(
+        bg,
+        st.fill_opacity * a * if np.on { 1.0 } else { NODE_DISABLED_BG },
+    );
+    let marked = f.selected || f.child_selected;
+    let matched = f.matched && !f.dimmed;
+    let line = if marked || matched {
+        st.accent
+    } else if np.hot {
+        st.fg_dim
+    } else {
+        st.line
+    };
+    if matched {
+        p.circle_stroke(
+            pos,
+            rr + 2.5 * k,
+            Stroke::new(3.0 * k, mul(st.accent, 0.16 * a)),
+        );
+    }
+    fill_shape(p, np.shape, bg, mul(line, a));
+
+    let fg = if !np.on {
+        st.fg_disabled
+    } else if marked || f.checked == Some(true) {
+        st.accent
+    } else if np.hot {
+        st.fg_hover
+    } else {
+        st.fg
+    };
+    let fg = mul(fg, a);
+    let u = k * np.scale;
+    match item.kind {
+        ItemKind::Nav {
+            back_to_start,
+            matches_elsewhere,
+            ..
+        } => {
+            if back_to_start {
+                let s = Stroke::new(1.6 * u.max(0.7), fg);
+                let tip = pos + vec2(-4.0 * u, 0.0);
+                p.line_segment([pos + vec2(2.0 * u, -5.0 * u), tip], s);
+                p.line_segment([tip, pos + vec2(2.0 * u, 5.0 * u)], s);
+            } else {
+                for dx in [-6.0, 0.0, 6.0] {
+                    p.circle_filled(pos + vec2(dx * u, 0.0), 1.8 * u, fg);
+                }
+            }
+            if matches_elsewhere > 0 {
+                let count = u32::try_from(matches_elsewhere).unwrap_or(u32::MAX);
+                badge(p, pos, rr, Badge::Count(count), st, u, a);
+            }
+        }
+        ItemKind::Node { .. } => {
+            let Some(d) = np.data else {
+                return;
+            };
+            icon(p, pos, d.glyph(), d.label(), st.icon_size * np.scale, fg);
+            let ring_value = match *d.kind() {
+                NodeKind::Gauge { value } => value,
+                _ => d.progress(),
+            };
+            if let Some(v) = ring_value {
+                progress_ring(p, pos, rr, v, k, mul(st.accent, a));
+            }
+            if let Some(b) = d.badge() {
+                badge(p, pos, rr, b, st, u, a);
+            }
+        }
+    }
+}
+
+/// Подпись узла снаружи кольца, привязанная к своей стороне.
+fn paint_label<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    slot: &Slot,
+    item: &Item,
+    np: &NodePaint<'_, '_, A>,
+) {
+    let (frame, f, k, sq) = (sc.frame, np.flags, sc.k, sc.inp.square);
+    let mode = match sc.inp.class {
+        Class::Full => sc.inp.labels,
+        Class::Compact if sc.inp.labels == Labels::Always => Labels::Auto,
+        Class::Compact => sc.inp.labels,
+        Class::Tiny | Class::Hub => Labels::None,
+    };
+    let reason = np.hot || f.selected || f.child_selected || (frame.filter_active && f.matched);
+    let drill = frame.open.is_some();
+    let show = !frame.collapsed
+        && !f.open
+        && match mode {
+            Labels::Always => !drill || reason,
+            Labels::Auto => reason,
+            Labels::None => false,
+        };
+    if !show {
+        return;
+    }
+    let s = match (item.kind, np.data) {
+        (ItemKind::Nav { back_to_start, .. }, _) => {
+            if back_to_start {
+                TEXT_BACK
+            } else {
+                TEXT_MORE
+            }
+        }
+        (_, Some(d)) => d.label(),
+        _ => "",
+    };
+    let anchor = slot.label;
+    let room = match anchor.align.x() {
+        egui::Align::Min => sq.right() - anchor.pos.x,
+        egui::Align::Max => anchor.pos.x - sq.left(),
+        egui::Align::Center => 2.0 * (anchor.pos.x - sq.left()).min(sq.right() - anchor.pos.x),
+    };
+    let max_w = (room - EDGE * k).min(LABEL_MAX_W * k);
+    let lp = sc.center + (anchor.pos - sc.center) * np.q;
+    let col = mul(if np.on { sc.st.fg } else { sc.st.fg_disabled }, np.alpha);
+    text(
+        sc.painter,
+        lp,
+        anchor.align,
+        s,
+        (12.0 * k).max(9.0),
+        None,
+        col,
+        max_w,
+    );
+}
+
+/// Хаб: плюс, повёрнутый в × по раскрытию; свёрнутая — значок-статус `Hub`;
+/// бейдж и прогресс хаба — всегда.
+fn paint_hub<A>(sc: &Scene<'_, '_, '_, '_, A>, hc: Pos2, hr: f32, expand: f32) {
+    let (p, st, k, fade) = (sc.painter, sc.st, sc.k, sc.fade);
+    let hub = sc.inp.hub;
+    let hot = sc.inp.enabled && sc.inp.hovered == Some(TargetKey::Hub);
+    let bg = mul(
+        if hot { st.node_bg_hover } else { st.node_bg },
+        st.fill_opacity * fade,
+    );
+    fill_shape(p, Shape::Circle { c: hc, r: hr }, bg, mul(st.line, fade));
+    let e = easing::cubic_out(expand);
+    let fg = mul(if hot { st.fg_hover } else { st.fg }, fade);
+    if let Some(g) = &hub.glyph {
+        let ga = (1.0 - 2.0 * e).max(0.0);
+        if ga > 0.0 {
+            icon(p, hc, Some(g), "", st.icon_size, mul(fg, ga));
+        }
+    }
+    let pa = if hub.glyph.is_some() {
+        (2.0 * e - 1.0).max(0.0)
+    } else {
+        1.0
+    };
+    if pa > 0.0 {
+        let arm = hr * 0.3;
+        let rot = egui::emath::Rot2::from_angle((HUB_TURN * e).to_radians());
+        let s = Stroke::new((1.6 * k).max(1.0), mul(fg, pa));
+        for v in [vec2(arm, 0.0), vec2(0.0, arm)] {
+            let v = rot * v;
+            p.line_segment([hc - v, hc + v], s);
+        }
+    }
+    if let Some(v) = hub.progress {
+        progress_ring(p, hc, hr, v, k, mul(st.accent, fade));
+    }
+    if let Some(b) = hub.badge {
+        badge(p, hc, hr, b, st, k, fade);
+    }
+}
+
+/// Чипы раскрытого узла (вылет от родителя) и закрывающиеся (обратная
+/// ступенька на месте).
+fn paint_chips<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine, t: Timing) {
+    let frame = sc.frame;
+    let nodes = sc.radial.nodes_slice();
+    let parent_c = frame
+        .open_slot
+        .and_then(|i| sc.slots.get(i))
+        .map_or(sc.center, |s| circle_of(s.shape).0);
+    let m = frame.chips.len();
+    for (j, (shape, ch)) in engine.chip_shapes().iter().zip(&frame.chips).enumerate() {
+        let p = anim::stagger(t.chips, j, m, t.chip_per);
+        let label = nodes
+            .get(ch.node_index)
+            .and_then(|nd| nd.children().get(ch.child_index))
+            .map_or("", |c| c.data().label());
+        let hot = sc.inp.enabled && sc.inp.hovered == Some(TargetKey::Chip(ch.id));
+        chip(sc, *shape, parent_c, p, ch.flags, hot, label);
+    }
+    let closing = engine.closing_chips();
+    let mc = closing.len();
+    for (j, cc) in closing.iter().enumerate() {
+        let p = anim::stagger(1.0 - t.chips, j, mc, t.chip_per);
+        let label = sc.radial.find(cc.id).map_or("", |v| v.data.label());
+        chip(
+            sc,
+            cc.shape,
+            cc.shape.bounds().center(),
+            p,
+            cc.flags,
+            false,
+            label,
+        );
+    }
+}
+
+/// Чип: пилюля, вылетающая из `from` к своей форме с перелётом; прижата к
+/// квадрату на каждом кадре (перелёт не выносит чип за край).
+fn chip<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    shape: Shape,
+    from: Pos2,
+    p: f32,
+    f: Flags,
+    hot: bool,
+    label: &str,
+) {
+    let (st, k) = (sc.st, sc.k);
+    let Shape::Pill { rect, r } = shape else {
+        return;
+    };
+    if p <= 0.0 {
+        return;
+    }
+    let q = anim::spring_overshoot(p);
+    let scale = CHIP_SCALE0 + (1.0 - CHIP_SCALE0) * q;
+    let size: Vec2 = rect.size() * scale;
+    let c = geom::clamp_chip(from + (rect.center() - from) * q, size, sc.inp.square, 2.0);
+    let rect = Rect::from_center_size(c, size);
+    let rad = (r * scale).min(size.y * 0.5);
+    let a = (p * 2.5).min(1.0) * sc.fade * if f.dimmed { DIM } else { 1.0 };
+    let bg = if hot { st.node_bg } else { st.node_bg_hover };
+    let bg = mul(
+        bg,
+        st.fill_opacity * a * if f.enabled { 1.0 } else { NODE_DISABLED_BG },
+    );
+    let matched = f.matched && !f.dimmed;
+    let line = if f.selected || matched {
+        st.accent
+    } else if hot {
+        st.fg_dim
+    } else {
+        st.line
+    };
+    if matched {
+        let halo = Stroke::new(3.0 * k, mul(st.accent, 0.16 * a));
+        sc.painter.rect_stroke(
+            rect.expand(2.5 * k),
+            rad + 2.5 * k,
+            halo,
+            StrokeKind::Middle,
+        );
+    }
+    fill_shape(sc.painter, Shape::Pill { rect, r: rad }, bg, mul(line, a));
+    let fg = if !f.enabled {
+        st.fg_disabled
+    } else if f.selected || f.checked == Some(true) {
+        st.accent
+    } else if hot {
+        st.fg_hover
+    } else {
+        st.fg
+    };
+    let size_pt = ((11.5 * k).max(8.0) * scale * 2.0).round() * 0.5;
+    let max_w = rect.width() - 16.0 * k;
+    text(
+        sc.painter,
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        size_pt,
+        None,
+        mul(fg, a),
+        max_w,
+    );
+}
+
+/// Строка состояния внизу квадрата: название и живая часть.
+fn paint_status<A>(sc: &Scene<'_, '_, '_, '_, A>, expand: f32) {
+    let (p, st, k, sq) = (sc.painter, sc.st, sc.k, sc.inp.square);
+    let focus = sc.inp.hovered.and_then(|key| sc.frame.resolve_key(key));
+    let s = status(sc.radial, sc.frame, focus);
+    let title = match s.title {
+        StatusTitle::Label(l) => l,
+        StatusTitle::More { .. } => TEXT_MORE,
+        StatusTitle::BackToStart { .. } => TEXT_BACK,
+        StatusTitle::None => TEXT_PICK,
+    };
+    let live = live_text(&s.live, s.title, s.hint);
+    let a = expand * sc.fade;
+    let max_w = sq.width() - 2.0 * EDGE * k;
+    let small = (12.0 * k).max(9.0);
+    let big = (14.0 * k).max(10.0);
+    let bottom = sq.bottom() - 12.0 * k;
+    let bottom = if bottom.is_finite() { bottom } else { 0.0 };
+    let base = egui::pos2(sc.center.x, bottom);
+    let title_bottom = if sc.inp.class == Class::Tiny {
+        bottom
+    } else {
+        let dim = mul(st.fg_dim, a);
+        let r = text(
+            p,
+            base,
+            Align2::CENTER_BOTTOM,
+            &live,
+            small,
+            None,
+            dim,
+            max_w,
+        );
+        // Высота строки — по шрифту, даже если живой части нет.
+        if r.is_positive() {
+            r.top() - 2.0 * k
+        } else {
+            bottom - small * 1.3 - 2.0 * k
+        }
+    };
+    let pos = egui::pos2(sc.center.x, title_bottom);
+    text(
+        p,
+        pos,
+        Align2::CENTER_BOTTOM,
+        title,
+        big,
+        None,
+        mul(st.fg, a),
+        max_w,
+    );
 }
 
 /// Живая часть строки состояния.
@@ -729,7 +978,7 @@ fn live_text(live: &StatusLive, title: StatusTitle<'_>, hint: Option<&str>) -> S
             (None, StatusTitle::More { matches } | StatusTitle::BackToStart { matches })
                 if matches > 0 =>
             {
-                format!("совпадений на других страницах: {matches}")
+                format!("{TEXT_MATCHES_ELSEWHERE}{matches}")
             }
             _ => String::new(),
         },
@@ -746,83 +995,48 @@ fn format_value(v: f32) -> String {
     }
 }
 
-/// Чип: пилюля, вылетающая из `from` к своей форме с перелётом; прижата к
-/// квадрату на каждом кадре (перелёт не выносит чип за край).
-#[expect(clippy::too_many_arguments, reason = "плоские параметры чипа")]
-fn chip(
-    painter: &Painter,
-    shape: Shape,
-    from: Pos2,
-    p: f32,
-    f: Flags,
-    hot: bool,
-    label: &str,
-    st: &RadialStyle,
-    k: f32,
-    bounds: Rect,
-    fade: f32,
-) {
-    if p <= 0.0 {
-        return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::epaint::Shape as EShape;
+    use egui::pos2;
+    use egui_test_rig::Rig;
+
+    /// Контур фокуса — 1 px целиком внутри формы: круг, пилюля, шестигранник.
+    #[test]
+    fn focus_outline_is_inside_shape() {
+        let c = pos2(50.0, 50.0);
+        let pill = Rect::from_min_size(pos2(0.0, 0.0), vec2(78.0, 26.0));
+        let out = Rig::new([200.0, 200.0]).frame(vec![], |ui| {
+            let p = ui.painter();
+            focus_outline(p, Shape::Circle { c, r: 20.0 }, Color32::RED);
+            focus_outline(
+                p,
+                Shape::Pill {
+                    rect: pill,
+                    r: 13.0,
+                },
+                Color32::RED,
+            );
+            focus_outline(p, Shape::Hex { c, s: 20.0 }, Color32::RED);
+        });
+        let shapes = out.flat();
+        let circle = shapes
+            .iter()
+            .find_map(|s| match s {
+                EShape::Circle(cs) => Some(*cs),
+                _ => None,
+            })
+            .expect("круг");
+        assert!((circle.radius + circle.stroke.width * 0.5 - 20.0).abs() < 1e-4);
+        assert_eq!(circle.fill, Color32::TRANSPARENT);
+        let rect = out.rects().into_iter().next().expect("пилюля");
+        assert_eq!(rect.stroke_kind, StrokeKind::Inside);
+        assert_eq!(rect.rect, pill);
+        let hex = out.paths().into_iter().next().expect("шестигранник");
+        // Внешний край штриха у ребра = апофема вершин + 0,5 = апофема формы.
+        let cos30 = 30.0_f32.to_radians().cos();
+        let s_in = (hex.points[0] - c).length();
+        assert!((s_in * cos30 + 0.5 - 20.0 * cos30).abs() < 1e-3);
     }
-    let Shape::Pill { rect, r } = shape else {
-        return;
-    };
-    let q = anim::spring_overshoot(p);
-    let full_h = rect.height().max(1.0);
-    let size: Vec2 = rect.size() * (CHIP_SCALE0 + (1.0 - CHIP_SCALE0) * q);
-    let c = from + (rect.center() - from) * q;
-    let c = geom::clamp_chip(c, size, bounds, 2.0);
-    let rect = Rect::from_center_size(c, size);
-    let a = (p * 2.5).min(1.0) * fade * if f.dimmed { DIM } else { 1.0 };
-    let bg = if hot { st.node_bg } else { st.node_bg_hover };
-    let bg = mul(
-        bg,
-        st.fill_opacity * a * if f.enabled { 1.0 } else { NODE_DISABLED_BG },
-    );
-    let marked = f.selected;
-    let line = if marked || (f.matched && !f.dimmed) {
-        st.accent
-    } else if hot {
-        st.fg_dim
-    } else {
-        st.line
-    };
-    let rad = (r * size.y / full_h).min(size.y * 0.5);
-    if f.matched && !f.dimmed {
-        painter.rect_stroke(
-            rect.expand(2.5 * k),
-            rad + 2.5 * k,
-            Stroke::new(3.0 * k, mul(st.accent, 0.16 * a)),
-            StrokeKind::Middle,
-        );
-    }
-    painter.rect(
-        rect,
-        rad,
-        bg,
-        Stroke::new(1.0, mul(line, a)),
-        StrokeKind::Inside,
-    );
-    let fg = if !f.enabled {
-        st.fg_disabled
-    } else if marked || f.checked == Some(true) {
-        st.accent
-    } else if hot {
-        st.fg_hover
-    } else {
-        st.fg
-    };
-    let size_pt = (11.5 * k).max(8.0) * (CHIP_SCALE0 + (1.0 - CHIP_SCALE0) * q);
-    let size_pt = (size_pt * 2.0).round() * 0.5;
-    text(
-        painter,
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        size_pt,
-        None,
-        mul(fg, a),
-        rect.width() - 16.0 * k,
-    );
 }

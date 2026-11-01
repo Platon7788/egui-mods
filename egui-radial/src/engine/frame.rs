@@ -506,6 +506,10 @@ impl Frame {
 
     /// Забрать накопленные признаки пропажи `(выбранного, раскрытого)` и
     /// сбросить их.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "предупреждение о пропаже — Task 13/17")
+    )]
     pub(crate) fn take_dropped(&mut self) -> (bool, bool) {
         let r = (self.dropped_selected, self.dropped_open);
         self.dropped_selected = false;

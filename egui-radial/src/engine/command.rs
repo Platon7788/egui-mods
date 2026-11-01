@@ -22,12 +22,16 @@ pub(crate) enum Command {
     Activate(TargetKey),
     /// Шаг значения на `delta` шагов (←/→, колесо при `wheel_step`, AccessKit
     /// Increment/Decrement).
+    #[cfg_attr(not(test), expect(dead_code, reason = "шаг — Task 12"))]
     Step { target: TargetKey, delta: i32 },
     /// Закрыть чипы (Esc, клик вне).
+    #[cfg_attr(not(test), expect(dead_code, reason = "Esc и клик вне — Task 10/11"))]
     CloseChips,
     /// Следующая страница по циклу.
+    #[cfg_attr(not(test), expect(dead_code, reason = "клавиатура — Task 10"))]
     NextPage,
     /// Свернуть/развернуть панель.
+    #[cfg_attr(not(test), expect(dead_code, reason = "сочетания клавиш — Task 10"))]
     ToggleCollapse,
     /// Нажатие хаба: в классе `Hub` — `HubClicked` (что показать, решает
     /// приложение), иначе — свернуть/развернуть.

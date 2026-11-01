@@ -40,11 +40,12 @@ pub struct Orbit<'a> {
     pub(crate) align: Align2,
     pub(crate) focus: Focus,
     pub(crate) hub: Hub<'a>,
+    pub(crate) backdrop: bool,
 }
 
 impl<'a> Orbit<'a> {
     /// Панель с солью `id`. У встроенных размещений `Id` экземпляра —
-    /// `ui.scope_id().with(id)`; два экземпляра на одном `Id` в одном
+    /// `ui.scope_id().with_salt(IdSalt::new(id))`; два экземпляра на одном `Id` в одном
     /// проходе — паника в debug.
     pub fn new(id: impl AsIdSalt) -> Self {
         Self {
@@ -60,7 +61,19 @@ impl<'a> Orbit<'a> {
             align: Align2::CENTER_CENTER,
             focus: Focus::default(),
             hub: Hub::default(),
+            backdrop: false,
         }
+    }
+
+    /// Подложка площади — диск цвета `RadialStyle::bg` под кольцом (по
+    /// умолчанию **выключена**: пустое место панели прозрачно и пропускает
+    /// ввод миру). Включённая подложка — нарисованный непрозрачный элемент и
+    /// потому **поглощает** нажатия (без действия; область — описанный около
+    /// диска квадрат, как у узлов). `fill_opacity` умножает её цвет. Полезна
+    /// для HUD над пёстрым миром.
+    pub fn backdrop(mut self, on: bool) -> Self {
+        self.backdrop = on;
+        self
     }
 
     /// Стиль (по умолчанию — `RadialStyle::from_visuals` текущего `Ui`).
