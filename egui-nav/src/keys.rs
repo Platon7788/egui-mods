@@ -6,7 +6,6 @@ use crate::rows::Row;
 
 /// Клавиша навигации.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Task 4: вид переводит события egui в `NavKey`.
 pub(crate) enum NavKey {
     Up,
     Down,
@@ -19,7 +18,6 @@ pub(crate) enum NavKey {
 
 /// Решение автомата.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Task 4: вид применяет результат к состоянию.
 pub(crate) enum KeyResult {
     /// Ничего не делать.
     None,
@@ -39,7 +37,6 @@ pub(crate) enum KeyResult {
 /// Без фокуса (или с устаревшим, которого нет в списке) `Down` и `Home`
 /// берут первую включённую строку, `Up` и `End` — последнюю, остальные
 /// клавиши ничего не делают.
-#[allow(dead_code)] // Task 4: вызывается видом.
 pub(crate) fn step(rows: &[Row], current: Option<&NavId>, key: NavKey) -> KeyResult {
     let first = || rows.iter().find(|r| r.enabled);
     let last = || rows.iter().rev().find(|r| r.enabled);

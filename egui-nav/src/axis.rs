@@ -33,7 +33,7 @@ pub(crate) fn icon_axis(style: &NavStyle) -> f32 {
 /// Геометрия строки `row` на глубине `depth`. Глубина сдвигает только подпись.
 pub(crate) fn row_geom(row: Rect, depth: u8, style: &NavStyle, has_icon: bool) -> RowGeom {
     let s = style.normalized();
-    let cx = row.left() + s.mini_width / 2.0;
+    let cx = row.left() + icon_axis(&s);
     let icon_rect = Rect::from_center_size(Pos2::new(cx, row.center().y), Vec2::splat(s.icon_size));
     let base = if has_icon {
         icon_rect.right() + ICON_GAP

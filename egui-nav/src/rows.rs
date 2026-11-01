@@ -6,12 +6,10 @@ use crate::model::{Nav, NavId, NodeRef};
 use crate::state::{NavMode, NavState};
 
 /// Наибольшая поддерживаемая глубина вложенности.
-#[allow(dead_code)] // Task 4: вызов `visible_rows` из вида.
 const MAX_DEPTH: usize = 32;
 
 /// Вид строки.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Task 4: виды рисуют строки по `kind`.
 pub(crate) enum RowKind {
     /// Заголовок группы.
     GroupHeader,
@@ -21,7 +19,6 @@ pub(crate) enum RowKind {
 
 /// Строка плоского списка.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Task 4: виды читают `depth`, `kind`, `expanded`.
 pub(crate) struct Row {
     /// Идентификатор узла.
     pub id: NavId,
@@ -46,7 +43,6 @@ pub(crate) struct Row {
 /// без заголовков, только пункты верхнего уровня (дети открываются во
 /// всплывающем окне, а не строками); `Hidden` строк не даёт. Невидимые
 /// пункты (с поддеревом) отсутствуют, закреплённая группа идёт последней.
-#[allow(dead_code)] // Task 4: вызывается видом.
 pub(crate) fn visible_rows<A>(nav: &Nav<A>, state: &NavState, mode: NavMode) -> Vec<Row> {
     if mode == NavMode::Hidden {
         return Vec::new();
@@ -69,11 +65,15 @@ pub(crate) fn visible_rows<A>(nav: &Nav<A>, state: &NavState, mode: NavMode) -> 
         let depth = u8::try_from(node.depth).unwrap_or(u8::MAX);
         match node.node {
             NodeRef::Group(group) => {
-                let open = !group.collapsible || state.is_group_open(&node.id);
+                // Группа без заголовка (`Group::new("")`, типично закреплённый
+                // низ) строки-заголовка не имеет: свернуть её нечем, поэтому
+                // она всегда раскрыта.
+                let titled = !group.title.is_empty();
+                let open = !group.collapsible || !titled || state.is_group_open(&node.id);
                 if !open && !mini {
                     skip_deeper_than = Some(0);
                 }
-                if !mini {
+                if !mini && titled {
                     rows.push(Row {
                         expandable: group.collapsible,
                         expanded: open,
@@ -211,6 +211,18 @@ mod tests {
             ids(&rows),
             ["Верх", "Верх/А", "Сред", "Сред/Б", "Низ", "Низ/Настройки"]
         );
+    }
+
+    #[test]
+    fn untitled_group_has_no_header_and_is_always_open() {
+        let nav = Nav::new().pinned_bottom(Group::new("").item(leaf("Настройки", 9)));
+        let mut state = NavState::default();
+        // Даже устаревшее «свёрнуто» не прячет пункты: заголовка, чтобы
+        // раскрыть группу, нет.
+        state.set_group_open(&NavId::new(""), false);
+        let rows = visible_rows(&nav, &state, NavMode::Expanded);
+        assert_eq!(ids(&rows), ["/Настройки"]);
+        assert_eq!(rows[0].kind, RowKind::Item);
     }
 
     #[test]

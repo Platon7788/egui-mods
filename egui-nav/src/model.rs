@@ -343,7 +343,6 @@ pub(crate) enum NodeRef<'a, A> {
 
 /// Узел обхода [`Nav::walk`]: узел дерева с вычисленным идентификатором.
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // Поля `depth`, `pinned`, `node` читает вид (Task 3/4).
 pub(crate) struct NavNode<'a, A> {
     /// Идентификатор (явный или по пути).
     pub id: NavId,

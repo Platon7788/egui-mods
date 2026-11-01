@@ -9,15 +9,15 @@
 
 #![deny(unsafe_code)]
 
-// Геометрия пока не используется видами (они появятся на следующих задачах).
-#[allow(dead_code)]
 mod axis;
 mod keys;
 mod model;
 mod rows;
+mod sidebar;
 mod state;
 mod style;
 
 pub use model::{Badge, BadgeKind, FlatItem, Glyph, Group, Item, Nav, NavId};
+pub use sidebar::{Header, NavOutput, Sidebar};
 pub use state::{NavMode, NavState};
 pub use style::{NavStyle, Side};
