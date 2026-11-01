@@ -256,6 +256,32 @@ pub(crate) fn class(diameter: f32, prev: Option<Class>) -> Class {
     Class::plain(d)
 }
 
+/// Класс с нижней границей полноценного вида `min` (`Size::Fit { min }`,
+/// спека §4.1): меньше `min` — [`Class::Hub`], иначе [`class`], причём его
+/// `Hub` при диаметре не меньше `min` становится `Tiny`. Гистерезис ±8 pt
+/// действует и на границе `min`. `Size::Fixed` передаёт `min = 160`, и
+/// результат совпадает с [`class`].
+#[must_use]
+pub(crate) fn class_with_min(diameter: f32, min: f32, prev: Option<Class>) -> Class {
+    let d = finite_or(diameter, 0.0);
+    let min = non_negative_or(min, TINY_MIN);
+    let hub = match prev {
+        Some(Class::Hub) => d < min + HYSTERESIS,
+        Some(_) => d < min - HYSTERESIS,
+        None => d < min,
+    };
+    if hub {
+        return Class::Hub;
+    }
+    match class(d, prev.filter(|&p| p != Class::Hub)) {
+        Class::Hub => Class::Tiny,
+        c => c,
+    }
+}
+
+/// Нижняя граница полноценного вида по умолчанию (`Size::Fit { min }`).
+pub(crate) const FIT_MIN_DEFAULT: f32 = TINY_MIN;
+
 /// Верхняя граница `Size::Fit { max }` по умолчанию (спека §4.1). Общая для
 /// [`fit`] и умолчания `Size`.
 pub(crate) const FIT_MAX_DEFAULT: f32 = 640.0;
@@ -636,6 +662,31 @@ mod tests {
         assert_eq!(class(340.0, Some(Class::Full)), Class::Compact);
         assert_eq!(class(368.1, Some(Class::Compact)), Class::Full);
         assert_eq!(class(100.0, Some(Class::Full)), Class::Hub);
+    }
+
+    #[test]
+    fn class_with_min_moves_hub_edge_and_keeps_hysteresis() {
+        // min = 160 — то же, что `class`.
+        for d in [100.0, 159.9, 160.0, 219.9, 300.0, 480.0, f32::NAN] {
+            assert_eq!(class_with_min(d, TINY_MIN, None), class(d, None), "d={d}");
+        }
+        // Своя граница выше 160: меньше неё — Hub.
+        assert_eq!(class_with_min(250.0, 300.0, None), Class::Hub);
+        assert_eq!(class_with_min(300.0, 300.0, None), Class::Compact);
+        // Граница ниже 160: от неё — Tiny, а не Hub.
+        assert_eq!(class_with_min(120.0, 100.0, None), Class::Tiny);
+        assert_eq!(class_with_min(99.0, 100.0, None), Class::Hub);
+        // Дрожание ±5 у границы min не мигает.
+        for start in [Class::Hub, Class::Compact] {
+            let mut cur = start;
+            for i in 0..50 {
+                let d = 300.0 + if i % 2 == 0 { 5.0 } else { -5.0 };
+                cur = class_with_min(d, 300.0, Some(cur));
+                assert_eq!(cur, start);
+            }
+        }
+        // Мусорный min — умолчание 160.
+        assert_eq!(class_with_min(150.0, f32::NAN, None), Class::Hub);
     }
 
     #[test]

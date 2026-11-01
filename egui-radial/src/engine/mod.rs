@@ -8,18 +8,22 @@
 //!   узлов, чипы раскрытого узла, совпадения фильтра, строка состояния;
 //! - [`filter`] — кэш свёрнутых подписей и подстрочный поиск;
 //! - [`command`] — применение одной команды к состоянию с событиями;
-//! - [`events`] — публичные `RadialEvent` / `RadialOutput`.
+//! - [`events`] — публичные `RadialEvent` / `RadialOutput`;
+//! - [`input`] — ввод указателя: узлы-виджеты, фильтр `resolve`, закрепление
+//!   нажатия, поглощение нарисованного.
 //!
-//! Раскладки — в `crate::arrange`. Ввод, рисование и размещения подключаются
-//! в Task 8+.
+//! Раскладки — в `crate::arrange`, размещения — в `crate::place`. Рисование,
+//! клавиатура и доступность подключаются в Task 9+.
 
-// Движок подключается к `Ui` в Task 8+; до тех пор API используется тестами.
-#![cfg_attr(not(test), expect(dead_code, reason = "движок — Task 8+"))]
+// Строка состояния, закрывающиеся чипы и признаки пропажи ждут рисования
+// (Task 9); до тех пор их используют только тесты.
+#![cfg_attr(not(test), expect(dead_code, reason = "рисование — Task 9+"))]
 
 pub(crate) mod command;
 pub mod events;
 pub(crate) mod filter;
 pub(crate) mod frame;
+pub(crate) mod input;
 
 #[cfg(test)]
 mod tests;
