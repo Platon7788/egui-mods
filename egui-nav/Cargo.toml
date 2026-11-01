@@ -1,0 +1,24 @@
+[package]
+name         = "egui-nav"
+version      = "0.1.0"
+description  = "Панель навигации для egui: Sidebar, Rail, Switcher с единой осью значков"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+publish.workspace      = true
+
+[dependencies]
+egui.workspace = true
+egui-mods-core = { path = "../egui-mods-core" }
+serde          = { version = "1.0.229", features = ["derive"], optional = true }
+
+[dev-dependencies]
+egui-test-rig = { path = "../egui-test-rig" }
+
+[features]
+serde = ["dep:serde", "egui/serde"]
+
+[lints]
+workspace = true

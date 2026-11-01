@@ -1040,6 +1040,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-nav"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui-mods-core",
+ "egui-test-rig",
+ "serde",
+]
+
+[[package]]
 name = "egui-prof"
 version = "0.2.0"
 dependencies = [
