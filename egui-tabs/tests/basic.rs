@@ -495,7 +495,7 @@ fn overflow_dropdown_toggles_on_click_and_selection_activates_and_scrolls() {
     let names = ten_names();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let (mut tabs, ids) = tabs_of(&refs, classic_cfg());
-    let rig = warm_rig(Vec2::new(300.0, 300.0));
+    let rig = warm_rig(Vec2::new(300.0, 600.0));
     let _ = frame(&rig, &mut tabs);
     assert!(!egui::Popup::is_any_open(rig.ctx()), "до клика закрыт");
     // ▾: правый край, btn = tab_height - 4 = 20, отступ 4.
@@ -510,7 +510,9 @@ fn overflow_dropdown_toggles_on_click_and_selection_activates_and_scrolls() {
         "клик по ▾ открывает меню"
     );
 
-    // Пункт «tab_09» в меню (на ленте вкладка скрыта справа).
+    // Пункт «tab_09» в меню (на ленте вкладка скрыта справа). Меню с
+    // прокруткой раскладывается за пару кадров.
+    let _ = frame(&rig, &mut tabs);
     let out = frame(&rig, &mut tabs);
     let item = texts(&out)
         .into_iter()
@@ -2133,4 +2135,53 @@ fn closable_queries_respect_item_is_closable() {
     tabs.config.closable = false;
     assert!(tabs.others_closable(ids[0]).is_empty());
     assert!(tabs.to_right_closable(ids[0]).is_empty());
+}
+
+#[test]
+fn overflow_dropdown_scrolls_when_there_are_many_tabs() {
+    let names: Vec<String> = (0..80).map(|i| format!("tab_{i:02}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut tabs, ids) = tabs_of(&refs, classic_cfg());
+    let rig = warm_rig(Vec2::new(300.0, 300.0));
+    let _ = frame(&rig, &mut tabs);
+    let _ = click_show(
+        &rig,
+        &mut tabs,
+        Pos2::new(286.0, 12.0),
+        egui::PointerButton::Primary,
+    );
+    let _ = frame(&rig, &mut tabs);
+    let out = frame(&rig, &mut tabs);
+    let last = |out: &Out| texts(out).into_iter().find(|t| t.text == "tab_79");
+    assert!(
+        last(&out).is_none(),
+        "дальний пункт не рисуется за низом списка (список ограничен окном)"
+    );
+    // Колесо над списком листает его, дальний пункт въезжает в видимую часть.
+    let over = Pos2::new(200.0, 120.0);
+    let _ = rig.full(vec![mv(over)], egui::Modifiers::NONE, |ui| {
+        tabs.show(ui);
+    });
+    for _ in 0..40 {
+        let _ = rig.full(
+            vec![ev::wheel(Vec2::new(0.0, -80.0), egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+            |ui| {
+                tabs.show(ui);
+            },
+        );
+    }
+    let out = frame(&rig, &mut tabs);
+    let after = last(&out).expect("после прокрутки дальний пункт нарисован");
+    assert!(
+        after.pos.y + after.size.y <= after.clip.max.y + 1.0,
+        "после прокрутки пункт виден: pos {:?}, clip {:?}",
+        after.pos,
+        after.clip
+    );
+    assert!(
+        egui::Popup::is_any_open(rig.ctx()),
+        "список открыт, ids {}",
+        ids.len()
+    );
 }

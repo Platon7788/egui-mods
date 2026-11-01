@@ -1134,6 +1134,7 @@ impl<T: TabItem> TabControl<T> {
                 Pos2::new(right_x - btn_size - 4.0, top + 2.0),
                 Pos2::new(right_x - 4.0, top + 2.0 + btn_size),
             );
+            let scrolled_id = base_id.with("overflow_scrolled");
             let resp = ui.interact(r, base_id.with("overflow"), Sense::click());
             resp.widget_info(|| {
                 WidgetInfo::labeled(Role::Button, true, &self.config.overflow_label)
@@ -1161,21 +1162,43 @@ impl<T: TabItem> TabControl<T> {
                 .align(egui::RectAlign::BOTTOM_END)
                 .show(|ui| {
                     ui.set_min_width(180.0);
-                    for id in self.visual_order() {
-                        let Some(e) = self.entry(id).filter(|e| !e.f.closing) else {
-                            continue;
-                        };
-                        let mut text = egui::RichText::new(e.item.title());
-                        if !e.f.visible {
-                            text = text.italics();
-                        }
-                        if ui.selectable_label(self.active == Some(id), text).clicked() {
-                            want_activate = Some(id);
-                            ui.close();
-                        }
-                    }
+                    // Много вкладок: список не длиннее 60 % окна, дальше —
+                    // вертикальная прокрутка (колесо, полоса, стрелки).
+                    let max_h = (ctx.content_rect().height() * 0.6).max(120.0);
+                    // К активной пункт прокручивается один раз при открытии,
+                    // иначе колесо боролось бы с принудительной прокруткой.
+                    let first = !ctx
+                        .data(|d| d.get_temp::<bool>(scrolled_id))
+                        .unwrap_or(false);
+                    ctx.data_mut(|d| d.insert_temp(scrolled_id, true));
+                    // Постоянная узкая полоса, а не плавающая: её видно сразу.
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                    egui::ScrollArea::vertical()
+                        .max_height(max_h)
+                        .auto_shrink([true, true])
+                        .show(ui, |ui| {
+                            for id in self.visual_order() {
+                                let Some(e) = self.entry(id).filter(|e| !e.f.closing) else {
+                                    continue;
+                                };
+                                let mut text = egui::RichText::new(e.item.title());
+                                if !e.f.visible {
+                                    text = text.italics();
+                                }
+                                let is_active = self.active == Some(id);
+                                let item = ui.selectable_label(is_active, text);
+                                if first && is_active {
+                                    item.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                if item.clicked() {
+                                    want_activate = Some(id);
+                                    ui.close();
+                                }
+                            }
+                        });
                 });
             if !egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&resp)) {
+                ctx.data_mut(|d| d.remove_temp::<bool>(scrolled_id));
                 resp.on_hover_text(self.config.overflow_label.as_str());
             }
         }
