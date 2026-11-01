@@ -662,7 +662,7 @@ impl HostApp for Demo {
                             {
                                 icon_act = Some(Act::Panel);
                             }
-                            let tray = egui_icons::icons::ICON_MINIMIZE.codepoint;
+                            let tray = egui_icons::icons::ICON_VISIBILITY_OFF.codepoint;
                             if IconButton::new(tray, "В трей")
                                 .font(font)
                                 .show(ui, &style)
