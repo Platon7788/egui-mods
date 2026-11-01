@@ -1,7 +1,7 @@
 [package]
 name         = "egui-theme-kit"
 version      = "0.1.0"
-description  = "Реестр тем egui-custom-mods + мосты палитры в темы виджетов (hex/listing/graph/vtable/tabs/window/modal/toast/nav/prof/dock)"
+description  = "Реестр тем egui-custom-mods + мосты палитры в темы виджетов (hex/listing/graph/vtable/tabs/window/modal/toast/nav/radial/prof/dock)"
 edition.workspace      = true
 rust-version.workspace = true
 license.workspace      = true
@@ -32,6 +32,7 @@ egui-modal   = { path = "../../egui-modal", optional = true }
 egui-toast   = { path = "../../egui-toast", optional = true }
 egui-docking = { path = "../../egui-docking", optional = true }
 egui-nav     = { path = "../../egui-nav", optional = true }
+egui-radial  = { path = "../../egui-radial", optional = true }
 egui-icons   = { path = "../../egui-icons", optional = true }
 code-editor = { path = "../../code-editor", optional = true }
 
@@ -65,11 +66,13 @@ prof = ["dep:egui-prof", "vtable"]
 modal = ["dep:egui-modal"]
 toast = ["dep:egui-toast"]
 nav = ["dep:egui-nav"]
+# Круговые панели; от `egui-nav` не зависит.
+radial = ["dep:egui-radial"]
 # Цвета ролей значков `egui-icons`; `ActiveTheme` кладёт их в контекст.
 icons = ["dep:egui-icons"]
 # Док: вложенные темы вкладок и окон строятся теми же мостами.
 dock = ["dep:egui-docking", "tabs", "window"]
-widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "toast", "nav", "dock", "code-editor", "icons"]
+widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "toast", "nav", "radial", "dock", "code-editor", "icons"]
 
 [dev-dependencies]
 egui-test-rig = { path = "../../egui-test-rig" }

@@ -19,6 +19,9 @@ serde          = { version = "1.0.229", features = ["derive"], optional = true }
 egui-test-rig = { path = "../egui-test-rig" }
 # Проверка формата состояния (фича `serde`): JSON-roundtrip.
 serde_json    = "1.0.151"
+# Тест контраста мостом темы по всем пакам (цикл через dev-зависимость
+# допустим: мост `radial` зависит от этого крейта, не наоборот).
+egui-theme-kit = { path = "../Theme/egui-theme-kit", default-features = false, features = ["packs", "radial"] }
 
 # Счётчик выделений в глобальном аллокаторе: без каркаса libtest (его потоки
 # тоже выделяют память), проверка в `main`.

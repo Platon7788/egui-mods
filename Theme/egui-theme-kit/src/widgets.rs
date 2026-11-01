@@ -522,6 +522,50 @@ pub fn nav_theme(p: &ThemePalette) -> egui_nav::NavStyle {
     s
 }
 
+#[cfg(feature = "radial")]
+/// Тема `egui-radial` (круговые и сотовые панели).
+///
+/// База — [`egui_radial::RadialStyle::from_visuals`] от `Visuals` палитры
+/// (метрики и время остаются по умолчанию). Сверху: фон площади — `ground`
+/// (подписи узлов и строка состояния лежат на фоне панели); узел и хаб —
+/// `surface`, под курсором — `widget_hover_fill` (нейтральный сдвиг светлоты,
+/// без акцента: состояния — сменой цвета внутри формы); контуры — `outline`
+/// (`hair`, доведённый до 3:1); `warn`, `critical` — `warn`, `danger`.
+/// Цвета на формах доводятся `readable_on` до порога на **всех** фонах, где
+/// они рисуются (`ground`, узел, узел под курсором — чип в покое залит
+/// цветом наведения): `fg` — `ink` 12 % к `surface`, не ниже 4.5:1 (значок,
+/// подпись, текст чипа); `fg_hover` и контур фокуса — сам `ink`, не ниже
+/// 4.5:1; `fg_dim` — `muted`, не ниже 4.5:1 (живая часть строки состояния —
+/// текст); `accent` — `link` (акцент как текст), не ниже 4.5:1: им
+/// подписан выбранный чип, а сам `accent` паков на узле даёт лишь 3–4,2:1;
+/// `fg_disabled` — `ink` 60 % к `surface` (порог не требуется).
+/// От `egui-nav` мост не зависит.
+#[must_use]
+pub fn radial_theme(p: &ThemePalette) -> egui_radial::RadialStyle {
+    use egui_theme::{Rgba8, readable_on};
+    let to_rgba = |c: egui::Color32| Rgba8::rgb(c.r(), c.g(), c.b());
+    let mut s = egui_radial::RadialStyle::from_visuals(&egui_theme::visuals(p));
+    let hover = p.widget_hover_fill();
+    let bgs = [p.ground, p.surface, to_rgba(hover)];
+    let on = |c: Rgba8, min: f32| readable_on(c, &bgs, min).to_color32();
+    s.bg = p.ground.to_color32();
+    s.node_bg = p.surface.to_color32();
+    s.node_bg_hover = hover;
+    s.line = p.outline().to_color32();
+    s.fg = on(to_rgba(egui_theme::mix(p.ink, p.surface, 0.12)), 4.5);
+    s.fg_hover = on(p.ink, 4.5);
+    s.fg_dim = on(p.muted, 4.5);
+    s.fg_disabled = egui_theme::mix(p.ink, p.surface, 0.60);
+    // Акцент панели — ещё и текст (подпись выбранного чипа), поэтому не сам
+    // `accent` (в паках 3,0–4,2:1 на узле), а `link` — акцент, доведённый до
+    // 4.5:1.
+    s.accent = on(p.link(), 4.5);
+    s.focus_ring = s.fg_hover;
+    s.warn = p.warn.to_color32();
+    s.critical = p.danger.to_color32();
+    s
+}
+
 #[cfg(feature = "icons")]
 /// Цвета ролей значков `egui-icons`: создание — `ok`, правка — `accent`,
 /// откат — `warn`, удаление — `danger`. [`crate::ActiveTheme`] кладёт тему в
@@ -736,6 +780,8 @@ pub struct WidgetThemes {
     pub toast: egui_toast::ToastTheme,
     #[cfg(feature = "nav")]
     pub nav: egui_nav::NavStyle,
+    #[cfg(feature = "radial")]
+    pub radial: egui_radial::RadialStyle,
     #[cfg(feature = "prof")]
     pub prof: egui_prof::ProfTheme,
     #[cfg(feature = "dock")]
@@ -758,6 +804,7 @@ impl WidgetThemes {
             feature = "modal",
             feature = "toast",
             feature = "nav",
+            feature = "radial",
             feature = "dock",
             feature = "code-editor",
             feature = "icons"
@@ -786,6 +833,8 @@ impl WidgetThemes {
             toast: toast_theme(p),
             #[cfg(feature = "nav")]
             nav: nav_theme(p),
+            #[cfg(feature = "radial")]
+            radial: radial_theme(p),
             #[cfg(feature = "prof")]
             prof: prof_theme(p),
             #[cfg(feature = "dock")]
@@ -826,7 +875,8 @@ mod tests {
             feature = "window",
             feature = "modal",
             feature = "toast",
-            feature = "nav"
+            feature = "nav",
+            feature = "radial"
         )
     ))]
     fn each_palette(mut f: impl FnMut(&egui_theme::ThemePalette)) {
@@ -1165,6 +1215,66 @@ mod tests {
         });
     }
 
+    /// Круговая панель: форма стиля та же, что у `from_visuals` (метрики,
+    /// время и непрозрачность не тронуты, числа конечны), цвета — из палитры
+    /// и непрозрачны (кроме `fg_disabled` — порога нет, но тоже непрозрачен);
+    /// состояния — сдвиг светлоты, не акцент.
+    #[cfg(all(feature = "radial", feature = "packs"))]
+    #[test]
+    fn radial_theme_matches_from_visuals_shape() {
+        each_palette(|p| {
+            let s = radial_theme(p);
+            let base = egui_radial::RadialStyle::from_visuals(&egui_theme::visuals(p));
+            let metrics = |x: &egui_radial::RadialStyle| {
+                [
+                    x.node_size,
+                    x.ring_radius,
+                    x.hex_size,
+                    x.hub_size,
+                    x.chip_w,
+                    x.chip_h,
+                    x.chip_radius,
+                    x.chip_spread_deg,
+                    x.icon_size,
+                    x.anim_secs,
+                    x.stagger_ms,
+                    x.fill_opacity,
+                ]
+            };
+            assert_eq!(metrics(&s), metrics(&base), "метрики — как у from_visuals");
+            assert!(metrics(&s).iter().all(|v| v.is_finite() && *v > 0.0));
+            for (who, c) in [
+                ("fg", s.fg),
+                ("fg_hover", s.fg_hover),
+                ("fg_dim", s.fg_dim),
+                ("fg_disabled", s.fg_disabled),
+                ("node_bg", s.node_bg),
+                ("node_bg_hover", s.node_bg_hover),
+                ("line", s.line),
+                ("accent", s.accent),
+                ("focus_ring", s.focus_ring),
+                ("warn", s.warn),
+                ("critical", s.critical),
+                ("bg", s.bg),
+            ] {
+                assert!(c.is_opaque(), "{who} непрозрачен: {c:?}");
+            }
+            assert_eq!(s.bg, p.ground.to_color32());
+            assert_eq!(s.node_bg, p.surface.to_color32());
+            assert_eq!(s.node_bg_hover, p.widget_hover_fill());
+            assert_ne!(s.node_bg_hover, s.node_bg, "наведение различимо");
+            assert_ne!(s.node_bg_hover, s.accent, "наведение — не заливка акцентом");
+            assert_eq!(s.line, p.outline().to_color32());
+            assert_eq!(s.warn, p.warn.to_color32());
+            assert_eq!(s.critical, p.danger.to_color32());
+            assert_eq!(s.focus_ring, s.fg_hover);
+            assert_ne!(s.fg, s.fg_disabled);
+            // Полная проверка контраста — `egui-radial/tests/contrast.rs`.
+            let r = egui_mods_core::color::contrast_ratio(s.fg_hover, s.node_bg_hover);
+            assert!(r >= 4.5, "fg_hover на наведённом узле: {r:.2}:1");
+        });
+    }
+
     /// Кнопки модалки (обычная, основная, опасная) читаются в покое и под
     /// курсором: ≥ 4.5:1 во всех паках и в стандартных `Visuals` egui.
     #[cfg(feature = "modal")]
@@ -1375,6 +1485,7 @@ mod tests {
             assert_eq!(w.modal, modal_theme(p));
             assert_eq!(w.toast, toast_theme(p));
             assert_eq!(w.nav, nav_theme(p));
+            assert_eq!(w.radial, radial_theme(p));
             assert_eq!(dbg(&w.prof), dbg(&prof_theme(p)));
             assert_eq!(dbg(&w.dock), dbg(&dock_theme(p)));
             // Все мосты — из одной палитры: акцент один и тот же.

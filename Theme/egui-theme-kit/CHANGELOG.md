@@ -2,6 +2,10 @@
 
 ## Не выпущено
 
+### Мост `radial` (egui-radial, 2026-11-01)
+
+- Фича `radial` (входит в `widgets`, от `egui-nav` не зависит): `widgets::radial_theme(p)` → `egui_radial::RadialStyle` и поле `WidgetThemes::radial`. База — `RadialStyle::from_visuals` (метрики и время не меняются); фон площади — `ground`, узел и хаб — `surface`, под курсором — `widget_hover_fill` (нейтральный сдвиг, не акцент), контуры — `outline` (3:1), `warn`/`critical` — `warn`/`danger`. Цвета доведены `readable_on` на `ground`, узле и узле под курсором: `fg` ≥ 4.5:1, `fg_hover` и контур фокуса (= `ink`) ≥ 4.5:1, `fg_dim` (`muted`) ≥ 4.5:1, `accent` — `link` ≥ 4.5:1 (им подписан выбранный чип; сам `accent` паков на узле давал 3,0–4,2:1). Тест `radial_theme_matches_from_visuals_shape`; контраст по всем пакам — `egui-radial/tests/contrast.rs`; `scripts/check.sh` проверяет фичу отдельно.
+
 ### Мост `nav` (egui-nav, 2026-11-01)
 
 - Фича `nav` (входит в `widgets`): `widgets::nav_theme(p)` → `egui_nav::NavStyle` и поле `WidgetThemes::nav`. Фон — `surface`, выбранный пункт — нейтральный сдвиг `surface` к `ink` на 6 % (не акцент), разделители — `hair`, `accent`/`warn`/`critical` — `accent`/`warn`/`danger`; размеры не меняются. Тексты доведены `readable_on` на фоне панели и выбранной строки: `fg` ≥ 4.5:1, `fg_hover` (= `ink`) ≥ 4.5:1, `fg_dim` ≥ 3:1. Тест `nav_theme_has_readable_text_on_all_packs`; `scripts/check.sh` проверяет фичу отдельно.

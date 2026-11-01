@@ -2,7 +2,7 @@
 //!
 //! Собирает темы воедино: реестр паков для рантайма, мосты из палитры в темы
 //! виджетов (`egui-hex`, `egui-listing`, `egui-graph`, `egui-vtable`,
-//! `egui-tabs`, `egui-window`, `egui-modal`, `egui-toast`, `egui-nav`, `egui-prof`,
+//! `egui-tabs`, `egui-window`, `egui-modal`, `egui-toast`, `egui-nav`, `egui-radial`, `egui-prof`,
 //! `egui-docking`, `code-editor`). Безрамочное окно — `egui-host::chrome`.
 //!
 //! Зачем отдельный крейт: ядро [`egui_theme`] не может зависеть от паков

@@ -1,0 +1,561 @@
+//! Простой (Task 14, спека §10, §8 «Кадры в простое»): после **каждого**
+//! триггера панель перестаёт просить кадры — `repaint_delay == MAX`.
+//!
+//! Одна таблица триггеров, каждый — на свежей сцене: подготовка, ожидание
+//! покоя, триггер (кадры с событиями или смена данных приложения), затем
+//! кадры без событий. Таблица прогоняется дважды:
+//! - `animate(false)`: простой не позже **второго** кадра без событий (первый —
+//!   кадр, который egui делает сам после запроса панели или ввода);
+//! - с анимацией: простой не позже конца самой длинной анимации (бюджет 2 с) и
+//!   ещё два кадра — анимации конечны, повторных запросов нет.
+//!
+//! В обоих случаях после простоя ещё три кадра без событий — `MAX`.
+//!
+//! Сцена (экран 1000 × 600): мир — холст `CLICK | DRAG` (не фокусируемый) на весь экран;
+//! встроенная панель `show_in` в прямоугольнике слева (480 × 480 с центром
+//! (300, 300), `Size::Fit` — сужение окна меняет класс), сочетания включены;
+//! HUD `show_hud` (200 pt, `movable`) с центром (760, 480); popup
+//! `show_popup` (240 pt) у (760, 180); кнопка мира для возврата фокуса.
+//! Удержание во время самого удержания кадры просит по замыслу (§7.6) —
+//! проверяется простой после его конца (отмена отпусканием, уходом с формы,
+//! завершение).
+//!
+//! `Tiny`-popup детей (§7.5) и уход лупы (`HexField`) ещё не реализованы
+//! (этапы 2+): строк для них нет.
+
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
+
+use egui::accesskit::{self, Action};
+use egui::{Event, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Ui, pos2, vec2};
+use egui_radial::{
+    Badge, Child, Hub, Node, Orbit, Radial, RadialEvent, RadialId, RadialState, Selection, Size,
+};
+use egui_test_rig::{FrameOutput, Rig, ev};
+
+const M: Modifiers = Modifiers::NONE;
+const C: Pos2 = Pos2::new(300.0, 300.0);
+const RING: f32 = 124.0;
+/// Узлов на странице 0 (вместимость 7: шесть узлов и «Ещё»).
+const SLOTS: usize = 7;
+const HUD_C: Pos2 = Pos2::new(760.0, 480.0);
+const POP_C: Pos2 = Pos2::new(760.0, 180.0);
+const WIDE: [f32; 2] = [1000.0, 600.0];
+const NARROW: [f32; 2] = [700.0, 600.0];
+const HOLD: Duration = Duration::from_millis(600);
+/// Бюджет анимаций, кадров по 1/60 с (самая длинная — кольцо 0,9 с).
+const ANIM_BUDGET: usize = 120;
+
+const FIRE: usize = 0;
+const LIGHT: usize = 1;
+const THR: usize = 2;
+const MODE: usize = 3;
+const FIVE: usize = 4;
+const SIX: usize = 5;
+const NAV: usize = 6;
+
+fn node(i: usize) -> Pos2 {
+    let a = (-90.0 + 360.0 * i as f32 / SLOTS as f32).to_radians();
+    C + RING * vec2(a.cos(), a.sin())
+}
+
+/// Данные приложения и всё, что оно видело.
+struct Scene {
+    rig: Rig,
+    animate: bool,
+    state: RefCell<RadialState>,
+    hud_state: RefCell<RadialState>,
+    pop_state: RefCell<RadialState>,
+    pop_open: Cell<bool>,
+    filter: RefCell<String>,
+    light: Cell<bool>,
+    thr: Cell<f32>,
+    count: Cell<u32>,
+    progress: Cell<f32>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    button: Cell<Option<Id>>,
+    focused: Cell<bool>,
+}
+
+fn radial(s: &Scene) -> Radial<'static, u32> {
+    let mut r = Radial::new()
+        .node(Node::new("Огонь", 1).id("fire").hold_to_confirm(HOLD))
+        .node(Node::toggle("Свет", s.light.get()).id("light"))
+        .node(Node::stepper("Порог", s.thr.get(), 0.0..=1.0, 0.1).id("thr"))
+        .node(
+            Node::new("Режим", 3)
+                .id("mode")
+                .badge(Badge::count(s.count.get()))
+                .progress(s.progress.get())
+                .child(Child::new("Альфа", 31).id("alpha"))
+                .child(Child::new("Бета", 32).id("beta")),
+        )
+        .node(
+            Node::new("Пять", 5)
+                .id("five")
+                .shortcut(KeyboardShortcut::new(M, Key::F2)),
+        )
+        .node(Node::new("Шесть", 6).id("six"));
+    r.push(Node::new("Семь", 7).id("seven"));
+    r.push(Node::new("Восемь", 8).id("eight"));
+    r
+}
+
+fn small_radial() -> Radial<'static, u32> {
+    Radial::new()
+        .node(Node::new("А", 101))
+        .node(Node::new("Б", 102))
+        .node(Node::new("В", 103))
+}
+
+impl Scene {
+    fn new(animate: bool, accesskit: bool) -> Self {
+        let rig = Rig::new(WIDE);
+        let rig = if accesskit { rig.with_accesskit() } else { rig };
+        Self {
+            rig: rig.warmed_up(),
+            animate,
+            state: RefCell::default(),
+            hud_state: RefCell::default(),
+            pop_state: RefCell::default(),
+            pop_open: Cell::new(false),
+            filter: RefCell::default(),
+            light: Cell::new(false),
+            thr: Cell::new(0.5),
+            count: Cell::new(2),
+            progress: Cell::new(0.25),
+            events: RefCell::default(),
+            button: Cell::new(None),
+            focused: Cell::new(false),
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let screen = ui.max_rect();
+        let _ = ui.interact(screen, Id::unique("idle-world"), Sense::CLICK | Sense::DRAG);
+        let area = Rect::from_min_size(
+            pos2(60.0, 60.0),
+            vec2((screen.width() - 520.0).max(40.0), screen.height() - 120.0),
+        );
+        let hub = Hub::new()
+            .badge(Badge::count(self.count.get()))
+            .progress(self.progress.get());
+        let filter = self.filter.borrow().clone();
+        let out = Orbit::new("idle-main")
+            .size(Size::Fit {
+                min: 160.0,
+                max: 480.0,
+            })
+            .capacity(SLOTS)
+            .filter(&filter)
+            .shortcuts(true)
+            .animate(self.animate)
+            .hub(hub)
+            .show_in(ui, area, &radial(self), &mut self.state.borrow_mut());
+        self.focused.set(out.focused);
+        self.apply(out.events);
+
+        let ctx = ui.ctx().clone();
+        let out = Orbit::new("idle-hud")
+            .size(Size::Fixed(200.0))
+            .anchor(HUD_C)
+            .movable(true)
+            .animate(self.animate)
+            .show_hud(
+                &ctx,
+                Id::unique("idle-hud-layer"),
+                &small_radial(),
+                &mut self.hud_state.borrow_mut(),
+            );
+        self.apply(out.events);
+        let out = Orbit::new("idle-pop")
+            .size(Size::Fixed(240.0))
+            .selection(Selection::Momentary)
+            .animate(self.animate)
+            .show_popup(
+                &ctx,
+                POP_C,
+                self.pop_open.get(),
+                &small_radial(),
+                &mut self.pop_state.borrow_mut(),
+            );
+        if out.events.contains(&RadialEvent::Closed) {
+            self.pop_open.set(false);
+        }
+        self.apply(out.events);
+
+        let b = ui.put(
+            Rect::from_min_size(pos2(880.0, 10.0), vec2(100.0, 24.0)),
+            egui::Button::new("Мир"),
+        );
+        self.button.set(Some(b.id));
+    }
+
+    /// Приложение применяет события переключателя и шага.
+    fn apply(&self, evs: Vec<RadialEvent<u32>>) {
+        for e in &evs {
+            match *e {
+                RadialEvent::Toggled { id, on } if id == RadialId::new("light") => {
+                    self.light.set(on);
+                }
+                RadialEvent::Stepped { id, value } if id == RadialId::new("thr") => {
+                    self.thr.set(value);
+                }
+                _ => {}
+            }
+        }
+        self.events.borrow_mut().extend(evs);
+    }
+
+    fn frame(&self, events: Vec<Event>) -> FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    fn click(&self, p: Pos2) {
+        let _ = self.frame(vec![Event::PointerMoved(p)]);
+        let _ = self.frame(ev::click(p, M));
+    }
+
+    fn key(&self, k: Key) {
+        let _ = self.frame(ev::key(k, M));
+    }
+
+    /// Кадры без событий до покоя (с анимацией — до бюджета); `false` — не
+    /// успокоилась.
+    fn calm(&self) -> bool {
+        (0..=ANIM_BUDGET).any(|_| self.frame(vec![]).repaint_delay() == Duration::MAX)
+    }
+
+    fn take(&self) -> Vec<RadialEvent<u32>> {
+        std::mem::take(&mut self.events.borrow_mut())
+    }
+
+    fn has(&self, f: impl Fn(&RadialEvent<u32>) -> bool) -> bool {
+        self.events.borrow().iter().any(f)
+    }
+
+    /// Удержание «Огня» мышью: нажатие и `frames` кадров с зажатой кнопкой.
+    fn hold(&self, frames: usize) {
+        let p = node(FIRE);
+        let _ = self.frame(vec![Event::PointerMoved(p)]);
+        let _ = self.frame(vec![ev::pointer_button(
+            p,
+            egui::PointerButton::Primary,
+            true,
+            M,
+        )]);
+        for i in 0..frames {
+            let out = self.frame(vec![]);
+            // 30 кадров по 1/60 с — 0,5 с, удержание ещё идёт (0,6 с).
+            if i >= 30 {
+                continue;
+            }
+            assert_eq!(
+                out.repaint_delay(),
+                Duration::ZERO,
+                "во время удержания кадры идут (§7.6)"
+            );
+        }
+    }
+
+    fn release_at(&self, p: Pos2) {
+        let _ = self.frame(vec![ev::pointer_button(
+            p,
+            egui::PointerButton::Primary,
+            false,
+            M,
+        )]);
+    }
+
+    /// AccessKit-узел с подписью `label`.
+    fn ak_id(&self, label: &str) -> accesskit::NodeId {
+        let out = self.frame(vec![]);
+        let update = out.accesskit_update().expect("AccessKit включён");
+        update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("узел «{label}» в дереве AccessKit"))
+    }
+}
+
+/// Строка таблицы: имя, подготовка, триггер, проверка, что триггер сработал.
+struct Row {
+    name: &'static str,
+    accesskit: bool,
+    setup: fn(&Scene),
+    trigger: fn(&Scene),
+    done: fn(&Scene) -> bool,
+}
+
+fn nothing(_: &Scene) {}
+
+fn rows() -> Vec<Row> {
+    vec![
+        Row {
+            name: "раскрытие",
+            accesskit: false,
+            setup: |s| s.state.borrow_mut().collapsed = true,
+            trigger: |s| s.click(C),
+            done: |s| !s.state.borrow().collapsed,
+        },
+        Row {
+            name: "сворачивание",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| s.click(C),
+            done: |s| s.state.borrow().collapsed,
+        },
+        Row {
+            name: "выбор",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| s.click(node(FIVE)),
+            done: |s| s.state.borrow().selected == Some(RadialId::new("five").0),
+        },
+        Row {
+            name: "открытие чипов",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| s.click(node(MODE)),
+            done: |s| s.state.borrow().open == Some(RadialId::new("mode").0),
+        },
+        Row {
+            name: "закрытие чипов",
+            accesskit: false,
+            setup: |s| s.click(node(MODE)),
+            trigger: |s| s.click(node(MODE)),
+            done: |s| s.state.borrow().open.is_none(),
+        },
+        Row {
+            name: "фильтр набран (автопереход страницы)",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| {
+                *s.filter.borrow_mut() = "сем".to_owned();
+                let _ = s.frame(ev::text("м"));
+            },
+            done: |s| s.state.borrow().page == 1,
+        },
+        Row {
+            name: "фильтр очищен",
+            accesskit: false,
+            setup: |s| *s.filter.borrow_mut() = "сем".to_owned(),
+            trigger: |s| {
+                s.filter.borrow_mut().clear();
+                let _ = s.frame(ev::key(Key::Backspace, M));
+            },
+            done: |s| s.filter.borrow().is_empty(),
+        },
+        Row {
+            name: "смена страницы",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| s.click(node(NAV)),
+            done: |s| s.state.borrow().page == 1,
+        },
+        Row {
+            name: "смена бейджа и прогресса (узел и хаб)",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| {
+                s.count.set(17);
+                s.progress.set(0.8);
+                let _ = s.frame(vec![]);
+            },
+            done: |s| s.count.get() == 17,
+        },
+        Row {
+            name: "движение кометы",
+            accesskit: false,
+            setup: |s| s.click(node(FIVE)),
+            trigger: |s| s.click(node(SIX)),
+            done: |s| s.state.borrow().selected == Some(RadialId::new("six").0),
+        },
+        Row {
+            name: "удержание начато и отменено уходом с формы",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| {
+                s.hold(5);
+                let _ = s.frame(vec![Event::PointerMoved(C + vec2(0.0, 60.0))]);
+            },
+            done: |s| s.has(|e| matches!(e, RadialEvent::HoldCancelled { .. })),
+        },
+        Row {
+            name: "удержание отменено отпусканием",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| {
+                s.hold(5);
+                s.release_at(node(FIRE));
+            },
+            done: |s| s.has(|e| matches!(e, RadialEvent::HoldCancelled { .. })),
+        },
+        Row {
+            name: "удержание завершено",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| {
+                s.hold(40);
+                s.release_at(node(FIRE));
+            },
+            done: |s| s.has(|e| matches!(e, RadialEvent::Action(1))),
+        },
+        Row {
+            name: "popup открыт",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| {
+                s.pop_open.set(true);
+                let _ = s.frame(vec![]);
+            },
+            done: |s| s.pop_open.get(),
+        },
+        Row {
+            name: "popup закрыт, фокус вернулся",
+            accesskit: false,
+            setup: |s| {
+                let b = s.button.get().expect("кнопка мира");
+                s.rig.ctx().memory_mut(|m| m.request_focus(b));
+                let _ = s.frame(vec![]);
+                s.pop_open.set(true);
+            },
+            trigger: |s| s.key(Key::Escape),
+            done: |s| {
+                let b = s.button.get().expect("кнопка мира");
+                !s.pop_open.get() && s.rig.ctx().memory(|m| m.has_focus(b))
+            },
+        },
+        Row {
+            name: "перенос HUD",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| {
+                let grab = HUD_C + vec2(5.0, 5.0);
+                let _ = s.frame(vec![Event::PointerMoved(grab)]);
+                let _ = s
+                    .rig
+                    .drag(grab, grab + vec2(-60.0, -30.0), 4, M, |ui| s.draw(ui));
+            },
+            done: |s| s.has(|e| matches!(e, RadialEvent::Moved(_))),
+        },
+        Row {
+            name: "смена класса сужением окна",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| {
+                s.rig.set_size(NARROW);
+                let _ = s.frame(vec![]);
+            },
+            done: |s| s.rig.size().x == NARROW[0],
+        },
+        Row {
+            name: "смена класса расширением окна",
+            accesskit: false,
+            setup: |s| s.rig.set_size(NARROW),
+            trigger: |s| {
+                s.rig.set_size(WIDE);
+                let _ = s.frame(vec![]);
+            },
+            done: |s| s.rig.size().x == WIDE[0],
+        },
+        Row {
+            name: "roving клавиатурой",
+            accesskit: false,
+            setup: |s| {
+                s.key(Key::Tab);
+            },
+            trigger: |s| s.key(Key::ArrowRight),
+            done: |s| s.focused.get(),
+        },
+        Row {
+            name: "сочетание клавиш",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| s.key(Key::F2),
+            done: |s| s.has(|e| matches!(e, RadialEvent::Action(5))),
+        },
+        Row {
+            name: "шаг",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| s.click(node(THR) + vec2(12.0, 0.0)),
+            done: |s| (s.thr.get() - 0.6).abs() < 1e-4,
+        },
+        Row {
+            name: "переключатель",
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| s.click(node(LIGHT)),
+            done: |s| s.light.get(),
+        },
+        Row {
+            name: "действие AccessKit",
+            accesskit: true,
+            setup: nothing,
+            trigger: |s| {
+                let id = s.ak_id("Пять");
+                let _ = s.frame(vec![Event::AccessKitActionRequest(
+                    accesskit::ActionRequest {
+                        action: Action::Click,
+                        target_tree: accesskit::TreeId::ROOT,
+                        target_node: id,
+                        data: None,
+                    },
+                )]);
+            },
+            done: |s| s.has(|e| matches!(e, RadialEvent::Action(5))),
+        },
+    ]
+}
+
+/// Прогнать таблицу; `limit` — сколько кадров без событий допускается до
+/// простоя.
+fn run_table(animate: bool, limit: usize) {
+    let mut fails = Vec::new();
+    for row in rows() {
+        let s = Scene::new(animate, row.accesskit);
+        assert!(
+            s.calm(),
+            "«{}»: сцена не успокоилась до подготовки",
+            row.name
+        );
+        (row.setup)(&s);
+        if !s.calm() {
+            fails.push(format!("«{}»: подготовка не успокоилась", row.name));
+            continue;
+        }
+        let _ = s.take();
+        (row.trigger)(&s);
+        let mut idle_after = None;
+        for i in 1..=limit {
+            if s.frame(vec![]).repaint_delay() == Duration::MAX {
+                idle_after = Some(i);
+                break;
+            }
+        }
+        assert!((row.done)(&s), "«{}»: триггер не сработал", row.name);
+        match idle_after {
+            None => fails.push(format!("«{}»: кадры идут дольше {limit}", row.name)),
+            Some(_) => {
+                for k in 0..3 {
+                    if s.frame(vec![]).repaint_delay() != Duration::MAX {
+                        fails.push(format!("«{}»: снова кадр через {k}", row.name));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "простой нарушен:\n{}", fails.join("\n"));
+}
+
+#[test]
+fn idle_after_every_trigger() {
+    // Без анимации — не позже второго кадра без событий.
+    run_table(false, 2);
+    // С анимацией — не позже конца анимаций (+2 кадра).
+    run_table(true, ANIM_BUDGET + 2);
+}
