@@ -7,6 +7,8 @@
 //! При смене языка без `with_id` сохранённые выбор и раскрытие теряются —
 //! это документированное поведение, не ошибка.
 
+use std::collections::HashMap;
+#[cfg(debug_assertions)]
 use std::collections::HashSet;
 use std::fmt;
 
@@ -127,7 +129,8 @@ impl Badge {
 }
 
 /// Пункт навигации: подпись, действие и необязательные значок, бейдж,
-/// сочетание клавиш, подсказка, дети (дерево любой глубины).
+/// сочетание клавиш, дети (дерево любой глубины). Подсказка рейки
+/// (`Sidebar::tooltips_in_mini`, `Rail::tooltips`) — сама подпись.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Item<A> {
@@ -139,10 +142,12 @@ pub struct Item<A> {
     pub icon: Option<Glyph>,
     /// Бейдж.
     pub badge: Option<Badge>,
-    /// Сочетание клавиш: выбирает пункт и возвращает его действие.
+    /// Сочетание клавиш: выбирает пункт и возвращает его действие, как
+    /// клик. Срабатывает, только если вид держит сочетания
+    /// (`Sidebar/Rail/Switcher::shortcuts`, по умолчанию включено); у
+    /// контейнера (без действия) не срабатывает — его сочетание остаётся
+    /// остальным виджетам.
     pub shortcut: Option<KeyboardShortcut>,
-    /// Подсказка.
-    pub tooltip: Option<String>,
     /// Выключенный пункт виден, но не выбирается.
     pub enabled: bool,
     /// Невидимый пункт (и его дети) не показывается.
@@ -180,7 +185,6 @@ impl<A> Item<A> {
             icon: None,
             badge: None,
             shortcut: None,
-            tooltip: None,
             enabled: true,
             visible: true,
             children: Vec::new(),
@@ -221,17 +225,10 @@ impl<A> Item<A> {
         self
     }
 
-    /// Сочетание клавиш.
+    /// Сочетание клавиш (см. [`Item::shortcut`](Item#structfield.shortcut)).
     #[must_use]
     pub fn shortcut(mut self, shortcut: KeyboardShortcut) -> Self {
         self.shortcut = Some(shortcut);
-        self
-    }
-
-    /// Подсказка.
-    #[must_use]
-    pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
-        self.tooltip = Some(tooltip.into());
         self
     }
 
@@ -451,40 +448,52 @@ impl<A> Nav<A> {
     /// Обход дерева в прямом порядке (группа, затем её пункты вглубь;
     /// закреплённая группа последней) с вычисленными идентификаторами.
     ///
-    /// Правила id: явный `with_id`, иначе путь подписей от корня через `/` и,
-    /// если у одноимённого соседа есть предшественник, суффикс `#N` (`Файлы`,
-    /// `Файлы#1`). Повтор считается среди всех соседей, включая невидимых,
-    /// поэтому id не зависит от видимости. В debug дубликат id во всём `Nav`
-    /// (в том числе явного) — паника.
+    /// Правила id: явный `with_id`, иначе автоматический ключ — путь подписей
+    /// от корня через `/`; если у одноимённого соседа есть предшественник —
+    /// суффикс `#N` (`Файлы`, `Файлы#1`), и он остаётся в ключах потомков
+    /// (`А#1/Файлы`). В подписях экранируются `\` → `\\`, `/` → `\/`,
+    /// `#` → `\#`: группа `A/B` не совпадает с пунктом `B` группы `A`, а
+    /// подпись `Файлы#1` — со вторым `Файлы`. Повтор считается среди всех
+    /// соседей, включая невидимых, поэтому id не зависит от видимости. В
+    /// debug дубликат id во всём `Nav` (в том числе явного) — паника.
     ///
     /// Невидимые пункты и их потомки тоже входят в обход с `hidden == true`
     /// (их id нужны, чтобы не терять состояние); вид отбрасывает их сам.
+    ///
+    /// Цена — `O(узлов + длина подписей)`: номера повтора у длинных списков
+    /// соседей — через хэш, путь узла копируется один раз. Виды обходят
+    /// `Nav` ровно один раз за кадр.
     pub(crate) fn walk(&self) -> Vec<NavNode<'_, A>> {
+        #[cfg(test)]
+        WALKS.with(|w| w.set(w.get() + 1));
         let mut out = Vec::new();
-        let mut seen = HashSet::new();
-        let mut sibling_counts: Vec<(&str, usize)> = Vec::new();
+        let mut w = Walker {
+            out: &mut out,
+            path: Vec::new(),
+            #[cfg(debug_assertions)]
+            seen: HashSet::new(),
+        };
+        let count = self.groups.len() + usize::from(self.pinned_bottom.is_some());
+        let mut repeats = Repeats::new(count);
         let roots = self
             .groups
             .iter()
             .map(|g| (g, false))
             .chain(self.pinned_bottom.iter().map(|g| (g, true)));
         for (group, pinned) in roots {
-            let n = repeat_number(&mut sibling_counts, &group.title);
-            let path = vec![group.title.as_str()];
-            let id = resolve_id(group.id.as_ref(), &path_key(&path, n));
-            push(
-                &mut out,
-                &mut seen,
-                NavNode {
-                    id,
-                    depth: 0,
-                    path: path.clone(),
-                    pinned,
-                    node: NodeRef::Group(group),
-                    hidden: false,
-                },
+            let n = repeats.next(&group.title);
+            let key = auto_key(None, &group.title, n);
+            let idx = w.enter(
+                group.id.as_ref(),
+                &key,
+                0,
+                pinned,
+                NodeRef::Group(group),
+                false,
+                &group.title,
             );
-            walk_items(&group.items, &path, 1, pinned, false, &mut out, &mut seen);
+            w.items(&group.items, &key, 1, pinned, false);
+            w.leave(idx);
         }
         out
     }
@@ -524,68 +533,147 @@ impl<A> Nav<A> {
     }
 }
 
-fn walk_items<'a, A>(
-    items: &'a [Item<A>],
-    parent: &[&'a str],
-    depth: usize,
-    pinned: bool,
-    parent_hidden: bool,
-    out: &mut Vec<NavNode<'a, A>>,
-    seen: &mut HashSet<NavId>,
-) {
-    let mut sibling_counts: Vec<(&str, usize)> = Vec::new();
-    for item in items {
-        let n = repeat_number(&mut sibling_counts, &item.label);
-        let mut path = parent.to_vec();
-        path.push(item.label.as_str());
-        let id = resolve_id(item.id.as_ref(), &path_key(&path, n));
-        let hidden = parent_hidden || !item.visible;
-        push(
-            out,
-            seen,
-            NavNode {
-                id,
+#[cfg(test)]
+thread_local! {
+    /// Число обходов `Nav::walk` в этом потоке (тесты цены кадра).
+    pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Состояние обхода: выход, путь подписей текущего узла и (в debug) уже
+/// встреченные id.
+struct Walker<'a, 'o, A> {
+    out: &'o mut Vec<NavNode<'a, A>>,
+    /// Подписи от корня до текущего узла включительно.
+    path: Vec<&'a str>,
+    #[cfg(debug_assertions)]
+    seen: HashSet<NavId>,
+}
+
+impl<'a, A> Walker<'a, '_, A> {
+    /// Кладёт узел (путь пока пустой) и входит в него: путь растёт на
+    /// `label`. Путь узлу отдаёт [`Walker::leave`] после обхода детей.
+    /// Возвращает индекс узла.
+    #[allow(clippy::too_many_arguments)]
+    fn enter(
+        &mut self,
+        explicit: Option<&NavId>,
+        auto: &str,
+        depth: usize,
+        pinned: bool,
+        node: NodeRef<'a, A>,
+        hidden: bool,
+        label: &'a str,
+    ) -> usize {
+        let id = explicit.cloned().unwrap_or_else(|| NavId::new(auto));
+        // Проверка дубликатов — только в debug: в release ни вставки, ни
+        // клона id.
+        #[cfg(debug_assertions)]
+        {
+            let fresh = self.seen.insert(id.clone());
+            debug_assert!(fresh, "egui-nav: повторяющийся идентификатор `{id}`");
+        }
+        self.path.push(label);
+        self.out.push(NavNode {
+            id,
+            depth,
+            path: Vec::new(),
+            pinned,
+            node,
+            hidden,
+        });
+        self.out.len() - 1
+    }
+
+    /// Выход из узла `idx`: его путь — текущий (одна копия на узел).
+    fn leave(&mut self, idx: usize) {
+        self.out[idx].path.clone_from(&self.path);
+        self.path.pop();
+    }
+
+    fn items(
+        &mut self,
+        items: &'a [Item<A>],
+        parent_key: &str,
+        depth: usize,
+        pinned: bool,
+        parent_hidden: bool,
+    ) {
+        let mut repeats = Repeats::new(items.len());
+        for item in items {
+            let n = repeats.next(&item.label);
+            let key = auto_key(Some(parent_key), &item.label, n);
+            let hidden = parent_hidden || !item.visible;
+            let idx = self.enter(
+                item.id.as_ref(),
+                &key,
                 depth,
-                path: path.clone(),
                 pinned,
-                node: NodeRef::Item(item),
+                NodeRef::Item(item),
                 hidden,
-            },
-        );
-        walk_items(&item.children, &path, depth + 1, pinned, hidden, out, seen);
+                &item.label,
+            );
+            self.items(&item.children, &key, depth + 1, pinned, hidden);
+            self.leave(idx);
+        }
     }
 }
 
-/// Сколько одноимённых соседей уже встречено (номер повтора этого).
-fn repeat_number<'a>(counts: &mut Vec<(&'a str, usize)>, label: &'a str) -> usize {
-    if let Some((_, n)) = counts.iter_mut().find(|(l, _)| *l == label) {
+/// Список соседей длиннее этого считает повторы подписей хэшем; короче —
+/// линейным поиском без выделения памяти под таблицу.
+const LINEAR_REPEATS: usize = 8;
+
+/// Номера повтора подписей среди соседей одного списка.
+enum Repeats<'a> {
+    Linear(Vec<(&'a str, usize)>),
+    Hashed(HashMap<&'a str, usize>),
+}
+
+impl<'a> Repeats<'a> {
+    fn new(len: usize) -> Self {
+        if len > LINEAR_REPEATS {
+            Self::Hashed(HashMap::with_capacity(len))
+        } else {
+            Self::Linear(Vec::new())
+        }
+    }
+
+    /// Сколько одноимённых соседей уже встречено (номер повтора этого).
+    fn next(&mut self, label: &'a str) -> usize {
+        let n = match self {
+            Self::Linear(v) => match v.iter().position(|(l, _)| *l == label) {
+                Some(i) => &mut v[i].1,
+                None => {
+                    v.push((label, 0));
+                    &mut v.last_mut().expect("только что добавлен").1
+                }
+            },
+            Self::Hashed(m) => m.entry(label).or_insert(0),
+        };
         let current = *n;
         *n += 1;
         current
-    } else {
-        counts.push((label, 1));
-        0
     }
 }
 
-/// Автоматический ключ: путь через `/`, у повтора добавляется `#N`.
-fn path_key(path: &[&str], repeat: usize) -> String {
-    let mut key = path.join("/");
+/// Автоматический ключ: ключ родителя (`None` у группы), `/`,
+/// экранированная подпись и у повтора `#N`.
+fn auto_key(parent: Option<&str>, label: &str, repeat: usize) -> String {
+    let mut key = String::with_capacity(parent.map_or(0, str::len) + label.len() + 4);
+    if let Some(p) = parent {
+        key.push_str(p);
+        key.push('/');
+    }
+    for c in label.chars() {
+        if matches!(c, '\\' | '/' | '#') {
+            key.push('\\');
+        }
+        key.push(c);
+    }
     if repeat > 0 {
         key.push('#');
         key.push_str(&repeat.to_string());
     }
     key
-}
-
-fn resolve_id(explicit: Option<&NavId>, auto: &str) -> NavId {
-    explicit.cloned().unwrap_or_else(|| NavId::new(auto))
-}
-
-fn push<'a, A>(out: &mut Vec<NavNode<'a, A>>, seen: &mut HashSet<NavId>, node: NavNode<'a, A>) {
-    let fresh = seen.insert(node.id.clone());
-    debug_assert!(fresh, "egui-nav: повторяющийся идентификатор `{}`", node.id);
-    out.push(node);
 }
 
 #[cfg(test)]
@@ -670,6 +758,67 @@ mod tests {
                 .item(leaf("Х", 2)),
         );
         assert_eq!(nav.find(&2).unwrap().as_str(), "А/Х#1");
+    }
+
+    #[test]
+    fn auto_id_escapes_separators() {
+        // Группа «A/B» и пункт «B» группы «A»; подпись «Ф#1» и второй «Ф».
+        let nav = Nav::new().group(Group::new("A/B")).group(
+            Group::new("A")
+                .item(leaf("B", 1))
+                .item(leaf("Ф", 2))
+                .item(leaf("Ф", 3))
+                .item(leaf("Ф#1", 4))
+                .item(leaf("x\\y", 5)),
+        );
+        assert_eq!(
+            ids(&nav),
+            ["A\\/B", "A", "A/B", "A/Ф", "A/Ф#1", "A/Ф\\#1", "A/x\\\\y"]
+        );
+        // Пути подписей — без экранирования.
+        let flat = nav.flatten();
+        assert_eq!(flat[3].path, ["A", "Ф#1"]);
+    }
+
+    #[test]
+    fn repeat_number_of_parent_stays_in_child_ids() {
+        let nav = Nav::new()
+            .group(Group::new("А").item(leaf("Х", 1)))
+            .group(Group::new("А").item(leaf("Х", 2)));
+        assert_eq!(ids(&nav), ["А", "А/Х", "А#1", "А#1/Х"]);
+    }
+
+    #[test]
+    fn long_sibling_lists_number_repeats_like_short_ones() {
+        // Больше `LINEAR_REPEATS` соседей — номера через хэш, тот же порядок.
+        let mut g = Group::new("Г");
+        for i in 0..40 {
+            g = g.item(leaf(if i % 2 == 0 { "Ч" } else { "Н" }, i));
+        }
+        let nav = Nav::new().group(g);
+        let walked = nav.walk();
+        assert_eq!(walked[1].id.as_str(), "Г/Ч");
+        assert_eq!(walked[3].id.as_str(), "Г/Ч#1");
+        assert_eq!(walked[39].id.as_str(), "Г/Ч#19");
+        assert_eq!(walked[40].id.as_str(), "Г/Н#19");
+        assert_eq!(walked[40].path, ["Г", "Н"]);
+    }
+
+    #[test]
+    fn walk_paths_are_label_paths() {
+        let nav = Nav::new().group(
+            Group::new("А").item(Item::container("К").child(leaf("Л", 1).child(leaf("М", 2)))),
+        );
+        let paths: Vec<Vec<&str>> = nav.walk().into_iter().map(|n| n.path).collect();
+        assert_eq!(
+            paths,
+            [
+                vec!["А"],
+                vec!["А", "К"],
+                vec!["А", "К", "Л"],
+                vec!["А", "К", "Л", "М"]
+            ]
+        );
     }
 
     #[test]

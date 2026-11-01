@@ -88,6 +88,25 @@ impl<'n, A> Lookup<'n, A> {
         &self.nodes[i + 1..i + 1 + len]
     }
 
+    /// Сам узел и его предки от ближайшего к группе (пусто, если узла нет).
+    /// Предок — ближайший раньше в обходе узел меньшей глубины.
+    pub(crate) fn self_and_ancestors<'s>(&'s self, id: &NavId) -> impl Iterator<Item = &'s NavId> {
+        let start = self.index.get(id).copied();
+        let mut depth = start.map_or(0, |i| self.nodes[i].depth + 1);
+        let upto = start.map_or(0, |i| i + 1);
+        self.nodes[..upto]
+            .iter()
+            .rev()
+            .filter(move |n| {
+                let up = n.depth < depth;
+                if up {
+                    depth = n.depth;
+                }
+                up
+            })
+            .map(|n| &n.id)
+    }
+
     /// Есть ли у узла видимые дети.
     pub(crate) fn has_children(&self, id: &NavId) -> bool {
         self.get(id)

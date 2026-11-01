@@ -331,15 +331,17 @@ fn esc_in_panel_returns_focus_to_marked_rail_row() {
 #[test]
 fn collapsing_panel_with_focus_inside_moves_focus_to_rail() {
     let mut s = Stand::with(sample(), SIZE, collapsible());
-    s.key(Key::Tab);
+    // Порядок Tab: рейка, кнопка сворачивания в заголовке панели, панель.
     let out = s.key(Key::Tab);
-    // Вторая точка — кнопка сворачивания, третья — панель.
-    let label = focused_label(&out);
-    if label.as_deref() == Some("Свернуть панель") {
-        s.key(Key::Tab);
-    }
-    let out = s.frame(vec![]);
-    assert_eq!(focused_label(&out).as_deref(), Some("Обзор"));
+    assert_eq!(focused_label(&out).as_deref(), Some("Анализ"), "рейка");
+    let out = s.key(Key::Tab);
+    assert_eq!(
+        focused_label(&out).as_deref(),
+        Some("Свернуть панель"),
+        "кнопка"
+    );
+    let out = s.key(Key::Tab);
+    assert_eq!(focused_label(&out).as_deref(), Some("Обзор"), "панель");
     s.state.set_mode("t", NavMode::Mini);
     let out = s.settle_anim();
     assert_eq!(
@@ -438,4 +440,47 @@ fn accesskit_tree_roles_in_panel() {
     assert!(more.is_disabled());
     s.click_button("Ещё");
     assert_eq!(s.actions, [Act::Branch, Act::Settings]);
+}
+
+// ---- Фокус, когда строка с ним пропала не по клавише ----
+
+#[test]
+fn shortcut_switching_section_moves_panel_focus_into_new_tree() {
+    let mut s = Stand::new();
+    s.key(Key::Tab);
+    let out = s.key(Key::Tab);
+    assert_eq!(focused_label(&out).as_deref(), Some("Обзор"));
+    // Сочетание пункта другого раздела: дерево сменилось под фокусом.
+    let out = s.settle(ev::key(Key::L, CTRL));
+    assert_eq!(tree_items(&out), ["Журнал", "Архив"]);
+    assert_eq!(
+        focused_label(&out).as_deref(),
+        Some("Журнал"),
+        "фокус в панели — на выбранной строке нового раздела"
+    );
+}
+
+#[test]
+fn focus_moves_to_parent_when_app_collapses_branch_in_panel() {
+    let mut s = Stand::new();
+    s.state.set_open(&id("Анализ/Ветка"), true);
+    s.key(Key::Tab);
+    s.key(Key::Tab);
+    s.key(Key::ArrowDown);
+    let out = s.key(Key::ArrowDown);
+    assert_eq!(focused_label(&out).as_deref(), Some("Лист"));
+    s.state.set_open(&id("Анализ/Ветка"), false);
+    let out = s.settle(vec![]);
+    assert_eq!(focused_label(&out).as_deref(), Some("Ветка"));
+}
+
+#[test]
+fn focus_moves_to_rail_when_focused_pinned_button_is_hidden() {
+    let mut s = Stand::new();
+    s.key(Key::Tab);
+    let out = s.key(Key::End);
+    assert_eq!(focused_label(&out).as_deref(), Some("Настройки"));
+    s.nav.pinned_bottom.as_mut().expect("низ").items[0].visible = false;
+    let out = s.settle(vec![]);
+    assert_eq!(focused_label(&out).as_deref(), Some("Анализ"));
 }

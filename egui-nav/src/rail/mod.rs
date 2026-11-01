@@ -25,11 +25,12 @@ mod strip;
 use std::fmt::Debug;
 use std::hash::Hash;
 
-use egui::{Align, FontId, Id, Key, Layout, Rect, Role, Sense, Stroke, TextStyle, Ui, pos2, vec2};
+use egui::{Align, Id, Key, Layout, Rect, Role, Sense, Stroke, TextStyle, Ui, pos2, vec2};
 use egui_mods_core::sanitize::{clamp_or, finite_or};
 
 use crate::common::header::{self, Toggle};
-use crate::common::row::Look;
+use crate::common::lookup::Lookup;
+use crate::common::row::{self, Look};
 use crate::common::session::Session;
 use crate::common::width::{self, WidthMem};
 use crate::common::{NavOutput, PINNED_GAP, resize, shortcut, take_keys, view_key};
@@ -53,6 +54,10 @@ struct Mem {
     /// снимает фокус до начала прохода, поэтому «был в панели» берётся
     /// отсюда.
     focus_in_panel: bool,
+    /// Строка (рейки или панели) с фокусом в конце прошлого кадра: если она
+    /// пропала не по клавише (скрыта, сменился раздел или режим), фокус
+    /// переходит на ближайшую видимую строку, а не теряется.
+    focus_row: Option<NavId>,
 }
 
 /// Рейка разделов и панель дерева активного раздела. Рисуется в переданном
@@ -275,12 +280,15 @@ impl Rail {
         let mut mem: Mem = ctx.data_mut(|d| d.get_temp(mem_id)).unwrap_or_default();
         let anim_id = self.id.with("width");
         let before = state.selected().cloned();
-        let mut s = Strip::new(nav);
+        // Обход модели — один на кадр, общий у рейки, панели, сочетаний и
+        // перетаскивания.
+        let lookup = Lookup::new(nav);
+        let mut s = Strip::new(&lookup);
 
         // 0. Сочетания пунктов — до всего, в том числе до раннего выхода
         // `Hidden`.
         let shortcut_action = if self.shortcuts {
-            shortcut::consume(&ctx, nav, state)
+            shortcut::consume(&ctx, &lookup, state)
         } else {
             None
         };
@@ -292,6 +300,7 @@ impl Rail {
         if mode == NavMode::Hidden {
             mem.tip = None;
             mem.focus_in_panel = false;
+            mem.focus_row = None;
             let h = width::hidden_frame(
                 ui,
                 &style,
@@ -329,7 +338,34 @@ impl Rail {
         }
         let active = s.active(state, &self.key);
         let section = active.as_ref().filter(|_| show_panel);
-        let mut p = Session::section(nav, state, section);
+        let mut p = Session::section(&lookup, state, section);
+
+        // Строка с фокусом пропала не по клавише (скрыт пункт, сочетание или
+        // приложение сменили раздел, панель свернулась): egui ещё держит её
+        // id и снимет фокус в конце кадра — фокус переходит на ближайшего
+        // видимого предка в панели, иначе на точку Tab панели (если фокус
+        // был в ней и панель видна), иначе на рейку.
+        if let Some(lost) = mem.focus_row.take()
+            && focused == Some(self.row_id(&lost))
+            && in_rail.is_none()
+            && !p.rows.iter().any(|r| r.id == lost)
+        {
+            let marked = s.marked(p.state, active.as_ref());
+            let panel_target = (mem.focus_in_panel && show_panel)
+                .then(|| {
+                    p.nearest_row(&lost)
+                        .cloned()
+                        .or_else(|| panel::tab_stop(&p, |_| false))
+                })
+                .flatten();
+            let target =
+                panel_target.or_else(|| s.tab_stop(|_| false, marked.as_ref(), active.as_ref()));
+            if let Some(t) = target {
+                ctx.memory_mut(|m| m.request_focus(self.row_id(&t)));
+            }
+        }
+        let focused = ctx.memory(|m| m.focused());
+        let is_row = |id: &NavId| Some(self.row_id(id)) == focused;
         let in_panel = if in_rail.is_none() {
             p.rows.iter().find(|r| is_row(&r.id)).map(|r| r.id.clone())
         } else {
@@ -417,8 +453,9 @@ impl Rail {
         // и панель (пункт панели можно бросить на раздел рейки).
         let dnd = self
             .reorder
-            .then(|| reorder::Frame::begin(&ctx, self.id, nav, &s.lookup));
+            .then(|| reorder::Frame::begin(&ctx, self.id, nav, &lookup));
         let body = TextStyle::Body.resolve(ui.style());
+        let (title_font, badge_font) = row::fonts(&body);
         let toggle = |id| Toggle {
             id,
             collapse: &self.toggle_labels[0],
@@ -476,8 +513,8 @@ impl Rail {
                 style: &style,
                 base: self.id,
                 font: body.clone(),
-                title_font: FontId::new((body.size - 2.0).max(1.0), body.family.clone()),
-                badge_font: FontId::new((body.size - 3.0).max(1.0), body.family.clone()),
+                title_font: title_font.clone(),
+                badge_font: badge_font.clone(),
                 has_icons: active.as_ref().is_some_and(|a| panel::has_icons(&p, a)),
                 side: self.side,
                 selected: p.state.selected().cloned(),
@@ -501,11 +538,14 @@ impl Rail {
         }
 
         // Итог перетаскивания — после рейки и панели.
-        let reorder = dnd.as_ref().and_then(|d| d.finish(ui, &s.lookup, &style));
+        let reorder = dnd.as_ref().and_then(|d| d.finish(ui, &lookup, &style));
 
         // 4. Клик, кнопка, кромка: состояние меняется после рисования —
-        // один кадр, чтобы показать результат.
-        let before_click = p.state.clone();
+        // один кадр, чтобы показать результат. Изменения клавиатуры и
+        // сочетаний видны уже в этом кадре — флаги сбрасываются.
+        s.changed = false;
+        p.changed = false;
+        let mut changed = false;
         let focus_inside = in_rail.is_some() || in_panel.is_some();
         let (panel_clicked, panel_toggle) =
             panel_out.map_or((None, None), |o| (o.clicked, o.toggle));
@@ -532,6 +572,7 @@ impl Rail {
                 NavMode::Expanded
             };
             p.state.set_mode(&self.key, next);
+            changed = true;
         }
         if self.resizable
             && show_panel
@@ -548,8 +589,9 @@ impl Rail {
             && p.state.width(&self.key) != Some(w)
         {
             p.state.set_width(&self.key, w);
+            changed = true;
         }
-        if *p.state != before_click {
+        if changed || s.changed || p.changed {
             ctx.request_repaint();
         }
         if !rail_out.hovered {
@@ -557,6 +599,11 @@ impl Rail {
         }
         let focused = ctx.memory(|m| m.focused());
         mem.focus_in_panel = p.rows.iter().any(|r| Some(self.row_id(&r.id)) == focused);
+        mem.focus_row = s
+            .rows()
+            .chain(&p.rows)
+            .find(|r| Some(self.row_id(&r.id)) == focused)
+            .map(|r| r.id.clone());
         mem.width.report(&ctx, anim_w);
         ctx.data_mut(|d| d.insert_temp(mem_id, mem));
 

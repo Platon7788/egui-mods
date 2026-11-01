@@ -11,24 +11,26 @@
 
 use crate::common::{self, lookup::Lookup};
 use crate::keys::{KeyResult, NavKey, step};
-use crate::model::{Nav, NavId, NodeRef};
+use crate::model::{NavId, NodeRef};
 use crate::rows::{Row, RowKind};
 use crate::state::NavState;
 
 /// Строки рейки одного кадра и действие, выбранное в нём.
-pub(super) struct Strip<'n, A> {
-    pub(super) lookup: Lookup<'n, A>,
+pub(super) struct Strip<'l, 'n, A> {
+    /// Обход модели кадра — общий с панелью дерева.
+    pub(super) lookup: &'l Lookup<'n, A>,
     /// Разделы в порядке групп.
     pub(super) sections: Vec<Row>,
     /// Кнопки закреплённого низа.
     pub(super) pinned: Vec<Row>,
     /// Действие, выбранное кликом или клавиатурой.
     pub(super) action: Option<A>,
+    /// `NavState` изменён (раздел, выбор) с последнего сброса флага.
+    pub(super) changed: bool,
 }
 
-impl<'n, A: Clone> Strip<'n, A> {
-    pub(super) fn new(nav: &'n Nav<A>) -> Self {
-        let lookup = Lookup::new(nav);
+impl<'l, 'n, A: Clone> Strip<'l, 'n, A> {
+    pub(super) fn new(lookup: &'l Lookup<'n, A>) -> Self {
         let row = |id: &NavId, enabled: bool| Row {
             id: id.clone(),
             // Одна глубина у всех строк: Left/Right `keys::step` рейка не
@@ -64,6 +66,7 @@ impl<'n, A: Clone> Strip<'n, A> {
             sections,
             pinned,
             action: None,
+            changed: false,
         }
     }
 
@@ -138,8 +141,10 @@ impl<'n, A: Clone> Strip<'n, A> {
 
     /// Выбрать узел и запомнить действие.
     fn activate(&mut self, state: &mut NavState, id: &NavId) {
-        if let Some(a) = common::activate(&self.lookup, state, id) {
+        let was = state.selected() == Some(id);
+        if let Some(a) = common::activate(self.lookup, state, id) {
             self.action = Some(a);
+            self.changed |= !was;
         }
     }
 
@@ -153,6 +158,7 @@ impl<'n, A: Clone> Strip<'n, A> {
         if self.enabled_section(id) {
             if state.section(key) != Some(id) {
                 state.set_section(key, id);
+                self.changed = true;
             }
             let holds = state.selected().and_then(|s| self.section_of(s)) == Some(id);
             if !holds {

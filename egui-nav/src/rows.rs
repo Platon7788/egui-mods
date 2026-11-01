@@ -2,7 +2,7 @@
 //!
 //! Чистая функция над моделью и состоянием; egui здесь не нужен.
 
-use crate::model::{Item, Nav, NavId, NodeRef};
+use crate::model::{Item, NavId, NavNode, NodeRef};
 use crate::state::{NavMode, NavState};
 
 /// Наибольшая поддерживаемая глубина вложенности.
@@ -43,7 +43,12 @@ pub(crate) struct Row {
 /// без заголовков, только пункты верхнего уровня (дети открываются во
 /// всплывающем окне, а не строками); `Hidden` строк не даёт. Невидимые
 /// пункты (с поддеревом) отсутствуют, закреплённая группа идёт последней.
-pub(crate) fn visible_rows<A>(nav: &Nav<A>, state: &NavState, mode: NavMode) -> Vec<Row> {
+/// `nodes` — обход `Nav::walk` (`Lookup::nodes`).
+pub(crate) fn visible_rows<A>(
+    nodes: &[NavNode<'_, A>],
+    state: &NavState,
+    mode: NavMode,
+) -> Vec<Row> {
     if mode == NavMode::Hidden {
         return Vec::new();
     }
@@ -51,7 +56,7 @@ pub(crate) fn visible_rows<A>(nav: &Nav<A>, state: &NavState, mode: NavMode) -> 
     let mut rows = Vec::new();
     // Узлы глубже этой отсечены свёрнутой веткой (`None` — ничего не отсечено).
     let mut skip_deeper_than: Option<usize> = None;
-    for node in nav.walk() {
+    for node in nodes {
         if node.hidden {
             continue;
         }
@@ -78,7 +83,7 @@ pub(crate) fn visible_rows<A>(nav: &Nav<A>, state: &NavState, mode: NavMode) -> 
                         expandable: group.collapsible,
                         expanded: open,
                         has_action: group.action.is_some(),
-                        id: node.id,
+                        id: node.id.clone(),
                         depth,
                         kind: RowKind::GroupHeader,
                         enabled: true,
@@ -91,7 +96,7 @@ pub(crate) fn visible_rows<A>(nav: &Nav<A>, state: &NavState, mode: NavMode) -> 
                         continue;
                     }
                     rows.push(Row {
-                        id: node.id,
+                        id: node.id.clone(),
                         depth,
                         kind: RowKind::Item,
                         enabled: item.enabled,
@@ -103,7 +108,7 @@ pub(crate) fn visible_rows<A>(nav: &Nav<A>, state: &NavState, mode: NavMode) -> 
                 }
                 rows.push(item_row(
                     item,
-                    node.id,
+                    node.id.clone(),
                     node.depth,
                     depth,
                     state,
@@ -146,15 +151,19 @@ fn item_row<A>(
 /// раскрытия, без
 /// строки-заголовка группы; глубина строки с нуля (0 — пункт верхнего
 /// уровня). Свёрнутость самой группы не учитывается: заголовка, чтобы её
-/// раскрыть, в панели нет. Нет такой группы — строк нет.
-pub(crate) fn section_rows<A>(nav: &Nav<A>, state: &NavState, group: &NavId) -> Vec<Row> {
-    let nodes = nav.walk();
+/// раскрыть, в панели нет. Нет такой группы — строк нет. `nodes` — обход
+/// `Nav::walk`.
+pub(crate) fn section_rows<A>(
+    nodes: &[NavNode<'_, A>],
+    state: &NavState,
+    group: &NavId,
+) -> Vec<Row> {
     let Some(start) = nodes.iter().position(|n| n.depth == 0 && &n.id == group) else {
         return Vec::new();
     };
     let mut rows = Vec::new();
     let mut skip_deeper_than: Option<usize> = None;
-    for node in nodes.into_iter().skip(start + 1) {
+    for node in &nodes[start + 1..] {
         if node.depth == 0 {
             break;
         }
@@ -175,7 +184,7 @@ pub(crate) fn section_rows<A>(nav: &Nav<A>, state: &NavState, group: &NavId) -> 
         let walk_depth = node.depth;
         rows.push(item_row(
             item,
-            node.id,
+            node.id.clone(),
             walk_depth,
             depth,
             state,
@@ -188,7 +197,7 @@ pub(crate) fn section_rows<A>(nav: &Nav<A>, state: &NavState, group: &NavId) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Group, Item};
+    use crate::model::{Group, Item, Nav};
 
     fn leaf(label: &str, a: u32) -> Item<u32> {
         Item::new(label, a)
@@ -212,7 +221,7 @@ mod tests {
     fn rows_skip_invisible_and_respect_collapsed() {
         let nav = sample();
         let mut state = NavState::default();
-        let rows = visible_rows(&nav, &state, NavMode::Expanded);
+        let rows = visible_rows(&nav.walk(), &state, NavMode::Expanded);
         assert_eq!(ids(&rows), ["Г", "Г/Один", "Г/Ветка", "Г/Выкл"]);
         assert_eq!(rows[0].kind, RowKind::GroupHeader);
         assert_eq!(rows[0].depth, 0);
@@ -222,7 +231,7 @@ mod tests {
         assert!(!rows[3].enabled);
 
         state.set_open(&NavId::new("Г/Ветка"), true);
-        let rows = visible_rows(&nav, &state, NavMode::Expanded);
+        let rows = visible_rows(&nav.walk(), &state, NavMode::Expanded);
         assert_eq!(
             ids(&rows),
             ["Г", "Г/Один", "Г/Ветка", "Г/Ветка/Лист", "Г/Выкл"]
@@ -231,7 +240,7 @@ mod tests {
         assert_eq!(rows[3].depth, 2);
 
         state.set_group_open(&NavId::new("Г"), false);
-        let rows = visible_rows(&nav, &state, NavMode::Expanded);
+        let rows = visible_rows(&nav.walk(), &state, NavMode::Expanded);
         assert_eq!(ids(&rows), ["Г"]);
         assert!(!rows[0].expanded);
     }
@@ -241,7 +250,7 @@ mod tests {
         let nav = Nav::new().group(Group::new("Г").collapsible(false).item(leaf("А", 1)));
         let mut state = NavState::default();
         state.set_group_open(&NavId::new("Г"), false);
-        let rows = visible_rows(&nav, &state, NavMode::Expanded);
+        let rows = visible_rows(&nav.walk(), &state, NavMode::Expanded);
         assert_eq!(ids(&rows), ["Г", "Г/А"]);
         assert!(!rows[0].expandable && rows[0].expanded);
     }
@@ -251,7 +260,7 @@ mod tests {
         let nav = sample();
         let mut state = NavState::default();
         state.set_open(&NavId::new("Г/Ветка"), true);
-        let rows = visible_rows(&nav, &state, NavMode::Mini);
+        let rows = visible_rows(&nav.walk(), &state, NavMode::Mini);
         assert_eq!(ids(&rows), ["Г/Один", "Г/Ветка", "Г/Выкл"]);
         assert!(
             rows.iter()
@@ -259,9 +268,9 @@ mod tests {
         );
         state.set_group_open(&NavId::new("Г"), false);
         // Свёрнутость группы в Mini не прячет её пункты: заголовков нет.
-        let rows = visible_rows(&nav, &state, NavMode::Mini);
+        let rows = visible_rows(&nav.walk(), &state, NavMode::Mini);
         assert_eq!(rows.len(), 3);
-        assert!(visible_rows(&nav, &state, NavMode::Hidden).is_empty());
+        assert!(visible_rows(&nav.walk(), &state, NavMode::Hidden).is_empty());
     }
 
     #[test]
@@ -270,7 +279,7 @@ mod tests {
             .pinned_bottom(Group::new("Низ").item(leaf("Настройки", 9)))
             .group(Group::new("Верх").item(leaf("А", 1)))
             .group(Group::new("Сред").item(leaf("Б", 2)));
-        let rows = visible_rows(&nav, &NavState::default(), NavMode::Expanded);
+        let rows = visible_rows(&nav.walk(), &NavState::default(), NavMode::Expanded);
         assert_eq!(
             ids(&rows),
             ["Верх", "Верх/А", "Сред", "Сред/Б", "Низ", "Низ/Настройки"]
@@ -284,7 +293,7 @@ mod tests {
         // Даже устаревшее «свёрнуто» не прячет пункты: заголовка, чтобы
         // раскрыть группу, нет.
         state.set_group_open(&NavId::new(""), false);
-        let rows = visible_rows(&nav, &state, NavMode::Expanded);
+        let rows = visible_rows(&nav.walk(), &state, NavMode::Expanded);
         assert_eq!(ids(&rows), ["/Настройки"]);
         assert_eq!(rows[0].kind, RowKind::Item);
     }
@@ -296,28 +305,28 @@ mod tests {
         // Свёрнутость группы панель не учитывает: заголовка нет.
         state.set_group_open(&NavId::new("Г"), false);
         let g = NavId::new("Г");
-        let rows = section_rows(&nav, &state, &g);
+        let rows = section_rows(&nav.walk(), &state, &g);
         assert_eq!(ids(&rows), ["Г/Один", "Г/Ветка", "Г/Выкл"]);
         assert!(rows.iter().all(|r| r.kind == RowKind::Item && r.depth == 0));
         assert!(rows[1].expandable && !rows[1].expanded);
         assert!(!rows[2].enabled);
 
         state.set_open(&NavId::new("Г/Ветка"), true);
-        let rows = section_rows(&nav, &state, &g);
+        let rows = section_rows(&nav.walk(), &state, &g);
         assert_eq!(ids(&rows), ["Г/Один", "Г/Ветка", "Г/Ветка/Лист", "Г/Выкл"]);
         assert!(rows[1].expanded);
         assert_eq!(rows[2].depth, 1);
 
-        let other = section_rows(&nav, &state, &NavId::new("Другой"));
+        let other = section_rows(&nav.walk(), &state, &NavId::new("Другой"));
         assert_eq!(ids(&other), ["Другой/Чужой"]);
-        assert!(section_rows(&nav, &state, &NavId::new("нет")).is_empty());
+        assert!(section_rows(&nav.walk(), &state, &NavId::new("нет")).is_empty());
         // Id пункта — не группа: строк нет.
-        assert!(section_rows(&nav, &state, &NavId::new("Г/Ветка")).is_empty());
+        assert!(section_rows(&nav.walk(), &state, &NavId::new("Г/Ветка")).is_empty());
     }
 
     #[test]
     fn empty_nav_has_no_rows() {
         let nav = Nav::<u32>::new();
-        assert!(visible_rows(&nav, &NavState::default(), NavMode::Expanded).is_empty());
+        assert!(visible_rows(&nav.walk(), &NavState::default(), NavMode::Expanded).is_empty());
     }
 }

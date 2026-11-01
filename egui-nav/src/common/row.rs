@@ -24,10 +24,6 @@ use crate::style::{NavStyle, Side};
 pub(crate) const INSET_X: f32 = 4.0;
 /// Отступ формы строки сверху и снизу.
 pub(crate) const INSET_Y: f32 = 1.0;
-/// Скругление формы строки.
-pub(crate) const RADIUS: u8 = 4;
-/// Ширина метки выбора.
-pub(crate) const MARKER_W: f32 = 2.0;
 /// Ширина места под стрелку раскрытия.
 const CHEVRON_W: f32 = 8.0;
 /// Зазор между элементами справа (стрелка, бейдж, подпись).
@@ -36,6 +32,28 @@ pub(crate) const GAP: f32 = 6.0;
 pub(crate) const RIGHT_PAD: f32 = 8.0;
 /// Радиус точки бейджа.
 const DOT_R: f32 = 3.0;
+
+/// Шрифты строки от основного `body`: заголовка (группы, подписи
+/// `Switcher`) — на 2 pt меньше, числа бейджа — на 3 pt меньше.
+pub(crate) fn fonts(body: &FontId) -> (FontId, FontId) {
+    let step = |d: f32| FontId::new((body.size - d).max(1.0), body.family.clone());
+    (step(2.0), step(3.0))
+}
+
+/// Метка выбора у внешнего края формы `shape` (`marker_width` стиля; `0` —
+/// без метки).
+pub(crate) fn paint_marker(painter: &Painter, shape: Rect, side: Side, st: &NavStyle) {
+    let w = st.marker_width;
+    if w <= 0.0 {
+        return;
+    }
+    let x = match side {
+        Side::Left => shape.left() + w / 2.0,
+        Side::Right => shape.right() - w / 2.0,
+    };
+    let marker = Rect::from_center_size(pos2(x, shape.center().y), vec2(w, shape.height() * 0.55));
+    painter.rect_filled(marker, CornerRadius::same(1), st.accent);
+}
 
 /// Всё, что одинаково для строк кадра.
 pub(crate) struct Look<'a> {
@@ -150,23 +168,15 @@ pub(crate) fn paint<A>(
     };
 
     if selected {
-        painter.rect_filled(shape, CornerRadius::same(RADIUS), st.selected_bg);
-        let x = match look.side {
-            Side::Left => shape.left() + MARKER_W / 2.0,
-            Side::Right => shape.right() - MARKER_W / 2.0,
-        };
-        let marker = Rect::from_center_size(
-            pos2(x, shape.center().y),
-            vec2(MARKER_W, shape.height() * 0.55),
-        );
-        painter.rect_filled(marker, CornerRadius::same(1), st.accent);
+        painter.rect_filled(shape, CornerRadius::same(st.corner_radius), st.selected_bg);
+        paint_marker(painter, shape, look.side, st);
     }
     // Пока идёт перетаскивание, кольцо фокуса не рисуется: рамка `Into`
     // той же формы иначе на нём не видна. Без `reorder(true)` — как прежде.
     if resp.has_focus() && look.dnd.and_then(Frame::dragged).is_none() {
         painter.rect_stroke(
             shape,
-            CornerRadius::same(RADIUS),
+            CornerRadius::same(st.corner_radius),
             Stroke::new(1.0, st.accent),
             StrokeKind::Inside,
         );

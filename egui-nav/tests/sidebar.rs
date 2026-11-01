@@ -1032,8 +1032,9 @@ fn hidden_draws_nothing_and_reports_zero_width() {
     assert!(s.actions.is_empty());
     assert_eq!(s.state.mode("t"), NavMode::Hidden, "сама не возвращается");
     assert_eq!(s.mode_changes, 0);
-    // Наведение на край без `auto_hide` ничего не делает.
-    s.settle(vec![Event::PointerMoved(Pos2::new(1.0, 100.0))]);
+    // Наведение на край без `auto_hide` ничего не делает и кадров не
+    // просит.
+    let out = s.settle(vec![Event::PointerMoved(Pos2::new(1.0, 100.0))]);
     assert_eq!(s.state.mode("t"), NavMode::Hidden);
     assert_eq!(out.repaint_delay(), Duration::MAX);
 }
@@ -1346,7 +1347,7 @@ fn modified_arrows_keep_focus_in_panel() {
 
 #[test]
 fn reported_width_fed_back_to_panel_converges_and_idles() {
-    // Как `Panel::exact_width(out.width)`: в следующем кадре `Ui` панели —
+    // Как `Panel::exact_size(out.width)`: в следующем кадре `Ui` панели —
     // прошлая ширина минус внутренние отступы рамки (8 pt с каждой стороны).
     const MARGIN: f32 = 8.0;
     let st = style();
@@ -1464,9 +1465,9 @@ struct Feed {
     sidebar: Sidebar,
     /// Внешняя ширина `Panel`.
     panel_w: f32,
-    /// `true` — как `Panel::exact_width(out.width)` в egui: `out.width` —
+    /// `true` — как `Panel::exact_size(out.width)` в egui: `out.width` —
     /// внешняя ширина, `Ui` уже на `2 * MARGIN`. `false` — приложение
-    /// прибавляет отступы само (`exact_width(out.width + 2 * MARGIN)`).
+    /// прибавляет отступы само (`exact_size(out.width + 2 * MARGIN)`).
     outer: bool,
 }
 
@@ -1547,7 +1548,7 @@ fn auto_hide_zone_survives_width_feedback() {
     assert!((out.used_rect.width() - st.width).abs() < 0.5);
     assert_eq!(frame.repaint_delay(), Duration::MAX);
 
-    // Как настоящая `Panel::exact_width(out.width)`: `Ui` уже на отступы.
+    // Как настоящая `Panel::exact_size(out.width)`: `Ui` уже на отступы.
     // Сообщаемая ширина не усыхает кадр за кадром, в `Hidden` остаётся
     // шириной зоны (нарисовать её некуда — это вопрос отступов приложения).
     let mut f = Feed::new(sidebar(), true);
@@ -1792,4 +1793,242 @@ fn click_moves_keyboard_focus_when_focus_was_in_panel() {
     s.settle(vec![]);
     s.click("Обзор");
     assert_eq!(s.rig.ctx().memory(|m| m.focused()), None);
+}
+
+/// Замер цены кадра на большом `Nav` (не тест поведения): 1000 пунктов —
+/// 10 групп по 100, у каждого десятого — ребёнок; и 10 000 соседей в одной
+/// группе. Печатает среднее время кадра (простой и кадр с клавишей — он
+/// включает разбор сочетаний). Запуск:
+/// `cargo test -p egui-nav --test sidebar -- --ignored --nocapture perf_`.
+#[test]
+#[ignore = "замер, не проверка"]
+fn perf_frame_cost_large_nav() {
+    use egui_nav::{Rail, Switcher};
+    use std::time::Instant;
+
+    fn big(groups: usize, per: usize) -> Nav<u32> {
+        let mut nav = Nav::new();
+        for g in 0..groups {
+            let mut group = Group::new(format!("Группа {g}"));
+            for i in 0..per {
+                let n = u32::try_from(g * per + i).expect("мало");
+                let mut item = Item::new(format!("Пункт {i}"), n);
+                if i % 10 == 0 {
+                    item = item.child(Item::new("Лист", n + 1_000_000));
+                }
+                group = group.item(item);
+            }
+            nav = nav.group(group);
+        }
+        nav
+    }
+    fn measure(label: &str, nav: &Nav<u32>, mut show: impl FnMut(&mut egui::Ui, &Nav<u32>)) {
+        let rig = Rig::new([320.0, 400.0]).warmed_up();
+        for _ in 0..5 {
+            rig.frame(vec![], |ui| show(ui, nav));
+        }
+        let n = 100;
+        let t = Instant::now();
+        for _ in 0..n {
+            rig.frame(vec![], |ui| show(ui, nav));
+        }
+        let idle = t.elapsed() / n;
+        let t = Instant::now();
+        for _ in 0..n {
+            rig.frame(ev::key(Key::Q, Modifiers::NONE), |ui| show(ui, nav));
+        }
+        let keyed = t.elapsed() / n;
+        println!("{label}: кадр {idle:?}, кадр с клавишей {keyed:?}");
+    }
+
+    let thousand = big(10, 100);
+    let siblings = big(1, 10_000);
+    for (name, nav) in [("1000 пунктов", &thousand), ("10 000 соседей", &siblings)] {
+        let mut st = NavState::default();
+        measure(&format!("{name} Sidebar"), nav, |ui, nav| {
+            Sidebar::new("p").show(ui, nav, &mut st);
+        });
+        let mut st = NavState::default();
+        measure(&format!("{name} Rail"), nav, |ui, nav| {
+            Rail::new("p").show(ui, nav, &mut st);
+        });
+        let mut st = NavState::default();
+        measure(&format!("{name} Switcher"), nav, |ui, nav| {
+            Switcher::new("p").show(ui, nav, &mut st);
+        });
+    }
+}
+
+// ---- Фокус, когда строка с ним пропала не по клавише ----
+
+/// Фокус на «Лист» (ветка раскрыта стрелками).
+fn focus_leaf(s: &mut Stand) {
+    s.key(Key::Tab);
+    for _ in 0..3 {
+        s.key(Key::ArrowDown);
+    }
+    s.key(Key::ArrowRight);
+    let out = s.key(Key::ArrowRight);
+    assert_eq!(focused_label(&out).as_deref(), Some("Лист"));
+}
+
+#[test]
+fn focus_moves_to_parent_when_app_collapses_the_branch() {
+    let mut s = Stand::new([320.0, 420.0]);
+    focus_leaf(&mut s);
+    s.state.set_open(&id("Анализ/Ветка"), false);
+    let out = s.settle(vec![]);
+    assert!(!out.has_text("Лист"));
+    assert_eq!(focused_label(&out).as_deref(), Some("Ветка"));
+    // Фокус живой: клавиши работают дальше.
+    let out = s.key(Key::ArrowUp);
+    assert_eq!(focused_label(&out).as_deref(), Some("Утечки"));
+}
+
+#[test]
+fn focus_moves_to_group_when_app_hides_the_focused_item() {
+    let mut s = Stand::new([320.0, 420.0]);
+    s.key(Key::Tab);
+    let out = s.key(Key::End);
+    assert_eq!(focused_label(&out).as_deref(), Some("Настройки"));
+    let out = s.key(Key::ArrowUp);
+    assert_eq!(focused_label(&out).as_deref(), Some("Журнал"));
+    s.nav.groups[1].items[0].visible = false;
+    let out = s.settle(vec![]);
+    assert!(!out.has_text("Журнал"));
+    assert_eq!(focused_label(&out).as_deref(), Some("Сервис"));
+}
+
+#[test]
+fn focus_moves_to_top_level_row_when_app_switches_to_mini() {
+    let mut s = Stand::new([320.0, 420.0]);
+    focus_leaf(&mut s);
+    let out = s.set_mode(NavMode::Mini);
+    assert_eq!(focused_label(&out).as_deref(), Some("Ветка"));
+    // И обратно: строка рейки есть и в `Expanded` — фокус на месте.
+    let out = s.set_mode(NavMode::Expanded);
+    assert_eq!(focused_label(&out).as_deref(), Some("Ветка"));
+}
+
+#[test]
+fn focus_outside_the_panel_is_not_pulled_back_when_a_row_vanishes() {
+    let mut s = Stand::new([320.0, 420.0]);
+    focus_leaf(&mut s);
+    // Фокус ушёл из панели, потом строка пропала: панель его не забирает.
+    s.rig.ctx().memory_mut(|m| m.request_focus(other()));
+    s.settle(vec![]);
+    s.state.set_open(&id("Анализ/Ветка"), false);
+    s.settle(vec![]);
+    assert_eq!(s.rig.ctx().memory(|m| m.focused()), Some(other()));
+}
+
+#[test]
+fn item_shortcut_closes_the_open_children_list_in_mini() {
+    let mut s = Stand::with(shortcut_nav(), [400.0, 420.0]);
+    s.set_mode(NavMode::Mini);
+    let out = s.click("И");
+    assert!(out.has_text("Журнал"), "список детей открыт");
+    let out = s.settle(ev::key(Key::Num1, CTRL));
+    assert_eq!(s.actions.last(), Some(&Act::Overview));
+    assert!(!out.has_text("Журнал"), "сочетание закрыло список");
+}
+
+#[test]
+fn held_mouse_button_over_rail_row_asks_for_no_tooltip_wake_up() {
+    let sidebar = Sidebar::new("t").style(style()).tooltips_in_mini(true);
+    let mut s = Stand::with_sidebar(sample(), [320.0, 420.0], sidebar);
+    s.set_mode(NavMode::Mini);
+    let p = s.center_of("O");
+    s.frame(vec![Event::PointerMoved(p)]);
+    s.frame(vec![]);
+    let delay = s.rig.ctx().global_style().interaction.tooltip_delay;
+    let d = s.frame(vec![]).repaint_delay();
+    assert!(
+        d > Duration::ZERO && d <= Duration::from_secs_f32(delay),
+        "наведение — одно пробуждение: {d:?}"
+    );
+    // Кнопка зажата и неподвижна: подсказки нет, пробуждений нет.
+    s.frame(vec![ev::pointer_button(
+        p,
+        egui::PointerButton::Primary,
+        true,
+        Modifiers::NONE,
+    )]);
+    s.frame(vec![]);
+    let out = s.frame(vec![]);
+    assert_eq!(
+        out.repaint_delay(),
+        Duration::MAX,
+        "зажатая кнопка не будит"
+    );
+    assert!(!out.has_text("Обзор"));
+    // Отпускание снова начинает отсчёт.
+    s.frame(vec![ev::pointer_button(
+        p,
+        egui::PointerButton::Primary,
+        false,
+        Modifiers::NONE,
+    )]);
+    s.frame(vec![]);
+    let d = s.frame(vec![]).repaint_delay();
+    assert!(
+        d > Duration::ZERO && d <= Duration::from_secs_f32(delay),
+        "после отпускания — снова отсчёт: {d:?}"
+    );
+}
+
+#[test]
+fn side_right_animation_keeps_outer_edge_content_visible() {
+    let sidebar = Sidebar::new("t").style(style()).side(egui_nav::Side::Right);
+    let mut s = Stand::with_sidebar(sample(), [600.0, 420.0], sidebar);
+    s.state.select(&id("Анализ/Утечки"));
+    s.set_mode(NavMode::Mini);
+    s.state.set_mode("t", NavMode::Expanded);
+    // Кадр посреди анимации `Mini → Expanded`.
+    s.frame(vec![]);
+    let out = s.frame(vec![]);
+    let used = s.last().used_rect;
+    assert!(
+        used.width() > style().mini_width && used.width() < style().width - 20.0,
+        "анимация идёт: {used:?}"
+    );
+    // Бейдж «3» и метка выбора у внешнего (правого) края — внутри видимой
+    // части, а не за обрезкой.
+    let badge = out.find_text("3").expect("бейдж");
+    assert!(
+        badge.pos.x + badge.galley.size().x <= used.right() + 0.5,
+        "бейдж виден: {:?} в {used:?}",
+        badge.pos
+    );
+    let marker = out.rects_with_fill(style().accent)[0].rect;
+    assert!(inside(used, marker), "метка видна: {marker:?} в {used:?}");
+    assert!(used.right() - marker.right() <= 6.0, "метка у правого края");
+    // В покое ширина — целевая.
+    s.settle_anim();
+    assert_eq!(s.last().used_rect.width(), style().width);
+}
+
+#[test]
+fn marker_width_and_corner_radius_come_from_style() {
+    for (w, radius) in [(4.0, 7u8), (0.0, 0)] {
+        let mut st = style();
+        st.marker_width = w;
+        st.corner_radius = radius;
+        let mut s = Stand::with_sidebar(sample(), [320.0, 420.0], Sidebar::new("t").style(st));
+        s.state.select(&id("Анализ/Обзор"));
+        let out = s.settle(vec![]);
+        let marks = out.rects_with_fill(st.accent);
+        if w > 0.0 {
+            assert_eq!(marks.len(), 1);
+            assert!(
+                (marks[0].rect.width() - w).abs() < 1e-3,
+                "{:?}",
+                marks[0].rect
+            );
+        } else {
+            assert!(marks.is_empty(), "0 — без метки");
+        }
+        let fill = out.rects_with_fill(st.selected_bg);
+        assert_eq!(fill[0].corner_radius, egui::CornerRadius::same(radius));
+    }
 }

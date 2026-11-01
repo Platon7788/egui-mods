@@ -21,8 +21,9 @@ const TIP_GAP: f32 = 6.0;
 
 /// Подсказка `label` у строки `row` (отклик `resp`) со стороны контента
 /// после `interaction.tooltip_delay` неподвижного наведения. `since` —
-/// память вида: строка под курсором и время начала наведения. Нажатие
-/// кнопки мыши прячет подсказку и начинает отсчёт заново.
+/// память вида: строка под курсором и время начала наведения. Пока кнопка
+/// мыши зажата, подсказки нет и кадров не просится; отпускание начинает
+/// отсчёт заново.
 ///
 /// Возвращает `true`, если курсор над строкой (отсчёт идёт или подсказка
 /// показана): вид, у которого за кадр ни одна строка не вернула `true`,
@@ -38,9 +39,17 @@ pub(crate) fn show(
         return false;
     }
     let ctx = &resp.ctx;
-    let (now, pressed) = ctx.input(|i| (i.time, i.pointer.any_down() || i.pointer.any_released()));
+    let (now, down, released) =
+        ctx.input(|i| (i.time, i.pointer.any_down(), i.pointer.any_released()));
+    // Зажатая кнопка: подсказки нет и отсчёт не идёт — без отложенного
+    // кадра, иначе неподвижная зажатая кнопка будила бы приложение каждые
+    // `tooltip_delay`. Отсчёт начнёт кадр отпускания.
+    if down {
+        *since = None;
+        return true;
+    }
     let start = match since {
-        Some((r, t)) if r == row && !pressed => *t,
+        Some((r, t)) if r == row && !released => *t,
         _ => {
             *since = Some((row.clone(), now));
             now
@@ -66,7 +75,7 @@ pub(crate) fn show(
     let rect = Rect::from_min_size(pos2(x, resp.rect.center().y - size.y / 2.0), size);
     painter.rect(
         rect,
-        CornerRadius::same(4),
+        CornerRadius::same(st.corner_radius),
         st.bg,
         Stroke::new(1.0, st.line),
         StrokeKind::Inside,

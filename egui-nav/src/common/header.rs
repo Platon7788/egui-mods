@@ -65,12 +65,6 @@ pub(crate) struct Toggle<'a> {
 
 /// Наибольшая сторона кнопки сворачивания.
 const BUTTON: f32 = 24.0;
-/// Отступ кнопки и формы фокуса от краёв заголовка.
-const INSET: f32 = 4.0;
-/// Зазор между названием и кнопкой.
-const GAP: f32 = 6.0;
-/// Скругление формы кнопки.
-const RADIUS: u8 = 4;
 
 /// Рисует заголовок в `rect`. `toggle` — кнопка сворачивания (`None` —
 /// панель не сворачивается). Возвращает отклик кнопки.
@@ -88,11 +82,11 @@ pub(crate) fn paint(
 
     let button = toggle.map(|t| {
         let r = if look.mini {
-            rect.shrink2(vec2(INSET, 1.0))
+            rect.shrink2(vec2(row::INSET_X, row::INSET_Y))
         } else {
             let side = BUTTON.min(rect.height()).max(0.0);
             Rect::from_center_size(
-                pos2(rect.right() - INSET - side / 2.0, cy),
+                pos2(rect.right() - row::INSET_X - side / 2.0, cy),
                 vec2(side, side),
             )
         };
@@ -126,7 +120,7 @@ pub(crate) fn paint(
         if let Some(b) = &button {
             let color = if hovered { st.fg_hover } else { st.fg_dim };
             row::paint_arrow(&painter, b.rect.center(), inward(look.side), color);
-            right = b.rect.left() - GAP;
+            right = b.rect.left() - row::GAP;
         }
         if let Some(h) = header {
             row::paint_label(
@@ -146,7 +140,7 @@ pub(crate) fn paint(
     {
         painter.rect_stroke(
             b.rect,
-            CornerRadius::same(RADIUS),
+            CornerRadius::same(st.corner_radius),
             Stroke::new(1.0, st.accent),
             StrokeKind::Inside,
         );

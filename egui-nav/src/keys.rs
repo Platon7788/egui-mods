@@ -145,7 +145,7 @@ mod tests {
         for o in open {
             state.set_open(&id(o), true);
         }
-        visible_rows(&nav(), &state, NavMode::Expanded)
+        visible_rows(&nav().walk(), &state, NavMode::Expanded)
     }
 
     #[test]
@@ -206,7 +206,7 @@ mod tests {
     fn step_left_on_collapsed_group_header_is_none() {
         let mut state = NavState::default();
         state.set_group_open(&id("Г"), false);
-        let rows = visible_rows(&nav(), &state, NavMode::Expanded);
+        let rows = visible_rows(&nav().walk(), &state, NavMode::Expanded);
         assert_eq!(step(&rows, Some(&id("Г")), NavKey::Left), KeyResult::None);
     }
 
@@ -230,7 +230,7 @@ mod tests {
         // Свёрнутая группа раскрывается.
         let mut state = NavState::default();
         state.set_group_open(&id("Г"), false);
-        let rows = visible_rows(&nav(), &state, NavMode::Expanded);
+        let rows = visible_rows(&nav().walk(), &state, NavMode::Expanded);
         assert_eq!(
             step(&rows, Some(&id("Г")), NavKey::Right),
             KeyResult::Expand(id("Г"))
@@ -309,7 +309,7 @@ mod tests {
                 .item(leaf("А", 1).enabled(false))
                 .item(leaf("Б", 2).enabled(false)),
         );
-        let rows: Vec<Row> = visible_rows(&nav, &NavState::default(), NavMode::Mini);
+        let rows: Vec<Row> = visible_rows(&nav.walk(), &NavState::default(), NavMode::Mini);
         assert_eq!(rows.len(), 2);
         for key in [NavKey::Up, NavKey::Down, NavKey::Home, NavKey::End] {
             assert_eq!(step(&rows, None, key), KeyResult::None);
@@ -338,7 +338,7 @@ mod tests {
             .group(Group::new("Г").item(Item::container("Р").enabled(false).child(leaf("Д", 1))));
         let mut state = NavState::default();
         state.set_open(&id("Г/Р"), true);
-        let rows = visible_rows(&nav, &state, NavMode::Expanded);
+        let rows = visible_rows(&nav.walk(), &state, NavMode::Expanded);
         assert_eq!(
             step(&rows, Some(&id("Г/Р/Д")), NavKey::Left),
             KeyResult::Focus(id("Г"))

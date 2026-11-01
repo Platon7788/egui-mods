@@ -43,7 +43,7 @@ pub(super) struct Rail<'a> {
 pub(super) fn paint<A>(
     ui: &mut Ui,
     r: Rail<'_>,
-    s: &Strip<'_, A>,
+    s: &Strip<'_, '_, A>,
     look: &mut Look<'_>,
     tip_mem: &mut Option<(NavId, f64)>,
 ) -> Painted {

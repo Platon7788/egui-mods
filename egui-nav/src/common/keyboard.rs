@@ -20,7 +20,7 @@ use super::session::{PopupCmd, Session};
 pub(crate) fn apply<A: Clone>(
     keys: &[NavKey],
     current: NavId,
-    s: &mut Session<'_, '_, A>,
+    s: &mut Session<'_, '_, '_, A>,
 ) -> Option<NavId> {
     let start = current.clone();
     let mut cur = current;

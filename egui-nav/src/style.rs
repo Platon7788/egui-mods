@@ -15,8 +15,12 @@ pub enum Side {
 }
 
 /// Метрики и цвета панели. Виды читают числа только через `normalized`.
+///
+/// `#[non_exhaustive]`: стиль строится `from_visuals` (или мостом темы) и
+/// правится присваиванием полей — новые поля не ломают приложения.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub struct NavStyle {
     /// Высота строки пункта.
     pub row_height: f32,
@@ -38,6 +42,12 @@ pub struct NavStyle {
     pub fade: f32,
     /// Длительность анимации, секунды.
     pub anim_secs: f32,
+    /// Скругление формы строки, кнопки заголовка, поля `Switcher` и
+    /// подсказки рейки.
+    pub corner_radius: u8,
+    /// Ширина метки выбора у внешнего края строки (`0..=8`; `0` — без
+    /// метки, остаётся подложка).
+    pub marker_width: f32,
     /// Основной цвет текста и значков.
     pub fg: Color32,
     /// Цвет при наведении.
@@ -75,6 +85,8 @@ impl NavStyle {
             header_height: 36.0,
             fade: 16.0,
             anim_secs: 0.12,
+            corner_radius: 4,
+            marker_width: 2.0,
             fg: v.widgets.inactive.fg_stroke.color,
             fg_hover: v.widgets.hovered.fg_stroke.color,
             fg_dim: v.weak_text_color(),
@@ -99,6 +111,7 @@ impl NavStyle {
         s.header_height = non_negative_or(s.header_height, 36.0);
         s.fade = non_negative_or(s.fade, 16.0);
         s.anim_secs = non_negative_or(s.anim_secs, 0.12);
+        s.marker_width = clamp_or(s.marker_width, 0.0, 8.0, 2.0);
 
         let a = positive_or(s.min_width, 160.0);
         let b = positive_or(s.max_width, 360.0);
@@ -127,6 +140,7 @@ mod tests {
         s.header_height = v;
         s.fade = v;
         s.anim_secs = v;
+        s.marker_width = v;
         s
     }
 
@@ -145,6 +159,7 @@ mod tests {
                 n.header_height,
                 n.fade,
                 n.anim_secs,
+                n.marker_width,
             ] {
                 assert!(x.is_finite(), "v={v}: {n:?}");
             }
@@ -154,6 +169,7 @@ mod tests {
             );
             assert!((1.0..=16.0).contains(&n.icon_size), "v={v}: {n:?}");
             assert!(n.mini_width >= n.icon_size + 8.0, "v={v}: {n:?}");
+            assert!((0.0..=8.0).contains(&n.marker_width), "v={v}: {n:?}");
         }
         let mut s = NavStyle::from_visuals(&Visuals::dark());
         s.min_width = 400.0;

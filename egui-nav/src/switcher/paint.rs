@@ -20,10 +20,10 @@ use egui_mods_core::text::line_centered;
 
 use crate::axis::row_geom;
 use crate::common::row::{
-    GAP, INSET_X, INSET_Y, MARKER_W, RADIUS, paint_badge, paint_glyph, paint_label,
+    GAP, INSET_X, INSET_Y, paint_badge, paint_glyph, paint_label, paint_marker,
 };
 use crate::model::{FlatItem, Item, NavId};
-use crate::style::NavStyle;
+use crate::style::{NavStyle, Side};
 
 /// Разделитель подписей в пути (ASCII: есть в любом шрифте).
 const PATH_SEP: &str = " / ";
@@ -109,17 +109,13 @@ pub(super) fn item_row<A>(
         (st.fg, st.fg)
     };
     if selected {
-        painter.rect_filled(shape, CornerRadius::same(RADIUS), st.selected_bg);
-        let marker = Rect::from_center_size(
-            pos2(shape.left() + MARKER_W / 2.0, shape.center().y),
-            vec2(MARKER_W, shape.height() * 0.55),
-        );
-        painter.rect_filled(marker, CornerRadius::same(1), st.accent);
+        painter.rect_filled(shape, CornerRadius::same(st.corner_radius), st.selected_bg);
+        paint_marker(painter, shape, Side::Left, st);
     }
     if highlighted {
         painter.rect_stroke(
             shape,
-            CornerRadius::same(RADIUS),
+            CornerRadius::same(st.corner_radius),
             Stroke::new(1.0, st.accent),
             StrokeKind::Inside,
         );
@@ -266,7 +262,7 @@ pub(super) fn field_frame(painter: &Painter, rect: Rect, focused: bool, st: &Nav
     let border = if focused { st.accent } else { st.line };
     painter.rect_stroke(
         shape,
-        CornerRadius::same(RADIUS),
+        CornerRadius::same(st.corner_radius),
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );

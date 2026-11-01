@@ -2,27 +2,22 @@
 //! Сама политика разбора — общая с `egui-menu`
 //! (`egui_mods_core::shortcut::consume_first`).
 
-use egui::{Context, Event, KeyboardShortcut};
-use egui_mods_core::shortcut::consume_first;
+use egui::{Context, KeyboardShortcut};
+use egui_mods_core::shortcut::{consume_first, has_shortcut_input};
 
-use crate::model::{Nav, NodeRef};
+use crate::model::NodeRef;
 use crate::state::NavState;
 
-/// Есть ли в кадре ввод, на который вообще может сработать сочетание:
-/// без него дерево не обходится.
-fn has_candidate_input(ctx: &Context) -> bool {
-    ctx.input(|i| {
-        i.events.iter().any(|e| {
-            matches!(
-                e,
-                Event::Key { pressed: true, .. } | Event::Copy | Event::Cut | Event::Paste(_)
-            )
-        })
-    })
+use super::{activate, lookup::Lookup};
+
+/// Есть ли в кадре ввод, на который вообще может сработать сочетание: без
+/// него модель не обходится (вид в `Hidden` не строит `Lookup`).
+pub(crate) fn has_input(ctx: &Context) -> bool {
+    has_shortcut_input(ctx)
 }
 
 /// Съедает сочетание пункта этого кадра: выбирает пункт и возвращает его
-/// действие (как клик).
+/// действие (как клик). `lookup` — обход модели кадра вида.
 ///
 /// Кандидаты — включённые видимые пункты с действием, у которых ни один
 /// предок не выключен и не невидим (в модели: до них не добраться ни
@@ -30,11 +25,15 @@ fn has_candidate_input(ctx: &Context) -> bool {
 /// учитываются: сочетание работает и в свёрнутой группе, и в `Mini`/`Hidden`.
 /// Контейнер (`Item::container`, без действия) — не кандидат: его сочетание
 /// остаётся остальным виджетам.
-pub(crate) fn consume<A: Clone>(ctx: &Context, nav: &Nav<A>, state: &mut NavState) -> Option<A> {
-    if !has_candidate_input(ctx) {
+pub(crate) fn consume<A: Clone>(
+    ctx: &Context,
+    lookup: &Lookup<'_, A>,
+    state: &mut NavState,
+) -> Option<A> {
+    if !has_input(ctx) {
         return None;
     }
-    let nodes = nav.walk();
+    let nodes = lookup.nodes();
     let mut candidates: Vec<(KeyboardShortcut, usize)> = Vec::new();
     // Глубина выключенного пункта: его поддерево пропускается.
     let mut off_below: Option<usize> = None;
@@ -61,11 +60,5 @@ pub(crate) fn consume<A: Clone>(ctx: &Context, nav: &Nav<A>, state: &mut NavStat
         }
     }
     let i = consume_first(ctx, &candidates)?;
-    let node = &nodes[i];
-    let NodeRef::Item(item) = node.node else {
-        return None;
-    };
-    let action = item.action.clone()?;
-    state.select(&node.id);
-    Some(action)
+    activate(lookup, state, &nodes[i].id)
 }

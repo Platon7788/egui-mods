@@ -1158,6 +1158,10 @@ mod tests {
                 ]
             };
             assert_eq!(metrics(&s), metrics(&base));
+            assert_eq!(
+                (s.corner_radius, s.marker_width),
+                (base.corner_radius, base.marker_width)
+            );
         });
     }
 

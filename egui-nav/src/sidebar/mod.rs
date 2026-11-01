@@ -22,18 +22,20 @@
 
 mod mini;
 
+use std::cell::OnceCell;
 use std::fmt::Debug;
 use std::hash::Hash;
 
 use egui::{
-    Align, FontId, Id, Key, Layout, Popup, Rect, Role, ScrollArea, Sense, Stroke, TextStyle, Ui,
-    UiBuilder, pos2, vec2,
+    Align, Id, Key, Layout, Popup, Rect, Role, ScrollArea, Sense, Stroke, TextStyle, Ui, UiBuilder,
+    pos2, vec2,
 };
 use egui_mods_core::sanitize::{clamp_or, finite_or};
 
 use crate::common::header::{self, Header};
+use crate::common::lookup::Lookup;
 use crate::common::row::{self, Look};
-use crate::common::session::Session;
+use crate::common::session::{PopupCmd, Session};
 use crate::common::width::WidthMem;
 use crate::common::{
     NavOutput, PINNED_GAP, keyboard, label_of, resize, shortcut, take_keys, width,
@@ -67,6 +69,10 @@ struct Mem {
     tip: Option<(NavId, f64)>,
     /// Анимация ширины, последний видимый режим, сообщённая ширина.
     width: WidthMem,
+    /// Строка с фокусом клавиатуры в конце прошлого кадра: если она пропала
+    /// не по клавише (приложение скрыло пункт, свернуло ветку, сменило
+    /// режим), фокус переходит на ближайшую видимую строку, а не теряется.
+    focus_row: Option<NavId>,
 }
 
 /// Боковая панель навигации. Рисуется в переданном `Ui` (не владеет
@@ -243,11 +249,15 @@ impl Sidebar {
         let anim_id = self.id.with("width");
         let mode = state.mode(&self.key);
         let before = state.selected().cloned();
+        // Обход модели — один на кадр; в `Hidden` — только если есть ввод для
+        // сочетаний.
+        let walked = OnceCell::new();
+        let lookup = || walked.get_or_init(|| Lookup::new(nav));
 
         // 0. Сочетания пунктов — до всего, в том числе до раннего выхода
         // `Hidden`: они работают в любом режиме.
-        let shortcut_action = if self.shortcuts {
-            shortcut::consume(&ctx, nav, state)
+        let shortcut_action = if self.shortcuts && shortcut::has_input(&ctx) {
+            shortcut::consume(&ctx, lookup(), state)
         } else {
             None
         };
@@ -270,6 +280,7 @@ impl Sidebar {
                 state,
                 &self.key,
             );
+            mem.focus_row = None;
             ctx.data_mut(|d| d.insert_temp(mem_id, mem));
             return NavOutput {
                 action: shortcut_action,
@@ -282,7 +293,38 @@ impl Sidebar {
         }
         let mini = mode == NavMode::Mini;
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
-        let mut s = Session::new(nav, state, mode);
+        let mut s = Session::new(lookup(), state, mode);
+        // Сочетание выбрало пункт — открытый список детей закрывается.
+        if shortcut_action.is_some() {
+            s.popup = Some(PopupCmd::Close);
+        }
+
+        // Строка с фокусом пропала не по клавише (скрыта, свёрнута
+        // приложением, другой режим): egui ещё держит её id с прошлого кадра
+        // и снимет фокус в конце этого — фокус переходит на ближайшую
+        // видимую строку (предка), иначе на точку остановки Tab.
+        let focused = ctx.memory(|m| m.focused());
+        if let Some(lost) = mem.focus_row.take()
+            && focused == Some(self.row_id(&lost))
+            && !s.rows.iter().any(|r| r.id == lost)
+        {
+            let marked = s
+                .state
+                .selected()
+                .and_then(|id| if mini { s.lookup.top_of(id) } else { Some(id) });
+            let target = s
+                .nearest_row(&lost)
+                .or_else(|| {
+                    s.rows
+                        .iter()
+                        .find(|r| r.enabled && Some(&r.id) == marked)
+                        .map(|r| &r.id)
+                })
+                .or_else(|| s.rows.iter().find(|r| r.enabled).map(|r| &r.id));
+            if let Some(t) = target {
+                ctx.memory_mut(|m| m.request_focus(self.row_id(t)));
+            }
+        }
 
         // 1. Клавиатура — только когда фокус на одной из строк панели.
         let focused = ctx.memory(|m| m.focused());
@@ -372,7 +414,16 @@ impl Sidebar {
             content_h
         };
         let (rect, _) = ui.allocate_exact_size(vec2(drawn_w, h), Sense::hover());
-        let lay = Rect::from_min_size(rect.min, vec2(layout_w, h));
+        // Раскладка по целевой ширине — от внешнего края: при анимации
+        // `Side::Right` обрезается внутренний (левый) край, а метка выбора,
+        // бейджи и стрелки у правого края видны. В покое `layout_w ==
+        // drawn_w`, и обе стороны совпадают с `rect`.
+        let lay = match self.side {
+            Side::Left => Rect::from_min_size(rect.min, vec2(layout_w, h)),
+            Side::Right => {
+                Rect::from_min_size(pos2(rect.right() - layout_w, rect.top()), vec2(layout_w, h))
+            }
+        };
         let clip = rect.intersect(ui.clip_rect());
 
         // Закреплённый низ важнее заголовка, заголовок — прокрутки.
@@ -388,14 +439,15 @@ impl Sidebar {
         // Перетаскивание порядка — только при `reorder(true)`.
         let dnd = self
             .reorder
-            .then(|| reorder::Frame::begin(&ctx, self.id, nav, &s.lookup));
+            .then(|| reorder::Frame::begin(&ctx, self.id, nav, s.lookup));
         let body = TextStyle::Body.resolve(ui.style());
+        let (title_font, badge_font) = row::fonts(&body);
         let look = Look {
             style: &style,
             base: self.id,
             font: body.clone(),
-            title_font: FontId::new((body.size - 2.0).max(1.0), body.family.clone()),
-            badge_font: FontId::new((body.size - 3.0).max(1.0), body.family.clone()),
+            title_font,
+            badge_font,
             has_icons: has_icons(nav, self.header.as_ref()),
             side: self.side,
             selected: s.state.selected().cloned(),
@@ -448,7 +500,7 @@ impl Sidebar {
         let mut clicked: Option<NavId> = None;
         let mut pop = PopupOut::default();
         let cmd = s.popup.clone();
-        let lookup = &s.lookup;
+        let lookup = s.lookup;
         let mut draw = |ui: &mut Ui, rows: &[&Row]| {
             let mut prev_group = None;
             for r in rows {
@@ -530,11 +582,12 @@ impl Sidebar {
             draw(&mut pinned_ui, &pinned);
         }
         // Итог перетаскивания — после всех строк: отметка или перестановка.
-        let reorder = dnd.as_ref().and_then(|d| d.finish(ui, &s.lookup, &style));
+        let reorder = dnd.as_ref().and_then(|d| d.finish(ui, s.lookup, &style));
 
         // 5. Клик, выбор в списке, кнопка, кромка: состояние меняется после
-        // рисования — один кадр, чтобы показать результат.
-        let before_click = s.state.clone();
+        // рисования — один кадр, чтобы показать результат. Изменения
+        // клавиатуры (шаг 1) видны уже в этом кадре — флаг сбрасывается.
+        s.changed = false;
         if let Some(id) = pop.picked.take() {
             s.activate(&id);
         }
@@ -554,6 +607,7 @@ impl Sidebar {
                 NavMode::Mini
             };
             s.state.set_mode(&self.key, next);
+            s.changed = true;
         }
         if self.resizable
             && mode == NavMode::Expanded
@@ -570,11 +624,18 @@ impl Sidebar {
             && s.state.width(&self.key) != Some(w)
         {
             s.state.set_width(&self.key, w);
+            s.changed = true;
         }
-        if *s.state != before_click {
+        if s.changed {
             ctx.request_repaint();
         }
         mini::finish(&ctx, &mut mem, &pop, esc, |r| self.row_id(r));
+        let focused = ctx.memory(|m| m.focused());
+        mem.focus_row = s
+            .rows
+            .iter()
+            .find(|r| Some(self.row_id(&r.id)) == focused)
+            .map(|r| r.id.clone());
         mem.width.report(&ctx, anim_w);
         ctx.data_mut(|d| d.insert_temp(mem_id, mem));
 

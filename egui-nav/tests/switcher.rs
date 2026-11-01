@@ -968,3 +968,25 @@ fn custom_or_none_focus_shortcut() {
     s.settle(ev::key(Key::K, CTRL));
     assert_eq!(s.actions, [Act::N(1)], "без сочетания фокуса — пункт");
 }
+
+#[test]
+fn no_cursor_ring_when_nothing_is_selectable() {
+    let nav = Nav::new().group(
+        Group::new("Г")
+            .item(Item::new("Первый", Act::N(1)).enabled(false))
+            .item(Item::new("Второй", Act::N(2)).enabled(false)),
+    );
+    let mut s = Stand::with(nav, [320.0, 420.0], switcher());
+    let out = s.focus_field();
+    assert_eq!(option_labels(&out), ["Первый", "Второй"]);
+    assert_eq!(highlighted(&out), None, "рамки на выключенном пункте нет");
+    let field = node_of(&out, Role::TextInput).expect("поле");
+    assert_eq!(field.active_descendant(), None);
+    // Enter ничего не выбирает; с запросом — так же.
+    s.key(Key::Enter);
+    let out = s.typed("Пер");
+    assert_eq!(highlighted(&out), None);
+    s.key(Key::Enter);
+    assert!(s.actions.is_empty());
+    assert_eq!(s.state.selected(), None);
+}

@@ -32,7 +32,7 @@ pub(super) fn paint<A>(
     id: Id,
     lay: Rect,
     clip: Rect,
-    p: &Session<'_, '_, A>,
+    p: &Session<'_, '_, '_, A>,
     title: Option<&str>,
     look: &Look<'_>,
     toggle: Option<Toggle<'_>>,
@@ -93,7 +93,7 @@ pub(super) fn paint<A>(
 pub(super) fn keys<A: Clone>(
     keys: &[NavKey],
     current: NavId,
-    p: &mut Session<'_, '_, A>,
+    p: &mut Session<'_, '_, '_, A>,
 ) -> (Option<NavId>, bool) {
     let start = current.clone();
     let mut cur = current;
@@ -118,7 +118,7 @@ fn at_root(rows: &[Row], id: &NavId) -> bool {
 /// Точка остановки Tab панели: строка с фокусом, иначе выбранная
 /// включённая, иначе первая включённая.
 pub(super) fn tab_stop<A>(
-    p: &Session<'_, '_, A>,
+    p: &Session<'_, '_, '_, A>,
     is_focused: impl Fn(&NavId) -> bool,
 ) -> Option<NavId> {
     let sel = p.state.selected();
@@ -132,7 +132,7 @@ pub(super) fn tab_stop<A>(
 
 /// Есть ли значок хоть у одного видимого пункта раздела `section`: тогда
 /// подписи всех строк панели начинаются после места под значок.
-pub(super) fn has_icons<A>(p: &Session<'_, '_, A>, section: &NavId) -> bool {
+pub(super) fn has_icons<A>(p: &Session<'_, '_, '_, A>, section: &NavId) -> bool {
     p.lookup
         .subtree(section)
         .iter()

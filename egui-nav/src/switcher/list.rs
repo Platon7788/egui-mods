@@ -14,18 +14,18 @@
 //! «Недавние» (см. [`Cache`]). Смена `enabled`, значка или
 //! бейджа результат не меняет (они читаются из `Nav` каждый кадр), поэтому
 //! в отпечаток не входит. Отпечаток считается каждый кадр за
-//! `O(сумма длин подписей)` без выделений памяти. Сам источник строится
-//! обходом `Nav::walk` в каждом рисуемом кадре (как у остальных видов): он
-//! выделяет память на пункт и стоит `O(пунктов)` плюс `O(k²)` на номера
-//! повтора авто-id среди `k` соседей (линейный поиск в `repeat_number`).
-//! До нескольких сотен пунктов в группе это незаметно; 10 000 соседей —
-//! ~150 мс на кадр в debug. Ускорение обхода — на общем ревью.
+//! `O(сумма длин подписей)` без выделений памяти. Сам источник — это
+//! единственный обход `Nav::walk` кадра вида (`O(пунктов)`): из него же
+//! берутся сочетания клавиш пунктов и выбор.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+
+use egui::{Context, KeyboardShortcut};
+use egui_mods_core::shortcut::{consume_first, has_shortcut_input};
 
 use crate::model::{FlatItem, Item, Nav, NavId, NodeRef};
+use crate::state::NavState;
 
 use super::filter::{Match, filter_rows};
 
@@ -66,6 +66,41 @@ impl<'a, A> Source<'a, A> {
             items.push(item);
         }
         Self { flat, items }
+    }
+
+    /// Выбрать доступный пункт `flat[index]` с действием: `selected` и его
+    /// действие; иначе — ничего.
+    pub(super) fn select(&self, state: &mut NavState, index: usize) -> Option<A>
+    where
+        A: Clone,
+    {
+        let f = self.flat.get(index).filter(|f| f.enabled)?;
+        let action = f.action?.clone();
+        state.select(&f.id);
+        Some(action)
+    }
+
+    /// Съедает сочетание пункта этого кадра (как `common::shortcut::consume`,
+    /// но по уже готовому источнику): кандидаты — доступные пункты с
+    /// действием (`enabled` уже учитывает выключенных предков, невидимых в
+    /// источнике нет).
+    pub(super) fn consume_shortcut(&self, ctx: &Context, state: &mut NavState) -> Option<A>
+    where
+        A: Clone,
+    {
+        if !has_shortcut_input(ctx) {
+            return None;
+        }
+        let candidates: Vec<(KeyboardShortcut, usize)> = self
+            .flat
+            .iter()
+            .zip(&self.items)
+            .enumerate()
+            .filter(|(_, (f, _))| f.enabled && f.action.is_some())
+            .filter_map(|(i, (_, item))| item.shortcut.map(|sc| (sc, i)))
+            .collect();
+        let i = consume_first(ctx, &candidates)?;
+        self.select(state, i)
     }
 
     /// Отпечаток для кэша: пути подписей и наличие действия.
@@ -121,8 +156,8 @@ pub(super) struct Cache {
     pub recent_found: Vec<usize>,
     /// Показанные недавние: `recent_found`, включённые на момент постройки.
     pub recent: Vec<usize>,
-    pub matches: Arc<Vec<Match>>,
-    pub lines: Arc<Vec<Line>>,
+    pub matches: Vec<Match>,
+    pub lines: Vec<Line>,
 }
 
 impl Cache {
@@ -214,8 +249,8 @@ impl Cache {
             recent_ids: recent_ids.to_vec(),
             recent_found,
             recent,
-            matches: Arc::new(matches),
-            lines: Arc::new(lines),
+            matches,
+            lines,
         }
     }
 }

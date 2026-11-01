@@ -16,12 +16,9 @@
 //! 5. список — `ScrollArea::show_viewport`: раскладываются и рисуются
 //!    только видимые строки; клик по строке выбирает пункт.
 //!
-//! Цена кадра: строки — только видимые, фильтр — из кэша; но обход
-//! `Nav::walk` (как у остальных видов) идёт в каждом рисуемом кадре:
-//! `O(пунктов)` плюс `O(k²)` на номера повтора авто-id в списке из `k`
-//! соседей (`repeat_number`). Для реальной навигации (до нескольких сотен
-//! пунктов в группе) это незаметно; 10 000 соседей — ~150 мс на кадр в
-//! debug. Ускорение обхода запланировано (общее ревью).
+//! Цена кадра: строки — только видимые, фильтр — из кэша, `Nav` обходится
+//! один раз за рисуемый кадр (`O(пунктов)`; сочетания и выбор берут пункты
+//! из того же источника).
 
 mod cursor;
 mod filter;
@@ -30,6 +27,7 @@ mod paint;
 
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::sync::Arc;
 
 use egui::text_edit::TextEdit;
 use egui::{
@@ -40,8 +38,7 @@ use egui::{
 use egui_mods_core::sanitize::finite_or;
 use egui_mods_core::shortcut::consume_first;
 
-use crate::common::lookup::Lookup;
-use crate::common::{NavOutput, activate, shortcut};
+use crate::common::NavOutput;
 use crate::model::{Nav, NavId};
 use crate::state::NavState;
 use crate::style::NavStyle;
@@ -73,8 +70,9 @@ struct Mem {
     query: String,
     /// Курсор: индекс в результате фильтра.
     highlight: usize,
-    /// Результат фильтра прошлого кадра.
-    cache: Option<Cache>,
+    /// Результат фильтра прошлого кадра (`Arc`: память egui клонирует `Mem`
+    /// при чтении — кэш не копируется).
+    cache: Option<Arc<Cache>>,
     /// Фокус был в поле в конце прошлого кадра.
     focused: bool,
     /// `NavState::selected` в конце прошлого кадра: его смена (в том числе
@@ -142,10 +140,8 @@ enum FieldKey {
 /// текстовый курсор поля рисуется ровно, без мигания (мигание egui будило
 /// бы приложение каждые полсекунды).
 ///
-/// **Цена.** Строки раскладываются только видимые, фильтр кэшируется, но
-/// `Nav` обходится в каждом рисуемом кадре: `O(пунктов)` плюс `O(k²)` на
-/// номера повтора авто-id среди `k` соседей — до нескольких сотен пунктов в
-/// группе незаметно.
+/// **Цена.** Строки раскладываются только видимые, фильтр кэшируется,
+/// `Nav` обходится один раз за рисуемый кадр — `O(пунктов)`.
 #[derive(Clone, Debug)]
 pub struct Switcher {
     id: Id,
@@ -273,6 +269,8 @@ impl Switcher {
         let mut mem: Mem = ctx.data_mut(|d| d.get_temp(mem_id)).unwrap_or_default();
         let field_id = self.id.with("field");
         let before = state.selected().cloned();
+        // Источник — единственный обход `Nav` за кадр.
+        let src = Source::new(nav);
 
         // 0. Сочетание фокуса (раньше сочетаний пунктов: при совпадении
         // выигрывает оно), затем сочетания пунктов.
@@ -282,7 +280,7 @@ impl Switcher {
             ctx.memory_mut(|m| m.request_focus(field_id));
         }
         let shortcut_action = if self.shortcuts {
-            shortcut::consume(&ctx, nav, state)
+            src.consume_shortcut(&ctx, state)
         } else {
             None
         };
@@ -308,7 +306,6 @@ impl Switcher {
         let row_h = st.row_height;
         let w = finite_or(ui.available_width(), 0.0).max(0.0);
         let avail_h = ui.available_height();
-        let src = Source::new(nav);
         let h = if avail_h.is_finite() {
             avail_h.max(0.0)
         } else {
@@ -333,7 +330,7 @@ impl Switcher {
         );
 
         let body = TextStyle::Body.resolve(ui.style());
-        let small = FontId::new((body.size - 2.0).max(1.0), body.family.clone());
+        let (small, badge_font) = crate::common::row::fonts(&body);
         self.field(ui, field_rect, clip, field_id, &st, &body, &mut mem.query);
         let focused = ctx.memory(|m| m.has_focus(field_id));
 
@@ -358,10 +355,10 @@ impl Switcher {
         {
             let fresh = Cache::build(&src, &mem.query, fingerprint, recent_ids);
             recent_changed = mem.cache.as_ref().is_none_or(|c| c.recent != fresh.recent);
-            mem.cache = Some(fresh);
+            mem.cache = Some(Arc::new(fresh));
         }
-        let cache = mem.cache.clone().expect("кэш только что построен");
-        let (matches, lines) = (&*cache.matches, &*cache.lines);
+        let cache = Arc::clone(mem.cache.as_ref().expect("кэш только что построен"));
+        let (matches, lines) = (&cache.matches, &cache.lines);
         let recent_n = cache.recent.len();
 
         // 4. Курсор и клавиши кадра.
@@ -393,7 +390,7 @@ impl Switcher {
                 && let Some(m) = matches.get(mem.highlight)
                 && cursor::selectable(flat, m)
             {
-                action = self.pick(nav, state, &flat[m.index].id).or(action);
+                action = self.pick(&src, state, m.index).or(action);
             }
         }
 
@@ -405,7 +402,7 @@ impl Switcher {
             base: self.id,
             font: body.clone(),
             small_font: small,
-            badge_font: FontId::new((body.size - 3.0).max(1.0), body.family.clone()),
+            badge_font,
             has_icons: src.items.iter().any(|i| i.icon.is_some()),
             selected: selected_now.as_ref(),
             show_path: !query_empty,
@@ -418,9 +415,15 @@ impl Switcher {
                 .accessibility_role(Role::ListBox),
         );
         list_ui.set_clip_rect(list_rect.intersect(clip));
-        let highlight_line = (focused && !matches.is_empty())
-            .then(|| lines.iter().position(|l| *l == Line::Item(mem.highlight)))
-            .flatten();
+        // Кольцо курсора — только на выбираемой строке: если доступных
+        // пунктов нет, `cursor::initial` даёт 0, и рамка встала бы на
+        // выключенный пункт.
+        let highlight_line = (focused
+            && matches
+                .get(mem.highlight)
+                .is_some_and(|m| cursor::selectable(flat, m)))
+        .then(|| lines.iter().position(|l| *l == Line::Item(mem.highlight)))
+        .flatten();
         let mut clicked = None;
         let mut active_row = None;
         ScrollArea::vertical()
@@ -505,7 +508,7 @@ impl Switcher {
             && let Some(m) = matches.get(mi)
             && cursor::selectable(flat, m)
         {
-            action = self.pick(nav, state, &flat[m.index].id).or(action);
+            action = self.pick(&src, state, m.index).or(action);
             mem.highlight = mi;
             if was_focused {
                 ctx.memory_mut(|m| m.request_focus(field_id));
@@ -527,12 +530,13 @@ impl Switcher {
         }
     }
 
-    /// Выбрать пункт `id` (клик, Enter): `activate` и, если выбор состоялся
-    /// и «Недавние» включены, поставить пункт первым в `NavState::recent`.
-    fn pick<A: Clone>(&self, nav: &Nav<A>, state: &mut NavState, id: &NavId) -> Option<A> {
-        let action = activate(&Lookup::new(nav), state, id)?;
+    /// Выбрать пункт `src.flat[index]` (клик, Enter): доступный пункт с
+    /// действием становится `selected`, и, если «Недавние» включены, — первым
+    /// в `NavState::recent`.
+    fn pick<A: Clone>(&self, src: &Source<'_, A>, state: &mut NavState, index: usize) -> Option<A> {
+        let action = src.select(state, index)?;
         if self.recent_limit > 0 {
-            state.push_recent(id, self.recent_limit);
+            state.push_recent(&src.flat[index].id, self.recent_limit);
         }
         Some(action)
     }

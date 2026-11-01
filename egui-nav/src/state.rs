@@ -116,8 +116,12 @@ impl NavState {
         self.views.get(view).and_then(|v| v.width)
     }
 
-    /// Запоминает ширину вида.
+    /// Запоминает ширину вида. Нечисловая (`NaN`, ∞) или отрицательная
+    /// ширина не сохраняется: прежнее значение остаётся.
     pub fn set_width(&mut self, view: &str, width: f32) {
+        if !width.is_finite() || width < 0.0 {
+            return;
+        }
         self.views.entry(view.to_owned()).or_default().width = Some(width);
     }
 
@@ -222,6 +226,20 @@ mod tests {
         assert_eq!(s.width("rail"), None);
         s.set_mode("sidebar", NavMode::Hidden);
         assert_eq!(s.width("sidebar"), Some(240.0));
+    }
+
+    #[test]
+    fn non_numeric_or_negative_width_is_not_stored() {
+        let mut s = NavState::default();
+        for w in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+            s.set_width("v", w);
+            assert_eq!(s.width("v"), None, "{w}");
+        }
+        s.set_width("v", 200.0);
+        s.set_width("v", f32::NAN);
+        assert_eq!(s.width("v"), Some(200.0), "прежнее значение остаётся");
+        s.set_width("v", 0.0);
+        assert_eq!(s.width("v"), Some(0.0));
     }
 
     #[test]

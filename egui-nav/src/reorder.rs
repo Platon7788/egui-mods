@@ -31,7 +31,7 @@ use egui::{
 use egui_mods_core::sanitize::finite_or;
 
 use crate::common::lookup::Lookup;
-use crate::common::row::{INSET_X, INSET_Y, RADIUS};
+use crate::common::row::{INSET_X, INSET_Y};
 use crate::model::{Nav, NavId, NavNode, NodeRef};
 use crate::rows::Row;
 use crate::style::NavStyle;
@@ -316,7 +316,7 @@ fn paint_mark(ui: &Ui, hit: &Hit, style: &NavStyle) {
         DropPosition::Into => {
             painter.rect_stroke(
                 shape,
-                CornerRadius::same(RADIUS),
+                CornerRadius::same(style.corner_radius),
                 Stroke::new(1.0, style.accent),
                 StrokeKind::Inside,
             );
