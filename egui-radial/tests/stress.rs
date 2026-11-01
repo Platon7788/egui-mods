@@ -1,0 +1,832 @@
+//! Стресс случайными событиями (ревью T17, п. 4; план, Task 18 шаг 5).
+//!
+//! Детерминированный генератор xorshift64* каждый кадр подаёт случайный ввод
+//! (движение, нажатия и отпускания обеих кнопок, клики, тяги, колесо,
+//! стрелки, Enter, Space, Esc, Tab, Home/End, сочетания, `WindowFocused`,
+//! `PointerGone`, запросы AccessKit к узлам прошлого дерева, скачки часов) и
+//! меняет данные приложения: состав (вставка, удаление, повтор подписей без
+//! явных id — авто-id с номером повтора, переезд id к другому виду, пусто,
+//! один узел, 130 узлов), значения, бейджи, прогресс, видимость и
+//! доступность, строку фильтра, вместимость, размер (в том числе NaN, 0,
+//! 1e9), скорость анимации (в том числе мусор), рамку HUD (в том числе
+//! вырожденную), размер окна, сохранённое состояние (мусорное положение,
+//! страница, выбор). Все четыре размещения в каждом кадре: `show`, `show_in`,
+//! `show_hud`, `show_popup`.
+//!
+//! Проверки каждого кадра: нет паники; у каждой нарисованной фигуры все
+//! координаты, радиусы и толщины конечны; границы узлов AccessKit конечны;
+//! `used_rect` конечен. Рост памяти: глобальный аллокатор ведёт число живых
+//! байт; после разогрева среднее последней четверти прогона не больше
+//! среднего второй четверти плюс [`GROWTH_LIMIT`] — буферы `Memory` (движок,
+//! живые значения, ввод, чипы) и всё, что держит egui, ограничены.
+//!
+//! Кадров по умолчанию — [`FRAMES`] (≈ минута в debug);
+//! `RADIAL_STRESS_FRAMES` меняет число, `RADIAL_STRESS_TRACE=1` печатает время
+//! и живые байты 20 раз за прогон (с `-- --nocapture`). Вариант на 10⁶ кадров —
+//! `cargo test -p egui-radial --test stress -- --ignored`.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::{Cell, RefCell};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
+use std::time::Duration;
+
+use egui::accesskit::{self, Action, NodeId};
+use egui::epaint::{Stroke, TextShape};
+use egui::{
+    Event, Id, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Shape, Ui, UiBuilder,
+    pos2, vec2,
+};
+use egui_radial::{
+    Anchor, Badge, Child, Focus, Glyph, Host, Hub, Labels, Node, Orbit, Pinning, Placement, Radial,
+    RadialEvent, RadialState, Selection, Size,
+};
+use egui_test_rig::{Rig, ev};
+
+// ---------------------------------------------------------------------------
+// Живые байты
+
+static LIVE: AtomicI64 = AtomicI64::new(0);
+
+struct Counter;
+
+#[global_allocator]
+static GLOBAL: Counter = Counter;
+
+// SAFETY: аргументы, владение и выравнивание без изменений передаются
+// System; счётчик — атомик, сам память не выделяет.
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for Counter {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: `layout` от вызывающего, контракт `GlobalAlloc::alloc` тот же.
+        let p = unsafe { System.alloc(layout) };
+        if !p.is_null() {
+            LIVE.fetch_add(layout.size() as i64, Relaxed);
+        }
+        p
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        LIVE.fetch_sub(layout.size() as i64, Relaxed);
+        // SAFETY: `ptr` выделен этим же аллокатором (то есть System) с `layout`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: `ptr`/`layout` — от System через этот аллокатор, `new_size`
+        // проверен вызывающим по контракту `GlobalAlloc::realloc`.
+        let p = unsafe { System.realloc(ptr, layout, new_size) };
+        if !p.is_null() {
+            LIVE.fetch_add(new_size as i64 - layout.size() as i64, Relaxed);
+        }
+        p
+    }
+}
+
+/// Один прогон за раз: живые байты — общие на процесс.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// Кадров по умолчанию (debug укладывается примерно в минуту).
+const FRAMES: usize = 100_000;
+/// Допустимый прирост среднего числа живых байт между второй и последней
+/// четвертью прогона. Утечка в 100 байт за кадр на 10⁵ кадров — 2,5 МБ за
+/// четверть — превышает его.
+const GROWTH_LIMIT: i64 = 2 * 1024 * 1024;
+
+// ---------------------------------------------------------------------------
+// Генератор
+
+/// xorshift64* — детерминированный, без зависимостей.
+struct Rng(Cell<u64>);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Self(Cell::new(seed | 1))
+    }
+    fn next(&self) -> u64 {
+        let mut x = self.0.get();
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0.set(x);
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn below(&self, n: usize) -> usize {
+        if n == 0 {
+            0
+        } else {
+            (self.next() % n as u64) as usize
+        }
+    }
+    /// Истина с вероятностью `p`.
+    fn chance(&self, p: f64) -> bool {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64 <= p
+    }
+    fn f32_in(&self, lo: f32, hi: f32) -> f32 {
+        let u = (self.next() >> 40) as f32 / (1u32 << 24) as f32;
+        lo + (hi - lo) * u
+    }
+    fn pick<T: Copy>(&self, v: &[T]) -> T {
+        v[self.below(v.len())]
+    }
+}
+
+/// Враждебные и обычные числа.
+const HOSTILE: [f32; 9] = [
+    f32::NAN,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    0.0,
+    -5.0,
+    1e9,
+    0.5,
+    1.0,
+    3.0,
+];
+const LABELS: [&str; 10] = [
+    "Обзор",
+    "Карта",
+    "Бой",
+    "Обзор",
+    "",
+    "Склад",
+    "Почта",
+    "Очень длинная подпись узла",
+    "Ё",
+    "Бой",
+];
+const FILTERS: [&str; 8] = ["", "", "", "о", "ст", "zz", "Пункт", " "];
+const KEYS: [Key; 11] = [
+    Key::ArrowLeft,
+    Key::ArrowRight,
+    Key::ArrowUp,
+    Key::ArrowDown,
+    Key::Enter,
+    Key::Space,
+    Key::Escape,
+    Key::Tab,
+    Key::Home,
+    Key::End,
+    Key::F2,
+];
+const SIZES: [[f32; 2]; 5] = [
+    [1000.0, 700.0],
+    [600.0, 400.0],
+    [200.0, 150.0],
+    [1.0, 1.0],
+    [1600.0, 900.0],
+];
+
+// ---------------------------------------------------------------------------
+// Данные приложения
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Action,
+    Toggle(bool),
+    Stepper(f32),
+    Gauge(f32),
+    Container,
+}
+
+#[derive(Clone)]
+struct ChildSpec {
+    label: &'static str,
+    id: Option<u32>,
+    kind: Kind,
+    badge: Option<Badge>,
+    progress: Option<f32>,
+    enabled: bool,
+    visible: bool,
+}
+
+#[derive(Clone)]
+struct NodeSpec {
+    label: &'static str,
+    /// Явный id из пула (уникален в кадре) или авто-id по подписи.
+    id: Option<u32>,
+    kind: Kind,
+    badge: Option<Badge>,
+    progress: Option<f32>,
+    glyph: bool,
+    enabled: bool,
+    visible: bool,
+    hold: bool,
+    shortcut: bool,
+    children: Vec<ChildSpec>,
+}
+
+fn kind(r: &Rng) -> Kind {
+    match r.below(6) {
+        0 => Kind::Toggle(r.chance(0.5)),
+        1 => Kind::Stepper(r.pick(&HOSTILE)),
+        2 => Kind::Gauge(r.pick(&HOSTILE)),
+        3 => Kind::Container,
+        _ => Kind::Action,
+    }
+}
+
+fn badge(r: &Rng) -> Option<Badge> {
+    match r.below(8) {
+        0 => Some(Badge::count(r.below(200) as u32)),
+        1 => Some(Badge::Dot),
+        2 => Some(Badge::Warning),
+        3 => Some(Badge::Critical),
+        _ => None,
+    }
+}
+
+fn progress(r: &Rng) -> Option<f32> {
+    r.chance(0.25).then(|| r.pick(&HOSTILE))
+}
+
+/// Новый состав: `n` узлов, явные id — без повторов в кадре (повтор явного
+/// id — документированная ошибка приложения, debug паникует).
+fn membership(r: &Rng) -> Vec<NodeSpec> {
+    // Большие составы редки: в debug кадр со 130 узлами в четырёх
+    // размещениях дорог, а их пути те же, что у малых.
+    let n = match r.below(50) {
+        0..=2 => 0,
+        3..=5 => 1,
+        6 => 130,
+        7..=8 => 40,
+        _ => 2 + r.below(11),
+    };
+    let mut ids: Vec<u32> = (0..200).collect();
+    // Перемешать пул: id переезжают между подписями и видами.
+    for i in (1..ids.len()).rev() {
+        ids.swap(i, r.below(i + 1));
+    }
+    let mut next = ids.into_iter();
+    let mut child_id = 1000;
+    (0..n)
+        .map(|_| {
+            let k = kind(r);
+            let nc = if matches!(k, Kind::Container) || r.chance(0.3) {
+                r.below(6)
+            } else {
+                0
+            };
+            NodeSpec {
+                label: r.pick(&LABELS),
+                id: if r.chance(0.6) { next.next() } else { None },
+                kind: k,
+                badge: badge(r),
+                progress: progress(r),
+                glyph: r.chance(0.3),
+                enabled: r.chance(0.9),
+                visible: r.chance(0.92),
+                hold: r.chance(0.15),
+                shortcut: r.chance(0.05),
+                children: (0..nc)
+                    .map(|_| {
+                        child_id += 1;
+                        ChildSpec {
+                            label: r.pick(&LABELS),
+                            id: r.chance(0.5).then_some(child_id),
+                            kind: match kind(r) {
+                                Kind::Container => Kind::Action,
+                                k => k,
+                            },
+                            badge: badge(r),
+                            progress: progress(r),
+                            enabled: r.chance(0.9),
+                            visible: r.chance(0.9),
+                        }
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+fn build(specs: &[NodeSpec]) -> Radial<'static, u32> {
+    let mut rad = Radial::new();
+    for (i, s) in specs.iter().enumerate() {
+        let a = i as u32;
+        let mut n = match s.kind {
+            Kind::Action => Node::new(s.label, a),
+            Kind::Toggle(on) => Node::toggle(s.label, on),
+            Kind::Stepper(v) => Node::stepper(s.label, v, 0.0..=1.0, 0.1),
+            Kind::Gauge(v) => Node::gauge(s.label, v),
+            Kind::Container => Node::container(s.label),
+        };
+        if let Some(id) = s.id {
+            n = n.id(("n", id));
+        }
+        if let Some(b) = s.badge {
+            n = n.badge(b);
+        }
+        if let Some(p) = s.progress {
+            n = n.progress(p);
+        }
+        if s.glyph {
+            n = n.glyph(Glyph::new("★"));
+        }
+        if s.hold {
+            n = n.hold_to_confirm(Duration::from_millis(300));
+        }
+        if s.shortcut {
+            n = n.shortcut(KeyboardShortcut::new(Modifiers::NONE, Key::F2));
+        }
+        n = n.enabled(s.enabled).visible(s.visible).wheel_step(true);
+        for c in &s.children {
+            let mut ch = match c.kind {
+                Kind::Toggle(on) => Child::toggle(c.label, on),
+                Kind::Stepper(v) => Child::stepper(c.label, v, 0.0..=1.0, 0.25),
+                Kind::Gauge(v) => Child::gauge(c.label, v),
+                Kind::Action | Kind::Container => Child::new(c.label, 1000 + a),
+            };
+            if let Some(id) = c.id {
+                ch = ch.id(("c", id));
+            }
+            if let Some(b) = c.badge {
+                ch = ch.badge(b);
+            }
+            if let Some(p) = c.progress {
+                ch = ch.progress(p);
+            }
+            n = n.child(ch.enabled(c.enabled).visible(c.visible));
+        }
+        rad.push(n);
+    }
+    rad
+}
+
+/// Настройки одного размещения (меняются редко).
+#[derive(Clone, Copy)]
+struct Cfg {
+    size: Size,
+    capacity: usize,
+    labels: Labels,
+    selection: Selection,
+    focus: Option<Focus>,
+    speed: Option<f32>,
+    enabled: bool,
+    animate: bool,
+    backdrop: bool,
+    shortcuts: bool,
+    filter: &'static str,
+}
+
+fn cfg(r: &Rng) -> Cfg {
+    Cfg {
+        size: if r.chance(0.5) {
+            Size::Fixed(r.pick(&[480.0, 240.0, 120.0, f32::NAN, 0.0, 1e9, 64.0]))
+        } else {
+            Size::Fit {
+                min: r.pick(&[160.0, 0.0, f32::NAN, 1e9]),
+                max: r.pick(&[640.0, 300.0, f32::INFINITY, -1.0]),
+            }
+        },
+        capacity: r.below(21),
+        labels: r.pick(&[Labels::Auto, Labels::Always, Labels::None]),
+        selection: r.pick(&[Selection::Persistent, Selection::Momentary, Selection::None]),
+        focus: r.pick(&[
+            None,
+            Some(Focus::Tab),
+            Some(Focus::Manual),
+            Some(Focus::Off),
+        ]),
+        speed: r
+            .chance(0.5)
+            .then(|| r.pick(&[f32::NAN, 0.0, -1.0, 0.1, 1.0, 5.0, 100.0])),
+        enabled: r.chance(0.9),
+        animate: r.chance(0.8),
+        backdrop: r.chance(0.2),
+        shortcuts: r.chance(0.3),
+        filter: r.pick(&FILTERS),
+    }
+}
+
+fn orbit(salt: &'static str, c: &Cfg) -> Orbit<'static> {
+    let mut o = Orbit::new(salt)
+        .size(c.size)
+        .capacity(c.capacity)
+        .labels(c.labels)
+        .selection(c.selection)
+        .enabled(c.enabled)
+        .animate(c.animate)
+        .backdrop(c.backdrop)
+        .shortcuts(c.shortcuts)
+        .filter(c.filter)
+        .hub(Hub::new().badge(Badge::count(7)).progress(0.3));
+    if let Some(f) = c.focus {
+        o = o.focus(f);
+    }
+    if let Some(s) = c.speed {
+        o = o.animation_speed(s);
+    }
+    o
+}
+
+// ---------------------------------------------------------------------------
+// Проверка фигур
+
+fn fin(p: Pos2) -> bool {
+    p.x.is_finite() && p.y.is_finite()
+}
+
+fn stroke_ok(s: Stroke) -> bool {
+    s.width.is_finite()
+}
+
+fn rect_ok(r: Rect) -> bool {
+    fin(r.min) && fin(r.max)
+}
+
+/// Все числа фигуры конечны; `Err` — описание первой плохой.
+fn shape_ok(s: &Shape) -> Result<(), String> {
+    let ok = match s {
+        Shape::Noop => true,
+        Shape::Vec(v) => return v.iter().try_for_each(shape_ok),
+        Shape::Circle(c) => fin(c.center) && c.radius.is_finite() && stroke_ok(c.stroke),
+        Shape::Ellipse(e) => fin(e.center) && e.radius.is_finite() && stroke_ok(e.stroke),
+        Shape::LineSegment { points, stroke } => {
+            points.iter().all(|p| fin(*p)) && stroke_ok(*stroke)
+        }
+        Shape::Path(p) => p.points.iter().all(|q| fin(*q)) && p.stroke.width.is_finite(),
+        Shape::Rect(r) => rect_ok(r.rect) && stroke_ok(r.stroke) && r.blur_width.is_finite(),
+        Shape::Text(TextShape { pos, galley, .. }) => fin(*pos) && rect_ok(galley.rect),
+        Shape::Mesh(m) => m.vertices.iter().all(|v| fin(v.pos)),
+        Shape::QuadraticBezier(b) => b.points.iter().all(|p| fin(*p)),
+        Shape::CubicBezier(b) => b.points.iter().all(|p| fin(*p)),
+        Shape::Callback(c) => rect_ok(c.rect),
+        // Прочие виды панель не рисует; их числа проверяет сам epaint.
+        _ => true,
+    };
+    if ok { Ok(()) } else { Err(format!("{s:?}")) }
+}
+
+// ---------------------------------------------------------------------------
+// Прогон
+
+struct App {
+    rng: Rng,
+    specs: RefCell<Vec<NodeSpec>>,
+    cfgs: RefCell<[Cfg; 4]>,
+    states: [RefCell<RadialState>; 4],
+    pop_open: Cell<bool>,
+    pop_at: Cell<Pos2>,
+    host: Cell<Host>,
+    movable: Cell<bool>,
+    pinning: Cell<u8>,
+    used: RefCell<Vec<Rect>>,
+}
+
+const SALTS: [&str; 4] = ["stress-show", "stress-in", "stress-hud", "stress-pop"];
+
+impl App {
+    fn new(seed: u64) -> Self {
+        let rng = Rng::new(seed);
+        let specs = membership(&rng);
+        let cfgs = [cfg(&rng), cfg(&rng), cfg(&rng), cfg(&rng)];
+        Self {
+            rng,
+            specs: RefCell::new(specs),
+            cfgs: RefCell::new(cfgs),
+            states: Default::default(),
+            pop_open: Cell::new(false),
+            pop_at: Cell::new(pos2(500.0, 300.0)),
+            host: Cell::new(Host::Screen),
+            movable: Cell::new(true),
+            pinning: Cell::new(0),
+            used: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Изменения данных приложения до кадра.
+    fn mutate(&self) {
+        let r = &self.rng;
+        if r.chance(0.02) {
+            *self.specs.borrow_mut() = membership(r);
+        }
+        if r.chance(0.2) {
+            let mut specs = self.specs.borrow_mut();
+            let n = specs.len();
+            if n > 0 {
+                let s = &mut specs[r.below(n)];
+                match r.below(7) {
+                    0 => s.badge = badge(r),
+                    1 => s.progress = progress(r),
+                    2 => s.enabled = !s.enabled,
+                    3 => s.visible = !s.visible,
+                    4 => s.kind = kind(r),
+                    5 => {
+                        if let Some(c) = s.children.first_mut() {
+                            c.badge = badge(r);
+                            c.progress = progress(r);
+                            c.visible = r.chance(0.8);
+                        }
+                    }
+                    _ => {
+                        // Вставка/удаление одного узла (повтор подписи — авто-id
+                        // с номером повтора).
+                        if r.chance(0.5) && n < 200 {
+                            let mut extra = membership(r);
+                            if let Some(mut e) = extra.pop() {
+                                // Без явных id (у вставленного и его детей):
+                                // повтор явного id — ошибка приложения.
+                                e.id = None;
+                                for c in &mut e.children {
+                                    c.id = None;
+                                }
+                                specs.insert(r.below(n + 1), e);
+                            }
+                        } else {
+                            specs.remove(r.below(n));
+                        }
+                    }
+                }
+            }
+        }
+        if r.chance(0.01) {
+            let i = r.below(4);
+            self.cfgs.borrow_mut()[i] = cfg(r);
+        }
+        if r.chance(0.01) {
+            let i = r.below(4);
+            let mut c = self.cfgs.borrow_mut();
+            c[i].filter = r.pick(&FILTERS);
+            c[i].speed = r.chance(0.5).then(|| r.pick(&HOSTILE));
+        }
+        if r.chance(0.02) {
+            self.pop_open.set(!self.pop_open.get());
+            self.pop_at.set(match r.below(5) {
+                0 => pos2(f32::NAN, 10.0),
+                1 => pos2(1e9, -1e9),
+                _ => pos2(r.f32_in(-50.0, 1100.0), r.f32_in(-50.0, 800.0)),
+            });
+        }
+        if r.chance(0.01) {
+            self.host.set(match r.below(6) {
+                0 => Host::Screen,
+                1 => Host::Rect(Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(10.0, 10.0))),
+                2 => Host::Rect(Rect::from_min_max(pos2(300.0, 300.0), pos2(100.0, 100.0))),
+                3 => Host::Rect(Rect::from_min_max(pos2(-1e9, -1e9), pos2(1e9, 1e9))),
+                4 => Host::Rect(Rect::from_min_max(
+                    pos2(5000.0, 5000.0),
+                    pos2(6000.0, 6000.0),
+                )),
+                _ => Host::Rect(Rect::from_min_max(pos2(100.0, 80.0), pos2(700.0, 560.0))),
+            });
+            self.movable.set(r.chance(0.7));
+            self.pinning.set(r.below(3) as u8);
+        }
+        if r.chance(0.005) {
+            // Мусор в сохранённом состоянии (как из старого файла настроек).
+            let mut st = self.states[r.below(4)].borrow_mut();
+            match r.below(4) {
+                0 => {
+                    st.placement = Some(Placement::Floating {
+                        frac: vec2(f32::NAN, 1e30),
+                        offset: vec2(f32::INFINITY, 0.0),
+                    });
+                }
+                1 => {
+                    st.placement = Some(Placement::Pinned {
+                        anchor: Anchor::BottomRight,
+                        margin: f32::NAN,
+                    });
+                }
+                2 => st.set_page(usize::MAX),
+                _ => st.collapsed = !st.collapsed,
+            }
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let radial = build(&self.specs.borrow());
+        let cfgs = *self.cfgs.borrow();
+        let screen = ui.max_rect();
+        let mut used = self.used.borrow_mut();
+        used.clear();
+        let mut handle = |evs: Vec<RadialEvent<u32>>, rect: Rect, pop: bool| {
+            used.push(rect);
+            if pop && evs.contains(&RadialEvent::Closed) {
+                self.pop_open.set(false);
+            }
+        };
+
+        // `show` — в левой половине (выделяет квадрат).
+        let left = Rect::from_min_max(screen.min, pos2(screen.center().x, screen.max.y));
+        let out = ui
+            .scope_builder(UiBuilder::new().max_rect(left), |ui| {
+                orbit(SALTS[0], &cfgs[0]).show(ui, &radial, &mut self.states[0].borrow_mut())
+            })
+            .inner;
+        handle(out.events, out.used_rect, false);
+
+        // `show_in` — в правой половине.
+        let right = Rect::from_min_max(pos2(screen.center().x, screen.min.y), screen.max);
+        let out =
+            orbit(SALTS[1], &cfgs[1]).show_in(ui, right, &radial, &mut self.states[1].borrow_mut());
+        handle(out.events, out.used_rect, false);
+
+        let ctx = ui.ctx().clone();
+        let pinning = match self.pinning.get() {
+            0 => Pinning::Off,
+            1 => Pinning::snap(),
+            _ => Pinning::Grid { step: 25.0 },
+        };
+        let out = orbit(SALTS[2], &cfgs[2])
+            .host(self.host.get())
+            .movable(self.movable.get())
+            .pinning(pinning)
+            .dock_request_key(Some(KeyboardShortcut::new(Modifiers::NONE, Key::F9)))
+            .show_hud(
+                &ctx,
+                Id::unique("stress-hud-layer"),
+                &radial,
+                &mut self.states[2].borrow_mut(),
+            );
+        handle(out.events, out.used_rect, false);
+
+        let out = orbit(SALTS[3], &cfgs[3]).show_popup(
+            &ctx,
+            self.pop_at.get(),
+            self.pop_open.get(),
+            &radial,
+            &mut self.states[3].borrow_mut(),
+        );
+        handle(out.events, out.used_rect, true);
+    }
+}
+
+/// Случайные события кадра. `pos` — где указатель; `down` — зажатые кнопки;
+/// `ak` — узлы AccessKit прошлого кадра.
+fn events(r: &Rng, pos: &Cell<Pos2>, down: &Cell<[bool; 2]>, ak: &[NodeId]) -> Vec<Event> {
+    let mut out = Vec::new();
+    for _ in 0..r.below(4) {
+        match r.below(16) {
+            0..=4 => {
+                // Движение: случайная точка или рядом с прошлой (тяга).
+                let p = if r.chance(0.5) {
+                    pos.get() + vec2(r.f32_in(-40.0, 40.0), r.f32_in(-40.0, 40.0))
+                } else {
+                    pos2(r.f32_in(-60.0, 1700.0), r.f32_in(-60.0, 960.0))
+                };
+                pos.set(p);
+                out.push(Event::PointerMoved(p));
+            }
+            5..=7 => {
+                let b = r.below(2);
+                let button = [PointerButton::Primary, PointerButton::Secondary][b];
+                let mut d = down.get();
+                d[b] = !d[b];
+                down.set(d);
+                out.push(ev::pointer_button(pos.get(), button, d[b], Modifiers::NONE));
+            }
+            8 => out.extend(ev::click(pos.get(), Modifiers::NONE)),
+            // Колесо конечное: NaN в дельте роняет сам egui 0.37
+            // (`WheelState::after_events`, debug-сравнение векторов), а
+            // бэкенды его не шлют.
+            9 => out.push(ev::wheel(
+                vec2(
+                    r.f32_in(-3.0, 3.0),
+                    r.pick(&[-120.0, -1.0, 0.0, 1.0, 40.0, 1e6]),
+                ),
+                Modifiers::NONE,
+            )),
+            10 | 11 => {
+                let k = r.pick(&KEYS);
+                let m = if r.chance(0.1) {
+                    Modifiers::SHIFT
+                } else {
+                    Modifiers::NONE
+                };
+                if r.chance(0.7) {
+                    out.extend(ev::key(k, m));
+                } else {
+                    // Нажатие без отпускания (удержание Enter/Space) или
+                    // отпускание без нажатия.
+                    out.push(ev::key_event(k, r.chance(0.5), m));
+                }
+            }
+            12 => out.push(Event::WindowFocused(r.chance(0.5))),
+            13 => out.push(Event::PointerGone),
+            14 if !ak.is_empty() => {
+                let action = r.pick(&[
+                    Action::Click,
+                    Action::Focus,
+                    Action::Expand,
+                    Action::Collapse,
+                    Action::Increment,
+                    Action::Decrement,
+                ]);
+                out.push(Event::AccessKitActionRequest(accesskit::ActionRequest {
+                    action,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: r.pick(ak),
+                    data: None,
+                }));
+            }
+            _ => out.push(Event::Text(r.pick(&["а", "1", " "]).to_owned())),
+        }
+    }
+    out
+}
+
+fn run(seed: u64, frames: usize) {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let rig = Rig::new(SIZES[0]).with_accesskit().warmed_up();
+    let app = App::new(seed);
+    let r = Rng::new(seed ^ 0x9E37_79B9_7F4A_7C15);
+    let pos = Cell::new(pos2(300.0, 300.0));
+    let down = Cell::new([false; 2]);
+    let mut ak: Vec<NodeId> = Vec::new();
+    let warm = frames / 5;
+    let sample_every = (frames / 200).max(1);
+    let mut samples: Vec<(usize, i64)> = Vec::new();
+    let t0 = std::time::Instant::now();
+
+    for frame in 0..frames {
+        app.mutate();
+        if r.chance(0.005) {
+            rig.set_size(r.pick(&SIZES));
+        }
+        if r.chance(0.003) {
+            rig.set_focused(r.chance(0.5));
+        }
+        let evs = events(&r, &pos, &down, &ak);
+        let dt = if r.chance(0.01) {
+            r.pick(&[0.0, 1.0, 5.0])
+        } else {
+            1.0 / 60.0
+        };
+        let out = rig.frame_dt(dt, evs, |ui| app.draw(ui));
+
+        for (clip, s) in out.flat_clipped() {
+            if let Err(bad) = shape_ok(&s) {
+                panic!("кадр {frame}: не конечная фигура (клип {clip:?}): {bad}");
+            }
+        }
+        for u in app.used.borrow().iter() {
+            assert!(
+                rect_ok(*u) || *u == Rect::NOTHING,
+                "кадр {frame}: used_rect {u:?}"
+            );
+        }
+        ak.clear();
+        if let Some(update) = out.accesskit_update() {
+            for (id, n) in &update.nodes {
+                if let Some(b) = n.bounds() {
+                    assert!(
+                        [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()),
+                        "кадр {frame}: границы AccessKit {b:?}"
+                    );
+                }
+                if ak.len() < 256 {
+                    ak.push(*id);
+                }
+            }
+        }
+        drop(out);
+        if std::env::var_os("RADIAL_STRESS_TRACE").is_some() && frame % (frames / 20).max(1) == 0 {
+            eprintln!(
+                "T17TRACE {frame} {:?} live={} n={}",
+                t0.elapsed(),
+                LIVE.load(Relaxed),
+                app.specs.borrow().len()
+            );
+        }
+        if frame >= warm && frame % sample_every == 0 {
+            samples.push((frame, LIVE.load(Relaxed)));
+        }
+    }
+
+    // Рост: среднее последней четверти против второй четверти прогона.
+    let mean = |lo: usize, hi: usize| {
+        let v: Vec<i64> = samples
+            .iter()
+            .filter(|(f, _)| (lo..hi).contains(f))
+            .map(|(_, b)| *b)
+            .collect();
+        v.iter().sum::<i64>() / (v.len().max(1) as i64)
+    };
+    let q = frames / 4;
+    let (second, last) = (mean(q, 2 * q), mean(3 * q, frames));
+    assert!(
+        last - second <= GROWTH_LIMIT,
+        "живые байты растут: вторая четверть {second}, последняя {last} (+{} КБ)",
+        (last - second) / 1024
+    );
+}
+
+fn frames() -> usize {
+    std::env::var("RADIAL_STRESS_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(FRAMES)
+}
+
+#[test]
+fn random_events_all_placements_no_panic_finite_bounded() {
+    run(0x5EED_0001, frames());
+}
+
+#[test]
+#[ignore = "10⁶ кадров — долго (запуск: -- --ignored)"]
+fn random_events_million_frames() {
+    run(0x5EED_0002, 1_000_000);
+}

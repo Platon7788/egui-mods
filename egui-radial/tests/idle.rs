@@ -4,10 +4,12 @@
 //! Одна таблица триггеров, каждый — на свежей сцене: подготовка, ожидание
 //! покоя, триггер (кадры с событиями или смена данных приложения), затем
 //! кадры без событий. Таблица прогоняется дважды:
-//! - `animate(false)`: простой не позже **второго** кадра без событий (первый —
-//!   кадр, который egui делает сам после запроса панели или ввода);
-//! - с анимацией: простой не позже конца самой длинной анимации (бюджет 2 с) и
-//!   ещё два кадра — анимации конечны, повторных запросов нет.
+//! - `animate(false)`: простой не позже [`EGUI_SLACK`] кадров без событий —
+//!   столько egui делает сам (см. константу); панель своих не добавляет;
+//! - с анимацией: у каждой строки свой бюджет — длительность самой длинной
+//!   анимации, которую триггер запускает (`Row::anim`, секунды при скорости
+//!   1), в кадрах по 1/60 с, плюс те же [`EGUI_SLACK`]. Конечная, но лишняя
+//!   цепочка кадров (например, 60 кадров после смены бейджа) не проходит.
 //!
 //! В обоих случаях после простоя ещё три кадра без событий — `MAX`.
 //!
@@ -29,7 +31,8 @@ use std::time::Duration;
 use egui::accesskit::{self, Action};
 use egui::{Event, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Ui, pos2, vec2};
 use egui_radial::{
-    Badge, Child, Hub, Node, Orbit, Radial, RadialEvent, RadialId, RadialState, Selection, Size,
+    Anchor, Badge, Child, Hub, Node, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId,
+    RadialState, Selection, Size,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -43,8 +46,26 @@ const POP_C: Pos2 = Pos2::new(760.0, 180.0);
 const WIDE: [f32; 2] = [1000.0, 600.0];
 const NARROW: [f32; 2] = [700.0, 600.0];
 const HOLD: Duration = Duration::from_millis(600);
-/// Бюджет анимаций, кадров по 1/60 с (самая длинная — кольцо 0,9 с).
+/// Бюджет покоя сцены до подготовки, кадров по 1/60 с (с запасом: здесь
+/// проверяется только, что сцена вообще успокоилась).
 const ANIM_BUDGET: usize = 120;
+/// Кадров без событий, которые egui делает **сам** после кадра с вводом или
+/// с `request_repaint`: каждый запрос с нулевой задержкой (и ввод) egui 0.37
+/// обслуживает **двумя** кадрами — `ViewportRepaintInfo::outstanding = 1`
+/// («Each request results in two repaints, just to give some things time to
+/// settle», `egui/src/context.rs`). Значит, после триггера простой (`MAX`)
+/// наступает не раньше второго кадра без событий, даже если панель не
+/// просила ничего. Меньше не бывает: с бюджетом 1 падают все строки, в том
+/// числе те, где панель кадров не просит вовсе (проверено).
+const EGUI_SLACK: usize = 2;
+/// Длительности анимаций сцены при скорости 1 (стиль по умолчанию, 7 мест):
+/// раскрытие — кольцо 0,9 с (узлы 0,55 + 6 · 0,04 = 0,79 с); чипы — 0,45 +
+/// 0,045 с; комета — 0,8 с; живые значения — 0,45 с.
+const A_EXPAND: f32 = 0.9;
+const A_CHIPS: f32 = 0.5;
+const A_COMET: f32 = 0.8;
+const A_LIVE: f32 = 0.45;
+const A_NONE: f32 = 0.0;
 
 const FIRE: usize = 0;
 const LIGHT: usize = 1;
@@ -81,7 +102,11 @@ fn radial(s: &Scene) -> Radial<'static, u32> {
     let mut r = Radial::new()
         .node(Node::new("Огонь", 1).id("fire").hold_to_confirm(HOLD))
         .node(Node::toggle("Свет", s.light.get()).id("light"))
-        .node(Node::stepper("Порог", s.thr.get(), 0.0..=1.0, 0.1).id("thr"))
+        .node(
+            Node::stepper("Порог", s.thr.get(), 0.0..=1.0, 0.1)
+                .id("thr")
+                .wheel_step(true),
+        )
         .node(
             Node::new("Режим", 3)
                 .id("mode")
@@ -160,6 +185,7 @@ impl Scene {
             .size(Size::Fixed(200.0))
             .anchor(HUD_C)
             .movable(true)
+            .pinning(Pinning::snap())
             .animate(self.animate)
             .show_hud(
                 &ctx,
@@ -280,10 +306,12 @@ impl Scene {
     }
 }
 
-/// Строка таблицы: имя, подготовка, триггер, проверка, что триггер сработал.
+/// Строка таблицы: имя, подготовка, триггер, проверка, что триггер сработал,
+/// длительность анимации, которую триггер запускает (секунды).
 struct Row {
     name: &'static str,
     accesskit: bool,
+    anim: f32,
     setup: fn(&Scene),
     trigger: fn(&Scene),
     done: fn(&Scene) -> bool,
@@ -291,10 +319,33 @@ struct Row {
 
 fn nothing(_: &Scene) {}
 
+/// Точка мира: вне панели, HUD и popup.
+const WORLD: Pos2 = Pos2::new(620.0, 300.0);
+/// Якорь «правый нижний» HUD 200 pt на экране 1000 × 600 с отступом 12.
+const HUD_BR: Pos2 = Pos2::new(1000.0 - 12.0 - 100.0, 600.0 - 12.0 - 100.0);
+
+fn hud_drag(s: &Scene, from: Pos2, to: Pos2) {
+    let _ = s.frame(vec![Event::PointerMoved(from)]);
+    let _ = s.rig.drag(from, to, 4, M, |ui| s.draw(ui));
+}
+
+fn ak_action(s: &Scene, label: &str, action: Action) {
+    let id = s.ak_id(label);
+    let _ = s.frame(vec![Event::AccessKitActionRequest(
+        accesskit::ActionRequest {
+            action,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: id,
+            data: None,
+        },
+    )]);
+}
+
 fn rows() -> Vec<Row> {
     vec![
         Row {
             name: "раскрытие",
+            anim: A_EXPAND,
             accesskit: false,
             setup: |s| s.state.borrow_mut().collapsed = true,
             trigger: |s| s.click(C),
@@ -302,6 +353,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "сворачивание",
+            anim: A_EXPAND,
             accesskit: false,
             setup: nothing,
             trigger: |s| s.click(C),
@@ -309,6 +361,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "выбор",
+            anim: A_COMET,
             accesskit: false,
             setup: nothing,
             trigger: |s| s.click(node(FIVE)),
@@ -316,6 +369,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "открытие чипов",
+            anim: A_CHIPS,
             accesskit: false,
             setup: nothing,
             trigger: |s| s.click(node(MODE)),
@@ -323,6 +377,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "закрытие чипов",
+            anim: A_CHIPS,
             accesskit: false,
             setup: |s| s.click(node(MODE)),
             trigger: |s| s.click(node(MODE)),
@@ -330,6 +385,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "фильтр набран (автопереход страницы)",
+            anim: A_COMET,
             accesskit: false,
             setup: nothing,
             trigger: |s| {
@@ -340,6 +396,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "фильтр очищен",
+            anim: A_NONE,
             accesskit: false,
             setup: |s| *s.filter.borrow_mut() = "сем".to_owned(),
             trigger: |s| {
@@ -350,6 +407,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "смена страницы",
+            anim: A_COMET,
             accesskit: false,
             setup: nothing,
             trigger: |s| s.click(node(NAV)),
@@ -357,6 +415,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "смена бейджа и прогресса (узел и хаб)",
+            anim: A_LIVE,
             accesskit: false,
             setup: nothing,
             trigger: |s| {
@@ -368,6 +427,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "движение кометы",
+            anim: A_COMET,
             accesskit: false,
             setup: |s| s.click(node(FIVE)),
             trigger: |s| s.click(node(SIX)),
@@ -375,6 +435,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "удержание начато и отменено уходом с формы",
+            anim: A_NONE,
             accesskit: false,
             setup: nothing,
             trigger: |s| {
@@ -385,6 +446,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "удержание отменено отпусканием",
+            anim: A_NONE,
             accesskit: false,
             setup: nothing,
             trigger: |s| {
@@ -395,6 +457,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "удержание завершено",
+            anim: A_COMET,
             accesskit: false,
             setup: nothing,
             trigger: |s| {
@@ -405,6 +468,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "popup открыт",
+            anim: A_EXPAND,
             accesskit: false,
             setup: nothing,
             trigger: |s| {
@@ -415,6 +479,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "popup закрыт, фокус вернулся",
+            anim: A_EXPAND,
             accesskit: false,
             setup: |s| {
                 let b = s.button.get().expect("кнопка мира");
@@ -430,6 +495,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "перенос HUD",
+            anim: A_NONE,
             accesskit: false,
             setup: nothing,
             trigger: |s| {
@@ -443,6 +509,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "смена класса сужением окна",
+            anim: A_EXPAND,
             accesskit: false,
             setup: nothing,
             trigger: |s| {
@@ -453,6 +520,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "смена класса расширением окна",
+            anim: A_EXPAND,
             accesskit: false,
             setup: |s| s.rig.set_size(NARROW),
             trigger: |s| {
@@ -463,6 +531,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "roving клавиатурой",
+            anim: A_NONE,
             accesskit: false,
             setup: |s| {
                 s.key(Key::Tab);
@@ -472,6 +541,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "сочетание клавиш",
+            anim: A_COMET,
             accesskit: false,
             setup: nothing,
             trigger: |s| s.key(Key::F2),
@@ -479,6 +549,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "шаг",
+            anim: A_NONE,
             accesskit: false,
             setup: nothing,
             trigger: |s| s.click(node(THR) + vec2(12.0, 0.0)),
@@ -486,6 +557,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "переключатель",
+            anim: A_NONE,
             accesskit: false,
             setup: nothing,
             trigger: |s| s.click(node(LIGHT)),
@@ -493,6 +565,7 @@ fn rows() -> Vec<Row> {
         },
         Row {
             name: "действие AccessKit",
+            anim: A_COMET,
             accesskit: true,
             setup: nothing,
             trigger: |s| {
@@ -508,14 +581,153 @@ fn rows() -> Vec<Row> {
             },
             done: |s| s.has(|e| matches!(e, RadialEvent::Action(5))),
         },
+        // --- Ревью T17, п. 16: строки, которых не было.
+        Row {
+            name: "Esc закрывает чипы (фокус у панели)",
+            anim: A_CHIPS,
+            accesskit: false,
+            setup: |s| {
+                s.click(node(MODE));
+                s.key(Key::Tab);
+            },
+            trigger: |s| s.key(Key::Escape),
+            done: |s| s.state.borrow().open.is_none() && s.focused.get(),
+        },
+        Row {
+            name: "Esc отменяет удержание",
+            anim: A_NONE,
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| {
+                s.hold(5);
+                s.key(Key::Escape);
+            },
+            done: |s| s.has(|e| matches!(e, RadialEvent::HoldCancelled { .. })),
+        },
+        Row {
+            name: "удержание отменено потерей фокуса окна",
+            anim: A_NONE,
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| {
+                s.hold(5);
+                let _ = s.frame(vec![Event::WindowFocused(false)]);
+            },
+            done: |s| s.has(|e| matches!(e, RadialEvent::HoldCancelled { .. })),
+        },
+        Row {
+            name: "Tab — фокус хабу",
+            anim: A_NONE,
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| s.key(Key::Tab),
+            done: |s| s.focused.get(),
+        },
+        Row {
+            name: "колесо над шагом",
+            anim: A_NONE,
+            accesskit: false,
+            setup: |s| {
+                let _ = s.frame(vec![Event::PointerMoved(node(THR))]);
+            },
+            trigger: |s| {
+                let _ = s.frame(vec![ev::wheel(vec2(0.0, 1.0), M)]);
+            },
+            done: |s| (s.thr.get() - 0.6).abs() < 1e-4,
+        },
+        Row {
+            name: "колесо над узлом без шага (поглощено)",
+            anim: A_NONE,
+            accesskit: false,
+            setup: |s| {
+                let _ = s.frame(vec![Event::PointerMoved(node(FIVE))]);
+            },
+            trigger: |s| {
+                let _ = s.frame(vec![ev::wheel(vec2(0.0, 1.0), M)]);
+            },
+            done: |s| (s.thr.get() - 0.5).abs() < 1e-4,
+        },
+        Row {
+            name: "чипы закрыты нажатием вне панели",
+            anim: A_CHIPS,
+            accesskit: false,
+            setup: |s| s.click(node(MODE)),
+            trigger: |s| s.click(WORLD),
+            done: |s| s.state.borrow().open.is_none(),
+        },
+        Row {
+            name: "popup закрыт нажатием вне",
+            anim: A_EXPAND,
+            accesskit: false,
+            setup: |s| s.pop_open.set(true),
+            trigger: |s| s.click(WORLD),
+            done: |s| !s.pop_open.get(),
+        },
+        Row {
+            name: "сворачивание HUD",
+            anim: A_EXPAND,
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| s.click(HUD_C),
+            done: |s| s.hud_state.borrow().collapsed,
+        },
+        Row {
+            name: "закрепление HUD (тяга к якорю и отпускание)",
+            anim: A_NONE,
+            accesskit: false,
+            setup: nothing,
+            trigger: |s| {
+                let grab = HUD_C + vec2(5.0, 5.0);
+                hud_drag(s, grab, HUD_BR + vec2(5.0, 5.0));
+            },
+            done: |s| s.has(|e| matches!(e, RadialEvent::Pinned(Anchor::BottomRight))),
+        },
+        Row {
+            name: "открепление HUD",
+            anim: A_NONE,
+            accesskit: false,
+            setup: |s| {
+                s.hud_state.borrow_mut().placement = Some(Placement::Pinned {
+                    anchor: Anchor::BottomRight,
+                    margin: 12.0,
+                });
+            },
+            trigger: |s| {
+                let grab = HUD_BR + vec2(5.0, 5.0);
+                hud_drag(s, grab, grab + vec2(-150.0, -100.0));
+            },
+            done: |s| s.has(|e| matches!(e, RadialEvent::Unpinned)),
+        },
+        Row {
+            name: "AccessKit Expand",
+            anim: A_CHIPS,
+            accesskit: true,
+            setup: nothing,
+            trigger: |s| ak_action(s, "Режим", Action::Expand),
+            done: |s| s.state.borrow().open == Some(RadialId::new("mode").0),
+        },
+        Row {
+            name: "AccessKit Focus",
+            anim: A_NONE,
+            accesskit: true,
+            setup: nothing,
+            trigger: |s| ak_action(s, "Пять", Action::Focus),
+            done: |s| s.focused.get(),
+        },
     ]
 }
 
-/// Прогнать таблицу; `limit` — сколько кадров без событий допускается до
-/// простоя.
-fn run_table(animate: bool, limit: usize) {
+/// Прогнать таблицу: до простоя допускается [`EGUI_SLACK`] кадров без
+/// событий, с анимацией — плюс кадры анимации строки.
+fn run_table(animate: bool) {
     let mut fails = Vec::new();
     for row in rows() {
+        let anim = if animate {
+            (row.anim * 60.0).ceil() as usize
+        } else {
+            0
+        };
+        let limit = anim + EGUI_SLACK;
         let s = Scene::new(animate, row.accesskit);
         assert!(
             s.calm(),
@@ -554,8 +766,8 @@ fn run_table(animate: bool, limit: usize) {
 
 #[test]
 fn idle_after_every_trigger() {
-    // Без анимации — не позже второго кадра без событий.
-    run_table(false, 2);
-    // С анимацией — не позже конца анимаций (+2 кадра).
-    run_table(true, ANIM_BUDGET + 2);
+    // Без анимации — только кадры, которые делает сам egui.
+    run_table(false);
+    // С анимацией — плюс длительность анимации строки.
+    run_table(true);
 }

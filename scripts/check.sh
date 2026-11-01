@@ -55,6 +55,23 @@ else
     cargo fmt "${fmt_pkgs[@]}" --check
 fi
 
+step "egui-radial и egui-nav независимы (ни прямо, ни через фичи и dev)"
+# Граф со всеми фичами и всеми видами рёбер; плюс объявление зависимости в
+# Cargo.toml и путь в исходниках (комментарии с «egui-nav» не мешают).
+if cargo tree -p egui-radial --all-features -e normal,build,dev | rg -q 'egui-nav'; then
+    echo "egui-radial зависит от egui-nav" >&2
+    exit 1
+fi
+if cargo tree -p egui-nav --all-features -e normal,build,dev | rg -q 'egui-radial'; then
+    echo "egui-nav зависит от egui-radial" >&2
+    exit 1
+fi
+if rg -q '^\s*egui-nav\s*=' egui-radial/Cargo.toml || rg -q 'egui_nav::' egui-radial/src \
+    || rg -q '^\s*egui-radial\s*=' egui-nav/Cargo.toml || rg -q 'egui_radial::' egui-nav/src; then
+    echo "egui-radial и egui-nav ссылаются друг на друга" >&2
+    exit 1
+fi
+
 step "clippy (все фичи)"
 cargo clippy "${ws[@]}" --all-targets --all-features -- -D warnings
 
