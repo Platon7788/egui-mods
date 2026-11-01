@@ -1,16 +1,487 @@
 # egui-radial
 
-Radial and honeycomb panels for [egui](https://github.com/emilk/egui): orbit,
-hex orbit, hex field, fan and wheel layouts built on one shared engine.
+Circular and honeycomb panels for [egui](https://github.com/emilk/egui): a ring
+of round nodes around a hub, a HUD that floats over a live world without
+stealing its input, a popup palette at the pointer.
 
-The crate is self-contained: it depends only on `egui` and `egui-mods-core` and
-is independent of `egui-nav` (no direct dependency, no feature link). Theme
-bridges live in `egui-theme-kit` behind the `radial` feature.
+Stage 1 delivers **`Orbit`** (the ring layout) with all four placements. The
+planned next stages reuse the same engine, model, input and accessibility code:
 
-Status: stage 0/1 in progress. Only `RadialStyle` (metrics and colors) exists so
-far; the widgets are not implemented yet.
+| Stage | View | State |
+|-------|------|-------|
+| 1 | `Orbit` (ring of nodes around a hub) | done |
+| 2 | `HexOrbit` / `HexField` (honeycomb ring and pannable field) | planned |
+| 3 | `Fan` (arc anchored in a corner) | planned |
+| 4 | `Wheel` (pie menu with a swipe gesture) | planned |
 
-Optional `serde` feature: `serde = ["dep:serde", "egui/serde"]`.
+The crate is self-contained: it depends only on `egui`, `egui-mods-core` and
+`smallvec`. It is **independent of `egui-nav`** (no dependency in either
+direction, no feature link) - use both side by side. The theme bridge lives in
+`egui-theme-kit` behind its `radial` feature. Optional `serde` feature:
+`serde = ["dep:serde", "egui/serde"]` (makes `RadialState` and its parts
+serializable).
+
+Specification: `docs/superpowers/specs/2026-11-01-egui-radial-design.md`.
+Integration recipes for application scenarios (in Russian):
+`docs/RADIAL-INTEGRATION.md`.
+
+## Quick start
+
+Every placement takes a `Radial` model that you build **each frame** from your
+own data, and a `RadialState` that **you own** (selection, open node, page,
+collapsed flag, HUD placement). The panel returns a `RadialOutput` whose
+`events` you handle.
+
+```rust
+use egui_radial::{Node, Orbit, Radial, RadialEvent, RadialState};
+
+#[derive(Clone)]
+enum Act { Overview, Map }
+
+# fn f(ui: &mut egui::Ui, state: &mut RadialState) {
+let radial = Radial::new()
+    .node(Node::new("Overview", Act::Overview).id("overview"))
+    .node(Node::new("Map", Act::Map).id("map"));
+
+let out = Orbit::new("nav").capacity(8).show(ui, &radial, state);
+for event in out.events {
+    match event {
+        RadialEvent::Action(Act::Overview) => { /* switch view */ }
+        RadialEvent::Action(Act::Map) => {}
+        _ => {} // RadialEvent is #[non_exhaustive]
+    }
+}
+# }
+```
+
+### `show` - in the layout flow
+
+Allocates a square (by `Size` and `align`) in the available area of the `Ui`.
+Use it for a tab body, a side column, a dock panel (scenarios U1, U2, U7).
+
+```rust
+use egui_radial::{Labels, Node, Orbit, Radial, RadialState, Selection, Size};
+
+# fn f(ui: &mut egui::Ui, state: &mut RadialState) {
+let radial: Radial<'_, u8> = Radial::new().node(Node::new("One", 1).id("one"));
+let out = Orbit::new(("tab_nav", 3)) // salt; instance Id = ui.scope_id().with_salt(..)
+    .size(Size::Fit { min: 160.0, max: 480.0 })
+    .selection(Selection::Persistent)
+    .labels(Labels::Auto)
+    .show(ui, &radial, state);
+# let _ = out;
+# }
+```
+
+### `show_in` - over a rectangle, allocating nothing
+
+Draws and registers the nodes in `rect` of the same `Ui`, but does **not**
+allocate or move the cursor. Use it over your own content in the same layer
+(a radar inside a dock panel).
+
+```rust
+use egui_radial::{Node, Orbit, Radial, RadialState, Size};
+
+# fn f(ui: &mut egui::Ui, rect: egui::Rect, state: &mut RadialState) {
+let radial: Radial<'_, u8> = Radial::new().node(Node::new("One", 1).id("one"));
+let out = Orbit::new("overlay")
+    .size(Size::Fixed(320.0))
+    .show_in(ui, rect, &radial, state);
+# let _ = out;
+# }
+```
+
+### `show_hud` - a permanent panel above the world
+
+Lives in its own layer, allocates no space, moves with the pointer when
+`movable(true)`, and lets clicks, drags and the wheel pass through its empty
+space. The `Id` you pass is the instance and layer id: include the session or
+tab in it.
+
+```rust
+use egui_radial::{Focus, Host, Node, Orbit, Pinning, Radial, RadialState, Selection};
+
+# fn f(ctx: &egui::Context, radar: egui::Rect, session: u64, state: &mut RadialState) {
+let hud_id = egui::Id::new(("autobattle", session));
+let radial: Radial<'_, u8> = Radial::new()
+    .node(Node::toggle("Auto", true).id("auto"))
+    .node(Node::gauge("Target", 0.4).id("target"));
+
+let out = Orbit::new("autobattle")
+    .selection(Selection::None)
+    .focus(Focus::Off) // the default of show_hud; shown for clarity
+    .movable(true)
+    .host(Host::Rect(radar)) // given every frame, before show_hud
+    .pinning(Pinning::snap())
+    .show_hud(ctx, hud_id, &radial, state);
+
+if out.pointer_over {
+    // the pointer is over a node or hub: the world must not react to it
+}
+# }
+```
+
+### `show_popup` - a palette at a point
+
+Call it **every frame**; `open` drives the open/close animation. A closed popup
+that finished animating draws nothing, holds no layer and requests no frames.
+`RadialEvent::Closed` is a *request*: the app answers by passing `open = false`.
+
+```rust
+use egui_radial::{Node, Orbit, Radial, RadialEvent, RadialState, Selection};
+
+# fn f(ctx: &egui::Context, open: &mut bool, at: egui::Pos2, state: &mut RadialState) {
+let radial: Radial<'_, u8> = Radial::new().node(Node::new("Go", 1).id("go"));
+let out = Orbit::new("palette")
+    .selection(Selection::Momentary)
+    .show_popup(ctx, at, *open, &radial, state);
+for event in &out.events {
+    if matches!(event, RadialEvent::Closed) {
+        *open = false;
+    }
+}
+# }
+```
+
+| Method | Allocates space | Layer | Closes | Focus default | For |
+|--------|-----------------|-------|--------|---------------|-----|
+| `show(ui, ..)` | yes, a square | the `Ui` layer | no | `Tab` | tab, nav column, dock panel |
+| `show_in(ui, rect, ..)` | **no** | the `Ui` layer | no | `Tab` | overlay in the same layer |
+| `show_hud(ctx, hud_id, ..)` | **no** | own layer | no (permanent) | `Off` | game HUD, quick actions |
+| `show_popup(ctx, anchor, open, ..)` | **no** | own layer, above HUDs | Esc, outside click, action | `Manual` | palette at the pointer |
+
+## Model
+
+`Radial<'a, A>` holds top-level `Node<'a, A>`; a node may have `Child<'a, A>`
+children (exactly two levels, enforced by the type: `Child` has no `child`).
+Labels are `Cow<'a, str>`, so borrowed text costs no allocation. `A: Clone` is
+your action type.
+
+| Constructor | Kind | Event |
+|-------------|------|-------|
+| `Node::new(label, action)` | action (the only kind that can be *selected*) | `Action(A)` |
+| `Node::toggle(label, checked)` | switch; the app owns the state | `Toggled { id, on }` |
+| `Node::stepper(label, value, range, step)` | value stepper | `Stepped { id, value }` |
+| `Node::gauge(label, 0.0..=1.0)` | read-only indicator (absorbs presses, no events) | - |
+| `Node::container(label)` | only opens its children | `Opened(id)` |
+
+`Child` has the same constructors except `container`. Modifiers shared by
+`Node` and `Child`: `id`, `glyph`, `badge`, `progress`, `checked`, `hint`,
+`shortcut`, `enabled`, `visible`, `hold_to_confirm`, `wheel_step`. Numbers are
+sanitized at build time (NaN, infinities, inverted ranges never panic).
+
+The hub is described by `Hub::new().glyph(..).badge(..).progress(..)`; in a
+collapsed panel it shows that "status".
+
+### `.id(..)` rules
+
+A node is identified by a `RadialId`, a portable 64-bit hash (stable across
+platforms, builds and egui versions, so it is safe to persist).
+
+- With `.id(key)` the id is the hash of `key` (`&str`, integers, tuples of
+  those; `derive(Hash)` over enums is fine too). Different nodes of one panel
+  must not repeat an id - that is a panic in debug builds.
+- Without `.id(..)` the id is derived from the label path. A label that changes
+  with data ("Downloads (3)") or language changes the id, and the node loses its
+  selection, open state and animation memory.
+- **With `serde` or with live labels `.id(..)` is mandatory.** `RadialState`
+  stores ids as `u64` (`RadialId::value`); an unknown id is dropped by
+  `RadialState::clamp_to`.
+
+### Reusing the node buffer (no per-frame allocation)
+
+```rust
+use egui_radial::{Node, Orbit, Radial, RadialBuffer, RadialState};
+
+struct Panel { buffer: RadialBuffer<u8> }
+
+impl Panel {
+    fn frame(&mut self, ui: &mut egui::Ui, state: &mut RadialState, names: &[String]) {
+        let mut radial = Radial::with_buffer(std::mem::take(&mut self.buffer));
+        for (i, name) in names.iter().enumerate() {
+            radial.push(Node::new(name.as_str(), i as u8).id(i));
+        }
+        let _out = Orbit::new("list").show(ui, &radial, state);
+        self.buffer = radial.into_buffer();
+    }
+}
+```
+
+## Events and output
+
+`RadialOutput<A>` (`#[non_exhaustive]`): `events`, `first_match`,
+`pointer_over`, `used_rect`, `class`, `focused`, `layer` (own layer of a HUD or
+popup) and the helpers `has_events()` and `bring_to_front(ctx)`.
+`RadialEvent<A>` (`#[non_exhaustive]`, always keep a `_ => {}` arm):
+
+| Event | When |
+|-------|------|
+| `Action(A)` | an action node or child was chosen |
+| `Toggled { id, on }` | a switch asks for a new state (the app applies it) |
+| `Stepped { id, value }` | a stepper asks for a new value (already clamped to the range) |
+| `Selected(id)` | selection changed (`Persistent`) or an action was chosen (`Momentary`); never with `Selection::None` |
+| `Opened(id)` | a node opened its children |
+| `PageChanged(page)` | page cycled or the filter jumped to another page |
+| `Collapsed(bool)` | the panel was collapsed to / expanded from the hub |
+| `HubClicked` | the hub was pressed in the `Hub` size class |
+| `Closed` | popup wants to close (Esc, outside press, action) |
+| `Moved(pos)` | a HUD was dragged and released; centre in host coordinates |
+| `Pinned(anchor)` / `Unpinned` | HUD snapped to / left an anchor |
+| `DockRequested` | the `dock_request_key` shortcut was pressed |
+| `HoldProgress { id, t }` / `HoldCancelled { id }` | `hold_to_confirm` progress and cancel |
+| `SlotRequested(n)` | reserved for stage 2 (`HexField` slots) |
+
+Events carry `RadialId`, not `u64`; `RadialState` stores `u64`.
+
+## State
+
+`RadialState` (`Clone`, `Default`) is owned by the app, one per instance:
+`selected`, `open`, `page`, `collapsed`, `pan`, `slots`, `placement`. Helpers:
+`select`, `select_none`, `set_open`, `set_page`, `selected_id`, `open_id`,
+`clamp_to`. The engine clamps it to the current model every frame, so removing a
+node cannot leave a dangling selection. With the `serde` feature every field is
+`#[serde(default)]`, so older saved states still load. Animations, hover, the
+"previous values" of live badges and so on live in egui `Memory` under the
+instance `Id`, not in `RadialState`.
+
+```rust
+# #[cfg(feature = "serde")]
+# fn f() -> serde_json::Result<()> {
+use egui_radial::RadialState;
+
+let state = RadialState::default();
+let saved = serde_json::to_string(&state)?;
+let restored: RadialState = serde_json::from_str(&saved)?;
+# let _ = restored;
+# Ok(())
+# }
+```
+
+## Size and degradation classes
+
+`Size::Fixed(d)` is a square of fixed diameter. `Size::Fit { min, max }` (the
+default is `160..640`) takes the smaller finite side of the available area,
+clamped **only from above** (`<= max`); below `min` the class is `Hub` and the
+square equals the available size. Infinite or NaN sides (a vertical
+`ScrollArea`) are ignored.
+
+| `Class` | Diameter | What is drawn |
+|---------|----------|---------------|
+| `Full` | >= 360 pt | as designed: labels, chips on an arc, status line |
+| `Compact` | 220..360 | labels only for `Labels::Auto`, shorter status line |
+| `Tiny` | 160..220 | no labels, nodes never smaller than 28 pt (the rest go to pages) |
+| `Hub` | < 160 | only the hub; a press yields `RadialEvent::HubClicked` |
+
+The class is reported in `RadialOutput::class` and has +-8 pt hysteresis, so it
+does not flicker at a boundary. Selection and page survive a class change.
+
+## Selection, labels, pages, filter
+
+- `Selection::Persistent` (default): the panel keeps `selected` and moves the
+  comet to it. `Momentary`: no selected node, choosing is only an event. `None`:
+  display only; marks come from you (`Node::checked`).
+- `Labels::Auto` (default; hovered, focused, selected and filter-matching nodes),
+  `Always`, `None`. The status line in the middle always shows the title and a
+  live part (switch state, stepper value, gauge, hint, "Nothing found").
+- Pages: with more nodes than `capacity` (default 8) the ring shows
+  `capacity - 1` nodes plus one cycling node ("More" / "Back to start").
+  `RadialEvent::PageChanged` reports changes.
+- Filter is **app-owned**: you keep the text field, pass `.filter(&query)`
+  (case-insensitive substring over labels and children). Non-matching nodes are
+  dimmed, matching ones get an outline, the page jumps to the first match, and
+  `RadialOutput::first_match` tells you which node it is.
+
+## Keyboard, focus and AccessKit
+
+`Focus` is a builder choice:
+
+- `Focus::Tab` (default for `show`/`show_in`): the hub is the **single Tab stop**.
+  Inside, focus is *roving* (the engine's own): Left/Up and Right/Down walk the
+  ring, Home/End jump to the ends, Enter/Space choose (on a node with children
+  they open it and move to the first chip), Esc closes chips and goes back to the
+  parent, a second Esc hands focus back. On a stepper Left/Right change the value.
+- `Focus::Manual` (default for `show_popup`): focus only on
+  `Orbit::request_focus(true)`, passed in the frame of an app shortcut.
+- `Focus::Off` (default for `show_hud`): the panel never takes focus and gives
+  it back after a click.
+
+**Why a HUD uses `Focus::Off`:** while any widget has egui focus,
+`egui_wants_keyboard_input()` is `true` and a game stops receiving WASD; arrows
+would also start egui's spatial navigation and Esc would drop focus before the
+engine sees it. With `Off` the world keeps its keyboard.
+
+Node shortcuts are opt-in: `Orbit::shortcuts(true)` plus `Node::shortcut(..)`.
+They act while the instance is shown and enabled, independent of collapsing and
+the page; if two instances share a shortcut the one called first in the frame
+wins; they are not taken from a focused text field.
+
+AccessKit tree (nodes are real child widgets, so the tree is valid):
+
+| Element | Role | Actions |
+|---------|------|---------|
+| panel root | `Navigation` (`show`, `show_in`), `Toolbar` (`show_hud`), `Menu` (`show_popup`) | - |
+| action | `Button` (`MenuItem` in a popup); `RadioButton` (`MenuItemRadio`) when `checked` | `Click`, `Focus` |
+| switch | `CheckBox` (`MenuItemCheckBox` in a popup) | `Click` |
+| stepper | `SpinButton` with value and range | `Increment`, `Decrement` |
+| gauge | `ProgressIndicator` | - |
+| container / node with children | `MenuItem` with `expanded` | `Expand`, `Collapse` |
+| chip | its kind's role, in a nested group under the open node | as its kind |
+| hub | the focusable element, sets `active_descendant`; "k of n" positions | `Click` |
+
+`hold_to_confirm` through AccessKit `Click` needs two clicks within 3 s (the
+first one arms it and the description asks for confirmation).
+
+## Input rules (what absorbs, what passes through)
+
+- **Empty space passes through.** A click, a drag and the wheel over the empty
+  part of the square go to whatever is under the panel. No widget is created
+  there.
+- **Everything drawn absorbs.** Nodes, chips, the hub and its card, gauges,
+  disabled nodes and the optional backdrop swallow the press (a press on an
+  indicator or a disabled node does nothing and does not reach the world). The
+  press is hit-tested on the exact shape; the corner of a circle's square is
+  absorbed without an action. A node that received the press stays registered
+  until release.
+- **A drag started on a node does not pan the world** (nodes register
+  `Sense::CLICK | Sense::DRAG`, without `FOCUSABLE`, so they never become Tab stops).
+- **The wheel** over any drawn element is swallowed (`smooth_scroll_delta` is
+  zeroed); it changes a stepper only with `Orbit::wheel_step(true)` (or
+  `Node::wheel_step`). Over empty space it goes to the world.
+- `RadialOutput::pointer_over` is the reliable "the pointer is over a node or
+  the hub" signal for a host that handles its own input (a game world not drawn
+  by egui). For HUD and popup the layer is also kept in `Areas::order` with the
+  rectangle of the node under the pointer (or an empty one), so
+  `ctx.is_pointer_over_egui()` and `egui_wants_pointer_input()` are `true` only
+  over nodes and the draw order matches the hit order.
+- `Orbit::backdrop(true)` (default off) paints a disk under the ring, which then
+  **absorbs** presses too.
+- A parent `Ui` that is disabled dims the panel and turns commands off.
+
+## `hold_to_confirm`
+
+`Node::hold_to_confirm(duration)` (off by default): a click or a shortcut does
+not run the action; holding the mouse button, or Enter/Space on the roving node,
+does. A ring (a bar for a chip) fills inside the shape; `HoldProgress` is sent in
+steps of 1/20, and at the end `HoldProgress { t: 1.0 }` and the action. It is
+cancelled (`HoldCancelled`) by early release, window focus loss, the pointer
+leaving the window or the shape, Esc, disabling, collapsing, a page change,
+popup close or focus moving away. Frames are requested only while holding. It
+uses real time and is not affected by `animation_speed`.
+
+## Host, placement, pinning, movable (HUD)
+
+`Orbit::host(Host::Screen)` (default, `ctx.content_rect()`) or
+`Host::Rect(rect)`: the frame the app supplies **every frame, before
+`show_hud`** (a tab body, a dock panel). The panel is clipped to the host, and
+dragging and clamping stay inside it. A rect-hosted HUD defaults to
+`Order::Middle`, a screen-hosted one to `Order::Foreground`; `order()` overrides.
+A hidden tab simply does not call `show_hud`; its `RadialState` is kept (give
+every tab its own `hud_id`).
+
+The position is stored host-relative in `RadialState::placement`
+(`Option<Placement>`, serde): `Floating { frac, offset }` (a fraction of the free
+travel plus a pixel offset) or `Pinned { anchor, margin }` (one of nine
+`Anchor`s). Resizing the host keeps a floating panel at the same fraction and a
+pinned one at its corner or edge. While `placement` is `None` the initial place
+comes from `Orbit::placement`, else `Orbit::anchor`, else `align` in the host
+(plus `offset`).
+
+`Orbit::movable(true)` (off by default): a drag started on the hub moves the
+panel right under the pointer; a drag from a node does not. `Moved(pos)` is sent
+on release. Pinning is opt-in (needs `movable`): `Pinning::snap()` draws ghost
+outlines at the allowed anchors during the drag, snaps within `threshold`
+(28 pt), sends `Pinned(anchor)` on release and `Unpinned` once a pinned panel is
+dragged farther than `unpin_distance` (40 pt); `Pinning::Grid { step }` snaps
+the square's corner to a grid. `Orbit::dock_request_key(Some(shortcut))` sends
+`DockRequested` (the app picks the slot and switches to `show`). Ghosts and the
+magnet exist only during a drag and never request frames. The pure geometry is
+public in `egui_radial::pin`.
+
+Two HUDs overlap in order of first show; `RadialOutput::bring_to_front(ctx)`
+raises one (drawing and hit order change together). A popup raises itself every
+shown frame, so it is above HUDs of the same `Order`.
+
+## Animation
+
+Expanding/collapsing, node stagger, the comet, chips, live-value sweeps, the
+badge bump and popup open/close are all driven by egui animation values and
+request frames only while they run. `Orbit::animate(false)` (or
+`RadialStyle::anim_secs == 0`) draws the result in the same frame.
+`RadialStyle::anim_speed` (default `1.0`, clamped to `0.1..=5`; NaN, infinity,
+zero and negative fall back to `1.0`) and the per-instance builder
+`Orbit::animation_speed(f32)` divide every animation duration and delay. 5x can
+look choppy at 60 Hz. Egui does not report the OS "reduce motion" setting; wire
+`animate(false)` to your own switch.
+
+Live values (badge, progress ring, gauge, hub status, even of a collapsed panel)
+animate **only when the data changes**: a ring sweeps to the new value, a badge
+bumps once. The first sight of a node and a "no value -> value" transition draw
+the final state immediately; changes under 1/1000 of a circle are noise and wake
+no frame. A count above 99 is drawn "99+" (the full number goes to AccessKit).
+
+## Theme
+
+`RadialStyle::from_visuals(&Visuals)` is the default. The bridge for the theme
+registry is in `egui-theme-kit` behind the `radial` feature (also part of
+`widgets`). `RadialStyle::fill_opacity` makes backgrounds translucent (not icons
+or text); `track_color` / `track_opacity` tune the outer track. Contrast (WCAG
+3:1 for the icon on a node, 4.5:1 for the label) is tested against every pack.
+
+```rust
+# fn f() {
+let pack = egui_theme_kit::default_pack();
+let style = egui_theme_kit::widgets::radial_theme(&pack.palette);
+let orbit = egui_radial::Orbit::new("themed").style(style);
+# let _ = orbit;
+# }
+```
+
+## Idle guarantee
+
+An idle panel costs zero frames: `repaint_delay == Duration::MAX` after any
+trigger event. Without animation the panel is idle no later than the second
+frame after an event; with animation, after it ends. `tests/idle.rs` is a table
+over all triggers (expanding, collapsing, selection, chips, filter, page,
+badge/progress, comet, hold completion and every cancel, popup open/close and
+focus return, HUD drag, size-class change, roving, shortcut, stepper, switch,
+AccessKit action). There is no infinite animation anywhere. Pinning ghosts and
+the magnet exist only during a drag.
+
+## Known limits
+
+- **Wheel in the same layer.** A canvas in the *same* layer as a `show_in` panel
+  that reads `smooth_scroll_delta` **before** `show_in` still gets the wheel
+  (egui offers no way to take it back). Read it after, or put the world in a
+  lower layer.
+- **Residual popup-order risk.** A HUD shown for the first time while a foreign
+  egui `Popup` is already open is drawn above it until the next click or
+  re-opening of that popup. The panel's own popup raises itself every frame and
+  is not affected.
+- **One-frame lag.** egui hit-tests with the rectangles of the *previous* pass.
+  `ctx.is_pointer_over_egui()` can lag one frame after a pointer jump or a
+  layout change; the panel registers every visible node as a separate widget so
+  a click on the first frame of a press still lands, but prefer
+  `RadialOutput::pointer_over` over polling the context.
+- **Touch is not claimed.** Taps are known to work on the first frame because
+  every node is registered, but touch has not been tested on a device and is not
+  part of the contract.
+- **`Tiny` child list is not implemented.** In the `Tiny` class children still
+  open as chips on an arc (the specification calls for a `Popup`-style list).
+- **No debug warning for a changed id.** Duplicate explicit ids panic in debug,
+  but a changed id of the selected/open node is silently dropped by `clamp_to`.
+- **The filter status** shows the selected node of another page instead of the
+  first match while a filter is active.
+- Stages 2-4 views (`HexOrbit`, `HexField`, `Fan`, `Wheel`) and `SlotRequested`
+  are not implemented yet.
+- `Orbit::movable`, `host`, `placement`, `pinning` and `dock_request_key` apply to `show_hud` only.
+
+## Performance budget
+
+Not measured yet - the figures (idle CPU in % of all cores, frame time p95/p99,
+memory growth, a 64-node build and frame) will be filled in after the profiling
+task (Task 18). Target from the specification: a 64-node model build and an
+engine frame each within 0.3 ms in release, with zero per-node allocations in
+steady state.
 
 ## Demo
 
@@ -18,39 +489,27 @@ Optional `serde` feature: `serde = ["dep:serde", "egui/serde"]`.
 cargo run --release -p egui-radial --example radial-demo
 ```
 
-## Animation speed
+Tabs: orbit navigation (U1/U2), two HUDs over a radar (U8), a palette on
+Ctrl+Space (U3), a narrow dock panel with all size classes (U7), and panels in a
+host tab with movable pinned positions. The demo requests no frames of its own
+(the frame counter stands still while idle). Environment variables for
+reproducible screenshots:
 
-`RadialStyle::anim_speed` (default `1.0`, clamped to `0.1..=5`; NaN, infinity,
-zero or negative fall back to `1.0`) and the per-instance builder
-`Orbit::animation_speed(f32)` divide every animation duration and delay:
-expand/collapse, node stagger, comet, chips, live-value sweeps and badge bump,
-popup open/close. Semantic durations are not affected: `hold_to_confirm` stays
-real time and the AccessKit confirmation window stays 3 s. `animate(false)` and
-`anim_secs == 0` remain instant; idle behaviour is unchanged (no repaints once
-an animation ends).
+| Variable | Meaning |
+|----------|---------|
+| `RADIAL_DEMO_TAB=hud\|popup\|dock\|host` | start tab (default: orbit) |
+| `RADIAL_DEMO_PACK=<id>`, `RADIAL_DEMO_LIGHT=1` | theme pack / first light pack |
+| `RADIAL_DEMO_FILTER=<text>` | filter string |
+| `RADIAL_DEMO_COLLAPSED=1`, `RADIAL_DEMO_HUD_COLLAPSED=1` | collapsed orbit / HUD |
+| `RADIAL_DEMO_OPEN=<node id>`, `RADIAL_DEMO_HUD_OPEN=<node id>`, `RADIAL_DEMO_SELECT=<node id>` | open chips / select (e.g. `memory`, `b.mode`) |
+| `RADIAL_DEMO_SIZE=<pt>`, `RADIAL_DEMO_DOCK=<pt>` | orbit / dock panel size |
+| `RADIAL_DEMO_LABELS=always\|none`, `RADIAL_DEMO_CAPACITY=<n>` | labels, ring capacity |
+| `RADIAL_DEMO_OPACITY=<0..1>`, `RADIAL_DEMO_BACKDROP=1` | fill opacity, backdrop |
+| `RADIAL_DEMO_NOANIM=1`, `RADIAL_DEMO_SPEED=<0.25..4>`, `RADIAL_DEMO_SLOW=1` | animation off / speed / x0.25 |
+| `RADIAL_DEMO_POPUP=1` | palette open |
+| `RADIAL_DEMO_BATTLE=1` | autobattle running |
+| `RADIAL_DEMO_HOST_W=<0.3..1>`, `RADIAL_DEMO_HOST_H=<0.3..1>`, `RADIAL_DEMO_INNER=2` | host-tab frame size / second inner tab |
+| `RADIAL_DEMO_PINMODE=off\|corners\|grid` | pinning mode (default: nine anchors) |
 
-## HUD host, placement and pinning
-
-`Orbit::show_hud` lives in a *host* frame: `Host::Screen` (default,
-`ctx.content_rect()`) or `Host::Rect(rect)` given by the app every frame
-before `show_hud` (a tab body, a dock panel). The panel is clipped to the host,
-dragging and clamping stay inside it, and a tab-scoped host defaults to
-`Order::Middle` (`Foreground` for the screen; `order()` overrides). A hidden
-tab simply does not call `show_hud`; its `RadialState` is kept (give each tab
-its own `hud_id`).
-
-The position is stored host-relative in `RadialState::placement`
-(`Option<Placement>`, serde): `Floating { frac, offset }` (fraction of the free
-travel plus a pixel offset) or `Pinned { anchor, margin }` (one of nine
-`Anchor`s). Resizing the host keeps a floating panel at the same fraction and a
-pinned one at its corner/edge. `Orbit::placement` sets the initial position.
-
-Pinning is opt-in (`Orbit::pinning`, needs `movable(true)`):
-`Pinning::snap()` draws ghost outlines at the allowed anchors while the hub is
-dragged, snaps within `threshold` (28 pt), emits `RadialEvent::Pinned(anchor)`
-on release and `RadialEvent::Unpinned` once a pinned panel is dragged farther
-than `unpin_distance` (40 pt). `Pinning::Grid { step }` snaps the square's
-corner to a grid. `Moved(pos)` reports the centre in host coordinates.
-`Orbit::dock_request_key(Some(shortcut))` emits `RadialEvent::DockRequested`
-(the app picks the slot). Ghosts and the magnet exist only during the drag and
-never request frames. The pure math is public in `egui_radial::pin`.
+The README snippets are compile-checked as doc-tests of the crate
+(`cargo test -p egui-radial --all-features --doc`).

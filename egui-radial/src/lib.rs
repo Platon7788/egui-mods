@@ -4,7 +4,8 @@
 //! `smallvec`, о других крейтах репозитория (в том числе `egui-nav`) не знает.
 //! Мост к темам — фича `radial` в `egui-theme-kit`.
 //!
-//! Состояние: этапы 0-1 в работе; готовы [`style::RadialStyle`] и модель
+//! Состояние: этап 1 (вид `Orbit`) готов; этапы 2-4 (соты, веер, колесо) впереди.
+//! Есть [`style::RadialStyle`], модель
 //! данных [`model`], состояние [`state::RadialState`], события
 //! [`RadialEvent`] и выход [`RadialOutput`], ядро движка и ввод указателя;
 //! встроенные размещения [`Orbit::show`] / [`Orbit::show_in`] с размером
@@ -41,3 +42,15 @@ pub use place::pin;
 pub use place::pin::{Anchor, Anchors, Host, Pinning, Placement};
 pub use state::RadialState;
 pub use style::RadialStyle;
+
+// Примеры README и docs/RADIAL-INTEGRATION.md проверяются компиляцией
+// (`cargo test --doc`); в обычную сборку и в документацию не попадают.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+#[allow(dead_code)]
+struct ReadmeDoctests;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../docs/RADIAL-INTEGRATION.md")]
+#[allow(dead_code)]
+struct IntegrationDoctests;

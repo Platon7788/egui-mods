@@ -1,0 +1,526 @@
+# Подключение egui-radial: сценарии U1–U8 и Vailcore
+
+Инструкция для команд-потребителей (в первую очередь Vailcore). Здесь описано,
+**что** вызывать в каждом сценарии; нормативные решения — в спеке
+[`docs/superpowers/specs/2026-11-01-egui-radial-design.md`](superpowers/specs/2026-11-01-egui-radial-design.md),
+полный справочник по API (на английском) — в
+[`egui-radial/README.md`](../egui-radial/README.md), результаты спайка по egui
+0.37 — в [`RADIAL-SPIKE.md`](RADIAL-SPIKE.md). Рабочий пример всех
+размещений — демо `cargo run --release -p egui-radial --example radial-demo`.
+
+Состояние: этап 1 — вид `Orbit` с четырьмя размещениями (`show`, `show_in`,
+`show_hud`, `show_popup`). Соты, веер и колесо (этапы 2–4) пока не
+реализованы; сценарии ниже от этого не зависят — они переедут на другие виды
+сменой типа билдера.
+
+Репозиторий Vailcore этим документом не меняется; интеграция идёт через
+OpenSpec-процесс Vailcore (поставка снимка крейта — как в
+[`NAV-VAILCORE-INTEGRATION.md`](NAV-VAILCORE-INTEGRATION.md), раздел 1; в
+`exclude` workspace добавляется каталог `egui-radial`).
+
+## 1. Отношение к egui-nav
+
+`egui-radial` **не зависит** от `egui-nav` и `egui-nav` не знает о нём (ни
+зависимости, ни фичи-моста). Это два разных инструмента: `egui-nav` — полосы
+навигации (`Sidebar`, `Rail`, `Switcher`), `egui-radial` — круговые панели.
+Используйте оба рядом: например, `Sidebar` как главная навигация окна, а
+`Orbit::show` — навигация внутри вкладки, `Orbit::show_popup` — палитра по
+сочетанию, `Orbit::show_hud` — панель над игровым миром. Общего состояния и
+общих `Id` у них нет; оба берут `Id` от `ui.scope_id()` или от переданного
+вами `Id`, поэтому достаточно разных солей. Темы: `radial_theme` и `nav_theme`
+лежат в `egui-theme-kit` (фичи `radial`, `nav`), строятся из одной
+`ThemePalette`.
+
+## 2. Общие правила
+
+1. **Модель — каждый кадр, состояние — у вас.** `Radial<A>` собирается из ваших
+   данных на каждом кадре (дёшево, см. раздел 5); `RadialState` вы храните
+   сами, по одному на экземпляр.
+2. **`.id(..)` у каждого узла**, если подписи живые («Загрузки (3)»), есть
+   локализация или состояние сериализуется. Без `.id` идентичность — хеш пути
+   подписей, и любая смена подписи сбрасывает выбор, раскрытие и анимацию.
+   Явные id внутри панели не должны повторяться (в debug — паника). Ключ должен
+   быть устойчивым между запусками: строка, целое, кортеж из них, перечисление
+   с `derive(Hash)`; указатели и адреса не годятся.
+3. **Событие — запрос.** `Toggled { id, on }` и `Stepped { id, value }` просят
+   новое значение, применяете его вы и на следующем кадре передаёте в модель.
+   `Closed` просит закрыть popup — вы передаёте `open = false`.
+   `RadialEvent` — `#[non_exhaustive]`, всегда оставляйте ветку `_ => {}`.
+4. **Для HUD и popup никогда не выделяйте место и не заводите `Area`** под
+   панель: виджет на весь прямоугольник блокирует мир под панелью (так
+   устроен хит-тест egui). Используйте `show_hud`/`show_popup`: они ничего не
+   выделяют, пустое место прозрачно.
+5. **Порядок слоёв — явный.** Два HUD идут в порядке первого показа;
+   `out.bring_to_front(ctx)` поднимает панель (например, по клику). Popup сам
+   встаёт наверх своего `Order`.
+6. **Вызывайте `show_*` каждый кадр**, пока панель показана. Для popup — и
+   пока идёт анимация закрытия. Скрытая вкладка просто не вызывает `show_hud`,
+   её `RadialState` и память анимаций остаются.
+7. **Всё необязательное выключено**: `shortcuts`, `movable`, `wheel_step`,
+   `pinning`, `hold_to_confirm`, `backdrop`, `dock_request_key`. Включайте
+   по месту.
+8. **Простой = 0 кадров.** Ничего не опрашивайте и не заводите таймеры ради
+   панели: она сама просит кадры только на анимацию и удержание.
+
+## 3. Сценарии
+
+### U1. Управление внутри вкладки
+
+`show` в `Ui` вкладки, `Size::Fit`, `Selection::Persistent`. Состояние хранит
+вкладка (по `RadialState` на вкладку; соль включает идентификатор вкладки, если
+экземпляры живут в одном `Ui`). Сочетания выключены. Класс размера
+(`out.class`) подскажет, когда рядом поставить текстовый список вместо круга.
+
+```rust
+use egui_radial::{Node, Orbit, Radial, RadialEvent, RadialState, Selection, Size};
+
+#[derive(Clone)]
+enum Mode { Overview, Map }
+
+# fn f(ui: &mut egui::Ui, tab: u64, state: &mut RadialState) {
+let radial = Radial::new()
+    .node(Node::new("Overview", Mode::Overview).id("overview"))
+    .node(Node::new("Map", Mode::Map).id("map"));
+let out = Orbit::new(("tab_nav", tab))
+    .size(Size::Fit { min: 160.0, max: 480.0 })
+    .selection(Selection::Persistent)
+    .show(ui, &radial, state);
+for e in out.events {
+    if let RadialEvent::Action(mode) = e {
+        match mode {
+            Mode::Overview => {}
+            Mode::Map => {}
+        }
+    }
+}
+# }
+```
+
+### U2. Полная замена главной навигации
+
+`show` в боковой панели или колонке. Состояние сериализуйте (`serde`):
+`selected`, `open`, `page`, `collapsed` переживут перезапуск, поэтому `.id(..)`
+у всех узлов обязателен. Включите `.shortcuts(true)` и задайте
+`Node::shortcut(..)` явно; страницы появляются сами, когда узлов больше
+`capacity` (по умолчанию 8, на странице `capacity − 1` узел и циклический
+«Ещё»); поле фильтра ведёте вы и передаёте `.filter(&query)`.
+
+```rust
+use egui::{Key, KeyboardShortcut, Modifiers};
+use egui_radial::{Node, Orbit, Radial, RadialState};
+
+# fn f(ui: &mut egui::Ui, query: &str, state: &mut RadialState) {
+let radial: Radial<'_, u8> = Radial::new().node(
+    Node::new("Profiler", 1)
+        .id("profiler")
+        .shortcut(KeyboardShortcut::new(Modifiers::COMMAND, Key::P)),
+);
+let out = Orbit::new("main_nav")
+    .capacity(8)
+    .shortcuts(true)
+    .filter(query)
+    .show(ui, &radial, state);
+// out.first_match — первое совпадение фильтра (для Enter в поле)
+# let _ = out;
+# }
+```
+
+### U3. Палитра у курсора или по сочетанию
+
+`show_popup(ctx, anchor, open, ..)`, `Selection::Momentary`. Вызывается каждый
+кадр; `anchor` держите постоянным на время открытия (позиция указателя в момент
+открытия). Закрывается по Esc, по нажатию вне панели, по выбору действия;
+фокус при открытии берётся, при закрытии возвращается прежнему виджету.
+`RadialEvent::Closed` — просьба: ответьте `open = false`.
+
+```rust
+use egui_radial::{Node, Orbit, Radial, RadialEvent, RadialState, Selection};
+
+# struct Palette { open: bool, at: egui::Pos2, state: RadialState }
+# fn f(ctx: &egui::Context, p: &mut Palette) {
+if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Space)) {
+    p.open = !p.open;
+    p.at = ctx.pointer_latest_pos().unwrap_or(ctx.content_rect().center());
+}
+let radial: Radial<'_, u8> = Radial::new().node(Node::new("Character", 1).id("char"));
+let out = Orbit::new("palette")
+    .selection(Selection::Momentary)
+    .show_popup(ctx, p.at, p.open, &radial, &mut p.state);
+for e in &out.events {
+    if matches!(e, RadialEvent::Closed) {
+        p.open = false;
+    }
+}
+# }
+```
+
+### U4. Палитра инструментов редактора
+
+`show_hud` или `show_popup` в углу, `Selection::None`: панель ничего не помнит о
+выборе, «отмеченность» задаёте вы через `Node::checked(bool)` от состояния
+приложения. Активный инструмент — это ваше состояние, события `Action` лишь
+меняют его.
+
+```rust
+use egui_radial::{Node, Orbit, Radial, RadialState, Selection};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tool { Pan, Select }
+
+# fn f(ctx: &egui::Context, tool: &mut Tool, state: &mut RadialState) {
+let radial = Radial::new()
+    .node(Node::new("Pan", Tool::Pan).id("pan").checked(*tool == Tool::Pan))
+    .node(Node::new("Select", Tool::Select).id("sel").checked(*tool == Tool::Select));
+let out = Orbit::new("tools")
+    .selection(Selection::None)
+    .show_hud(ctx, egui::Id::new("tools_hud"), &radial, state);
+for e in out.events {
+    if let egui_radial::RadialEvent::Action(t) = e {
+        *tool = t;
+    }
+}
+# }
+```
+
+### U5. Вспомогательная панель окна
+
+`show_hud` в углу или на краю, `Host::Screen` (по умолчанию), `Momentary` или
+`Persistent`. Свёрнутый хаб показывает живой статус: `Hub::new().glyph(..)
+.badge(..).progress(..)` обновляйте из данных — бейдж и кольцо анимируются
+только при смене значений. Начальное положение — `Orbit::placement(Placement::
+Pinned { anchor, margin })` или `align`/`anchor`; перенос — `movable(true)`.
+
+```rust
+use egui_radial::{Anchor, Badge, Glyph, Hub, Node, Orbit, Placement, Radial, RadialState};
+
+# fn f(ctx: &egui::Context, unread: u32, state: &mut RadialState) {
+let radial: Radial<'_, u8> = Radial::new().node(Node::new("Inbox", 1).id("inbox"));
+let hub = Hub::new().glyph(Glyph::new("i")).badge(Badge::count(unread));
+let out = Orbit::new("quick")
+    .hub(hub)
+    .movable(true)
+    .placement(Placement::Pinned { anchor: Anchor::BottomRight, margin: 12.0 })
+    .show_hud(ctx, egui::Id::new("quick_hud"), &radial, state);
+# let _ = out;
+# }
+```
+
+### U6. Выбор значения
+
+`show_popup` (или `show` в форме), до 8 узлов, без вложенности,
+`Labels::Always`, `Selection::Momentary`. Текущее значение показывайте через
+`Node::checked` или отдельным `Node::toggle`.
+
+### U7. Мини-навигация в док-панели
+
+`show` в `Ui` панели, `Size::Fit`: панель меняет размер, класс переключается
+сам (`Full`/`Compact`/`Tiny`/`Hub`, гистерезис ±8 pt). В классе `Hub` рисуется
+только хаб, нажатие даёт `RadialEvent::HubClicked` — что показать (например
+`show_popup` у хаба), решаете вы. Выбор и страница сохраняются при смене класса.
+
+```rust
+use egui_radial::{Class, Node, Orbit, Radial, RadialEvent, RadialState, Size};
+
+# fn f(ui: &mut egui::Ui, popup_open: &mut bool, state: &mut RadialState) {
+let radial: Radial<'_, u8> = Radial::new().node(Node::new("Act", 1).id("act"));
+let out = Orbit::new("dock_actions")
+    .size(Size::Fit { min: 160.0, max: 480.0 })
+    .show(ui, &radial, state);
+if out.class == Class::Hub && out.events.iter().any(|e| matches!(e, RadialEvent::HubClicked)) {
+    *popup_open = true;
+}
+# }
+```
+
+Ограничение: класс `Tiny` пока показывает детей чипами по дуге, а не списком
+(см. «Известные пределы» в README).
+
+### U8. Игровой HUD над живым миром
+
+Подробно — в разделе 4. Коротко: `show_hud`, `Selection::None`, `Focus::Off`
+(по умолчанию), `Host::Rect(радар)`, `movable` + `Pinning::snap()`,
+`hold_to_confirm` у опасных действий, `Hub` со статусом, по экземпляру на
+сессию, пустое место прозрачно, `out.pointer_over` — сигнал миру.
+
+## 4. Vailcore: док-пространство и HUD над радаром
+
+Цель: 1–2 независимые панели поверх радара внутри док-пространства. Первая —
+автобой со своими кнопками и настройками; вторая — иного назначения. Мир (радар)
+рисует и обрабатывает ввод сам.
+
+### 4.1 Экземпляры по сессиям
+
+Идентичность экземпляра — `Id`, который вы передаёте в `show_hud`, **плюс**
+`RadialState` у вас. Вклюйте номер сессии в оба.
+
+- `hud_id = Id::new(("autobattle", session))` (или `Id::unique(..)`, если id
+  хранится в структуре сессии); у второй панели — свой префикс.
+- Соль `Orbit::new(..)` в `show_hud` в `Id` не участвует (там важен `hud_id`),
+  но два экземпляра на одном `Id` в одном проходе — паника в debug.
+- `RadialState` — поле структуры сессии. Смена сессии = другой `hud_id` и
+  другой `RadialState`; панели не делят анимацию, фокус и положение.
+- Сессия закрыта или вкладка скрыта: просто не вызывайте `show_hud`. Состояние
+  и память анимаций остаются; панель вернётся на то же место.
+
+### 4.2 Панель автобоя
+
+`Selection::None`, `Focus::Off`, узлы: «Старт»/«Стоп» (`hold_to_confirm`),
+«Режим» (контейнер с детьми-переключателями), «Порог HP» (шаг), «Цель»
+(индикатор), «Автолечение» (переключатель). Хаб показывает статус свёрнутой
+панели: значок «идёт бой», бейдж-счётчик побед, кольцо — здоровье цели.
+
+```rust
+use std::time::Duration;
+use egui_radial::{
+    Anchor, Badge, Child, Focus, Glyph, Host, Hub, Node, Orbit, Pinning, Radial, RadialEvent,
+    RadialId, RadialState, Selection,
+};
+
+#[derive(Clone, Copy)]
+enum Act { BattleStart, BattleStop }
+
+struct Session {
+    id: u64,
+    battle_on: bool,
+    auto_heal: bool,
+    hp_threshold: f32,
+    target_hp: f32,
+    kills: u32,
+    autobattle: RadialState,
+}
+
+# fn f(ctx: &egui::Context, s: &mut Session, radar_rect: egui::Rect) {
+let hold = Duration::from_millis(700);
+let radial = Radial::new()
+    .node(Node::new("Start", Act::BattleStart).id("b.start").enabled(!s.battle_on).hold_to_confirm(hold))
+    .node(Node::new("Stop", Act::BattleStop).id("b.stop").enabled(s.battle_on).hold_to_confirm(hold))
+    .node(
+        Node::container("Mode")
+            .id("b.mode")
+            .child(Child::toggle("Attack", true).id("b.mode.atk"))
+            .child(Child::toggle("Defend", false).id("b.mode.def")),
+    )
+    .node(Node::stepper("HP threshold", s.hp_threshold, 0.0..=100.0, 5.0).id("b.thr").wheel_step(true))
+    .node(Node::gauge("Target", s.target_hp).id("b.target"))
+    .node(Node::toggle("Auto-heal", s.auto_heal).id("b.heal"));
+
+let hub = Hub::new()
+    .glyph(Glyph::new(if s.battle_on { "B" } else { "-" }))
+    .progress(s.target_hp)
+    .badge(Badge::count(s.kills));
+
+let out = Orbit::new("autobattle")
+    .selection(Selection::None)
+    .focus(Focus::Off)
+    .hub(hub)
+    .movable(true)
+    .host(Host::Rect(radar_rect))
+    .pinning(Pinning::snap())
+    .show_hud(ctx, egui::Id::new(("autobattle", s.id)), &radial, &mut s.autobattle);
+
+for e in out.events {
+    match e {
+        RadialEvent::Action(Act::BattleStart) => s.battle_on = true,
+        RadialEvent::Action(Act::BattleStop) => s.battle_on = false,
+        RadialEvent::Toggled { id, on } if id == RadialId::new("b.heal") => s.auto_heal = on,
+        RadialEvent::Stepped { id, value } if id == RadialId::new("b.thr") => s.hp_threshold = value,
+        RadialEvent::Moved(_) | RadialEvent::Pinned(_) | RadialEvent::Unpinned => {
+            // положение уже в s.autobattle.placement — сохраните сессию
+        }
+        _ => {}
+    }
+}
+# let _ = Anchor::TopLeft;
+# }
+```
+
+Замечания:
+
+- **`hold_to_confirm`** — для опасных действий. Клик и сочетание не выполняют;
+  держите кнопку мыши или Enter/Space на узле. Отмена: раннее отпускание,
+  потеря фокуса окна, уход указателя, Esc, сворачивание панели, смена страницы.
+  Через AccessKit `Click` — дважды за 3 с. Время удержания не зависит от
+  `animation_speed`.
+- **Хаб как статус.** Свёрнутая панель держит только хаб: значок, бейдж и кольцо
+  из `Hub` обновляйте из данных каждый кадр. Анимация идёт только при смене
+  значения.
+- **Статус не в узлах.** Живую часть (бейдж, `progress`, значение шага,
+  индикатор) меняйте в модели по данным; ничего не опрашивайте.
+
+### 4.3 Вторая панель
+
+Тот же шаблон с другим префиксом: `Orbit::new("quick")`,
+`Id::new(("quick", session.id))`, свой `RadialState`, `Selection::Momentary`,
+свои узлы. Порядок: панели рисуются в порядке первого показа; если вторую нужно
+поднять по клику — `out.bring_to_front(ctx)` (отрисовка и попадание меняются
+согласованно). Две панели не делят ни фокус, ни сочетания (если включены
+`shortcuts`, при совпадении выигрывает вызванная раньше в кадре).
+
+### 4.4 Фокус: почему `Focus::Off`
+
+Пока в egui есть сфокусированный виджет, `egui_wants_keyboard_input()` истинен
+и мир перестаёт получать WASD; стрелки при этом запускают пространственную
+навигацию egui, а Esc снимает фокус раньше, чем его увидит панель. HUD по
+умолчанию (`show_hud`) берёт `Focus::Off`: панель не фокусируется, а после
+клика по узлу возвращает фокус миру. Клавиатурное управление HUD, если оно
+нужно, — через `Focus::Manual` + `Orbit::request_focus(true)` в кадре вашего
+сочетания (фокус тогда принадлежит панели осознанно, пока не вернёте его
+Esc'ом), либо через `Node::shortcut` + `shortcuts(true)`.
+
+### 4.5 `pointer_over`: хит-тест самого радара
+
+Ваш радар (не-egui или нарисованный поверх egui) должен знать, что клик
+достался панели. Надёжный сигнал — `out.pointer_over`: он истинен, когда
+указатель над узлом или хабом (в том числе пока тянут с узла), и ложен над
+пустым местом квадрата. Вызывайте `show_hud` до обработки ввода радара в этом
+кадре:
+
+```rust
+# fn f(ctx: &egui::Context, out: &egui_radial::RadialOutput<u8>, response: &egui::Response) {
+let world_may_react = !out.pointer_over;
+if world_may_react && response.clicked() {
+    // выбрать цель на радаре
+}
+// Для мира, нарисованного не в egui:
+let egui_has_pointer = ctx.egui_wants_pointer_input();
+# let _ = egui_has_pointer;
+# }
+```
+
+`ctx.is_pointer_over_egui()` и `egui_wants_pointer_input()` тоже верны над
+нарисованным (слой вносится в `Areas::order` с прямоугольником узла под
+указателем), но egui решает попадание по прямоугольникам **прошлого прохода**:
+после резкого прыжка указателя или смены раскладки они могут отставать на кадр.
+Для решения «кому клик» полагайтесь на `pointer_over` и на то, что
+панель сама поглощает нажатие на нарисованном.
+
+Правила прозрачности (нормативно, §7.9):
+
+- Пустое место квадрата **прозрачно**: клик, тяга и колесо уходят радару.
+- Поглощают: узлы, чипы, хаб, индикаторы, выключенные узлы, карточка хаба,
+  подложка (`backdrop(true)`). Нажатие на узле с последующей тягой радар не
+  панорамирует.
+- Колесо над любым нарисованным панелью поглощается; шаг меняет колесо только
+  при `wheel_step(true)`.
+
+### 4.6 Рамка `Host::Rect(radar_rect)` и закрепление
+
+Радар в док-панели имеет свой прямоугольник. Передавайте его **каждый кадр до
+`show_hud`**: `Host::Rect(radar_rect)`. Панель обрезается по рамке (не лезет на
+соседние вкладки), перенос и прижим ограничены ею, слой по умолчанию `Middle`
+(ниже всплывающих окон приложения). Положение хранится относительно рамки в
+`RadialState::placement`, поэтому смена размера дока не «теряет» панель.
+`Pinning::snap()`: при переносе хаба рисуются призраки на девяти якорях, панель
+магнитится в пределах 28 pt, отпускание у якоря даёт
+`Pinned(Anchor)`; закреплённая панель следует за краем радара. Дальше 40 pt от
+якоря — `Unpinned`. Ограничьте якоря: `Pinning::Snap { anchors: Anchors::Corners,
+.. }`. Для перехода «встроить в раскладку» задайте
+`dock_request_key(Some(shortcut))`: придёт `DockRequested`, слот выбираете вы и
+вызываете `show` вместо `show_hud`.
+
+Пустая или неконечная рамка не паникует: NaN/∞ — окно целиком, пустое
+пересечение — рамка нулевого размера (панель не видна и не принимает ввод,
+состояние не меняется).
+
+### 4.7 Сохранение `RadialState` по сессиям
+
+С фичей `serde` `RadialState` сериализуется целиком (`selected`, `open`, `page`,
+`collapsed`, `placement`); поля необязательны (`#[serde(default)]`), старые
+сохранения читаются. Сохраняйте его вместе с сессией, ключ — ваш идентификатор
+сессии. Условия: у узлов `.id(..)` (id хранятся числами `u64`), а при
+изменении состава панели `clamp_to` сам отбросит несуществующий выбор.
+Положение сохраняйте по событию `Moved`/`Pinned`/`Unpinned` (оно уже записано
+в `state.placement`).
+
+```rust
+# #[cfg(feature = "serde")]
+# fn f(s: &egui_radial::RadialState) -> serde_json::Result<String> {
+serde_json::to_string(s)
+# }
+```
+
+### 4.8 Владение кадром
+
+Порядок внутри кадра приложения:
+
+1. Дайте рамку: посчитайте `radar_rect` (после раскладки дока).
+2. Нарисуйте радар (свой `Ui`/слой `Background` или `Middle`) и, **не
+   обрабатывая его ввод**, вызовите `show_hud` для обеих панелей.
+3. Обработайте события панелей, затем ввод радара с учётом
+   `out.pointer_over`.
+4. Сохраните состояние, если пришли `Moved`/`Pinned`/`Unpinned`.
+
+`Radial` собирается на кадр, `RadialState` живёт между кадрами, всё остальное
+(анимации, наведение, прошлые значения живых бейджей) — в `Memory` egui под
+`Id` экземпляра.
+
+## 5. Свое дерево → `Radial` каждый кадр без аллокаций
+
+`Node<'a, A>` заимствует подписи (`Cow<'a, str>`): `&'a str` не копируется.
+До двух детей хранятся прямо в узле. Единственное, что растёт, — вектор узлов
+верхнего уровня; его держите между кадрами:
+
+```rust
+use egui_radial::{Child, Node, Orbit, Radial, RadialBuffer, RadialState};
+
+struct Item { key: u32, title: String, children: Vec<Item> }
+
+struct Nav { items: Vec<Item>, buffer: RadialBuffer<u32>, state: RadialState }
+
+impl Nav {
+    fn frame(&mut self, ui: &mut egui::Ui) {
+        // Память прошлого кадра: сборка без выделений, пока узлов не больше
+        // прошлой вместимости.
+        let mut radial = Radial::with_buffer(std::mem::take(&mut self.buffer));
+        for item in &self.items {
+            let mut node = Node::new(item.title.as_str(), item.key).id(item.key);
+            for child in &item.children {
+                node = node.child(Child::new(child.title.as_str(), child.key).id(child.key));
+            }
+            radial.push(node);
+        }
+        let out = Orbit::new("nav").show(ui, &radial, &mut self.state);
+        let _ = out.events;
+        // Освобождает заимствования кадра и возвращает память.
+        self.buffer = radial.into_buffer();
+    }
+}
+```
+
+Правила: подпись берите ссылкой (`&str`), а не `format!` на кадр; если подпись
+составная («Загрузки (3)»), цена — одно выделение на такую подпись, `.id(..)`
+всё равно обязателен. Глубже двух уровней дерево не отображается: тип
+`Child` не имеет `child`, превращайте глубокие ветки в плоский список детей.
+Бюджет: 64 узла строятся и обрабатываются движком без выделений на узел в
+установившемся режиме (тест `alloc_model`).
+
+## 6. Ошибки, которые больно бьют
+
+Сводка из разбора красной команды
+(`.superpowers/radial/review-spec-findings.md`) и спайка egui 0.37:
+
+| Ошибка | Чем кончается | Как правильно |
+|--------|---------------|---------------|
+| Положить панель в `Area` или `allocate_rect` над миром | Пустое место блокирует холст и мелкие виджеты мира под панелью | `show_hud`/`show_popup`: ничего не выделяется; `show` только в своей раскладке |
+| Опираться на `is_pointer_over_area` | Такой функции в egui 0.37 нет; мир получает клик по узлу и сам реагирует | `RadialOutput::pointer_over`; `is_pointer_over_egui()` верен над нарисованным |
+| Не поднимать HUD | Два HUD или HUD и чужой слой рисуются и ловят клики в разном порядке | Панели сами упорядочены; `bring_to_front`; popup выше HUD |
+| `Focus::Tab` у HUD | Хаб в фокусе → мир не получает WASD, стрелки уходят в навигацию egui | `Focus::Off` (умолчание `show_hud`); фокус — `Manual` + `request_focus(true)` |
+| Подписи без `.id(..)` при serde и живых данных | «Загрузки (3)» → «Загрузки (4)» теряет выбор, раскрытие, анимацию; смена языка — сохранённый выбор | `.id("stable_key")` у каждого узла |
+| Повторный `.id` у двух узлов | Паника в debug | Уникальный ключ в пределах панели |
+| Два экземпляра на одном `Id` | Паника в debug, общее состояние | Включать сессию или вкладку в `Id` / `hud_id` |
+| Применять `Toggled`/`Stepped`, не меняя модель | Переключатель «не держит» значение | Обновить данные приложения и пересобрать модель |
+| Игнорировать `Closed` у popup | Popup не закрывается | В ответ на `Closed` передавать `open = false` |
+| Не вызывать `show_popup`, пока `open == false` | Анимация закрытия не доиграется | Вызывать каждый кадр; закрытый без анимации popup ничего не стоит |
+| Забыть передать `Host::Rect` до `show_hud` | Панель считается относительно окна и вылезает на соседние вкладки | Рамка каждый кадр до вызова |
+| Читать колесо мира до `show_in` в том же слое | Панель не может отобрать колесо, которое уже прочитано | Читать после `show_in` или держать мир в слое ниже |
+| Ждать, что `gauge` или выключенный узел «прозрачны» | Они нарисованы и поглощают нажатие (иначе клик по серому узлу стал бы приказом миру) | Это правило; прозрачно только ненарисованное |
+| `hold_to_confirm` без учёта отмены | Действие не выполнится при Alt+Tab или уходе указателя | Это правильно: отмена даёт `HoldCancelled`, повторите удержание |
+| Строить `Radial` с `String` на узел каждый кадр | Выделения на каждом кадре | `&str` подписи + `with_buffer`/`into_buffer` |
+| Включить `backdrop(true)` над миром и ждать сквозной клик | Подложка нарисована и поглощает | `backdrop` выключен по умолчанию |
+| Ждать `Selected` при `Selection::None` | Событие не приходит | `Selection::None` ничего не пишет и не шлёт; отметки — `checked` |
+| Ждать касание | Касания не заявлены | Только мышь и клавиатура; на устройстве проверьте сами |
+| Использовать `Fit` в `Window` без размера или горизонтальном `ScrollArea` | Бесконечная сторона: берётся меньшая конечная; если конечных нет — `max` | Дайте контейнеру размер или `Size::Fixed` |
+| Ждать, что `is_pointer_over_egui()` сработает на кадре скачка указателя | egui решает по прошлому проходу, отставание на кадр | Для решения «кому клик» — `pointer_over` и поглощение |
+
+Подробности про hit-тест egui, порядок слоёв и фокус — в
+[`RADIAL-SPIKE.md`](RADIAL-SPIKE.md).

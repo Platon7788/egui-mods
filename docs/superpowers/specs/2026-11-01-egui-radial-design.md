@@ -10,6 +10,11 @@ https://claude.ai/artifact/LrumhRgd8eitz1ThqJrdGN; макет Vailcore (док-�
 Протокол красной команды: `.superpowers/radial/review-spec-findings.md` (34 пункта,
 все Critical и Important учтены ниже; ссылки вида «К3» — номер находки).
 
+Реализация (Task 16, 2026-11-01): этап 1 (`Orbit`, четыре размещения) построен;
+текст выверен по коду. Где ниже написано иначе, чем в `egui-radial/README.md`,
+права `README.md`/код. Не реализовано в этапе 1: список `Tiny` через `Popup`
+(§4.3, §7.5), предупреждение о смене id (§5.3), виды этапов 2–4.
+
 ## 1. Зачем
 
 Круговые и сотовые панели нужны не только для «главной навигации». Они уместны
@@ -133,7 +138,7 @@ https://claude.ai/artifact/LrumhRgd8eitz1ThqJrdGN; макет Vailcore (док-�
 |---|---|---|
 | `Full` | ≥ 360 | как в макете: подписи, чипы по дуге, карточка хаба |
 | `Compact` | 220..360 | подписи только `Auto`, чипы по дуге с прижимом, строка состояния короче |
-| `Tiny` | 160..220 | подписи нет; узлы ≥ 28 pt (в кольце меньше узлов, остальное — страницы); вложенные — штатный `Popup` списком у узла |
+| `Tiny` | 160..220 | подписи нет; узлы ≥ 28 pt (в кольце меньше узлов, остальное — страницы); вложенные — штатный `Popup` списком у узла (этап 1: **не реализовано**, дети идут чипами по дуге) |
 | `Hub` | < 160 | рисуется только хаб; нажатие возвращает `RadialEvent::HubClicked` — что показать (в т. ч. `show_popup`), решает приложение (К15) |
 
 Класс — `geom::class(diameter, prev)` с гистерезисом ±8 pt против мигания; смена
@@ -146,13 +151,13 @@ https://claude.ai/artifact/LrumhRgd8eitz1ThqJrdGN; макет Vailcore (док-�
 | Модуль | Содержимое |
 |---|---|
 | `model` | `Radial<'a, A>`, `Node<'a, A>`, `Child<'a, A>`, `Badge`, `Glyph`, `RadialId` |
-| `state` | `RadialState`: страница, раскрытый пункт, сдвиг поля, сворачивание, выбор, позиция HUD, `serde` за фичей |
+| `state` | `RadialState`: страница, раскрытый пункт, сдвиг поля, сворачивание, выбор, положение HUD (`placement`), `serde` за фичей |
 | `style` | `RadialStyle`, `from_visuals`, `normalized` |
 | `geom` | чистая геометрия: полярные/осевые координаты, шестигранник, кольца, чипы с прижимом, страницы, классы размера |
 | `anim` | чистые функции: ступенчатый прогресс, пружина с перелётом |
 | `engine` | `Engine` — единственная точка входа размещений (кадр, команды с пересборкой кадра, раскладка мест и чипов, `resolve`, закрывающиеся чипы); подмодули `frame` (кадр: видимые узлы, страницы, признаки, чипы, совпадения, строка состояния), `filter` (кэш свёрнутых подписей), `command` (команды ввода по устойчивым ключам `TargetKey`), `events` (`RadialEvent`, `RadialOutput`); далее — ввод, клавиатура/фокус, живые значения, доступность, рисование |
-| `arrange` | раскладки видов (трейт `Arrangement`, `pub(crate)`): `Orbit`, `HexOrbit`, `HexField`, `Fan`, `Wheel`, тестовая `HexRing` |
-| `place` | размещения: `show`, `show_in`, `show_hud`, `show_popup`; слои, порядок, `Areas::set_state` |
+| `arrange` | раскладки видов (трейт `Arrangement`, `pub(crate)`): в этапе 1 — `OrbitArrangement` и тестовая `HexRing`; `HexOrbit`, `HexField`, `Fan`, `Wheel` — этапы 2–4 |
+| `place` | размещения: `show`, `show_in`, `show_hud`, `show_popup`; слои, порядок, `Areas::set_state`; `place::pin` (публично как `egui_radial::pin`: `Host`, `Anchor`, `Anchors`, `Pinning`, `Placement` и чистая математика) |
 | виды | `orbit`, `hexorbit`, `hexfield`, `fan`, `wheel` — публичные билдеры над `engine` + `Arrangement` |
 
 Зависимости: `egui`, `egui-mods-core` (`sanitize`, `shortcut::consume_first`,
@@ -222,8 +227,8 @@ let radial = Radial::new()
   `.id(..)` либо пути подписей;
   без `.id` подписи, меняющиеся с данными («Загрузки (3)») или локализацией,
   меняют id и теряют выбор/раскрытие/анимацию (К19). Поэтому: при serde и живых
-  подписях `.id` обязателен (документируется, README); в debug смена id у
-  выбранного/раскрытого узла пишет предупреждение; `RadialState` хранит `u64`.
+  подписях `.id` обязателен (документируется, README); повтор явного id в панели — паника в debug (предупреждение о
+  смене id выбранного/раскрытого узла не реализовано: несуществующий выбор молча сбрасывает `clamp_to`); `RadialState` хранит `u64`.
 - **Хаб** задаётся `Hub::new().glyph(..).badge(..).progress(..)`: в свёрнутом
   состоянии показывает «статус» (например идёт автобой).
 
@@ -231,7 +236,7 @@ let radial = Radial::new()
 
 `RadialState` (у приложения; `Clone`, `Default`, `serde`): `selected: Option<u64>`,
 `open: Option<u64>`, `page: usize`, `collapsed: bool`, `pan: Vec2`, `slots:
-Vec<Option<u64>>`, `hud_pos: Option<Pos2>` (U8). Страница и сдвиг зажимаются в
+Vec<Option<u64>>`, `placement: Option<Placement>` (U8; положение HUD относительно рамки, §6.1; прежнее `hud_pos` убрано). Страница и сдвиг зажимаются в
 допустимые при смене состава. Анимации, лупа, фокус, «прошлые значения» для
 живых бейджей и момент открытия — в `Memory` по `Id` (один `Vec` через
 `get_temp_mut_or_default`).
@@ -254,8 +259,11 @@ for e in out.events { match e { RadialEvent::Action(a) => ..., RadialEvent::Togg
 
 - **Билдеры ядра** (все виды): `style`, `size`, `selection`, `labels`, `capacity`,
   `filter`, `animate`, `shortcuts` (**выкл.**), `enabled`, `align`, `hub`, `focus`,
-  `movable` (**выкл.**), `wheel_step` (**выкл.**), `close_on_click_outside` (popup,
-  **вкл.**), `close_on_action` (popup, **вкл.**), `order(Order)`; свои у видов
+  `movable` (**выкл.**, только `show_hud`), `wheel_step` (**выкл.**), `close_on_click_outside` (popup,
+  **вкл.**), `close_on_action` (popup, **вкл.**), `order(Order)`, `request_focus(bool)`,
+  `backdrop(bool)` (**выкл.**), `animation_speed(f32)`, HUD: `host(Host)`, `placement(Placement)`,
+  `anchor(Pos2)`, `offset(Vec2)`, `pinning(Pinning)` (**выкл.**), `dock_request_key(Option<KeyboardShortcut>)`
+  (нет по умолчанию); свои у видов
   (`Fan::corner`, `HexField::pan/slots`, `Wheel::open_at`).
 - `Focus::{Tab, Manual, Off}`: `Tab` — хаб в порядке Tab (встроенные панели);
   `Manual` — фокус только по явному запросу (`Orbit::request_focus(true)` в кадре события, например по горячей клавише приложения; фокусируемым хаб остаётся, пока держит фокус); `Off` —
@@ -267,10 +275,12 @@ for e in out.events { match e { RadialEvent::Action(a) => ..., RadialEvent::Togg
   используются); два экземпляра на одном `Id` — debug-паника.
 - `RadialOutput<A>` (`#[non_exhaustive]`): `events: Vec<RadialEvent<A>>`,
   `first_match: Option<RadialId>`, `pointer_over: bool` (указатель над узлом/хабом —
-  надёжный сигнал для хоста, К1), `used_rect`, `class`. `RadialEvent`
+  надёжный сигнал для хоста, К1), `used_rect`, `class`, `focused: bool` (панель держит фокус;
+  при `Focus::Off` всегда `false`), `layer: Option<LayerId>` (слой HUD/popup; у встроенных `None`);
+  методы `has_events()` и `bring_to_front(ctx)`. `RadialEvent`
   (`#[non_exhaustive]`): `Action(A)`, `Toggled`, `Stepped`, `Selected(RadialId)`,
   `Opened(RadialId)`, `PageChanged(usize)`, `SlotRequested(usize)`, `Collapsed(bool)`,
-  `Moved(Pos2)`, `HubClicked`, `Closed`, `HoldProgress { id, t }`/`HoldCancelled { id }`; id узлов в событиях и выходе — `RadialId` (`RadialState` хранит `u64`). Нажатие хаба (`Command::HubPress`) в классе `Hub` шлёт `HubClicked`, иначе сворачивает. `has_events()` — признак не-простоя.
+  `Moved(Pos2)`, `Pinned(Anchor)`, `Unpinned`, `DockRequested`, `HubClicked`, `Closed`, `HoldProgress { id, t }`/`HoldCancelled { id }`; id узлов в событиях и выходе — `RadialId` (`RadialState` хранит `u64`). Нажатие хаба (`Command::HubPress`) в классе `Hub` шлёт `HubClicked`, иначе сворачивает. `has_events()` — признак не-простоя.
 
 ## 6. Размещения
 
@@ -342,13 +352,13 @@ for e in out.events { match e { RadialEvent::Action(a) => ..., RadialEvent::Togg
 
 | Режим | Что это | Как попасть |
 |---|---|---|
-| `Floating` | свободная панель в рамке | `movable(true)`: тяга хаба |
-| `Pinned(Anchor)` | закреплена: 4 угла, 4 середины сторон, центр; с отступом `margin` | отпустить тягу у якоря (магнит) |
-| `Inline` | встроена в раскладку приложения (`show`), рамку не использует | команда приложения: `RadialEvent::DockRequested`; приложение само выбирает слот и вызывает `show` |
-| `Detached` | вынесена в отдельное окно ОС | приложение рисует `show` в своём `egui::Viewport`; крейт окнами не управляет |
+| `Floating { frac, offset }` | свободная панель в рамке (доля свободного хода плюс пиксельное смещение) | `movable(true)`: тяга хаба |
+| `Pinned { anchor, margin }` | закреплена у одного из девяти `Anchor` (4 угла, 4 середины сторон, центр) с отступом `margin` | отпустить тягу у якоря (магнит) |
+| «встроена» (не вариант `Placement`) | в раскладке приложения (`show`), рамку не использует | команда приложения: `RadialEvent::DockRequested`; приложение само выбирает слот и вызывает `show` |
+| «вынесена» (не вариант `Placement`) | в отдельном окне ОС | приложение рисует `show` в своём `egui::Viewport`; крейт окнами не управляет |
 
 **Закрепление (`Orbit::pinning(Pinning)`; по умолчанию выключено, opt-in):**
-`Pinning::Snap { threshold, anchors }`. Пока идёт тяга хаба, движок рисует **призраки
+`Pinning::Snap { threshold, unpin_distance, margin, anchors }` (`Pinning::snap()` — 28/40/12, все девять якорей) и `Pinning::Grid { step }`. Пока идёт тяга хаба, движок рисует **призраки
 якорей** (контур панели у каждого допустимого якоря), панель **магнитится** к
 ближайшему в пределах `threshold` (умолчание 28 pt), отпускание у якоря — событие
 `RadialEvent::Pinned(Anchor)` и `placement = Pinned`. Закреплённая панель **следует
@@ -363,9 +373,9 @@ for e in out.events { match e { RadialEvent::Action(a) => ..., RadialEvent::Togg
 **События:** `Moved(Pos2)` (в координатах рамки), `Pinned(Anchor)`, `Unpinned`,
 `DockRequested`; приложение сохраняет `RadialState` (там `placement`).
 
-**Чистая логика без `Ui`** (`place/pin.rs`): `anchor_points(host, size, margin) ->
-[Pos2; 9]`, `nearest_anchor(pos, ..., threshold)`, `relative_to_absolute / absolute_to_
-relative` (доля + смещение), `clamp_to_host`; всё проверяется оракулом и тестами на
+**Чистая логика без `Ui`** (`place/pin.rs`): `anchor_points(host, d, margin) ->
+[Pos2; 9]`, `anchor_point`, `nearest_anchor(..)`, `to_abs` / `to_rel`
+(доля + смещение), `clamp_to_host`, `host_rect`, `snap_to_grid`; всё проверяется оракулом и тестами на
 размеры рамки 0, 1 pt, огромную, NaN, переносы туда-обратно.
 
 **Допущения/риски:** (1) прижим к рамке-вкладке требует, чтобы приложение давало
@@ -455,7 +465,7 @@ relative` (доля + смещение), `clamp_to_host`; всё проверя�
 раскрытие; `container` только раскрывает. Дети раскрываются чипами (`Shape::Pill`
 78 × 26) по дуге того же угла с прижимом к границе площади; чип — самостоятельная
 цель. Выбор чипа возвращает событие ребёнка и оставляет родителя раскрытым; Esc и
-клик вне — закрывают. Класс `Tiny` показывает детей штатным `Popup` списком (§4.3).
+клик вне — закрывают. Класс `Tiny` по замыслу показывает детей штатным `Popup` списком (§4.3); в этапе 1 не реализовано: дети остаются чипами по дуге.
 
 ### 7.6 Живые значения и удержание
 
@@ -706,7 +716,7 @@ W8 мир не панорамируется во время жеста.
 | `anim` | `stagger` монотонна, 0 и 1 на концах, пружина без NaN |
 | `engine`/`input` | resolve по всем формам; хит не зависит от лупы; конус стрелок; фильтр попадания (корень bbox, нажатие поглощается); закрепление `Pressed` |
 | события | действие → `Action`; шаг → `Stepped` (предел, NaN); переключатель → `Toggled`; `Selection::None` не пишет `selected`; `PageChanged`, `SlotRequested`, `Moved`, `Closed` |
-| простой | параметризованно по **всем** триггерам: раскрытие, выбор, фильтр, смена бейджа/прогресса, уход лупы, комета, смена страницы, отмена удержания, закрытие popup/возврат фокуса, сворачивание, смена класса, перенос, `Tiny`-popup |
+| простой | параметризованно по **всем** триггерам: раскрытие, выбор, фильтр, смена бейджа/прогресса, уход лупы, комета, смена страницы, отмена удержания, закрытие popup/возврат фокуса, сворачивание, смена класса, перенос (`Tiny`-popup и лупа не реализованы в этапе 1 — строк для них нет) |
 | клавиатура | roving; стрелки не уходят в навигацию egui (`set_focus_lock_filter`); Esc доходит до движка; Enter не кликает хаб; `Focus::Off` не красит `wants_keyboard_input`; сочетания только при `shortcuts(true)`, правило двух экземпляров |
 | ввод (U8) | фикстура: холст `Background` с `click_and_drag`, колесо, две панели, свёрнутый хаб со статусом: клик по пустому месту → холст; по узлу/индикатору/отключённому/карточке → панель, не мир; нажатие на узле + увод на 20 pt → `canvas.dragged() == false`; тап без hover; отпускание на соседнем узле; `is_pointer_over_egui` по `set_state`; порядок HUD/Popup |
 | удержание | срабатывание; отмена по отпусканию, `WindowFocused(false)`, `PointerGone`, выходу за форму, Esc; клавиатурное; AccessKit Click требует подтверждения; кадры только пока зажато |
