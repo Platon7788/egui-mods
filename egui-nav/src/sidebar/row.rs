@@ -41,7 +41,6 @@ pub(super) struct Look<'a> {
     pub side: Side,
     pub selected: Option<NavId>,
     pub tab_stop: Option<NavId>,
-    pub scroll_to: Option<NavId>,
 }
 
 /// Строка `row` в прямоугольнике `rect`: отклик, рисунок, узел AccessKit.
@@ -63,7 +62,10 @@ pub(super) fn paint<A>(
         Sense::CLICK
     };
     let resp = ui.interact(rect, id, sense);
-    if look.scroll_to.as_ref() == Some(&row.id) {
+    // egui 0.37 сам к фокусу не прокручивает. Фокус приходит стрелками,
+    // Tab/Shift+Tab и запросом AccessKit — во всех случаях строка в кадре
+    // получения фокуса прокручивается в видимую часть.
+    if resp.gained_focus() {
         resp.scroll_to_me(None);
     }
 

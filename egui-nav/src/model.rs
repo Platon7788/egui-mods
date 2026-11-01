@@ -243,7 +243,10 @@ impl<A> Item<A> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Group<A> {
-    /// Заголовок.
+    /// Заголовок. Пустое название — группа без заголовка, всегда раскрыта
+    /// (строки-заголовка нет, свернуть её нечем); предназначено для
+    /// [`Nav::pinned_bottom`]. `Group::action` такой группы в `Sidebar`
+    /// недостижим.
     pub title: String,
     /// Пункты верхнего уровня.
     pub items: Vec<Item<A>>,
@@ -254,6 +257,7 @@ pub struct Group<A> {
     /// Бейдж раздела.
     pub badge: Option<Badge>,
     /// Сворачивается ли группа по клику на заголовок (по умолчанию да).
+    /// У группы с пустым названием не действует: она всегда раскрыта.
     pub collapsible: bool,
     /// Явный идентификатор; `None` — по заголовку.
     pub id: Option<NavId>,
@@ -261,6 +265,10 @@ pub struct Group<A> {
 
 impl<A> Group<A> {
     /// Пустая сворачиваемая группа.
+    ///
+    /// Пустое название (`Group::new("")`) — группа без заголовка, всегда
+    /// раскрыта; предназначено для [`Nav::pinned_bottom`]. `Group::action`
+    /// такой группы в `Sidebar` недостижим.
     #[must_use]
     pub fn new(title: impl Into<String>) -> Self {
         Self {
@@ -302,7 +310,8 @@ impl<A> Group<A> {
         self
     }
 
-    /// Сворачивается ли группа.
+    /// Сворачивается ли группа. У группы с пустым названием не действует:
+    /// она всегда раскрыта.
     #[must_use]
     pub fn collapsible(mut self, collapsible: bool) -> Self {
         self.collapsible = collapsible;

@@ -489,6 +489,49 @@ fn keyboard_focus_scrolls_row_into_view() {
 }
 
 #[test]
+fn tab_into_panel_scrolls_selected_row_into_view() {
+    let mut s = Stand::new([320.0, 150.0]);
+    s.state.select(&id("Сервис/Журнал"));
+    s.rig.ctx().memory_mut(|m| m.request_focus(other()));
+    let out = s.settle(vec![]);
+    let hit = out.find_text("Журнал");
+    assert!(
+        hit.is_none_or(|h| !inside(h.clip, Rect::from_min_size(h.pos, h.galley.size()))),
+        "предпосылка: выбранная строка вне видимой части"
+    );
+    // Shift+Tab так, как его отдаёт настоящий бэкенд: смена модификаторов
+    // и клавиша с Shift.
+    s.settle(vec![
+        Event::ModifiersChanged(Modifiers::SHIFT),
+        ev::key_event(Key::Tab, true, Modifiers::SHIFT),
+    ]);
+    let mut out = s.settle(vec![
+        ev::key_event(Key::Tab, false, Modifiers::SHIFT),
+        Event::ModifiersChanged(Modifiers::NONE),
+    ]);
+    // Прокрутка штатно анимируется (`scroll_to_me`): дать ей закончиться —
+    // после неё перерисовка больше не нужна.
+    for _ in 0..30 {
+        out = s.frame(vec![]);
+    }
+    assert_eq!(
+        out.repaint_delay(),
+        Duration::MAX,
+        "анимация прокрутки остановилась"
+    );
+    assert_eq!(focused_label(&out).as_deref(), Some("Журнал"));
+    let hit = out
+        .find_text("Журнал")
+        .expect("строка с фокусом нарисована");
+    let r = Rect::from_min_size(hit.pos, hit.galley.size());
+    assert!(
+        inside(hit.clip, r),
+        "строка с фокусом в видимой части: {r:?} / {:?}",
+        hit.clip
+    );
+}
+
+#[test]
 fn side_right_puts_marker_at_the_outer_edge() {
     let sidebar = Sidebar::new("t").style(style()).side(egui_nav::Side::Right);
     let mut s = Stand::with_sidebar(sample(), [320.0, 420.0], sidebar);

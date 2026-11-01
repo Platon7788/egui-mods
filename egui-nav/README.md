@@ -12,5 +12,8 @@ the following stages.
 - All numeric style fields are sanitised: `NaN`, infinities and negatives do
   not break the geometry.
 - Optional capabilities are off by default.
+- A group with an empty title (`Group::new("")`) has no header row and is
+  always expanded; it is meant for `Nav::pinned_bottom`. Such a group's
+  `Group::action` is unreachable in `Sidebar`.
 
 Cargo feature `serde` derives `Serialize` / `Deserialize` for the style types.

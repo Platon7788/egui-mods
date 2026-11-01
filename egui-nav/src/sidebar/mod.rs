@@ -178,12 +178,11 @@ impl Sidebar {
         let current = focused
             .and_then(|f| s.rows.iter().find(|r| self.row_id(&r.id) == f))
             .map(|r| r.id.clone());
-        let mut scroll_to = None;
+        // Прокрутка к новой строке — в `row::paint` по `gained_focus`.
         if let Some(current) = current {
             let keys = keyboard::take_keys(&ctx);
             if let Some(target) = keyboard::apply(&keys, current, &mut s) {
                 ctx.memory_mut(|m| m.request_focus(self.row_id(&target)));
-                scroll_to = Some(target);
             }
         }
 
@@ -256,7 +255,6 @@ impl Sidebar {
             side: self.side,
             selected: s.state.selected().cloned(),
             tab_stop,
-            scroll_to,
         };
 
         // Дерево AccessKit: все строки — потомки узла `Role::Tree`.
