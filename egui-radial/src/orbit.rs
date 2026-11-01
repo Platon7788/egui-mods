@@ -28,7 +28,15 @@ use crate::style::RadialStyle;
 /// Tab; внутри ←/↑ и →/↓ ходят по кольцу (и по чипам), Home/End — края,
 /// Enter/Space — выбор (на узле с детьми — раскрыть и перейти к первому
 /// чипу), Esc — закрыть чипы и вернуться к родителю, второй Esc отдаёт фокус
-/// (у popup — закрывает его). `wheel_step` добавляет задача 12.
+/// (у popup — закрывает его). На шаге в фокусе ←/→ меняют значение.
+///
+/// Элементы управления (спека §5.3, §7.6): переключатель шлёт
+/// `RadialEvent::Toggled` (состояние ведёт приложение), шаг — `Stepped`
+/// (клик по левой/правой половине, ←/→, колесо при [`Self::wheel_step`],
+/// AccessKit Increment/Decrement), индикатор только показывает долю.
+/// `hold_to_confirm` у узла — действие только после удержания (мышь или
+/// Enter/Space); подробности и правила отмены — у
+/// [`crate::model::Node::hold_to_confirm`].
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct Orbit<'a> {
@@ -55,6 +63,7 @@ pub struct Orbit<'a> {
     pub(crate) offset: Vec2,
     pub(crate) close_on_click_outside: bool,
     pub(crate) close_on_action: bool,
+    pub(crate) wheel_step: bool,
 }
 
 impl<'a> Orbit<'a> {
@@ -84,7 +93,19 @@ impl<'a> Orbit<'a> {
             offset: Vec2::ZERO,
             close_on_click_outside: true,
             close_on_action: true,
+            wheel_step: false,
         }
+    }
+
+    /// Колесо мыши над узлом-шагом меняет значение (по умолчанию
+    /// **выключено**; узел переопределяет `Node::wheel_step`). Одно событие
+    /// колеса — один шаг (вверх — больше), тачпад — шаг на 40 pt прокрутки.
+    /// Колесо забирается, только пока указатель над самим шагом; над другими
+    /// узлами и без `wheel_step` колесо поглощается панелью и ничего не
+    /// делает, над пустым местом — уходит миру.
+    pub fn wheel_step(mut self, on: bool) -> Self {
+        self.wheel_step = on;
+        self
     }
 
     /// Сочетания клавиш узлов (`Node::shortcut`), по умолчанию **выключены**.

@@ -38,6 +38,7 @@ use crate::model::{Focus, Radial, RadialId};
 
 use super::Engine;
 use super::command::Command;
+use super::controls;
 use super::frame::{Frame, Target, TargetKey};
 
 /// Фильтр фокуса хаба: стрелки и Esc — движку, Tab — egui (К7).
@@ -148,18 +149,21 @@ pub(crate) fn shortcuts<A>(
         return;
     }
     mem.shortcuts.clear();
+    // Узлы с удержанием сочетанием не выполняются (обход подтверждения):
+    // их сочетание не перехватывается.
     for n in radial.nodes_slice() {
         let d = n.data();
         if !d.is_visible() || !d.is_enabled() {
             continue;
         }
-        if let Some(sc) = d.shortcut() {
+        if let Some(sc) = d.shortcut().filter(|_| d.hold_to_confirm().is_none()) {
             mem.shortcuts.push((sc, d.id()));
         }
         for c in n.children() {
             let cd = c.data();
             if cd.is_visible()
                 && cd.is_enabled()
+                && cd.hold_to_confirm().is_none()
                 && let Some(sc) = cd.shortcut()
             {
                 mem.shortcuts.push((sc, cd.id()));
@@ -173,9 +177,10 @@ pub(crate) fn shortcuts<A>(
 
 /// Клавиши панели до регистрации виджетов: стрелки, Home/End, Esc; пометка
 /// Enter/Space для ухода на чипы. Кадр движка — свежий (до команд кадра).
-pub(crate) fn before(
+pub(crate) fn before<A>(
     ctx: &Context,
     arr: &dyn Arrangement,
+    radial: &Radial<'_, A>,
     engine: &Engine,
     mem: &mut KeyMemory,
     inp: &KeyInput,
@@ -227,8 +232,8 @@ pub(crate) fn before(
     }
 
     // Стрелки и края; повтор клавиши в одном кадре — столько же шагов.
-    // Task 12: ←/→ на шаге в фокусе меняют значение (`Command::Step`) вместо
-    // перехода — проверка вида roving-цели встаёт здесь, до `step`.
+    // ←/→ на шаге в фокусе меняют значение (`Command::Step`) вместо
+    // перехода; ↑/↓ уходят с него как обычно.
     for (key, dir) in [
         (Key::ArrowLeft, Dir::Left),
         (Key::ArrowUp, Dir::Up),
@@ -238,6 +243,16 @@ pub(crate) fn before(
         (Key::End, Dir::End),
     ] {
         let n = ctx.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key));
+        if n > 0
+            && matches!(dir, Dir::Left | Dir::Right)
+            && let Some(k) = mem.roving
+            && controls::is_stepper(frame, radial, k)
+        {
+            let n = i32::try_from(n).unwrap_or(i32::MAX);
+            let delta = if matches!(dir, Dir::Left) { -n } else { n };
+            cmds.push(Command::Step { target: k, delta });
+            continue;
+        }
         for _ in 0..n {
             mem.roving = step(arr, engine, mem.roving, dir);
         }

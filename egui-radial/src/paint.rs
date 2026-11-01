@@ -1,6 +1,8 @@
 //! Рисование панели (спека §7.1, §7.2, §7.5, §7.10, §9.1): подложка (по
 //! выбору), трек и прорисовывающееся кольцо, комета, узлы (значок, бейдж,
-//! кольцо прогресса), подписи, хаб, чипы, строка состояния.
+//! кольцо прогресса; у шага — значение со знаками «−»/«+» по половинам, у
+//! переключателя — отметка внутри формы, у удерживаемого — кольцо удержания
+//! внутри кольца прогресса), подписи, хаб, чипы, строка состояния.
 //!
 //! Правила проекта: состояния — только сменой цвета внутри формы (наведение
 //! светлит фон и значок, выбор — акцентный контур и значок), форма не
@@ -33,6 +35,7 @@ use egui::{Align2, Color32, FontId, Id, Painter, Pos2, Rect, Stroke, StrokeKind,
 use crate::anim;
 use crate::arrange::{BASE_DIAMETER, Slot};
 use crate::engine::Engine;
+use crate::engine::controls;
 use crate::engine::frame::{
     Flags, Frame, Item, ItemKind, StatusLive, StatusTitle, TargetKey, status,
 };
@@ -75,6 +78,9 @@ const TEXT_ON: &str = "Вкл";
 const TEXT_OFF: &str = "Выкл";
 const TEXT_NOTHING: &str = "Ничего не найдено";
 const TEXT_NO_VALUE: &str = "—";
+/// Знаки половин шага.
+const TEXT_MINUS: &str = "−";
+const TEXT_PLUS: &str = "+";
 /// Префикс числа совпадений на других страницах (циклический узел).
 const TEXT_MATCHES_ELSEWHERE: &str = "совпадений на других страницах: ";
 
@@ -111,6 +117,8 @@ pub(crate) struct PaintInput<'s, 'h> {
     pub(crate) focus: Option<TargetKey>,
     /// Цель анимации раскрытия вместо `!collapsed` (popup: параметр `open`).
     pub(crate) expand: Option<bool>,
+    /// Идущее удержание: цель и доля `0..=1` (кольцо внутри формы).
+    pub(crate) hold: Option<(TargetKey, f32)>,
 }
 
 /// Радиус подложки площади (диск под кольцом).
@@ -388,6 +396,63 @@ fn badge(painter: &Painter, c: Pos2, r: f32, b: Badge, st: &RadialStyle, k: f32,
     }
 }
 
+/// Доля удержания цели `key`, если удерживают её.
+fn hold_of(inp: &PaintInput<'_, '_>, key: TargetKey) -> Option<f32> {
+    inp.hold.filter(|&(k, _)| k == key).map(|(_, t)| t)
+}
+
+/// Отметка переключателя внутри формы: включён — точка цветом акцента,
+/// выключен — пустой кружок (только цвет; форма узла не меняется).
+fn toggle_mark(painter: &Painter, at: Pos2, r: f32, on: bool, st: &RadialStyle, a: f32) {
+    if on {
+        painter.circle_filled(at, r, mul(st.accent, a));
+    } else {
+        let s = Stroke::new(1.0, mul(st.fg_dim, a));
+        painter.circle_stroke(at, (r - 0.5).max(0.5), s);
+    }
+}
+
+/// Лицо шага в круге `c, rr`: значение по центру, «−» слева и «+» справа
+/// (половины формы — уменьшить/увеличить). Неизвестное значение — «—».
+fn stepper_face(
+    painter: &Painter,
+    c: Pos2,
+    rr: f32,
+    (value, step): (Option<f32>, f32),
+    u: f32,
+    (fg, dim): (Color32, Color32),
+) {
+    let s = value.map_or_else(
+        || TEXT_NO_VALUE.to_owned(),
+        |v| controls::format_value(v, step),
+    );
+    let size = ((11.0 * u).max(6.0) * 2.0).round() * 0.5;
+    text(
+        painter,
+        c,
+        Align2::CENTER_CENTER,
+        &s,
+        size,
+        None,
+        fg,
+        rr * 1.1,
+    );
+    let inf = f32::INFINITY;
+    let side = rr * 0.72;
+    for (dx, sign) in [(-side, TEXT_MINUS), (side, TEXT_PLUS)] {
+        text(
+            painter,
+            c + vec2(dx, 0.0),
+            Align2::CENTER_CENTER,
+            sign,
+            size,
+            None,
+            dim,
+            inf,
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Кадр
 // ---------------------------------------------------------------------------
@@ -612,6 +677,8 @@ struct NodePaint<'d, 'a, A> {
     hot: bool,
     /// Цель фокуса клавиатуры.
     focused: bool,
+    /// Доля идущего удержания этого узла.
+    hold: Option<f32>,
     data: Option<&'d NodeData<'a, A>>,
 }
 
@@ -639,6 +706,7 @@ fn paint_nodes<A>(sc: &Scene<'_, '_, '_, '_, A>, t: Timing) {
             on,
             hot: sc.inp.enabled && on && sc.inp.hovered == Some(key),
             focused: sc.inp.focus == Some(key),
+            hold: hold_of(sc.inp, key),
             data: match item.kind {
                 ItemKind::Node { index } => nodes.get(index).map(|nd| nd.data()),
                 ItemKind::Nav { .. } => None,
@@ -716,13 +784,27 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
             let Some(d) = np.data else {
                 return;
             };
-            icon(p, pos, d.glyph(), d.label(), st.icon_size * np.scale, fg);
+            match *d.kind() {
+                NodeKind::Stepper { value, step, .. } => {
+                    let dim = mul(st.fg_dim, a);
+                    stepper_face(p, pos, rr, (value, step), u, (fg, dim));
+                }
+                _ => icon(p, pos, d.glyph(), d.label(), st.icon_size * np.scale, fg),
+            }
+            if let NodeKind::Toggle { on } = *d.kind() {
+                let at = pos + vec2(0.0, rr * 0.62);
+                toggle_mark(p, at, (3.0 * u).max(1.5), on, st, a);
+            }
             let ring_value = match *d.kind() {
                 NodeKind::Gauge { value } => value,
                 _ => d.progress(),
             };
             if let Some(v) = ring_value {
                 progress_ring(p, pos, rr, v, k, mul(st.accent, a));
+            }
+            if let Some(t) = np.hold {
+                // Удержание — кольцо внутри кольца прогресса, внутри формы.
+                progress_ring(p, pos, rr - 3.0 * k, t, k, mul(st.fg_hover, a));
             }
             if let Some(b) = d.badge() {
                 badge(p, pos, rr, b, st, u, a);
@@ -849,30 +931,47 @@ fn paint_chips<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine, t: Timing) {
     let m = frame.chips.len();
     for (j, (shape, ch)) in engine.chip_shapes().iter().zip(&frame.chips).enumerate() {
         let p = anim::stagger(t.chips, j, m, t.chip_per);
-        let label = nodes
+        let data = nodes
             .get(ch.node_index)
             .and_then(|nd| nd.children().get(ch.child_index))
-            .map_or("", |c| c.data().label());
+            .map(|c| c.data());
         let key = TargetKey::Chip(ch.id);
-        let hot = sc.inp.enabled && sc.inp.hovered == Some(key);
-        let focused = sc.inp.focus == Some(key);
-        chip(sc, *shape, parent_c, p, ch.flags, (hot, focused), label);
+        let cs = ChipState {
+            hot: sc.inp.enabled && sc.inp.hovered == Some(key),
+            focused: sc.inp.focus == Some(key),
+            hold: hold_of(sc.inp, key),
+        };
+        chip(sc, *shape, parent_c, p, ch.flags, cs, data);
     }
     let closing = engine.closing_chips();
     let mc = closing.len();
     for (j, cc) in closing.iter().enumerate() {
         let p = anim::stagger(1.0 - t.chips, j, mc, t.chip_per);
-        let label = sc.radial.find(cc.id).map_or("", |v| v.data.label());
+        let data = sc.radial.find(cc.id).map(|v| v.data);
+        let cs = ChipState {
+            hot: false,
+            focused: false,
+            hold: None,
+        };
         chip(
             sc,
             cc.shape,
             cc.shape.bounds().center(),
             p,
             cc.flags,
-            (false, false),
-            label,
+            cs,
+            data,
         );
     }
+}
+
+/// Состояние чипа в кадре.
+#[derive(Clone, Copy, Debug)]
+struct ChipState {
+    hot: bool,
+    focused: bool,
+    /// Доля идущего удержания.
+    hold: Option<f32>,
 }
 
 /// Чип: пилюля, вылетающая из `from` к своей форме с перелётом; прижата к
@@ -883,10 +982,11 @@ fn chip<A>(
     from: Pos2,
     p: f32,
     f: Flags,
-    (hot, focused): (bool, bool),
-    label: &str,
+    cs: ChipState,
+    data: Option<&NodeData<'_, A>>,
 ) {
     let (st, k) = (sc.st, sc.k);
+    let (hot, focused) = (cs.hot, cs.focused);
     let Shape::Pill { rect, r } = shape else {
         return;
     };
@@ -940,17 +1040,77 @@ fn chip<A>(
         st.fg
     };
     let size_pt = ((11.5 * k).max(8.0) * scale * 2.0).round() * 0.5;
-    let max_w = rect.width() - 16.0 * k;
-    text(
-        sc.painter,
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        size_pt,
-        None,
-        mul(fg, a),
-        max_w,
-    );
+    let u = k * scale;
+    let kind = data.map(|d| d.kind());
+    let mut max_w = rect.width() - 16.0 * k;
+    let mut label_c = rect.center();
+    if let Some(&NodeKind::Toggle { on }) = kind {
+        // Отметка слева внутри пилюли; подпись — правее неё.
+        let at = egui::pos2(rect.left() + rect.height() * 0.5, rect.center().y);
+        toggle_mark(sc.painter, at, (3.0 * u).max(1.5), on, st, a);
+        max_w -= rect.height() * 0.5;
+        label_c.x += rect.height() * 0.25;
+    }
+    if let Some(&NodeKind::Stepper { value, step, .. }) = kind {
+        // Шаг-чип: значение, «−» и «+» у краёв (половины пилюли).
+        let s = value.map_or_else(
+            || TEXT_NO_VALUE.to_owned(),
+            |v| controls::format_value(v, step),
+        );
+        let inset = rect.height() * 0.5;
+        text(
+            sc.painter,
+            rect.center(),
+            Align2::CENTER_CENTER,
+            &s,
+            size_pt,
+            None,
+            mul(fg, a),
+            rect.width() - 4.0 * inset,
+        );
+        let inf = f32::INFINITY;
+        for (x, sign) in [
+            (rect.left() + inset, TEXT_MINUS),
+            (rect.right() - inset, TEXT_PLUS),
+        ] {
+            let at = egui::pos2(x, rect.center().y);
+            let dim = mul(st.fg_dim, a);
+            text(
+                sc.painter,
+                at,
+                Align2::CENTER_CENTER,
+                sign,
+                size_pt,
+                None,
+                dim,
+                inf,
+            );
+        }
+    } else {
+        let label = data.map_or("", |d| d.label());
+        text(
+            sc.painter,
+            label_c,
+            Align2::CENTER_CENTER,
+            label,
+            size_pt,
+            None,
+            mul(fg, a),
+            max_w,
+        );
+    }
+    if let Some(t) = cs.hold {
+        // Удержание — полоса по нижнему краю внутри пилюли.
+        let w = 2.0 * u.max(0.5);
+        let y = rect.bottom() - 0.5 - w * 0.5 - 1.0;
+        let (x0, x1) = (rect.left() + rad, rect.right() - rad);
+        if x1 > x0 && t > 0.0 {
+            let xe = x0 + (x1 - x0) * t.clamp(0.0, 1.0);
+            let s = Stroke::new(w, mul(st.fg_hover, a));
+            sc.painter
+                .line_segment([egui::pos2(x0, y), egui::pos2(xe, y)], s);
+        }
+    }
 }
 
 /// Строка состояния внизу квадрата: название и живая часть.
@@ -1015,9 +1175,12 @@ fn live_text(live: &StatusLive, title: StatusTitle<'_>, hint: Option<&str>) -> S
     match *live {
         StatusLive::NothingFound => TEXT_NOTHING.to_owned(),
         StatusLive::Toggle(on) => (if on { TEXT_ON } else { TEXT_OFF }).to_owned(),
-        StatusLive::Value(Some(v)) => format_value(v),
+        StatusLive::Value {
+            value: Some(v),
+            step,
+        } => controls::format_value(v, step),
         StatusLive::Gauge(Some(v)) | StatusLive::Progress(v) => format!("{:.0} %", v * 100.0),
-        StatusLive::Value(None) | StatusLive::Gauge(None) => TEXT_NO_VALUE.to_owned(),
+        StatusLive::Value { value: None, .. } | StatusLive::Gauge(None) => TEXT_NO_VALUE.to_owned(),
         StatusLive::None => match (hint, title) {
             (Some(h), _) => h.to_owned(),
             (None, StatusTitle::None) => TEXT_PICK_HINT.to_owned(),
@@ -1028,16 +1191,6 @@ fn live_text(live: &StatusLive, title: StatusTitle<'_>, hint: Option<&str>) -> S
             }
             _ => String::new(),
         },
-    }
-}
-
-/// Число шага без лишних нулей.
-fn format_value(v: f32) -> String {
-    if v.fract() == 0.0 && v.abs() < 1.0e7 {
-        format!("{v:.0}")
-    } else {
-        let s = format!("{v:.2}");
-        s.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
 }
 

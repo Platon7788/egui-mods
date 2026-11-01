@@ -613,7 +613,13 @@ fn status_line_title_and_live_text() {
     let s = status(&r, &f, Some(Target::Slot(1)));
     assert_eq!(s.live, StatusLive::Toggle(true));
     let s = status(&r, &f, Some(Target::Slot(2)));
-    assert_eq!(s.live, StatusLive::Value(Some(0.5)));
+    assert_eq!(
+        s.live,
+        StatusLive::Value {
+            value: Some(0.5),
+            step: 0.1
+        }
+    );
     let s = status(&r, &f, Some(Target::Slot(3)));
     assert_eq!(s.title, StatusTitle::More { matches: 0 });
 

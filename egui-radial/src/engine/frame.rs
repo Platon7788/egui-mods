@@ -541,8 +541,11 @@ pub(crate) enum StatusLive {
     None,
     /// Состояние переключателя.
     Toggle(bool),
-    /// Значение шага (`None` — неизвестно).
-    Value(Option<f32>),
+    /// Значение шага (`None` — неизвестно) и шаг (число знаков).
+    Value {
+        value: Option<f32>,
+        step: f32,
+    },
     /// Значение индикатора, доля.
     Gauge(Option<f32>),
     /// Прогресс узла-действия, доля.
@@ -606,7 +609,7 @@ pub(crate) fn status<'r, A>(
             s.hint = d.hint();
             s.live = match *d.kind() {
                 NodeKind::Toggle { on } => StatusLive::Toggle(on),
-                NodeKind::Stepper { value, .. } => StatusLive::Value(value),
+                NodeKind::Stepper { value, step, .. } => StatusLive::Value { value, step },
                 NodeKind::Gauge { value } => StatusLive::Gauge(value),
                 _ => d.progress().map_or(StatusLive::None, StatusLive::Progress),
             };

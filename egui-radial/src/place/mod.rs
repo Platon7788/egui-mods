@@ -20,6 +20,7 @@ use crate::arrange::{self, OrbitArrangement, Params};
 use crate::engine::Engine;
 use crate::engine::a11y::{self, PanelRole};
 use crate::engine::command::Command;
+use crate::engine::controls::{self, ControlsInput, ControlsMemory};
 use crate::engine::frame::{FrameInput, TargetKey};
 use crate::engine::input::{self, InputMemory, InputOptions};
 use crate::engine::keys::{self, KeyInput, KeyMemory};
@@ -95,6 +96,7 @@ struct Instance {
     engine: Engine,
     input: InputMemory,
     keys: KeyMemory,
+    controls: ControlsMemory,
     paint: PaintMemory,
     class: Option<Class>,
     /// Проход, в котором экземпляр уже показан (обнаружение двойников).
@@ -263,6 +265,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
         keys::before(
             ctx,
             &OrbitArrangement,
+            self.radial,
             &inst.engine,
             &mut inst.keys,
             kin,
@@ -300,6 +303,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
             active: roving
                 .filter(|_| focused_before)
                 .map(|k| input::widget_id(self.instance, k)),
+            armed: inst.controls.armed(ctx.input(|i| i.time)),
         };
         let io = input::register(
             pui,
@@ -413,6 +417,8 @@ pub(crate) fn panel<A: Clone>(
 
     if place.interactive {
         let mut cmds = Vec::new();
+        // Esc во время удержания — только отмена (до клавиш панели).
+        controls::escape(&ctx, &mut inst.controls, &mut out.events);
         extra.escaped = p.keyboard(&mut inst, &kin, &mut cmds);
         changed |= p.run(&mut inst, state, &cmds, &mut out);
     }
@@ -450,6 +456,27 @@ pub(crate) fn panel<A: Clone>(
                 .retain(|c| !matches!(c, Command::HubPress | Command::Activate(TargetKey::Hub)));
             extra.hub_pressed = io.cmds.len() != before;
         }
+        let cin = ControlsInput {
+            enabled,
+            hub_only: kin.hub_only,
+            focused,
+            roving: inst.keys.roving(),
+            pressed: inst.input.pressed_target(),
+            wheel_step: orbit.wheel_step,
+        };
+        let holding = controls::after_register(
+            &ctx,
+            &inst.engine,
+            radial,
+            &mut inst.controls,
+            &cin,
+            &mut io,
+            &mut out.events,
+        );
+        if holding {
+            // Кадры — только пока идёт удержание.
+            ctx.request_repaint();
+        }
         changed |= p.run(&mut inst, state, &io.cmds, &mut out);
         extra.hot_rect = io
             .hovered
@@ -457,9 +484,10 @@ pub(crate) fn panel<A: Clone>(
             .or(backdrop.filter(|_| io.over_backdrop));
         extra.pressing_hub = inst.input.pressing_hub();
     } else {
-        // Не интерактивна (закрывается): незавершённое нажатие забывается.
-        // Task 12: здесь же — `HoldCancelled` для идущего удержания.
+        // Не интерактивна (закрывается): незавершённое нажатие забывается,
+        // идущее удержание отменяется (`HoldCancelled`).
         inst.input = InputMemory::default();
+        inst.controls.cancel(&mut out.events);
     }
     kin.hub_only = p.hub_only(&inst.engine);
     keys::finish(&mut inst.keys, inst.engine.frame(), radial, kin.hub_only);
@@ -482,6 +510,7 @@ pub(crate) fn panel<A: Clone>(
         hovered: io.hovered_key(),
         focus: focused.then(|| inst.keys.roving().unwrap_or(TargetKey::Hub)),
         expand: place.expand,
+        hold: inst.controls.hold_progress(),
     };
     extra.expand = paint::paint(&pui, &mut inst.engine, &mut inst.paint, radial, &pin);
     extra.hub_rect = inst.engine.decor().hub.bounds();

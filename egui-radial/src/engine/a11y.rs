@@ -16,6 +16,7 @@
 //! | шаг | `SpinButton` | значение, min, max, step | Increment, Decrement, Focus |
 //! | индикатор | `ProgressIndicator` | значение 0..=1 | Focus |
 //! | с детьми | как вид | `expanded` | + Expand / Collapse |
+//! | с удержанием | как вид | после первого `Click` — описание «подтвердите» | `Click` дважды за 3 с |
 //! | циклический | `MenuItem` / `Button` | — | Click, Focus |
 //! | хаб | `Button` | `expanded`, `active_descendant` | Click (+ Focus) |
 //! | хаб popup | `Button` «Закрыть» | `active_descendant` (без `expanded`) | Click (+ Focus) |
@@ -35,6 +36,7 @@ use crate::model::{Focus, NodeKind, Radial};
 
 use super::Engine;
 use super::command::Command;
+use super::controls;
 use super::frame::{Frame, ItemKind, Target, TargetKey};
 use super::input::widget_id;
 use super::keys::KeyMemory;
@@ -45,6 +47,8 @@ const TEXT_COLLAPSE: &str = "Свернуть";
 const TEXT_CLOSE: &str = "Закрыть";
 const TEXT_MORE: &str = "Ещё";
 const TEXT_BACK: &str = "К началу";
+/// Описание узла с удержанием после первого AccessKit `Click`.
+const TEXT_CONFIRM: &str = "Нажмите ещё раз для подтверждения";
 
 /// Роль корня панели по размещению (спека §7.8): `show`/`show_in` —
 /// навигация (U1, U2, U7), `show_popup` — меню (U3), `show_hud` — панель
@@ -79,6 +83,9 @@ pub(crate) struct Describer<'r, 'a, A> {
     pub(crate) hub_focusable: bool,
     /// Виджет roving-цели, пока панель в фокусе (`active_descendant` хаба).
     pub(crate) active: Option<Id>,
+    /// Узел с удержанием, взведённый первым AccessKit `Click` (описание —
+    /// просьба подтвердить).
+    pub(crate) armed: Option<TargetKey>,
 }
 
 fn bounds(r: Rect) -> AkRect {
@@ -157,6 +164,9 @@ impl<A> Describer<'_, '_, A> {
         if !r.flags.enabled {
             n.set_disabled();
         }
+        if self.armed == Some(key) {
+            n.set_description(TEXT_CONFIRM);
+        }
         let toggled = |n: &mut Node, on: bool| {
             n.set_toggled(if on { Toggled::True } else { Toggled::False });
         };
@@ -196,6 +206,7 @@ impl<A> Describer<'_, '_, A> {
                 n.set_role(Role::SpinButton);
                 if let Some(v) = value {
                     n.set_numeric_value(v.into());
+                    n.set_value(controls::format_value(v, step));
                 }
                 n.set_min_numeric_value(min.into());
                 n.set_max_numeric_value(max.into());

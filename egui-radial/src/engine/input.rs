@@ -71,6 +71,8 @@ pub(crate) struct Press {
     widget: Id,
     rect: Rect,
     target: Option<TargetKey>,
+    /// Точка нажатия (половина шага).
+    origin: Option<Pos2>,
 }
 
 /// Ввод экземпляра между кадрами.
@@ -84,6 +86,13 @@ impl InputMemory {
     #[must_use]
     pub(crate) fn pressing_hub(&self) -> bool {
         self.press.is_some_and(|p| p.target == Some(TargetKey::Hub))
+    }
+
+    /// Цель закреплённого нажатия (`None` — нажатия нет или оно в углу
+    /// квадрата): удержание `hold_to_confirm` начинается на ней.
+    #[must_use]
+    pub(crate) fn pressed_target(&self) -> Option<TargetKey> {
+        self.press.and_then(|p| p.target)
     }
 }
 
@@ -114,10 +123,10 @@ pub(crate) struct Interactions {
     /// Команды для `Engine::run` (в простое пуст и памяти не выделяет).
     pub(crate) cmds: Vec<Command>,
     /// Цель под указателем (по точной форме и `Response::hovered` egui) и
-    /// прямоугольник её виджета — для `Areas::set_state` у HUD/popup. Task 12:
-    /// колесо (`wheel_step`) забирать только по этому признаку (`hovered`
-    /// своего виджета), а не по прямоугольнику `set_state` — тот запаздывает
-    /// на кадр.
+    /// прямоугольник её виджета — для `Areas::set_state` у HUD/popup. Колесо
+    /// шага (`wheel_step`, `engine::controls`) забирается только по этому
+    /// признаку (`hovered` своего виджета), а не по прямоугольнику
+    /// `set_state` — тот запаздывает на кадр.
     pub(crate) hovered: Option<(TargetKey, Rect)>,
     /// Идёт нажатие, начатое на нашем виджете (тяга с узла).
     pub(crate) pressing: bool,
@@ -126,6 +135,12 @@ pub(crate) struct Interactions {
     /// Нажатие этого кадра (любой кнопкой) досталось виджету панели — цели,
     /// подложке или закреплённому: панель его поглотила, миру оно не ушло.
     pub(crate) press_hit: bool,
+    /// Клик основной кнопкой этого кадра: цель `resolve(точка нажатия)` и
+    /// сама точка (шаг меняет значение по половине формы).
+    pub(crate) pointer_click: Option<(TargetKey, Pos2)>,
+    /// Цели, кликнутые через AccessKit `Click` (не хаб): узлы с удержанием
+    /// требуют второго подтверждения (`engine::controls`). Пуст без AccessKit.
+    pub(crate) ak_clicks: Vec<TargetKey>,
 }
 
 /// Виджет получил нажатие этого кадра (или клик, если нажатие и отпускание
@@ -294,23 +309,36 @@ fn target(
             widget: id,
             rect,
             target: resolve_at(engine, opts, origin),
+            origin,
         });
     }
 
     let fired = if r.clicked_by(PointerButton::Primary) {
         // Нажатие и отпускание в одном кадре (тап): нажатие не успели
         // закрепить — берём точку клика (она в пределах `max_click_dist`).
-        match mem.press.take() {
-            Some(p) => p.target,
-            None => resolve_at(engine, opts, r.interact_pointer_pos()),
+        let (t, at) = match mem.press.take() {
+            Some(p) => (p.target, p.origin),
+            None => {
+                let at = r.interact_pointer_pos();
+                (resolve_at(engine, opts, at), at)
+            }
+        };
+        if let (Some(t), Some(at)) = (t, at) {
+            pass.out.pointer_click = Some((t, at));
         }
+        t
     } else if r.clicked() {
         // AccessKit `Click` или Enter/Space на хабе в фокусе — без точки.
         // Enter/Space при текущей roving-цели относится к ней, не к хабу.
         let accesskit = ui.input(|i| i.has_accesskit_action_request(id, Action::Click));
         match (key, opts.roving) {
             (TargetKey::Hub, Some(t)) if !accesskit => Some(t),
-            _ => Some(key),
+            _ => {
+                if accesskit && key != TargetKey::Hub {
+                    pass.out.ak_clicks.push(key);
+                }
+                Some(key)
+            }
         }
     } else {
         None
