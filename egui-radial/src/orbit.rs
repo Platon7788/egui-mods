@@ -23,8 +23,11 @@ use crate::style::RadialStyle;
 /// # }
 /// ```
 ///
-/// Клавиатура и фокус — Task 10; сочетания клавиш, `wheel_step`, `movable` и
-/// `order` добавляют задачи 10–12.
+/// Клавиатура (спека §7.7): при `Focus::Tab` хаб — единственная остановка
+/// Tab; внутри ←/↑ и →/↓ ходят по кольцу (и по чипам), Home/End — края,
+/// Enter/Space — выбор (на узле с детьми — раскрыть и перейти к первому
+/// чипу), Esc — закрыть чипы и вернуться к родителю, второй Esc отдаёт фокус.
+/// `wheel_step`, `movable` и `order` добавляют задачи 11–12.
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct Orbit<'a> {
@@ -41,6 +44,8 @@ pub struct Orbit<'a> {
     pub(crate) focus: Focus,
     pub(crate) hub: Hub<'a>,
     pub(crate) backdrop: bool,
+    pub(crate) shortcuts: bool,
+    pub(crate) request_focus: bool,
 }
 
 impl<'a> Orbit<'a> {
@@ -62,7 +67,32 @@ impl<'a> Orbit<'a> {
             focus: Focus::default(),
             hub: Hub::default(),
             backdrop: false,
+            shortcuts: false,
+            request_focus: false,
         }
+    }
+
+    /// Сочетания клавиш узлов (`Node::shortcut`), по умолчанию **выключены**.
+    /// Включённые действуют, пока экземпляр показан и включён, — независимо от
+    /// сворачивания и страницы (узел на другой странице или в свёрнутой
+    /// панели срабатывает без раскрытия: действие, переключатель). Сработавшее
+    /// сочетание съедается: если оно есть у двух экземпляров, выигрывает тот,
+    /// кого вызвали в кадре раньше. Пока фокус в текстовом поле, сочетания без
+    /// модификаторов и на клавиши поля не перехватываются
+    /// (`egui_mods_core::shortcut::consume_first`).
+    pub fn shortcuts(mut self, on: bool) -> Self {
+        self.shortcuts = on;
+        self
+    }
+
+    /// Запросить фокус клавиатуры для хаба в этом кадре (одноразово:
+    /// передавайте `true` в кадре события, например по горячей клавише
+    /// приложения). Единственный путь к фокусу при `Focus::Manual`; при
+    /// `Focus::Tab` — то же, что Tab до хаба; при `Focus::Off` игнорируется.
+    /// Держит ли панель фокус — [`crate::RadialOutput::focused`].
+    pub fn request_focus(mut self, on: bool) -> Self {
+        self.request_focus = on;
+        self
     }
 
     /// Подложка площади — диск цвета `RadialStyle::bg` под кольцом (по
@@ -134,7 +164,10 @@ impl<'a> Orbit<'a> {
         self
     }
 
-    /// Фокусируемость с клавиатуры (по умолчанию `Focus::Tab`).
+    /// Фокусируемость с клавиатуры (по умолчанию `Focus::Tab`): `Tab` — хаб в
+    /// порядке Tab (единственная остановка панели); `Manual` — фокус только по
+    /// [`Self::request_focus`]; `Off` — панель фокус не берёт и, если он у
+    /// хаба оказался, отдаёт (`egui_wants_keyboard_input()` мира не ломается).
     pub fn focus(mut self, focus: Focus) -> Self {
         self.focus = focus;
         self

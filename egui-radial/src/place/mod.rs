@@ -7,14 +7,16 @@
 
 pub(crate) mod inline;
 
-use egui::{Align2, Id, Rect, Ui, Vec2, vec2};
+use egui::{Align2, Id, Rect, Ui, UiBuilder, Vec2, vec2};
 use egui_mods_core::sanitize::{finite_or, non_negative_or, positive_or};
 
 use crate::RadialOutput;
 use crate::arrange::{self, OrbitArrangement, Params};
 use crate::engine::Engine;
-use crate::engine::frame::FrameInput;
+use crate::engine::a11y::{self, PanelRole};
+use crate::engine::frame::{FrameInput, TargetKey};
 use crate::engine::input::{self, InputMemory, InputOptions};
+use crate::engine::keys::{self, KeyInput, KeyMemory};
 use crate::geom::{self, Class};
 use crate::model::Radial;
 use crate::orbit::Orbit;
@@ -86,6 +88,7 @@ pub(crate) fn place_square(area: Rect, d: f32, align: Align2) -> Rect {
 struct Instance {
     engine: Engine,
     input: InputMemory,
+    keys: KeyMemory,
     paint: PaintMemory,
     class: Option<Class>,
     /// Проход, в котором экземпляр уже показан (обнаружение двойников).
@@ -99,13 +102,23 @@ fn animation_on(orbit: &Orbit<'_>, base: &RadialStyle) -> bool {
     orbit.animate && !(base.anim_secs.is_finite() && base.anim_secs <= 0.0)
 }
 
-/// Кадр панели в квадрате `square`: движок, ввод, команды, рисование.
-/// Ничего не выделяет (это дело `show`).
+/// Кадр панели в квадрате `square`: движок, клавиатура и AccessKit, ввод
+/// указателя, команды, рисование. Ничего не выделяет (это дело `show`).
+///
+/// Корень панели — дочерний `Ui` с ролью `role` (спека §7.8): узлы
+/// регистрируются в нём и становятся его детьми в дереве AccessKit. Свой
+/// виджет дочерний `Ui` регистрирует пустым (`min_rect` не растёт: только
+/// `interact` и `painter`), так что попадание и сквозной ввод не меняются.
+///
+/// Порядок кадра: движок → сочетания, запросы AccessKit, клавиши (команды к
+/// свежему кадру) → регистрация целей (клик, Enter/Space на хабе) → команды
+/// указателя → roving к итоговому кадру → рисование.
 pub(crate) fn panel<A: Clone>(
     orbit: &Orbit<'_>,
     ui: &mut Ui,
     instance: Id,
     square: Rect,
+    role: PanelRole,
     radial: &Radial<'_, A>,
     state: &mut RadialState,
 ) -> RadialOutput<A> {
@@ -150,20 +163,80 @@ pub(crate) fn panel<A: Clone>(
     // В выключенном родительском `Ui` egui кликов виджетам не даёт: панель
     // рисуется приглушённо и команд не исполняет сама.
     let enabled = orbit.enabled && ui.is_enabled();
-    let hub_only = inst.engine.frame().collapsed || class == Class::Hub;
-    let opts = InputOptions {
-        hub_only,
-        enabled,
+    let hub_only = |e: &Engine| e.frame().collapsed || class == Class::Hub;
+    let mut kin = KeyInput {
+        hub: input::widget_id(instance, TargetKey::Hub),
         focus: orbit.focus,
-        roving_index: None,
-        backdrop: (orbit.backdrop && !hub_only).then(|| {
+        request_focus: orbit.request_focus,
+        enabled,
+        hub_only: hub_only(&inst.engine),
+        shortcuts: orbit.shortcuts,
+    };
+
+    // Клавиатура и AccessKit — до регистрации: команды к свежему кадру.
+    let mut cmds = Vec::new();
+    keys::shortcuts(&ctx, radial, &mut inst.keys, &kin, &mut cmds);
+    if enabled {
+        a11y::poll(
+            &ctx,
+            &inst.engine,
+            instance,
+            kin.hub,
+            orbit.focus,
+            &mut inst.keys,
+            &mut cmds,
+        );
+    }
+    keys::request(&ctx, &kin);
+    keys::before(&ctx, &arr, &inst.engine, &mut inst.keys, &kin, &mut cmds);
+    if !cmds.is_empty() {
+        changed |= inst
+            .engine
+            .run(&arr, &params, radial, state, &fin, &cmds, &mut out.events);
+    }
+    kin.hub_only = hub_only(&inst.engine);
+    keys::fix_roving(&mut inst.keys, inst.engine.frame(), radial, kin.hub_only);
+
+    let mut pui = ui.new_child(
+        UiBuilder::new()
+            .id_salt(instance)
+            .max_rect(square)
+            .accessibility_role(role.role()),
+    );
+    let hub_focusable = keys::hub_focusable(&ctx, &kin);
+    let focused_before = ctx.memory(|m| m.has_focus(kin.hub));
+    let roving = inst.keys.roving();
+    let opts = InputOptions {
+        hub_only: kin.hub_only,
+        enabled,
+        hub_focusable,
+        roving,
+        backdrop: (orbit.backdrop && !kin.hub_only).then(|| {
             Rect::from_center_size(
                 square.center(),
                 Vec2::splat(2.0 * paint::backdrop_radius(&style, d)),
             )
         }),
     };
-    let io = input::register(ui, &inst.engine, &mut inst.input, instance, &opts);
+    let describer = a11y::Describer {
+        radial,
+        frame: inst.engine.frame(),
+        panel: role,
+        hub_only: kin.hub_only,
+        hub_focusable,
+        active: roving
+            .filter(|_| focused_before)
+            .map(|k| input::widget_id(instance, k)),
+    };
+    let io = input::register(
+        &mut pui,
+        &inst.engine,
+        &mut inst.input,
+        instance,
+        &opts,
+        &mut |u, id, key, rect| describer.describe(u, id, key, rect),
+    );
+    let focused = keys::after_register(&ctx, &kin);
     if !io.cmds.is_empty() {
         changed |= inst.engine.run(
             &arr,
@@ -175,6 +248,8 @@ pub(crate) fn panel<A: Clone>(
             &mut out.events,
         );
     }
+    kin.hub_only = hub_only(&inst.engine);
+    keys::finish(&mut inst.keys, inst.engine.frame(), radial, kin.hub_only);
     if changed {
         // Ровно один кадр: приложение до панели видело старое состояние.
         ctx.request_repaint();
@@ -192,13 +267,15 @@ pub(crate) fn panel<A: Clone>(
         backdrop: orbit.backdrop,
         hub: &orbit.hub,
         hovered: io.hovered_key(),
+        focus: focused.then(|| inst.keys.roving().unwrap_or(TargetKey::Hub)),
     };
-    paint::paint(ui, &mut inst.engine, &mut inst.paint, radial, &pin);
+    paint::paint(&pui, &mut inst.engine, &mut inst.paint, radial, &pin);
 
     out.first_match = inst.engine.frame().first_match;
     out.pointer_over = io.pointer_over();
     out.used_rect = square;
     out.class = class;
+    out.focused = focused;
     ctx.data_mut(|d| d.insert_temp(instance, inst));
     out
 }

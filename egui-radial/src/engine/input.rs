@@ -22,11 +22,14 @@
 //!   хаб) — включённый виджет; результат без действия просто игнорируется.
 //!   `Ui::disable` не используется (П4): отключённость — только цвет и отказ
 //!   движка от команды.
+//! - Доступность: каждая цель описывается для AccessKit **тем же** виджетом
+//!   (обратный вызов `describe` сразу после `interact`); чипы — в дочернем
+//!   `Ui` с ролью `Group` и родителем-узлом (только при включённом AccessKit).
 
-use egui::{Id, PointerButton, Pos2, Rect, Sense, Ui};
+use egui::accesskit::{Action, Role};
+use egui::{Id, PointerButton, Pos2, Rect, Sense, Ui, UiBuilder};
 
 use crate::geom::Shape;
-use crate::model::Focus;
 
 use super::Engine;
 use super::command::Command;
@@ -38,12 +41,14 @@ pub(crate) fn node_sense() -> Sense {
     Sense::CLICK | Sense::DRAG
 }
 
-/// Чувство хаба: при `Focus::Tab` он — единственная остановка Tab.
+/// Чувство хаба: фокусируемый хаб (`Focus::Tab`, `Focus::Manual` в фокусе) —
+/// единственная остановка Tab панели.
 #[must_use]
-pub(crate) fn hub_sense(focus: Focus) -> Sense {
-    match focus {
-        Focus::Tab => Sense::click() | Sense::DRAG,
-        _ => node_sense(),
+pub(crate) fn hub_sense(focusable: bool) -> Sense {
+    if focusable {
+        Sense::click() | Sense::DRAG
+    } else {
+        node_sense()
     }
 }
 
@@ -83,11 +88,12 @@ pub(crate) struct InputOptions {
     /// учитывает и `Ui::is_enabled` родителя: в выключенном `Ui` egui не даёт
     /// виджетам кликов, и полагаться на их поглощение нельзя.
     pub(crate) enabled: bool,
-    pub(crate) focus: Focus,
-    /// Текущий узел roving-фокуса (место кольца; заполняет Task 10). Пока он
-    /// есть, клик без указателя по хабу в фокусе (Enter/Space) — выбор этого
-    /// узла, а не нажатие хаба.
-    pub(crate) roving_index: Option<usize>,
+    /// Хаб фокусируемый (остановка Tab), см. [`hub_sense`].
+    pub(crate) hub_focusable: bool,
+    /// Текущая цель roving-фокуса (`engine::keys`). Пока она есть и это не
+    /// хаб, клик без указателя по хабу в фокусе (Enter/Space) — выбор этой
+    /// цели, а не нажатие хаба. AccessKit `Click` по хабу — всегда хаб.
+    pub(crate) roving: Option<TargetKey>,
     /// Нарисованная подложка (`Orbit::backdrop`): регистрируется первой, ниже
     /// всех целей, и поглощает нажатие без действия. Прямоугольник — описанный
     /// около диска квадрат (как у узлов: угол квадрата тоже поглощает).
@@ -132,6 +138,10 @@ struct Pass {
     out: Interactions,
 }
 
+/// Описание цели для AccessKit: `(Ui цели, Id виджета, ключ, прямоугольник)`.
+/// Зовётся сразу после `interact` той же цели.
+pub(crate) type Describe<'d> = dyn FnMut(&Ui, Id, TargetKey, Rect) + 'd;
+
 /// Зарегистрировать цели последнего `Engine::run` и перевести ввод egui в
 /// команды. Прямоугольники — ограничивающие формы раскладки этого кадра.
 pub(crate) fn register(
@@ -140,6 +150,7 @@ pub(crate) fn register(
     mem: &mut InputMemory,
     instance: Id,
     opts: &InputOptions,
+    describe: &mut Describe<'_>,
 ) -> Interactions {
     let hover = ui
         .input(|i| i.pointer.hover_pos())
@@ -160,17 +171,48 @@ pub(crate) fn register(
     }
 
     let hub = engine.decor().hub;
-    target(ui, engine, mem, opts, &mut pass, TargetKey::Hub, hub);
+    target(
+        ui,
+        engine,
+        mem,
+        opts,
+        &mut pass,
+        TargetKey::Hub,
+        hub,
+        describe,
+    );
     if !opts.hub_only {
         let frame = engine.frame();
         for (i, slot) in engine.slots().iter().enumerate() {
             if let Some(key) = Target::Slot(i).key(frame) {
-                target(ui, engine, mem, opts, &mut pass, key, slot.shape);
+                target(ui, engine, mem, opts, &mut pass, key, slot.shape, describe);
             }
         }
+        // Чипы — вложенная группа под раскрытым узлом. Узел уже описан выше,
+        // поэтому у группы верный родитель. Без AccessKit группа не нужна
+        // (`accesskit_node_builder` тогда отвечает `None`) и не создаётся.
+        let parent = frame
+            .open
+            .map(|id| widget_id(instance, TargetKey::Node(id)));
+        let group = parent
+            .filter(|_| !engine.chip_shapes().is_empty())
+            .filter(|&p| ui.ctx().accesskit_node_builder(p, |_| ()).is_some())
+            .map(|p| {
+                ui.new_child(
+                    UiBuilder::new()
+                        .id_salt("egui-radial.chips")
+                        .max_rect(ui.max_rect())
+                        .accessibility_parent(p)
+                        .accessibility_role(Role::Group),
+                )
+            });
+        let cui: &Ui = match group.as_ref() {
+            Some(g) => g,
+            None => ui,
+        };
         for (j, &shape) in engine.chip_shapes().iter().enumerate() {
             if let Some(key) = Target::Chip(j).key(frame) {
-                target(ui, engine, mem, opts, &mut pass, key, shape);
+                target(cui, engine, mem, opts, &mut pass, key, shape, describe);
             }
         }
     }
@@ -190,24 +232,28 @@ pub(crate) fn register(
     pass.out
 }
 
-/// Одна цель: регистрация, закрепление нажатия, фильтр клика.
+/// Одна цель: регистрация, закрепление нажатия, фильтр клика, описание для
+/// AccessKit.
+#[expect(clippy::too_many_arguments, reason = "обход целей — плоские данные")]
 fn target(
-    ui: &mut Ui,
+    ui: &Ui,
     engine: &Engine,
     mem: &mut InputMemory,
     opts: &InputOptions,
     pass: &mut Pass,
     key: TargetKey,
     shape: Shape,
+    describe: &mut Describe<'_>,
 ) {
     let id = widget_id(pass.instance, key);
     let rect = shape.bounds();
     let sense = if key == TargetKey::Hub {
-        hub_sense(opts.focus)
+        hub_sense(opts.hub_focusable)
     } else {
         node_sense()
     };
     let r = ui.interact(rect, id, sense);
+    describe(ui, id, key, rect);
     if mem.press.is_some_and(|p| p.widget == id) {
         pass.pinned_seen = true;
     }
@@ -237,9 +283,10 @@ fn target(
         }
     } else if r.clicked() {
         // AccessKit `Click` или Enter/Space на хабе в фокусе — без точки.
-        // Есть текущий roving-узел — клик относится к нему, не к хабу.
-        match (key, opts.roving_index) {
-            (TargetKey::Hub, Some(i)) => Target::Slot(i).key(engine.frame()),
+        // Enter/Space при текущей roving-цели относится к ней, не к хабу.
+        let accesskit = ui.input(|i| i.has_accesskit_action_request(id, Action::Click));
+        match (key, opts.roving) {
+            (TargetKey::Hub, Some(t)) if !accesskit => Some(t),
             _ => Some(key),
         }
     } else {
@@ -288,7 +335,7 @@ mod tests {
         ui: &mut Ui,
         engine: &mut Engine,
         mem: &mut InputMemory,
-        roving: Option<usize>,
+        roving: Option<TargetKey>,
     ) -> Interactions {
         let style = scaled_style(&RadialStyle::from_visuals(&Visuals::dark()), 480.0);
         let square = Rect::from_center_size(C, Vec2::splat(480.0));
@@ -314,11 +361,11 @@ mod tests {
         let opts = InputOptions {
             hub_only: false,
             enabled: true,
-            focus: Focus::Tab,
-            roving_index: roving,
+            hub_focusable: true,
+            roving,
             backdrop: None,
         };
-        register(ui, engine, mem, inst(), &opts)
+        register(ui, engine, mem, inst(), &opts, &mut |_, _, _, _| {})
     }
 
     fn inst() -> Id {
@@ -331,8 +378,9 @@ mod tests {
     fn enter_on_focused_hub_goes_to_roving_node_when_present() {
         for (roving, want) in [
             (None, Command::HubPress),
+            (Some(TargetKey::Hub), Command::HubPress),
             (
-                Some(1),
+                Some(TargetKey::Node(RadialId::new("b"))),
                 Command::Activate(TargetKey::Node(RadialId::new("b"))),
             ),
         ] {

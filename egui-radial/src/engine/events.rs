@@ -78,6 +78,9 @@ pub struct RadialOutput<A> {
     pub used_rect: Rect,
     /// Класс размера.
     pub class: Class,
+    /// Панель держит фокус клавиатуры (хаб в фокусе; внутри — roving-фокус
+    /// движка). При `Focus::Off` всегда `false`.
+    pub focused: bool,
 }
 
 impl<A> Default for RadialOutput<A> {
@@ -88,6 +91,7 @@ impl<A> Default for RadialOutput<A> {
             pointer_over: false,
             used_rect: Rect::NOTHING,
             class: Class::Full,
+            focused: false,
         }
     }
 }

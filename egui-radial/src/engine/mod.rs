@@ -10,16 +10,22 @@
 //! - [`command`] — применение одной команды к состоянию с событиями;
 //! - [`events`] — публичные `RadialEvent` / `RadialOutput`;
 //! - [`input`] — ввод указателя: узлы-виджеты, фильтр `resolve`, закрепление
-//!   нажатия, поглощение нарисованного.
+//!   нажатия, поглощение нарисованного;
+//! - [`keys`] — клавиатура и фокус: одна остановка Tab (хаб), roving-фокус
+//!   движка, фильтр фокуса, Esc в два этапа, сочетания узлов;
+//! - [`a11y`] — доступность: роли и состояния узлов по виду, «k из n»,
+//!   `active_descendant`, опрос запросов AccessKit.
 //!
-//! Раскладки — в `crate::arrange`, размещения — в `crate::place`. Рисование,
-//! клавиатура и доступность подключаются в Task 9+.
+//! Раскладки — в `crate::arrange`, размещения — в `crate::place`, рисование —
+//! в `crate::paint`.
 
+pub(crate) mod a11y;
 pub(crate) mod command;
 pub mod events;
 pub(crate) mod filter;
 pub(crate) mod frame;
 pub(crate) mod input;
+pub(crate) mod keys;
 
 #[cfg(test)]
 mod tests;

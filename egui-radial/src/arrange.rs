@@ -50,7 +50,6 @@ pub(crate) fn scaled_style(style: &RadialStyle, diameter: f32) -> RadialStyle {
 
 /// Направление навигации с клавиатуры.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "клавиатура — Task 10"))]
 pub(crate) enum Dir {
     Left,
     Right,
@@ -62,15 +61,14 @@ pub(crate) enum Dir {
 
 /// Куда ведёт стрелка.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(not(test), expect(dead_code, reason = "клавиатура — Task 10"))]
 pub(crate) enum Nav {
     /// На место кольца.
     Slot(usize),
     /// Внутрь — к чипам раскрытого узла (колесо: ↑/↓ внутрь/наружу).
-    #[cfg_attr(test, expect(dead_code, reason = "колесо — этап 4"))]
+    #[expect(dead_code, reason = "колесо — этап 4")]
     IntoChips,
     /// Наружу — из чипов к узлу.
-    #[cfg_attr(test, expect(dead_code, reason = "колесо — этап 4"))]
+    #[expect(dead_code, reason = "колесо — этап 4")]
     OutOfChips,
     /// Некуда.
     None,
@@ -175,7 +173,6 @@ pub(crate) trait Arrangement {
     /// Куда ведёт стрелка `dir` от места `i`. По умолчанию — кольцо в порядке
     /// обхода: ←/↑ назад, →/↓ вперёд (по кругу), Home/End — края; чипов
     /// стрелки не касаются (`IntoChips`/`OutOfChips` — у колеса).
-    #[cfg_attr(not(test), expect(dead_code, reason = "клавиатура — Task 10"))]
     fn neighbor(&self, slots: &[Slot], i: usize, dir: Dir) -> Nav {
         ring_neighbor(slots, i, dir).map_or(Nav::None, Nav::Slot)
     }
@@ -183,7 +180,6 @@ pub(crate) trait Arrangement {
 
 /// Сосед по кольцу в порядке `Slot::order` (см. [`Arrangement::neighbor`]).
 #[must_use]
-#[cfg_attr(not(test), expect(dead_code, reason = "клавиатура — Task 10"))]
 pub(crate) fn ring_neighbor(slots: &[Slot], i: usize, dir: Dir) -> Option<usize> {
     let n = slots.len();
     let cur = slots.get(i)?.order;

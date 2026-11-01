@@ -106,6 +106,9 @@ pub(crate) struct PaintInput<'s, 'h> {
     pub(crate) backdrop: bool,
     pub(crate) hub: &'s Hub<'h>,
     pub(crate) hovered: Option<TargetKey>,
+    /// Цель фокуса, пока панель держит фокус клавиатуры (roving или хаб):
+    /// контур 1 px внутри формы, подпись по `Labels::Auto`, строка состояния.
+    pub(crate) focus: Option<TargetKey>,
 }
 
 /// Радиус подложки площади (диск под кольцом).
@@ -208,8 +211,7 @@ fn fill_shape(painter: &Painter, shape: Shape, fill: Color32, line: Color32) {
     }
 }
 
-/// Контур фокуса: 1 px по контуру внутри формы (фокус включает Task 10).
-#[cfg_attr(not(test), expect(dead_code, reason = "фокус с клавиатуры — Task 10"))]
+/// Контур фокуса: 1 px по контуру внутри формы (внешний край — край формы).
 pub(crate) fn focus_outline(painter: &Painter, shape: Shape, color: Color32) {
     fill_shape(painter, shape, Color32::TRANSPARENT, color);
 }
@@ -590,6 +592,8 @@ struct NodePaint<'d, 'a, A> {
     /// Включён (циклический узел — всегда).
     on: bool,
     hot: bool,
+    /// Цель фокуса клавиатуры.
+    focused: bool,
     data: Option<&'d NodeData<'a, A>>,
 }
 
@@ -616,6 +620,7 @@ fn paint_nodes<A>(sc: &Scene<'_, '_, '_, '_, A>, t: Timing) {
             flags: f,
             on,
             hot: sc.inp.enabled && on && sc.inp.hovered == Some(key),
+            focused: sc.inp.focus == Some(key),
             data: match item.kind {
                 ItemKind::Node { index } => nodes.get(index).map(|nd| nd.data()),
                 ItemKind::Nav { .. } => None,
@@ -653,6 +658,9 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
         );
     }
     fill_shape(p, np.shape, bg, mul(line, a));
+    if np.focused {
+        focus_outline(p, np.shape, mul(st.fg_hover, a));
+    }
 
     let fg = if !np.on {
         st.fg_disabled
@@ -719,7 +727,11 @@ fn paint_label<A>(
         Class::Compact => sc.inp.labels,
         Class::Tiny | Class::Hub => Labels::None,
     };
-    let reason = np.hot || f.selected || f.child_selected || (frame.filter_active && f.matched);
+    let reason = np.hot
+        || np.focused
+        || f.selected
+        || f.child_selected
+        || (frame.filter_active && f.matched);
     let drill = frame.open.is_some();
     let show = !frame.collapsed
         && !f.open
@@ -774,6 +786,9 @@ fn paint_hub<A>(sc: &Scene<'_, '_, '_, '_, A>, hc: Pos2, hr: f32, expand: f32) {
         st.fill_opacity * fade,
     );
     fill_shape(p, Shape::Circle { c: hc, r: hr }, bg, mul(st.line, fade));
+    if sc.inp.focus == Some(TargetKey::Hub) {
+        focus_outline(p, Shape::Circle { c: hc, r: hr }, mul(st.fg_hover, fade));
+    }
     let e = easing::cubic_out(expand);
     let fg = mul(if hot { st.fg_hover } else { st.fg }, fade);
     if let Some(g) = &hub.glyph {
@@ -820,8 +835,10 @@ fn paint_chips<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine, t: Timing) {
             .get(ch.node_index)
             .and_then(|nd| nd.children().get(ch.child_index))
             .map_or("", |c| c.data().label());
-        let hot = sc.inp.enabled && sc.inp.hovered == Some(TargetKey::Chip(ch.id));
-        chip(sc, *shape, parent_c, p, ch.flags, hot, label);
+        let key = TargetKey::Chip(ch.id);
+        let hot = sc.inp.enabled && sc.inp.hovered == Some(key);
+        let focused = sc.inp.focus == Some(key);
+        chip(sc, *shape, parent_c, p, ch.flags, (hot, focused), label);
     }
     let closing = engine.closing_chips();
     let mc = closing.len();
@@ -834,7 +851,7 @@ fn paint_chips<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine, t: Timing) {
             cc.shape.bounds().center(),
             p,
             cc.flags,
-            false,
+            (false, false),
             label,
         );
     }
@@ -848,7 +865,7 @@ fn chip<A>(
     from: Pos2,
     p: f32,
     f: Flags,
-    hot: bool,
+    (hot, focused): (bool, bool),
     label: &str,
 ) {
     let (st, k) = (sc.st, sc.k);
@@ -888,6 +905,13 @@ fn chip<A>(
         );
     }
     fill_shape(sc.painter, Shape::Pill { rect, r: rad }, bg, mul(line, a));
+    if focused {
+        focus_outline(
+            sc.painter,
+            Shape::Pill { rect, r: rad },
+            mul(st.fg_hover, a),
+        );
+    }
     let fg = if !f.enabled {
         st.fg_disabled
     } else if f.selected || f.checked == Some(true) {
@@ -914,7 +938,11 @@ fn chip<A>(
 /// Строка состояния внизу квадрата: название и живая часть.
 fn paint_status<A>(sc: &Scene<'_, '_, '_, '_, A>, expand: f32) {
     let (p, st, k, sq) = (sc.painter, sc.st, sc.k, sc.inp.square);
-    let focus = sc.inp.hovered.and_then(|key| sc.frame.resolve_key(key));
+    let focus = sc
+        .inp
+        .hovered
+        .or(sc.inp.focus)
+        .and_then(|key| sc.frame.resolve_key(key));
     let s = status(sc.radial, sc.frame, focus);
     let title = match s.title {
         StatusTitle::Label(l) => l,

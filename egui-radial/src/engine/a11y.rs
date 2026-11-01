@@ -1,0 +1,270 @@
+//! Доступность (спека §7.8, `docs/RADIAL-SPIKE.md` §7.9 п.5).
+//!
+//! Узлы — **настоящие виджеты** слоя ввода (`engine::input`), а не голые
+//! `accesskit_node_builder` (те подвешиваются к корню окна, К9): размещение
+//! создаёт корень панели — дочерний `Ui` с ролью по размещению
+//! ([`PanelRole`]), — узлы регистрируются в нём, чипы — во вложенной группе
+//! под раскрытым узлом. Здесь — только описание узла по его виду
+//! ([`Describer::describe`], зовётся тем же проходом сразу после `interact`) и
+//! опрос запросов действий ([`poll`]).
+//!
+//! | Вид | Роль (в меню / вне меню) | Состояние | Действия |
+//! |---|---|---|---|
+//! | действие | `MenuItem` / `Button` | выбран | Click, Focus |
+//! | действие с `checked` | `MenuItemRadio` / `RadioButton` | `toggled` | Click, Focus |
+//! | переключатель | `MenuItemCheckBox` / `CheckBox` | `toggled` | Click, Focus |
+//! | шаг | `SpinButton` | значение, min, max, step | Increment, Decrement, Focus |
+//! | индикатор | `ProgressIndicator` | значение 0..=1 | Focus |
+//! | с детьми | как вид | `expanded` | + Expand / Collapse |
+//! | циклический | `MenuItem` / `Button` | — | Click, Focus |
+//! | хаб | `Button` | `expanded`, `active_descendant` | Click (+ Focus) |
+//!
+//! «k из n» — `position_in_set` / `size_of_set` (кольцо — места страницы,
+//! чипы — дети раскрытого). `Focus` к узлу egui игнорирует (узел не
+//! `FOCUSABLE`): движок сам переводит roving и отдаёт фокус хабу; `Click`
+//! приходит как `Response::clicked` того же виджета.
+//!
+//! Без AccessKit (`accesskit_node_builder` отвечает `None`) описание ничего не
+//! делает и не выделяет; опрос — одна проверка событий кадра.
+
+use egui::accesskit::{Action, Node, Rect as AkRect, Role, Toggled};
+use egui::{Context, Event, Id, Rect, Ui};
+
+use crate::model::{Focus, NodeKind, Radial};
+
+use super::Engine;
+use super::command::Command;
+use super::frame::{Frame, ItemKind, Target, TargetKey};
+use super::input::widget_id;
+use super::keys::KeyMemory;
+
+/// Подписи без модели (локализация — позже, как у текстов рисования).
+const TEXT_EXPAND: &str = "Развернуть";
+const TEXT_COLLAPSE: &str = "Свернуть";
+const TEXT_MORE: &str = "Ещё";
+const TEXT_BACK: &str = "К началу";
+
+/// Роль корня панели по размещению (спека §7.8): `show`/`show_in` —
+/// навигация (U1, U2, U7), `show_popup` — меню (U3), `show_hud` — панель
+/// инструментов (U4, U5, U8). Задаёт размещение (HUD и popup — Task 11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PanelRole {
+    Navigation,
+    Menu,
+    #[expect(dead_code, reason = "show_hud — Task 11")]
+    Toolbar,
+}
+
+impl PanelRole {
+    /// Роль AccessKit корня.
+    #[must_use]
+    pub(crate) fn role(self) -> Role {
+        match self {
+            Self::Navigation => Role::Navigation,
+            Self::Menu => Role::Menu,
+            Self::Toolbar => Role::Toolbar,
+        }
+    }
+}
+
+/// Описание целей кадра.
+pub(crate) struct Describer<'r, 'a, A> {
+    pub(crate) radial: &'r Radial<'a, A>,
+    pub(crate) frame: &'r Frame,
+    pub(crate) panel: PanelRole,
+    /// Панель свёрнута до хаба (или класс `Hub`).
+    pub(crate) hub_only: bool,
+    /// Хаб фокусируемый (у него есть действие `Focus`).
+    pub(crate) hub_focusable: bool,
+    /// Виджет roving-цели, пока панель в фокусе (`active_descendant` хаба).
+    pub(crate) active: Option<Id>,
+}
+
+fn bounds(r: Rect) -> AkRect {
+    AkRect {
+        x0: r.min.x.into(),
+        y0: r.min.y.into(),
+        x1: r.max.x.into(),
+        y1: r.max.y.into(),
+    }
+}
+
+impl<A> Describer<'_, '_, A> {
+    /// Описать цель `key` (виджет `id`, прямоугольник `rect`) в дереве
+    /// AccessKit. Родитель уже задан `interact` (корень панели или группа
+    /// чипов).
+    pub(crate) fn describe(&self, ui: &Ui, id: Id, key: TargetKey, rect: Rect) {
+        let _ = ui.ctx().accesskit_node_builder(id, |n| {
+            n.set_bounds(bounds(rect));
+            self.fill(n, key);
+        });
+    }
+
+    fn fill(&self, n: &mut Node, key: TargetKey) {
+        let menu = self.panel == PanelRole::Menu;
+        let frame = self.frame;
+        let item_role = if menu { Role::MenuItem } else { Role::Button };
+        if key == TargetKey::Hub {
+            n.set_role(Role::Button);
+            n.set_label(if self.hub_only {
+                TEXT_EXPAND
+            } else {
+                TEXT_COLLAPSE
+            });
+            n.set_expanded(!self.hub_only);
+            n.add_action(Action::Click);
+            if self.hub_focusable {
+                n.add_action(Action::Focus);
+            }
+            if let Some(a) = self.active {
+                n.set_active_descendant(a.accesskit_id());
+            }
+            return;
+        }
+        let Some(t) = frame.resolve_key(key) else {
+            return;
+        };
+        n.add_action(Action::Focus);
+        match t {
+            Target::Slot(i) => {
+                n.set_position_in_set(i + 1);
+                n.set_size_of_set(frame.items.len());
+            }
+            Target::Chip(j) => {
+                n.set_position_in_set(j + 1);
+                n.set_size_of_set(frame.chips.len());
+            }
+            Target::Hub => {}
+        }
+        if let Target::Slot(i) = t
+            && let Some(ItemKind::Nav { back_to_start, .. }) = frame.items.get(i).map(|it| it.kind)
+        {
+            n.set_role(item_role);
+            n.set_label(if back_to_start { TEXT_BACK } else { TEXT_MORE });
+            n.add_action(Action::Click);
+            return;
+        }
+        let Some((d, r)) = frame.target_data(self.radial, t) else {
+            return;
+        };
+        n.set_label(d.label());
+        if !r.flags.enabled {
+            n.set_disabled();
+        }
+        let toggled = |n: &mut Node, on: bool| {
+            n.set_toggled(if on { Toggled::True } else { Toggled::False });
+        };
+        match *d.kind() {
+            NodeKind::Action(_) => {
+                match d.checked() {
+                    Some(on) => {
+                        n.set_role(if menu {
+                            Role::MenuItemRadio
+                        } else {
+                            Role::RadioButton
+                        });
+                        toggled(n, on);
+                    }
+                    None => n.set_role(item_role),
+                }
+                if r.flags.selected {
+                    n.set_selected(true);
+                }
+                n.add_action(Action::Click);
+            }
+            NodeKind::Toggle { on } => {
+                n.set_role(if menu {
+                    Role::MenuItemCheckBox
+                } else {
+                    Role::CheckBox
+                });
+                toggled(n, on);
+                n.add_action(Action::Click);
+            }
+            NodeKind::Stepper {
+                value,
+                min,
+                max,
+                step,
+            } => {
+                n.set_role(Role::SpinButton);
+                if let Some(v) = value {
+                    n.set_numeric_value(v.into());
+                }
+                n.set_min_numeric_value(min.into());
+                n.set_max_numeric_value(max.into());
+                n.set_numeric_value_step(step.into());
+                n.add_action(Action::Increment);
+                n.add_action(Action::Decrement);
+            }
+            NodeKind::Gauge { value } => {
+                n.set_role(Role::ProgressIndicator);
+                if let Some(v) = value {
+                    n.set_numeric_value(v.into());
+                }
+                n.set_min_numeric_value(0.0);
+                n.set_max_numeric_value(1.0);
+            }
+            NodeKind::Container => {
+                n.set_role(item_role);
+                n.add_action(Action::Click);
+            }
+        }
+        if r.flags.has_children {
+            n.set_expanded(r.flags.open);
+            n.add_action(if r.flags.open {
+                Action::Collapse
+            } else {
+                Action::Expand
+            });
+        }
+    }
+}
+
+/// Запросы AccessKit к целям кадра (кроме `Click` — он приходит кликом
+/// виджета): `Focus` — roving на цель и фокус хабу (кроме `Focus::Off`);
+/// `Expand`/`Collapse` — раскрыть/закрыть чипы; `Increment`/`Decrement` — шаг
+/// (событие `Stepped` даёт команда шага). Кадр без запросов — одна проверка.
+pub(crate) fn poll(
+    ctx: &Context,
+    engine: &Engine,
+    instance: Id,
+    hub: Id,
+    focus: Focus,
+    mem: &mut KeyMemory,
+    cmds: &mut Vec<Command>,
+) {
+    let any = ctx.input(|i| {
+        i.events
+            .iter()
+            .any(|e| matches!(e, Event::AccessKitActionRequest(_)))
+    });
+    if !any {
+        return;
+    }
+    let frame = engine.frame();
+    let slots = (0..frame.items.len()).map(Target::Slot);
+    let chips = (0..frame.chips.len()).map(Target::Chip);
+    for key in slots.chain(chips).filter_map(|t| t.key(frame)) {
+        let id = widget_id(instance, key);
+        let count = |a: Action| ctx.input(|i| i.num_accesskit_action_requests(id, a));
+        if count(Action::Focus) > 0 {
+            mem.set_roving(Some(key));
+            if focus != Focus::Off {
+                ctx.memory_mut(|m| m.request_focus(hub));
+            }
+        }
+        if let TargetKey::Node(nid) = key {
+            if count(Action::Expand) > 0 {
+                cmds.push(Command::Expand(key));
+            }
+            if count(Action::Collapse) > 0 && frame.open == Some(nid) {
+                cmds.push(Command::CloseChips);
+            }
+        }
+        let delta = count(Action::Increment) as i32 - count(Action::Decrement) as i32;
+        if delta != 0 {
+            cmds.push(Command::Step { target: key, delta });
+        }
+    }
+}

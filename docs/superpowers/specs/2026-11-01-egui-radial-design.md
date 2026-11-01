@@ -258,7 +258,7 @@ for e in out.events { match e { RadialEvent::Action(a) => ..., RadialEvent::Togg
   **вкл.**), `close_on_action` (popup, **вкл.**), `order(Order)`; свои у видов
   (`Fan::corner`, `HexField::pan/slots`, `Wheel::open_at`).
 - `Focus::{Tab, Manual, Off}`: `Tab` — хаб в порядке Tab (встроенные панели);
-  `Manual` — фокус только по явному запросу (`state`/горячая клавиша); `Off` —
+  `Manual` — фокус только по явному запросу (`Orbit::request_focus(true)` в кадре события, например по горячей клавише приложения; фокусируемым хаб остаётся, пока держит фокус); `Off` —
   фокусируемости нет (умолчание у `show_hud`), после клика по узлу движок возвращает
   фокус (`surrender_focus`), так что `wants_keyboard_input` мира не ломается.
 - `Id` экземпляра обязателен для `show_hud/show_popup` (К30) и строится от

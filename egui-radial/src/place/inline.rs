@@ -12,6 +12,7 @@ use crate::RadialOutput;
 use crate::model::Radial;
 use crate::state::RadialState;
 
+use crate::engine::a11y::PanelRole;
 use crate::orbit::Orbit;
 
 use super::{panel, place_square};
@@ -31,7 +32,15 @@ impl Orbit<'_> {
         let d = self.size.diameter(avail.size());
         let square = place_square(avail, d, self.align);
         let _ = ui.allocate_rect(square, Sense::hover());
-        panel(&self, ui, instance, square, radial, state)
+        panel(
+            &self,
+            ui,
+            instance,
+            square,
+            PanelRole::Navigation,
+            radial,
+            state,
+        )
     }
 
     /// Панель в прямоугольнике `rect` поверх содержимого того же `ui`:
@@ -48,6 +57,14 @@ impl Orbit<'_> {
         let instance = ui.scope_id().with_salt(self.salt);
         let d = self.size.diameter(rect.size());
         let square = place_square(rect, d, self.align);
-        panel(&self, ui, instance, square, radial, state)
+        panel(
+            &self,
+            ui,
+            instance,
+            square,
+            PanelRole::Navigation,
+            radial,
+            state,
+        )
     }
 }

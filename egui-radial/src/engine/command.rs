@@ -22,10 +22,16 @@ pub(crate) enum Command {
     Activate(TargetKey),
     /// Шаг значения на `delta` шагов (←/→, колесо при `wheel_step`, AccessKit
     /// Increment/Decrement).
-    #[cfg_attr(not(test), expect(dead_code, reason = "шаг — Task 12"))]
     Step { target: TargetKey, delta: i32 },
-    /// Закрыть чипы (Esc, клик вне).
-    #[cfg_attr(not(test), expect(dead_code, reason = "Esc и клик вне — Task 10/11"))]
+    /// Раскрыть узел с детьми без выбора (AccessKit `Expand`); уже раскрытый
+    /// не трогается.
+    Expand(TargetKey),
+    /// Сочетание клавиш узла или ребёнка `id`: цель в кадре (на странице, панель
+    /// не свёрнута) — как [`Command::Activate`]; иначе — прямое действие по
+    /// модели без раскрытия (действие — `Action` и выбор, переключатель —
+    /// `Toggled`, прочее — ничего).
+    Shortcut(RadialId),
+    /// Закрыть чипы (Esc, клик вне, AccessKit `Collapse`).
     CloseChips,
     /// Следующая страница по циклу.
     #[cfg_attr(not(test), expect(dead_code, reason = "клавиатура — Task 10"))]
@@ -84,6 +90,18 @@ pub(crate) fn apply<A: Clone>(
                 step(d, r.id, delta, events);
             }
         }
+        Command::Expand(key) => {
+            if let Some(t @ Target::Slot(_)) = frame.resolve_key(key)
+                && let Some((_, r)) = frame.target_data(radial, t)
+                && r.flags.enabled
+                && r.flags.has_children
+                && state.open != Some(r.id.value())
+            {
+                state.open = Some(r.id.value());
+                events.push(RadialEvent::Opened(r.id));
+            }
+        }
+        Command::Shortcut(id) => shortcut(id, radial, frame, state, input.selection, events),
         Command::CloseChips => state.open = None,
         Command::NextPage => {
             if frame.pages.has_nav() {
@@ -156,6 +174,40 @@ fn activate<A: Clone>(
             state.open = Some(id.value());
             events.push(RadialEvent::Opened(id));
         }
+    }
+}
+
+/// Сочетание клавиш (см. [`Command::Shortcut`]).
+fn shortcut<A: Clone>(
+    id: RadialId,
+    radial: &Radial<'_, A>,
+    frame: &Frame,
+    state: &mut RadialState,
+    selection: Selection,
+    events: &mut Vec<RadialEvent<A>>,
+) {
+    if !frame.collapsed {
+        let in_frame = frame
+            .resolve_key(TargetKey::Node(id))
+            .or_else(|| frame.resolve_key(TargetKey::Chip(id)));
+        if let Some(t) = in_frame {
+            activate(t, radial, frame, state, selection, events);
+            return;
+        }
+    }
+    if !radial.is_visible(id) || !radial.is_enabled(id) {
+        return;
+    }
+    let Some(v) = radial.find(id) else {
+        return;
+    };
+    match v.data.kind() {
+        NodeKind::Action(a) => {
+            events.push(RadialEvent::Action(a.clone()));
+            select(id, state, selection, events);
+        }
+        NodeKind::Toggle { on } => events.push(RadialEvent::Toggled { id, on: !on }),
+        _ => {}
     }
 }
 
