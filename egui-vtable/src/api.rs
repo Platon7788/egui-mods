@@ -78,6 +78,12 @@ pub trait TableRow {
         CellKind::Text
     }
 
+    /// Доступность интерактивного контрола ячейки; геометрия не меняется.
+    /// Отключённый контрол не получает ввод/фокус и рисуется приглушённым.
+    fn cell_enabled(&self, _col: usize) -> bool {
+        true
+    }
+
     /// Разрешено ли инлайн-редактирование этой ячейки. Работает только для
     /// [`CellKind::Text`] **и** при `TableConfig::text_editable = true`.
     /// Двойной клик или F2 запускает `TextEdit`; Enter коммитит через
@@ -242,6 +248,10 @@ pub trait TableRowCtx<C: ?Sized> {
     fn cell_kind(&self, _ctx: &C, _col: usize) -> CellKind {
         CellKind::Text
     }
+    /// См. [`TableRow::cell_enabled`].
+    fn cell_enabled(&self, _ctx: &C, _col: usize) -> bool {
+        true
+    }
     /// См. [`TableRow::cell_editable`].
     fn cell_editable(&self, _ctx: &C, _col: usize) -> bool {
         false
@@ -296,6 +306,9 @@ pub trait TableRowCtx<C: ?Sized> {
 }
 
 impl<R: TableRow> TableRowCtx<()> for R {
+    fn cell_enabled(&self, _: &(), col: usize) -> bool {
+        TableRow::cell_enabled(self, col)
+    }
     crate::forward_unit_ctx_hooks!(TableRow, usize);
 }
 
@@ -688,6 +701,11 @@ pub struct TableTheme {
     pub hover: Color32,
     /// Фон полосы заголовка.
     pub header_bg: Color32,
+    /// Вертикальные разделители шапки; по умолчанию сохранены.
+    pub header_separators: bool,
+    /// Высота кнопок ячеек; `None` сохраняет компактные 14 px.
+    /// Значение ограничивается высотой строки и санитизируется renderer'ом.
+    pub button_height: Option<f32>,
     /// Акцентный цвет (стрелки сортировки, drag-handle).
     pub accent: Color32,
     /// Подсветка цели сброса при перетаскивании строк: рамка и линия —
@@ -730,6 +748,8 @@ impl Default for TableTheme {
             // Не чёрный, а голубой — фокус, а не «затемнение».
             hover: Color32::from_rgba_unmultiplied(88, 156, 240, 38),
             header_bg: Color32::from_gray(36),
+            header_separators: true,
+            button_height: None,
             accent: Color32::from_rgb(120, 170, 255),
             drop_target: Color32::from_rgb(120, 170, 255),
             drop_denied: Color32::from_rgb(235, 90, 90),
@@ -862,6 +882,8 @@ pub enum CellKind {
     Arrow(Dir),
     Checkbox(bool),
     Button,
+    /// Текстовое действие без постоянной рамки; hit target и события как у Button.
+    ActionLink,
     /// Статичная шкала: значение, необязательный повторяемый глиф и цвета.
     /// Подпись берётся из `cell`; Unknown/Invalid не запускают анимацию.
     Meter {

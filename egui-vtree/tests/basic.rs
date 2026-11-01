@@ -295,3 +295,76 @@ fn huge_tree_far_scroll_paints_one_row_per_y() {
         );
     }
 }
+
+/// Подсказки не теряются под интерактивным контролом или выделяемой строкой.
+#[test]
+fn cell_tooltips_follow_real_controls_for_text_and_rich_content() {
+    struct HintCell {
+        kind: egui_vtable::CellKind,
+        rich: bool,
+    }
+    impl TreeNode for HintCell {
+        fn cell(&self, _: usize, out: &mut String) {
+            out.clear();
+            out.push_str("Long action label that is clipped");
+        }
+        fn cell_kind(&self, _: usize) -> egui_vtable::CellKind {
+            self.kind
+        }
+        fn hover_text(&self, _: usize) -> Option<String> {
+            (!self.rich).then(|| "control hint".into())
+        }
+        fn has_hover_ui(&self, _: usize) -> bool {
+            self.rich
+        }
+        fn hover_ui(&self, _: usize, ui: &mut egui::Ui) {
+            ui.label("rich control hint");
+        }
+    }
+    for rich in [false, true] {
+        for kind in [
+            egui_vtable::CellKind::Text,
+            egui_vtable::CellKind::Icon,
+            egui_vtable::CellKind::Button,
+            egui_vtable::CellKind::Checkbox(true),
+        ] {
+            let rig = Rig::new([300.0, 160.0]).warmed_up().dt(1.0);
+            let mut rows = TreeArena::new();
+            rows.add_root(HintCell { kind, rich });
+            let mut state = TreeState::new();
+            let cols = [ColumnDef::new("Action")
+                .fixed(100.0)
+                .align(egui_vtable::Align::Center)];
+            let mut seen = false;
+            for frame in 0..8 {
+                let events = if frame == 2 {
+                    vec![egui::Event::PointerMoved(Pos2::new(50.0, 42.0))]
+                } else {
+                    vec![]
+                };
+                let output = rig.frame(events, |ui| {
+                    virtual_tree(
+                        ui,
+                        Id::unique("control-hint"),
+                        &mut rows,
+                        &cols,
+                        &TreeConfig {
+                            row_h: 28.0,
+                            selection: Selection::Single,
+                            ..Default::default()
+                        },
+                        &TableTheme::default(),
+                        &mut state,
+                    );
+                });
+                seen |= frame > 2
+                    && output.has_text(if rich {
+                        "rich control hint"
+                    } else {
+                        "control hint"
+                    });
+            }
+            assert!(seen, "kind={kind:?}, rich={rich}");
+        }
+    }
+}

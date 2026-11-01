@@ -480,3 +480,5 @@ created only inside egui's actual tooltip callback and replaces the automatic
 truncation tooltip. Packet storage, payload formats and memory budgets belong
 to the integrating application. See the table's
 [shared contract](../egui-vtable/docs/MIGRATION.md).
+
+Cell `hover_text` and `hover_ui` hints also work over buttons and checkboxes in selectable rows; hover alone never activates a control.

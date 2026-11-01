@@ -158,6 +158,87 @@ use egui_test_rig::{FrameOutput, Rig};
 
 const PILL_ID: &str = "pill";
 
+#[test]
+fn tall_button_and_action_link_use_the_visible_hit_target() {
+    for kind in [CellKind::Button, CellKind::ActionLink] {
+        let rig = Rig::new([300.0, 120.0]).warmed_up();
+        let theme = TableTheme {
+            button_height: Some(28.0),
+            ..TableTheme::default()
+        };
+        let cell = Rect::from_min_size(Pos2::new(10.0, 10.0), egui::vec2(120.0, 40.0));
+        // Точка внутри новой кнопки, но выше прежней области высотой 14 px.
+        let point = Pos2::new(34.0, 20.0);
+        let mut clicked = false;
+        for events in [
+            vec![],
+            vec![Event::PointerMoved(point)],
+            egui_test_rig::ev::press(point, egui::Modifiers::NONE),
+            egui_test_rig::ev::release(point, egui::Modifiers::NONE),
+        ] {
+            let out = rig.frame(events, |ui| {
+                let painter = ui.painter().clone();
+                let hit = draw_cell_with_tooltip(
+                    ui,
+                    &painter,
+                    Id::unique("tall-action"),
+                    kind,
+                    "Change",
+                    None,
+                    cell.left() + CELL_PAD_X,
+                    cell.right() - CELL_PAD_X,
+                    cell,
+                    40.0,
+                    Align::Left,
+                    &theme.font_ui,
+                    theme.fg,
+                    &theme,
+                    false,
+                    true,
+                    &crate::AccessLabels::EN,
+                );
+                clicked |= hit.clicked;
+            });
+            if kind == CellKind::Button {
+                assert!(
+                    pill_rects(&out)
+                        .iter()
+                        .any(|r| (r.rect.height() - 28.0).abs() < 0.01)
+                );
+            }
+        }
+        assert!(clicked, "{kind:?}: верхняя часть кнопки должна нажиматься");
+        let idle = rig.frame(vec![Event::PointerGone], |ui| {
+            let painter = ui.painter().clone();
+            draw_cell_with_tooltip(
+                ui,
+                &painter,
+                Id::unique("idle-action"),
+                kind,
+                "Change",
+                None,
+                cell.left() + CELL_PAD_X,
+                cell.right() - CELL_PAD_X,
+                cell,
+                40.0,
+                Align::Left,
+                &theme.font_ui,
+                theme.fg,
+                &theme,
+                false,
+                true,
+                &crate::AccessLabels::EN,
+            );
+        });
+        if kind == CellKind::ActionLink {
+            assert!(
+                pill_rects(&idle).is_empty(),
+                "текстовое действие не имеет фоновой пилюли"
+            );
+        }
+    }
+}
+
 /// Один кадр: ячейка `kind` с подписью `label` в строке `row_h`.
 fn pill_frame(
     rig: &Rig,

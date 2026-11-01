@@ -64,6 +64,9 @@ impl TableRow for Full {
             fg: None,
         })
     }
+    fn cell_enabled(&self, col: usize) -> bool {
+        col != 1
+    }
     fn cell_kind(&self, col: usize) -> CellKind {
         if col == 0 {
             CellKind::Text
@@ -240,6 +243,8 @@ fn table_row_bridge_forwards_every_overridden_hook() {
         assert!(TableRowCtx::cell_style(&f, c, 2).is_some());
         assert!(TableRowCtx::cell_style(&f, c, 1).is_none());
         assert!(matches!(TableRowCtx::cell_kind(&f, c, 1), CellKind::Icon));
+        assert!(!TableRowCtx::cell_enabled(&f, c, 1));
+        assert!(TableRowCtx::cell_enabled(&f, c, 0));
         assert!(TableRowCtx::cell_editable(&f, c, 0));
         assert_eq!(TableRowCtx::compare(&f, c, &g, 0), Ordering::Greater);
         // compare_dir переопределён: «0 всегда последним».

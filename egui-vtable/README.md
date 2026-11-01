@@ -25,6 +25,12 @@ The two streaming benchmarks are examples:
 
 ## Features
 
+- **Action presentation**: `TableTheme::button_height = Some(28.0)` opts into
+  taller cell buttons (clamped to the row); `header_separators = false` removes
+  header vertical lines. Defaults retain the original compact rendering.
+  `CellKind::ActionLink` is a keyboard-focusable text action with hover feedback,
+  no idle frame, and the same click/tooltip routing as `Button`.
+
 - **Virtualized large sources**: only visible rows are rendered per frame.
   Index rebuilds depend on sort/filter/source revisions and explicit invalidation.
   Actual frame cost depends on visible cells, text and consumer callbacks.
@@ -626,3 +632,10 @@ does not prepare an index or move default filtering/sorting to a worker: the
 caller owns accepted row order, identity and bounded worker/retirement policy.
 `clear_accepted_external_sort()` turns the guard off (default synchronous policy). Without
 opting in, existing synchronous behavior is unchanged.
+
+Cell `hover_text` and `hover_ui` hints also work over buttons and checkboxes in selectable rows; hover alone never activates a control.
+
+Per-cell controls can be disabled through `TableRow::cell_enabled` (or
+`TableRowCtx::cell_enabled`). Geometry and IDs remain stable; disabled controls
+are dimmed and do not accept pointer or keyboard activation. Row selection and
+reason tooltips remain available. The default is `true`.

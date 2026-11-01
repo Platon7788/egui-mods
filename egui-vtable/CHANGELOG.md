@@ -2,6 +2,14 @@
 
 ## Не выпущено
 
+- Добавлен `TableRow[Ctx]::cell_enabled`: disabled checkbox/button сохраняют геометрию, отключают ввод и приглушаются.
+
+- Opt-in `TableTheme::button_height`, `header_separators` и `CellKind::ActionLink` для компактных consumer-таблиц: крупная область кнопки, спокойная шапка и текстовые действия. Default Button geometry сохранена; новый тип поддерживает подсказки таблицы/дерева и курсор-руку.
+
+- Обрезанный заголовок колонки показывает полное название при наведении (общий renderer шапки таблицы/дерева).
+
+- Исправлены hover_text/hover_ui над Button/Checkbox и статичными ячейками выделяемых строк: подсказка привязана к настоящему Response после отрисовки контрола, без конкурирующей hover-зоны.
+
 ### egui 0.37 (2026-10-17)
 
 - Демо: eframe на wgpu (DX12, `wgpu_no_default_features` + wgpu `dx12`/`wgsl`, как у egui-host) вместо glow — OpenGL из графа примеров убран.

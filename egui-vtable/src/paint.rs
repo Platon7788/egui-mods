@@ -785,26 +785,60 @@ pub fn draw_cell_with_tooltip(
                 hit.toggled = true;
             }
         }
-        CellKind::Button => {
-            let rect = button_rect(
-                painter,
-                text,
-                x0,
-                x1,
-                cy,
-                control_height(row_h),
-                align,
-                font,
+        CellKind::Button | CellKind::ActionLink => {
+            let height = theme.button_height.map_or_else(
+                || control_height(row_h),
+                |height| {
+                    egui_mods_core::sanitize::finite_or(height, control_height(row_h))
+                        .clamp(2.0, (crate::layout::sanitize_row_h(row_h) - 2.0).max(2.0))
+                },
             );
-            let resp = ui.interact(
-                rect.intersect(cell_rect).intersect(ui.clip_rect()),
-                id.with("btn"),
-                Sense::click(),
-            );
+            let rect = button_rect(painter, text, x0, x1, cy, height, align, font);
+            let resp = ui
+                .interact(
+                    rect.intersect(cell_rect).intersect(ui.clip_rect()),
+                    id.with("btn"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text)
             });
-            let truncated = draw_button(painter, rect, text, &resp, theme, font.clone(), fg);
+            let truncated = if kind == CellKind::ActionLink {
+                let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
+                if resp.hovered() {
+                    painter.rect_filled(rect, CornerRadius::same(4), theme.hover);
+                }
+                if resp.has_focus() {
+                    painter.rect_stroke(
+                        rect,
+                        CornerRadius::same(4),
+                        Stroke::new(1.0, theme.accent),
+                        StrokeKind::Inside,
+                    );
+                }
+                let (font, _) = pill_galley(&painter, text, font, rect.height());
+                let (galley, truncated) = truncated_galley(
+                    &painter,
+                    text,
+                    font,
+                    fg,
+                    inner_label_width(rect.width(), BUTTON_PAD_X),
+                );
+                let ink_y = egui_mods_core::text::ink_center_y(&galley);
+                painter.galley(
+                    Pos2::new(rect.left() + BUTTON_PAD_X, rect.center().y - ink_y),
+                    galley,
+                    if resp.hovered() {
+                        readable_accent(theme.accent, blend(theme.bg, theme.hover))
+                    } else {
+                        fg
+                    },
+                );
+                truncated
+            } else {
+                draw_button(painter, rect, text, &resp, theme, font.clone(), fg)
+            };
             hit.clicked = resp.clicked();
             // Обрезанная подпись: полный текст — в подсказке (AccessKit-имя
             // выше уже полное).

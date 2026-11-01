@@ -826,15 +826,9 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
 
             let cell_hovered = is_hover && hover_pos.is_some_and(|p| cell_rect.contains(p));
             let custom_tooltip = cell_hovered && data.has_hover_ui(ctx, c);
+            let hover_text = cell_hovered.then(|| data.hover_text(ctx, c)).flatten();
             if cell_hovered {
                 events.hovered = Some((row.node, c));
-                if custom_tooltip {
-                    ui.interact(cell_rect, rid.with(("hov", c)), Sense::hover())
-                        .on_hover_ui(|ui| data.hover_ui(ctx, c, ui));
-                } else if let Some(text) = data.hover_text(ctx, c) {
-                    ui.interact(cell_rect, rid.with(("hov", c)), Sense::hover())
-                        .on_hover_text(text);
-                }
             }
 
             let font = if col.mono {
@@ -946,9 +940,30 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                 theme,
                 cell_hovered,
                 &cell_spans,
-                !custom_tooltip,
+                !(custom_tooltip || hover_text.is_some()),
                 &cfg.access_labels,
             );
+            // Подсказка принадлежит реальному контролу; отдельный hover-widget
+            // перекрывается Button/Checkbox и никогда не получает hovered().
+            if cell_hovered {
+                let control = match kind {
+                    CellKind::Button | CellKind::ActionLink => {
+                        Some(rid.with(("cell", c)).with("btn"))
+                    }
+                    CellKind::Checkbox(_) => Some(rid.with(("cell", c)).with("chk")),
+                    _ => None,
+                };
+                let mut response = control
+                    .and_then(|id| ui.ctx().read_response(id))
+                    .filter(|response| response.hovered())
+                    .unwrap_or_else(|| row_resp.clone());
+                response.rect = cell_rect;
+                if custom_tooltip {
+                    response.on_hover_ui(|tooltip_ui| data.hover_ui(ctx, c, tooltip_ui));
+                } else if let Some(text) = hover_text {
+                    response.on_hover_text(text);
+                }
+            }
             if actions && hit.toggled {
                 events.checkbox_toggled = Some((row.node, c));
             }

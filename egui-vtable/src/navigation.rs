@@ -132,7 +132,9 @@ pub(crate) fn handle_keyboard<
         && let Some(cur) = state.cursor
         && let Some(row) = rows.get(cur)
         && let Some(c) = nav::first_editable_column(vis_cols, |c| {
-            matches!(row.cell_kind(ctx, c), CellKind::Text) && row.cell_editable(ctx, c)
+            matches!(row.cell_kind(ctx, c), CellKind::Text)
+                && row.cell_enabled(ctx, c)
+                && row.cell_editable(ctx, c)
         })
     {
         let mut initial = String::new();

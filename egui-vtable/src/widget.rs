@@ -615,7 +615,9 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                         (0..vis_cols.len()).find(|&s| p.x >= col_xs[s] && p.x < col_xs[s + 1])
                 {
                     let c = vis_cols[slot];
-                    if matches!(row.cell_kind(ctx, c), CellKind::Text) && row.cell_editable(ctx, c)
+                    if matches!(row.cell_kind(ctx, c), CellKind::Text)
+                        && row.cell_enabled(ctx, c)
+                        && row.cell_editable(ctx, c)
                     {
                         let mut initial = String::new();
                         row.cell(ctx, c, &mut initial);
@@ -655,16 +657,10 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                 let cell_style = row.cell_style(ctx, c).unwrap_or_default();
                 let cell_hovered = is_hover && hover_pos.is_some_and(|p| cell_rect.contains(p));
                 let custom_tooltip = cell_hovered && row.has_hover_ui(ctx, c);
+                let hover_text = cell_hovered.then(|| row.hover_text(ctx, c)).flatten();
                 // Ячейка под мышью: событие наружу + подсказка строки.
                 if cell_hovered {
                     events.hovered = Some((src_i, c));
-                    if custom_tooltip {
-                        ui.interact(cell_rect, row_id.with(("hov", c)), Sense::hover())
-                            .on_hover_ui(|tooltip_ui| row.hover_ui(ctx, c, tooltip_ui));
-                    } else if let Some(text) = row.hover_text(ctx, c) {
-                        ui.interact(cell_rect, row_id.with(("hov", c)), Sense::hover())
-                            .on_hover_text(text);
-                    }
                 }
                 if let Some(cbg) = cell_style.bg {
                     body_painter.rect_filled(cell_rect, CornerRadius::ZERO, cbg);
@@ -677,7 +673,11 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                 };
                 let kind = row.cell_kind(ctx, c);
 
-                if actions && matches!(kind, CellKind::Text) && state.editing == Some((src_i, c)) {
+                if actions
+                    && row.cell_enabled(ctx, c)
+                    && matches!(kind, CellKind::Text)
+                    && state.editing == Some((src_i, c))
+                {
                     if slot == 0 {
                         paint::row_semantics(
                             ui,
@@ -757,9 +757,28 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                 let mut spans = std::mem::take(&mut state.cell_spans);
                 spans.clear();
                 row.cell_display_spans(ctx, c, &text_layout, &mut spans);
+                // Отключаем настоящий egui-контрол, включая AccessKit/клавиатуру,
+                // сохраняя его id, размеры и отдельную подсказку причины.
+                let disabled = (!row.cell_enabled(ctx, c)).then(|| {
+                    ui.new_child(
+                        egui::UiBuilder::new()
+                            .scope_id(row_id.with(("disabled-cell", c)))
+                            .max_rect(cell_rect)
+                            .disabled(),
+                    )
+                });
+                debug_assert!(
+                    disabled
+                        .as_ref()
+                        .is_none_or(|cell_ui| !cell_ui.is_enabled())
+                );
+                let mut cell_painter = body_painter.clone();
+                if disabled.is_some() {
+                    cell_painter.multiply_opacity(0.45);
+                }
                 let hit = paint::draw_cell_spans_with_tooltip(
-                    ui,
-                    &body_painter,
+                    disabled.as_ref().unwrap_or(ui),
+                    &cell_painter,
                     row_id.with(("cell", c)),
                     kind,
                     &cell_buf,
@@ -774,10 +793,40 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                     theme,
                     cell_hovered,
                     &spans,
-                    !custom_tooltip,
+                    !(custom_tooltip || hover_text.is_some()),
                     &cfg.access_labels,
                 );
+                if disabled.is_some() && matches!(kind, CellKind::Checkbox(_)) {
+                    debug_assert!(
+                        !ui.ctx()
+                            .read_response(row_id.with(("cell", c)).with("chk"))
+                            .expect("drawn checkbox")
+                            .enabled(),
+                        "disabled checkbox was re-enabled"
+                    );
+                }
                 state.cell_spans = spans;
+                // Подсказка принадлежит реальному контролу; отдельный hover-widget
+                // перекрывается Button/Checkbox и никогда не получает hovered().
+                if cell_hovered {
+                    let control = match kind {
+                        CellKind::Button | CellKind::ActionLink => {
+                            Some(row_id.with(("cell", c)).with("btn"))
+                        }
+                        CellKind::Checkbox(_) => Some(row_id.with(("cell", c)).with("chk")),
+                        _ => None,
+                    };
+                    let mut response = control
+                        .and_then(|id| ui.ctx().read_response(id))
+                        .filter(|response| response.hovered())
+                        .unwrap_or_else(|| row_resp.clone());
+                    response.rect = cell_rect;
+                    if custom_tooltip {
+                        response.on_hover_ui(|tooltip_ui| row.hover_ui(ctx, c, tooltip_ui));
+                    } else if let Some(text) = hover_text {
+                        response.on_hover_text(text);
+                    }
+                }
                 if actions && hit.toggled {
                     events.checkbox_toggled = Some((src_i, c));
                 }

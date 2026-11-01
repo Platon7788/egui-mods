@@ -1552,3 +1552,209 @@ fn keyed_rows_keep_click_and_double_click_across_data_revisions() {
         );
     });
 }
+
+/// Подсказки не теряются под интерактивным контролом или выделяемой строкой.
+#[test]
+fn cell_tooltips_follow_real_controls_for_text_and_rich_content() {
+    struct HintCell {
+        kind: egui_vtable::CellKind,
+        rich: bool,
+    }
+    impl TableRow for HintCell {
+        fn compare(&self, _: &Self, _: usize) -> Ordering {
+            Ordering::Equal
+        }
+        fn matches(&self, _: &str) -> bool {
+            true
+        }
+        fn cell(&self, _: usize, out: &mut String) {
+            out.clear();
+            out.push_str("Long action label that is clipped");
+        }
+        fn cell_kind(&self, _: usize) -> egui_vtable::CellKind {
+            self.kind
+        }
+        fn hover_text(&self, _: usize) -> Option<String> {
+            (!self.rich).then(|| "control hint".into())
+        }
+        fn has_hover_ui(&self, _: usize) -> bool {
+            self.rich
+        }
+        fn hover_ui(&self, _: usize, ui: &mut egui::Ui) {
+            ui.label("rich control hint");
+        }
+    }
+    for rich in [false, true] {
+        for kind in [
+            egui_vtable::CellKind::Text,
+            egui_vtable::CellKind::Icon,
+            egui_vtable::CellKind::Button,
+            egui_vtable::CellKind::Checkbox(true),
+        ] {
+            let rig = Rig::new([300.0, 160.0]).warmed_up().dt(1.0);
+            let rows = [HintCell { kind, rich }];
+            let mut state = TableState::new();
+            let cols = [ColumnDef::new("Action")
+                .fixed(100.0)
+                .align(egui_vtable::Align::Center)];
+            let mut seen = false;
+            for frame in 0..8 {
+                let events = if frame == 2 {
+                    vec![egui::Event::PointerMoved(Pos2::new(50.0, 42.0))]
+                } else {
+                    vec![]
+                };
+                let output = rig.frame(events, |ui| {
+                    virtual_table(
+                        ui,
+                        Id::unique("control-hint"),
+                        &rows,
+                        0,
+                        &cols,
+                        &TableConfig {
+                            row_h: 28.0,
+                            selection: egui_vtable::Selection::Single,
+                            ..Default::default()
+                        },
+                        &TableTheme::default(),
+                        &mut state,
+                    );
+                });
+                seen |= frame > 2
+                    && output.has_text(if rich {
+                        "rich control hint"
+                    } else {
+                        "control hint"
+                    });
+            }
+            assert!(seen, "kind={kind:?}, rich={rich}");
+        }
+    }
+}
+
+#[test]
+fn elided_header_has_its_full_title_in_a_tooltip() {
+    let rig = rig(Vec2::new(300.0, 160.0));
+    let rows = rows(1);
+    let mut state = TableState::new();
+    let title = "A deliberately long column title";
+    let cols = [ColumnDef::new(title).fixed(45.0)];
+    let mut seen = false;
+    for frame in 0..8 {
+        let events = if frame == 2 {
+            vec![Event::PointerMoved(Pos2::new(20.0, 12.0))]
+        } else {
+            vec![]
+        };
+        let output = rig.frame(events, |ui| {
+            virtual_table(
+                ui,
+                Id::unique("header-hint"),
+                &rows,
+                0,
+                &cols,
+                &TableConfig::default(),
+                &TableTheme::default(),
+                &mut state,
+            );
+        });
+        if frame == 1 {
+            assert!(label_galleys(&output, title).iter().all(|g| g.elided));
+        }
+        seen |= frame > 2 && label_galleys(&output, title).iter().any(|g| !g.elided);
+    }
+    assert!(seen);
+}
+
+#[test]
+fn disabled_cells_preserve_geometry_and_reject_pointer_and_focus() {
+    struct Control {
+        enabled: bool,
+    }
+    impl TableRow for Control {
+        fn cell(&self, col: usize, out: &mut String) {
+            out.clear();
+            if col == 1 {
+                out.push_str("Action");
+            }
+        }
+        fn cell_kind(&self, col: usize) -> egui_vtable::CellKind {
+            if col == 0 {
+                egui_vtable::CellKind::Checkbox(true)
+            } else {
+                egui_vtable::CellKind::ActionLink
+            }
+        }
+        fn cell_enabled(&self, _: usize) -> bool {
+            self.enabled
+        }
+        fn compare(&self, _: &Self, _: usize) -> Ordering {
+            Ordering::Equal
+        }
+        fn matches(&self, _: &str) -> bool {
+            true
+        }
+        fn key(&self) -> Option<u64> {
+            Some(7)
+        }
+    }
+    let rig = rig(Vec2::new(240.0, 120.0));
+    let id = Id::unique("disabled-cells");
+    let row_id = id.with(("keyed-row", None::<u64>, 7_u64));
+    let mut rows = [Control { enabled: false }];
+    let cols = [
+        ColumnDef::new("").fixed(32.0),
+        ColumnDef::new("").fixed(90.0),
+    ];
+    let cfg = TableConfig::default();
+    let theme = theme();
+    let mut state = TableState::new();
+    for _ in 0..2 {
+        rig.frame(vec![], |ui| {
+            virtual_table(ui, id, &rows, 0, &cols, &cfg, &theme, &mut state);
+        });
+    }
+    let chk = row_id.with(("cell", 0_usize)).with("chk");
+    let btn = row_id.with(("cell", 1_usize)).with("btn");
+    let mut disabled_rect = None;
+    rig.frame(vec![], |ui| {
+        virtual_table(ui, id, &rows, 0, &cols, &cfg, &theme, &mut state);
+        let r = ui.ctx().read_response(chk).unwrap();
+        assert!(!r.enabled());
+        disabled_rect = Some(r.rect);
+        assert!(!ui.ctx().read_response(btn).unwrap().enabled());
+    });
+    let at = disabled_rect.unwrap().center();
+    rig.frame(vec![], |ui| {
+        ui.memory_mut(|memory| memory.request_focus(chk));
+        virtual_table(ui, id, &rows, 0, &cols, &cfg, &theme, &mut state);
+        assert!(
+            !ui.ctx().read_response(chk).unwrap().has_focus(),
+            "disabled cell revokes keyboard focus"
+        );
+    });
+    for pressed in [true, false] {
+        rig.frame(
+            vec![
+                Event::PointerMoved(at),
+                Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            |ui| {
+                let e = virtual_table(ui, id, &rows, 0, &cols, &cfg, &theme, &mut state);
+                assert!(e.checkbox_toggled.is_none() && e.cell_clicked.is_none());
+            },
+        );
+    }
+    rows[0].enabled = true;
+    rig.frame(vec![], |ui| {
+        virtual_table(ui, id, &rows, 0, &cols, &cfg, &theme, &mut state);
+        let r = ui.ctx().read_response(chk).unwrap();
+        assert!(r.enabled());
+        assert_eq!(r.rect, disabled_rect.unwrap());
+    });
+}

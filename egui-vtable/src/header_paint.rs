@@ -70,13 +70,16 @@ fn draw_header_inner(
         let pad = col.content_padding(widths[slot]);
         let arrow_w = if col.sortable { SORT_ARROW_W } else { 0.0 };
         let text_max_w = (widths[slot] - pad * 2.0 - arrow_w).max(0.0);
-        let (galley, _) = truncated_galley(
+        let (galley, truncated) = truncated_galley(
             painter,
             &col.name,
             normalized_font(&theme.font_ui),
             theme.fg_dim,
             text_max_w,
         );
+        if truncated {
+            resp.clone().on_hover_text(&col.name);
+        }
         let tw = galley.rect.width();
         let y = cy - ink_center_y(&galley);
         let x = match col.header_align.unwrap_or(col.align) {
@@ -92,7 +95,7 @@ fn draw_header_inner(
             let ax = x1 - HEADER_PAD_X - SORT_ARROW_W * 0.5;
             draw_sort_arrow(painter, Pos2::new(ax, cy), asc, theme.accent);
         }
-        if slot + 1 < vis_cols.len() {
+        if theme.header_separators && slot + 1 < vis_cols.len() {
             painter.vline(x1, rect.y_range(), Stroke::new(1.0, theme.hair));
         }
     }

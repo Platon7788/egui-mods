@@ -100,6 +100,7 @@ pub(crate) fn validate<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row =
     }
     if !cfg.text_editable
         || !matches!(source.cell_kind(ctx, col), CellKind::Text)
+        || !source.cell_enabled(ctx, col)
         || !source.cell_editable(ctx, col)
     {
         state.interrupt_edit(Reason::PermissionChanged);
