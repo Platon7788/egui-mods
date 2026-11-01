@@ -1,7 +1,9 @@
 //! Заголовок панели: логотип на оси значков, название и кнопка
-//! сворачивания (`collapsible`).
+//! сворачивания. Общий для `Sidebar` (заголовок панели) и `Rail` (заголовок
+//! панели дерева с названием раздела; в режиме «только рейка» — кнопка
+//! «развернуть» над разделами).
 //!
-//! В `Expanded` кнопка — квадрат у правого края заголовка; в `Mini`
+//! В развёрнутом виде кнопка — квадрат у правого края заголовка; в рейке
 //! кнопкой «развернуть» служит весь заголовок (логотип остаётся на оси, как
 //! в развёрнутой панели). Идентификатор кнопки в обоих режимах один, поэтому
 //! фокус клавиатуры переживает переключение.
@@ -11,18 +13,51 @@ use egui::{
 };
 
 use crate::axis::row_geom;
+use crate::model::Glyph;
 use crate::style::Side;
 
-use super::Header;
-use crate::common::row::{self, Look, paint_glyph};
+use super::row::{self, Look, paint_glyph};
 
 /// Доступное имя кнопки в развёрнутой панели (по умолчанию).
-pub(super) const COLLAPSE_LABEL: &str = "Свернуть панель";
+pub(crate) const COLLAPSE_LABEL: &str = "Свернуть панель";
 /// Доступное имя кнопки в рейке (по умолчанию).
-pub(super) const EXPAND_LABEL: &str = "Развернуть панель";
+pub(crate) const EXPAND_LABEL: &str = "Развернуть панель";
+
+/// Доступные имена кнопки сворачивания по умолчанию: «свернуть» и
+/// «развернуть».
+pub(crate) fn default_toggle_labels() -> [String; 2] {
+    [COLLAPSE_LABEL.to_owned(), EXPAND_LABEL.to_owned()]
+}
+
+/// Заголовок панели: логотип (необязательно) и название.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Header {
+    /// Название; оно же доступное имя дерева (AccessKit).
+    pub title: String,
+    /// Логотип: глиф на общей оси значков.
+    pub logo: Option<Glyph>,
+}
+
+impl Header {
+    /// Заголовок с названием, без логотипа.
+    #[must_use]
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            logo: None,
+        }
+    }
+
+    /// Логотип.
+    #[must_use]
+    pub fn logo(mut self, logo: Glyph) -> Self {
+        self.logo = Some(logo);
+        self
+    }
+}
 
 /// Кнопка сворачивания: id и доступные имена «свернуть» / «развернуть».
-pub(super) struct Toggle<'a> {
+pub(crate) struct Toggle<'a> {
     pub id: Id,
     pub collapse: &'a str,
     pub expand: &'a str,
@@ -39,7 +74,7 @@ const RADIUS: u8 = 4;
 
 /// Рисует заголовок в `rect`. `toggle` — кнопка сворачивания (`None` —
 /// панель не сворачивается). Возвращает отклик кнопки.
-pub(super) fn paint(
+pub(crate) fn paint(
     ui: &Ui,
     rect: Rect,
     header: Option<&Header>,

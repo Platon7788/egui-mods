@@ -12,6 +12,7 @@ use egui::containers::menu::SubMenuButton;
 use egui::{Button, Context, Id, Popup, RectAlign, Response, Ui};
 
 use crate::common::row::Look;
+use crate::common::session::PopupCmd;
 use crate::common::tip;
 use crate::model::{NavId, NavNode, NodeRef};
 use crate::style::Side;
@@ -19,15 +20,6 @@ use crate::style::Side;
 pub(super) use crate::common::lookup::has_children;
 
 use super::Mem;
-
-/// Команда списку строки, решённая до рисования.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum PopupCmd {
-    /// Открыть список строки и перевести фокус в первый пункт.
-    Open(NavId),
-    /// Закрыть открытый список.
-    Close,
-}
 
 /// Что дали списки за кадр.
 #[derive(Default)]

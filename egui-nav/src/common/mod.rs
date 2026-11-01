@@ -1,19 +1,62 @@
-//! Общие части видов `Sidebar` и `Rail`: рисование строки (`row`),
-//! подсказка рейки (`tip`), обход модели по id (`lookup`), сочетания клавиш
-//! пунктов (`shortcut`), клавиши навигации и выбор узла.
+//! Общие части видов `Sidebar` и `Rail`: результат кадра (`NavOutput`),
+//! рисование строки (`row`), заголовок (`header`), подсказка рейки (`tip`),
+//! обход модели по id (`lookup`), строки дерева и их клавиатура (`session`,
+//! `keyboard`), кромка и зона `Hidden` (`resize`), сочетания клавиш пунктов
+//! (`shortcut`), клавиши навигации и выбор узла.
 
+pub(crate) mod header;
+pub(crate) mod keyboard;
 pub(crate) mod lookup;
+pub(crate) mod resize;
 pub(crate) mod row;
+pub(crate) mod session;
 pub(crate) mod shortcut;
 pub(crate) mod tip;
 
-use egui::{Context, Event, FocusDirection, Key};
+use egui::{Context, Event, FocusDirection, Key, Rect};
 
 use crate::keys::NavKey;
-use crate::model::{NavId, NodeRef};
+use crate::model::{NavId, NavNode, NodeRef};
 use crate::state::NavState;
 
 use lookup::Lookup;
+
+/// Результат кадра вида (`Sidebar`, `Rail`). Приложение сохраняет
+/// `NavState`, когда `selected_changed` (или раскрытие, режим, ширина,
+/// раздел) поменяли его.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavOutput<A> {
+    /// Действие пункта, выбранного в этом кадре кликом, Enter/Space или
+    /// сочетанием клавиш пункта.
+    pub action: Option<A>,
+    /// `NavState::selected` в этом кадре стал другим.
+    pub selected_changed: bool,
+    /// Режим вида сменил сам вид в этом кадре (кнопка сворачивания, зона
+    /// `auto_hide`). `state.set_mode` приложения сюда не попадает.
+    pub mode_changed: bool,
+    /// Ширина, которую вид хочет занять в этом кадре (с анимацией
+    /// перехода). `Sidebar`: в `Expanded` — сохранённая в `NavState` или
+    /// `NavStyle::width`, зажатая в `min_width..=max_width`; в `Mini` —
+    /// `mini_width`. `Rail`: `mini_width` рейки плюс, если панель дерева
+    /// видна, её ширина (сохранённая или `NavStyle::width`, зажатая так же).
+    /// В `Hidden` — 0 (с `auto_hide` — ширина зоны). Не зависит от ширины
+    /// переданного `Ui`: её можно каждый кадр отдавать своей `Panel`
+    /// (`exact_size`), и вид дорастёт до цели, даже если `Ui` уже на
+    /// внутренние отступы рамки. Когда значение меняется, вид просит ровно
+    /// один следующий кадр — чтобы новая ширина успела примениться;
+    /// устоявшееся значение кадров не просит.
+    pub width: f32,
+    /// Занятый видом прямоугольник (не шире `Ui`).
+    pub used_rect: Rect,
+}
+
+/// Подпись узла: название группы или подпись пункта.
+pub(crate) fn label_of<'a, A>(node: &NavNode<'a, A>) -> &'a str {
+    match node.node {
+        NodeRef::Group(g) => g.title.as_str(),
+        NodeRef::Item(i) => i.label.as_str(),
+    }
+}
 
 /// Высота полосы над закреплённой группой (линия-разделитель посередине).
 pub(crate) const PINNED_GAP: f32 = 5.0;

@@ -3,11 +3,13 @@
 
 mod common;
 
-use std::collections::HashMap;
 use std::time::Duration;
 
-use common::{bounds, circles, find_node, focused_label, glyph_center_x, inside, nodes, style};
-use egui::accesskit::{NodeId, Role};
+use common::{
+    button_rect, circles, descends, find_node, focused_label, glyph_center_x, inside, nodes,
+    selected_tabs, style, tab_rect, tabs,
+};
+use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers, Pos2, Rect};
 use egui_nav::{Badge, Glyph, Group, Item, Nav, NavId, NavOutput, NavState, Rail, Side};
 use egui_test_rig::{FrameOutput, Rig, ev};
@@ -168,67 +170,8 @@ impl Stand {
     }
 }
 
-/// Прямоугольник раздела (`Role::Tab`) по AccessKit.
-fn tab_rect(out: &FrameOutput, label: &str) -> Rect {
-    find_node(out, Role::Tab, label)
-        .and_then(|n| bounds(&n))
-        .unwrap_or_else(|| panic!("нет раздела {label}: {:?}", roles(out)))
-}
-
-/// Прямоугольник кнопки закреплённого низа (`Role::Button`) по AccessKit.
-fn button_rect(out: &FrameOutput, label: &str) -> Rect {
-    find_node(out, Role::Button, label)
-        .and_then(|n| bounds(&n))
-        .unwrap_or_else(|| panic!("нет кнопки {label}: {:?}", roles(out)))
-}
-
-fn roles(out: &FrameOutput) -> Vec<(Role, Option<String>)> {
-    nodes(out)
-        .into_iter()
-        .map(|(_, n)| (n.role(), n.label().map(str::to_owned)))
-        .collect()
-}
-
-/// Разделы кадра: имя, прямоугольник, «выбран» по AccessKit.
-fn tabs(out: &FrameOutput) -> Vec<(String, Rect, bool)> {
-    nodes(out)
-        .into_iter()
-        .filter(|(_, n)| n.role() == Role::Tab)
-        .map(|(_, n)| {
-            (
-                n.label().unwrap_or_default().to_owned(),
-                bounds(&n).expect("границы"),
-                n.is_selected() == Some(true),
-            )
-        })
-        .collect()
-}
-
-/// Имена выбранных разделов (AccessKit `selected`).
-fn selected_tabs(out: &FrameOutput) -> Vec<String> {
-    tabs(out).into_iter().filter(|t| t.2).map(|t| t.0).collect()
-}
-
 fn dot_rect(c: &egui::epaint::CircleShape) -> Rect {
     Rect::from_center_size(c.center, egui::Vec2::splat(2.0 * c.radius))
-}
-
-/// Есть ли у узла `child` предок `ancestor`.
-fn descends(all: &[(NodeId, egui::accesskit::Node)], child: NodeId, ancestor: NodeId) -> bool {
-    let mut parent: HashMap<NodeId, NodeId> = HashMap::new();
-    for (pid, n) in all {
-        for c in n.children() {
-            parent.insert(*c, *pid);
-        }
-    }
-    let mut cur = child;
-    while let Some(p) = parent.get(&cur) {
-        if *p == ancestor {
-            return true;
-        }
-        cur = *p;
-    }
-    false
 }
 
 // ---- Тесты ----
@@ -582,6 +525,34 @@ fn tooltips_only_when_enabled() {
                     tip.pos
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn tooltip_hover_schedules_one_wake_up() {
+    // Пока идёт задержка подсказки, рейка просит один отложенный кадр — к
+    // её концу, а не каждый кадр и не «никогда».
+    for on in [false, true] {
+        let mut s = Stand::with(sample(), [320.0, 420.0], rail().tooltips(on));
+        let out = s.frame(vec![]);
+        let hit = out.find_text("S").expect("значок");
+        let p = Rect::from_min_size(hit.pos, hit.galley.size()).center();
+        // Ввод сам даёт egui два кадра (`outstanding = 1`); дальше — только
+        // то, что попросила рейка.
+        s.frame(vec![Event::PointerMoved(p)]);
+        s.frame(vec![]);
+        let out = s.frame(vec![]);
+        let delay = s.rig.ctx().global_style().interaction.tooltip_delay;
+        let d = out.repaint_delay();
+        if on {
+            assert!(
+                d > Duration::ZERO && d <= Duration::from_secs_f32(delay),
+                "одно пробуждение к концу задержки: {d:?}"
+            );
+            assert!(!out.has_text("Сервис"), "подсказка ещё не показана");
+        } else {
+            assert_eq!(d, Duration::MAX, "без подсказок кадров нет");
         }
     }
 }

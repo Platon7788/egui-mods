@@ -20,11 +20,7 @@
 //! 5. клик, кнопка сворачивания и кромка (`resize`) применяются после
 //!    рисования; изменённое состояние просит ровно один кадр перерисовки.
 
-mod header;
-mod keyboard;
 mod mini;
-mod resize;
-mod session;
 
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -35,15 +31,18 @@ use egui::{
 };
 use egui_mods_core::sanitize::{clamp_or, finite_or};
 
+use crate::common::header::{self, Header};
 use crate::common::row::{self, Look};
-use crate::common::{PINNED_GAP, report_width, shortcut};
-use crate::model::{Glyph, Nav, NavId, NavNode, NodeRef};
+use crate::common::session::Session;
+use crate::common::{
+    NavOutput, PINNED_GAP, keyboard, label_of, report_width, resize, shortcut, take_keys,
+};
+use crate::model::{Nav, NavId};
 use crate::rows::Row;
 use crate::state::{NavMode, NavState};
 use crate::style::{NavStyle, Side};
 
 use mini::PopupOut;
-use session::Session;
 
 /// Высота разделителя групп в рейке (вместо заголовка группы).
 const MINI_SEP: f32 = 9.0;
@@ -72,59 +71,6 @@ struct Mem {
     /// `NavOutput::width` прошлого кадра: при смене — один кадр, чтобы
     /// приложение успело применить новую ширину к своей `Panel`.
     last_width: Option<f32>,
-}
-
-/// Заголовок панели: логотип (необязательно) и название.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Header {
-    /// Название; оно же доступное имя дерева (AccessKit).
-    pub title: String,
-    /// Логотип: глиф на общей оси значков.
-    pub logo: Option<Glyph>,
-}
-
-impl Header {
-    /// Заголовок с названием, без логотипа.
-    #[must_use]
-    pub fn new(title: impl Into<String>) -> Self {
-        Self {
-            title: title.into(),
-            logo: None,
-        }
-    }
-
-    /// Логотип.
-    #[must_use]
-    pub fn logo(mut self, logo: Glyph) -> Self {
-        self.logo = Some(logo);
-        self
-    }
-}
-
-/// Результат кадра панели. Приложение сохраняет `NavState`, когда
-/// `selected_changed` (или раскрытие) поменяли его.
-#[derive(Clone, Debug, PartialEq)]
-pub struct NavOutput<A> {
-    /// Действие пункта, выбранного в этом кадре кликом, Enter/Space или
-    /// сочетанием клавиш пункта.
-    pub action: Option<A>,
-    /// `NavState::selected` в этом кадре стал другим.
-    pub selected_changed: bool,
-    /// Режим панели сменила сама панель в этом кадре (кнопка сворачивания,
-    /// зона `auto_hide`). `state.set_mode` приложения сюда не попадает.
-    pub mode_changed: bool,
-    /// Ширина, которую панель хочет занять в этом кадре (с анимацией
-    /// перехода): в `Expanded` — сохранённая в `NavState` или
-    /// `NavStyle::width`, зажатая в `min_width..=max_width`; в `Mini` —
-    /// `mini_width`; в `Hidden` — 0 (с `auto_hide` — ширина зоны). Не
-    /// зависит от ширины переданного `Ui`: её можно каждый кадр отдавать
-    /// своей `Panel` (`exact_size`), и панель дорастёт до цели, даже если
-    /// `Ui` уже на внутренние отступы рамки. Когда значение меняется,
-    /// панель просит ровно один следующий кадр — чтобы новая ширина успела
-    /// примениться; устоявшееся значение кадров не просит.
-    pub width: f32,
-    /// Занятый панелью прямоугольник (не шире `Ui`).
-    pub used_rect: Rect,
 }
 
 /// Боковая панель навигации. Рисуется в переданном `Ui` (не владеет
@@ -169,10 +115,7 @@ impl Sidebar {
             snap: None,
             auto_hide: false,
             tooltips_in_mini: false,
-            toggle_labels: [
-                header::COLLAPSE_LABEL.to_owned(),
-                header::EXPAND_LABEL.to_owned(),
-            ],
+            toggle_labels: header::default_toggle_labels(),
         }
     }
 
@@ -345,7 +288,7 @@ impl Sidebar {
         let focus_inside = current.is_some();
         // Прокрутка к новой строке — в `row::paint` по `gained_focus`.
         if let Some(current) = current {
-            let keys = keyboard::take_keys(&ctx);
+            let keys = take_keys(&ctx);
             if let Some(target) = keyboard::apply(&keys, current, &mut s) {
                 ctx.memory_mut(|m| m.request_focus(self.row_id(&target)));
             }
@@ -456,6 +399,7 @@ impl Sidebar {
             tab_stop,
             mini,
             role: Role::TreeItem,
+            indent_base: 1,
         };
         ui.painter()
             .with_clip_rect(clip)
@@ -611,7 +555,7 @@ impl Sidebar {
                 &style,
                 self.snap,
                 stored,
-                &mut mem,
+                &mut mem.drag_start,
             )
             && s.state.width(&self.key) != Some(w)
         {
@@ -633,14 +577,6 @@ impl Sidebar {
             width: anim_w,
             used_rect: rect,
         }
-    }
-}
-
-/// Подпись узла.
-fn label_of<'a, A>(node: &NavNode<'a, A>) -> &'a str {
-    match node.node {
-        NodeRef::Group(g) => g.title.as_str(),
-        NodeRef::Item(i) => i.label.as_str(),
     }
 }
 

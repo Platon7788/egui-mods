@@ -112,45 +112,77 @@ edge, which a framed panel would swallow.
 ### `Rail`
 
 A strip of section icons, `mini_width` wide, on the same icon axis as
-`Sidebar`. Every (non-pinned) `Group` is a section: its `icon` (or the first
-letter of its title), its `badge` as a dot, its `action`. Items of the pinned
-bottom group are action buttons pinned to the bottom of the rail.
+`Sidebar`, plus the tree panel of the active section next to it. Every
+(non-pinned) `Group` is a section: its `icon` (or the first letter of its
+title), its `badge` as a dot, its `action`. Items of the pinned bottom group
+are action buttons pinned to the bottom of the rail. The rail sits at the
+outer edge (`side`), the panel on the content side; with `Side::Right` the
+view is aligned to the right edge of its `Ui`.
 
 - **Click / Enter / Space on a section** makes it active
   (`NavState::section(view)`, stored per view key) and selects its first
   visible, enabled item with an action (pre-order), returning that action; a
   section without such items returns the group's own `action` and selects the
-  group id. A section with no visible enabled item and no action is shown but
-  disabled.
+  group id. If the selected item already lies in that section, the selection
+  is kept and no action is returned (re-clicking a section does not reset the
+  choice made in its tree). A section with no visible enabled item and no
+  action is shown but disabled.
 - **Active section when unset**: the section of the selected item, else the
   first enabled section. `set_section` with an id that is not an enabled
   section is ignored the same way; `clear_section` returns to the default.
 - **Pinned buttons** select their item and return its action without changing
-  the active section.
+  the active section; a pinned item without an action (a container) is
+  disabled.
 - **Selection mark** (2 px at the outer edge) sits on the section of the
-  selected item, or on the pinned button; with no (or a stale) selection, on
-  the active section.
-- **Keyboard**: one Tab stop; Up/Down/Home/End over sections and pinned
-  buttons; Enter/Space act like a click. Clicking while the keyboard focus is
-  in the rail moves the focus to the clicked row.
-- **Shortcuts** work like in `Sidebar`; a shortcut of an item in another
-  section also makes that section active.
+  selected item (also when another section is active), or on the pinned
+  button; with no (or a stale) selection, on the active section. The selected
+  row in the panel has its own mark.
+- **Tree panel** (`panel(true)`, the default, in `Expanded`): a header with
+  the section title, then the section's children of any depth — no group
+  header row, expanded by click and arrows. Expansion lives in
+  `NavState::open`, so it survives switching sections and is shared with a
+  `Sidebar` on the same state. Selection, actions and keys work as in
+  `Sidebar`. With a panel the rail has a `header_height` cell on top, level
+  with the panel header.
+- **Modes** (`NavState::mode(view)`): `Expanded` is rail + panel, `Mini` is
+  the rail only, `Hidden` draws nothing (a 4 pt zone with `auto_hide`). With
+  `panel(false)` `Expanded` is the rail only too. Mode changes animate the
+  width like `Sidebar`.
+- **Keyboard**: the rail and the panel are two Tab stops (rail first; the
+  panel collapse button, if any, is its own stop like in `Sidebar`). Tab
+  lands on the rail row with the selection mark, else the active section; in
+  the panel on the selected row, else the first one. Up/Down/Home/End and
+  Enter/Space inside each; Left/Right in the panel collapse/expand and go to
+  the parent. `Right` on the rail moves into the panel; `Left` on a top-level
+  panel row with nothing to collapse, and `Esc` in the panel, return to the
+  marked rail row. If the panel disappears with the focus inside, the focus
+  moves to the rail. Clicking while the focus is in the view moves the focus
+  to the clicked row.
+- **Shortcuts** work like in `Sidebar`, in every mode; a shortcut of an item
+  in another section also makes that section active.
 - **AccessKit**: sections are `Role::Tab` inside one `Role::TabList`
-  (`selected` on the active one), pinned buttons are `Role::Button`.
-- `NavOutput::width` is `mini_width` (the wanted width, independent of the
-  `Ui`); `mode_changed` is always `false` for now. The rail does not read
-  `NavMode` yet.
+  (`selected` on the active one), pinned buttons are `Role::Button` (no
+  `selected`), panel rows are `Role::TreeItem` inside a `Role::Tree` named
+  after the section.
+- **Width**: `NavState::width(view)` is the **panel** width (without the
+  rail), clamped to `min_width..=max_width` at read time (default
+  `NavStyle::width`). `NavOutput::width` is the total wanted width:
+  `mini_width + panel width` in `Expanded`, `mini_width` in `Mini`, 0 (or the
+  4 pt zone) in `Hidden` — independent of the `Ui`, feed it back to your
+  `Panel` exactly as with `Sidebar`.
 
 | Builder | Default | Effect |
 |---------|---------|--------|
 | `.style(NavStyle)` | `from_visuals` of the `Ui` | Metrics and colours |
-| `.side(Side)` | `Left` | Selection mark at the outer edge; tooltips on the content side |
+| `.side(Side)` | `Left` | Rail and selection mark at the outer edge; panel and tooltips on the content side |
 | `.shortcuts(bool)` | **on** | Handle `Item::shortcut` (one view per `Nav`) |
 | `.tooltips(bool)` | off | Section / button name tooltip (own layer, no repaint requests while shown) |
-| `.panel(bool)` | on | Tree panel of the active section — **not drawn yet** (next task); `panel(false)` is the complete rail-only mode |
-| `.panel_collapsible(bool)` | off | Stored for the tree panel (next task) |
-| `.resizable(bool)`, `.snap(Option<f32>)` | off, none | Stored for the tree panel edge (next task) |
-| `.toggle_labels(collapse, expand)` | «Свернуть панель» / «Развернуть панель» | Stored for the panel collapse button (next task) |
+| `.panel(bool)` | on | Tree panel of the active section; `false` is the rail-only view |
+| `.panel_collapsible(bool)` | off | A panel header button collapses the panel to the rail (`Expanded → Mini`), a button in the rail's top cell expands it; sets `mode_changed` |
+| `.toggle_labels(collapse, expand)` | «Свернуть панель» / «Развернуть панель» | Accessible names of that button |
+| `.resizable(bool)` | off | Drag the 4 pt outer edge of the panel in `Expanded`; the panel width is stored in `NavState` (mouse only, not a Tab stop) |
+| `.snap(Option<f32>)` | none | Panel width step while dragging |
+| `.auto_hide(bool)` | off | In `Hidden` a 4 pt edge zone brings back the last visible mode on hover |
 
 ## Behaviour
 
@@ -198,7 +230,8 @@ bottom group are action buttons pinned to the bottom of the rail.
   `NavStyle` do not break the geometry.
 - **Opt-in capabilities.** `collapsible`, `resizable`, `snap`, `auto_hide`,
   `tooltips_in_mini` are off by default; with them off the panel behaves as if
-  they did not exist.
+  they did not exist. The same holds for `Rail`'s `panel_collapsible`,
+  `resizable`, `snap`, `auto_hide` and `tooltips`.
 - **Idle cost.** No repaint requests while idle; only `animate_*` while a
   value moves, plus one frame after the wanted width changes.
 

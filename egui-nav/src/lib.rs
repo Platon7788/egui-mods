@@ -19,8 +19,10 @@ mod sidebar;
 mod state;
 mod style;
 
+pub use common::NavOutput;
+pub use common::header::Header;
 pub use model::{Badge, BadgeKind, FlatItem, Glyph, Group, Item, Nav, NavId};
 pub use rail::Rail;
-pub use sidebar::{Header, NavOutput, Sidebar};
+pub use sidebar::Sidebar;
 pub use state::{NavMode, NavState};
 pub use style::{NavStyle, Side};

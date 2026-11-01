@@ -2,7 +2,7 @@
 //!
 //! Чистая функция над моделью и состоянием; egui здесь не нужен.
 
-use crate::model::{Nav, NavId, NodeRef};
+use crate::model::{Item, Nav, NavId, NodeRef};
 use crate::state::{NavMode, NavState};
 
 /// Наибольшая поддерживаемая глубина вложенности.
@@ -101,22 +101,86 @@ pub(crate) fn visible_rows<A>(nav: &Nav<A>, state: &NavState, mode: NavMode) -> 
                     });
                     continue;
                 }
-                let expandable = item.children.iter().any(|c| c.visible);
-                let expanded = expandable && state.is_open(&node.id);
-                if expandable && !expanded {
-                    skip_deeper_than = Some(node.depth);
-                }
-                rows.push(Row {
-                    id: node.id,
+                rows.push(item_row(
+                    item,
+                    node.id,
+                    node.depth,
                     depth,
-                    kind: RowKind::Item,
-                    enabled: item.enabled,
-                    expandable,
-                    expanded,
-                    has_action: item.action.is_some(),
-                });
+                    state,
+                    &mut skip_deeper_than,
+                ));
             }
         }
+    }
+    rows
+}
+
+/// Строка пункта развёрнутого дерева (`depth` — глубина строки). Свёрнутый
+/// пункт с детьми отсекает своё поддерево: в `skip` пишется его глубина в
+/// обходе `walk_depth`.
+fn item_row<A>(
+    item: &Item<A>,
+    id: NavId,
+    walk_depth: usize,
+    depth: u8,
+    state: &NavState,
+    skip: &mut Option<usize>,
+) -> Row {
+    let expandable = item.children.iter().any(|c| c.visible);
+    let expanded = expandable && state.is_open(&id);
+    if expandable && !expanded {
+        *skip = Some(walk_depth);
+    }
+    Row {
+        id,
+        depth,
+        kind: RowKind::Item,
+        enabled: item.enabled,
+        expandable,
+        expanded,
+        has_action: item.action.is_some(),
+    }
+}
+
+/// Строки дерева одного раздела `Rail`: дети группы `group` с учётом
+/// раскрытия, без
+/// строки-заголовка группы; глубина строки с нуля (0 — пункт верхнего
+/// уровня). Свёрнутость самой группы не учитывается: заголовка, чтобы её
+/// раскрыть, в панели нет. Нет такой группы — строк нет.
+pub(crate) fn section_rows<A>(nav: &Nav<A>, state: &NavState, group: &NavId) -> Vec<Row> {
+    let nodes = nav.walk();
+    let Some(start) = nodes.iter().position(|n| n.depth == 0 && &n.id == group) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    let mut skip_deeper_than: Option<usize> = None;
+    for node in nodes.into_iter().skip(start + 1) {
+        if node.depth == 0 {
+            break;
+        }
+        if node.hidden {
+            continue;
+        }
+        if let Some(limit) = skip_deeper_than {
+            if node.depth > limit {
+                continue;
+            }
+            skip_deeper_than = None;
+        }
+        let NodeRef::Item(item) = node.node else {
+            continue;
+        };
+        debug_assert!(node.depth <= MAX_DEPTH, "egui-nav: глубина больше 32");
+        let depth = u8::try_from(node.depth - 1).unwrap_or(u8::MAX);
+        let walk_depth = node.depth;
+        rows.push(item_row(
+            item,
+            node.id,
+            walk_depth,
+            depth,
+            state,
+            &mut skip_deeper_than,
+        ));
     }
     rows
 }
@@ -223,6 +287,32 @@ mod tests {
         let rows = visible_rows(&nav, &state, NavMode::Expanded);
         assert_eq!(ids(&rows), ["/Настройки"]);
         assert_eq!(rows[0].kind, RowKind::Item);
+    }
+
+    #[test]
+    fn section_rows_are_children_of_one_group_from_depth_zero() {
+        let nav = sample().group(Group::new("Другой").item(leaf("Чужой", 6)));
+        let mut state = NavState::default();
+        // Свёрнутость группы панель не учитывает: заголовка нет.
+        state.set_group_open(&NavId::new("Г"), false);
+        let g = NavId::new("Г");
+        let rows = section_rows(&nav, &state, &g);
+        assert_eq!(ids(&rows), ["Г/Один", "Г/Ветка", "Г/Выкл"]);
+        assert!(rows.iter().all(|r| r.kind == RowKind::Item && r.depth == 0));
+        assert!(rows[1].expandable && !rows[1].expanded);
+        assert!(!rows[2].enabled);
+
+        state.set_open(&NavId::new("Г/Ветка"), true);
+        let rows = section_rows(&nav, &state, &g);
+        assert_eq!(ids(&rows), ["Г/Один", "Г/Ветка", "Г/Ветка/Лист", "Г/Выкл"]);
+        assert!(rows[1].expanded);
+        assert_eq!(rows[2].depth, 1);
+
+        let other = section_rows(&nav, &state, &NavId::new("Другой"));
+        assert_eq!(ids(&other), ["Другой/Чужой"]);
+        assert!(section_rows(&nav, &state, &NavId::new("нет")).is_empty());
+        // Id пункта — не группа: строк нет.
+        assert!(section_rows(&nav, &state, &NavId::new("Г/Ветка")).is_empty());
     }
 
     #[test]

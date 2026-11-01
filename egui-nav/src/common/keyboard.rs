@@ -1,16 +1,14 @@
-//! Клавиатура панели: события egui → `NavKey` → `keys::step` → состояние.
+//! Клавиатура дерева строк: события egui → `NavKey` → `keys::step` →
+//! состояние. Общая для `Sidebar` и панели дерева `Rail`.
 //!
-//! Вызывается, только когда фокус egui на одной из строк панели. Свои
+//! Вызывается, только когда фокус egui на одной из строк дерева. Свои
 //! клавиши съедаются из ввода кадра (`common::take_keys`).
 
 use crate::keys::{KeyResult, NavKey, step};
 use crate::model::NavId;
 use crate::state::NavMode;
 
-pub(super) use crate::common::take_keys;
-
-use super::mini::PopupCmd;
-use super::session::Session;
+use super::session::{PopupCmd, Session};
 
 /// Применить клавиши по очереди. Возвращает строку, на которую надо
 /// перенести фокус, — только если она отличается от `current` (`Home` на
@@ -19,7 +17,7 @@ use super::session::Session;
 /// В рейке у строки с детьми `Right` открывает список (фокус уходит в его
 /// первый пункт), `Enter`/`Space` ещё и выбирают пункт с действием; `Left` и
 /// переход на другую строку закрывают открытый список.
-pub(super) fn apply<A: Clone>(
+pub(crate) fn apply<A: Clone>(
     keys: &[NavKey],
     current: NavId,
     s: &mut Session<'_, '_, A>,

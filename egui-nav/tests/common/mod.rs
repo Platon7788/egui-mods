@@ -5,6 +5,8 @@
 // Каждый файл тестов — отдельный крейт и берёт только часть помощников.
 #![allow(dead_code)]
 
+use std::collections::HashMap;
+
 use egui::accesskit::{Node, NodeId, Role};
 use egui::{Color32, Pos2, Rect, Shape, Visuals};
 use egui_nav::NavStyle;
@@ -79,6 +81,69 @@ pub fn inside(outer: Rect, inner: Rect) -> bool {
 pub fn glyph_center_x(out: &FrameOutput, g: &str) -> f32 {
     let hit = out.find_text(g).unwrap_or_else(|| panic!("нет значка {g}"));
     hit.pos.x + hit.galley.size().x / 2.0
+}
+
+/// Роли и имена всех узлов (для сообщений об ошибке).
+pub fn roles(out: &FrameOutput) -> Vec<(Role, Option<String>)> {
+    nodes(out)
+        .into_iter()
+        .map(|(_, n)| (n.role(), n.label().map(str::to_owned)))
+        .collect()
+}
+
+/// Прямоугольник узла с ролью `role` и именем `label`; нет — паника.
+pub fn rect_of(out: &FrameOutput, role: Role, label: &str) -> Rect {
+    find_node(out, role, label)
+        .and_then(|n| bounds(&n))
+        .unwrap_or_else(|| panic!("нет {role:?} {label}: {:?}", roles(out)))
+}
+
+/// Прямоугольник раздела рейки (`Role::Tab`) по AccessKit.
+pub fn tab_rect(out: &FrameOutput, label: &str) -> Rect {
+    rect_of(out, Role::Tab, label)
+}
+
+/// Прямоугольник кнопки (`Role::Button`) по AccessKit.
+pub fn button_rect(out: &FrameOutput, label: &str) -> Rect {
+    rect_of(out, Role::Button, label)
+}
+
+/// Разделы кадра: имя, прямоугольник, «выбран» по AccessKit.
+pub fn tabs(out: &FrameOutput) -> Vec<(String, Rect, bool)> {
+    nodes(out)
+        .into_iter()
+        .filter(|(_, n)| n.role() == Role::Tab)
+        .map(|(_, n)| {
+            (
+                n.label().unwrap_or_default().to_owned(),
+                bounds(&n).expect("границы"),
+                n.is_selected() == Some(true),
+            )
+        })
+        .collect()
+}
+
+/// Имена выбранных разделов (AccessKit `selected`).
+pub fn selected_tabs(out: &FrameOutput) -> Vec<String> {
+    tabs(out).into_iter().filter(|t| t.2).map(|t| t.0).collect()
+}
+
+/// Есть ли у узла `child` предок `ancestor`.
+pub fn descends(all: &[(NodeId, Node)], child: NodeId, ancestor: NodeId) -> bool {
+    let mut parent: HashMap<NodeId, NodeId> = HashMap::new();
+    for (pid, n) in all {
+        for c in n.children() {
+            parent.insert(*c, *pid);
+        }
+    }
+    let mut cur = child;
+    while let Some(p) = parent.get(&cur) {
+        if *p == ancestor {
+            return true;
+        }
+        cur = *p;
+    }
+    false
 }
 
 /// Круги кадра (точки бейджей).

@@ -3,8 +3,11 @@
 //!
 //! Раздел — группа `Nav` (не закреплённая). Доступен, если у него есть
 //! видимый включённый пункт верхнего уровня или действие группы; иначе
-//! виден, но не выбирается и не получает фокус. Пункты верхнего уровня
-//! закреплённой группы — кнопки действий, не разделы.
+//! виден, но не выбирается и не получает фокус. (Доступен и раздел, где
+//! единственный пункт — контейнер с выключенными детьми: клик по нему лишь
+//! делает раздел активным, выбрать в нём нечего.) Пункты верхнего уровня
+//! закреплённой группы — кнопки действий, не разделы; кнопка без действия
+//! (контейнер) недоступна.
 
 use crate::common::{self, lookup::Lookup};
 use crate::keys::{KeyResult, NavKey, step};
@@ -21,8 +24,6 @@ pub(super) struct Strip<'n, A> {
     pub(super) pinned: Vec<Row>,
     /// Действие, выбранное кликом или клавиатурой.
     pub(super) action: Option<A>,
-    /// Клик или клавиатура поменяли `NavState`.
-    pub(super) changed: bool,
 }
 
 impl<'n, A: Clone> Strip<'n, A> {
@@ -51,7 +52,9 @@ impl<'n, A: Clone> Strip<'n, A> {
                     sections.push(row(&n.id, enabled));
                 }
                 NodeRef::Item(i) if n.pinned && n.depth == 1 && !n.hidden => {
-                    pinned.push(row(&n.id, i.enabled));
+                    // Кнопке без действия нечего делать: не фокусируется и
+                    // не нажимается.
+                    pinned.push(row(&n.id, i.enabled && i.action.is_some()));
                 }
                 _ => {}
             }
@@ -61,7 +64,6 @@ impl<'n, A: Clone> Strip<'n, A> {
             sections,
             pinned,
             action: None,
-            changed: false,
         }
     }
 
@@ -138,22 +140,25 @@ impl<'n, A: Clone> Strip<'n, A> {
     fn activate(&mut self, state: &mut NavState, id: &NavId) {
         if let Some(a) = common::activate(&self.lookup, state, id) {
             self.action = Some(a);
-            self.changed = true;
         }
     }
 
     /// Клик (или Enter/Space) по строке `id`: раздел становится активным и
-    /// выбирает свой первый пункт (без пунктов — действие группы); кнопка
-    /// низа выбирает свой пункт, раздел не меняя. Недоступная строка —
-    /// ничего.
+    /// выбирает свой первый пункт (без пунктов — действие группы). Если
+    /// выбранный пункт уже лежит в этом разделе, выбор сохраняется и
+    /// действия нет (повторный клик по разделу не сбрасывает выбор в его
+    /// дереве). Кнопка низа выбирает свой пункт, раздел не меняя.
+    /// Недоступная строка — ничего.
     pub(super) fn click(&mut self, state: &mut NavState, key: &str, id: &NavId) {
         if self.enabled_section(id) {
             if state.section(key) != Some(id) {
                 state.set_section(key, id);
-                self.changed = true;
             }
-            let target = self.first_target(id).unwrap_or_else(|| id.clone());
-            self.activate(state, &target);
+            let holds = state.selected().and_then(|s| self.section_of(s)) == Some(id);
+            if !holds {
+                let target = self.first_target(id).unwrap_or_else(|| id.clone());
+                self.activate(state, &target);
+            }
         } else if self.pinned.iter().any(|r| r.enabled && &r.id == id) {
             self.activate(state, id);
         }
@@ -172,22 +177,31 @@ impl<'n, A: Clone> Strip<'n, A> {
     }
 
     /// Клавиши навигации по рейке от строки `current`. Возвращает строку,
-    /// на которую перенести фокус (если она другая). Left/Right рейка пока
-    /// не обрабатывает (сворачивание панели — Задача 10), но съедает, чтобы
-    /// фокус не уходил пространственным переходом egui.
+    /// на которую перенести фокус (если она другая), и «перейти в панель»:
+    /// `Right` при видимой панели дерева (`panel`) уводит фокус в неё,
+    /// остальные клавиши этого кадра после него не применяются. Без панели
+    /// `Right`, как и `Left`, съедается без действия — чтобы фокус не уходил
+    /// пространственным переходом egui.
     pub(super) fn keys(
         &mut self,
         state: &mut NavState,
         key: &str,
         keys: &[NavKey],
         current: NavId,
-    ) -> Option<NavId> {
+        panel: bool,
+    ) -> (Option<NavId>, bool) {
         let rows: Vec<Row> = self.rows().cloned().collect();
         let start = current.clone();
         let mut cur = current;
+        let mut to_panel = false;
         for &k in keys {
-            if matches!(k, NavKey::Left | NavKey::Right) {
-                continue;
+            match k {
+                NavKey::Right if panel => {
+                    to_panel = true;
+                    break;
+                }
+                NavKey::Left | NavKey::Right => continue,
+                _ => {}
             }
             match step(&rows, Some(&cur), k) {
                 KeyResult::Focus(id) => cur = id,
@@ -195,7 +209,23 @@ impl<'n, A: Clone> Strip<'n, A> {
                 KeyResult::None | KeyResult::Expand(_) | KeyResult::Collapse(_) => {}
             }
         }
-        (cur != start).then_some(cur)
+        ((cur != start).then_some(cur), to_panel)
+    }
+
+    /// Точка остановки Tab рейки: строка с фокусом, иначе помеченная
+    /// доступная, иначе активный раздел, иначе первая доступная.
+    pub(super) fn tab_stop(
+        &self,
+        is_focused: impl Fn(&NavId) -> bool,
+        marked: Option<&NavId>,
+        active: Option<&NavId>,
+    ) -> Option<NavId> {
+        self.rows()
+            .find(|r| is_focused(&r.id))
+            .or_else(|| self.rows().find(|r| r.enabled && Some(&r.id) == marked))
+            .or_else(|| self.rows().find(|r| r.enabled && Some(&r.id) == active))
+            .or_else(|| self.rows().find(|r| r.enabled))
+            .map(|r| r.id.clone())
     }
 }
 

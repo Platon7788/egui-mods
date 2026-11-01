@@ -1221,6 +1221,34 @@ fn tooltips_only_when_enabled() {
 }
 
 #[test]
+fn tooltip_hover_schedules_one_wake_up() {
+    // Пока идёт задержка подсказки, панель просит один отложенный кадр — к
+    // её концу, а не каждый кадр и не «никогда».
+    for on in [false, true] {
+        let sidebar = Sidebar::new("t").style(style()).tooltips_in_mini(on);
+        let mut s = Stand::with_sidebar(sample(), [320.0, 420.0], sidebar);
+        s.set_mode(NavMode::Mini);
+        let p = s.center_of("O");
+        // Ввод сам даёт egui два кадра (`outstanding = 1`); дальше — только
+        // то, что попросила панель.
+        s.frame(vec![Event::PointerMoved(p)]);
+        s.frame(vec![]);
+        let out = s.frame(vec![]);
+        let delay = s.rig.ctx().global_style().interaction.tooltip_delay;
+        let d = out.repaint_delay();
+        if on {
+            assert!(
+                d > Duration::ZERO && d <= Duration::from_secs_f32(delay),
+                "одно пробуждение к концу задержки: {d:?}"
+            );
+            assert!(!out.has_text("Обзор"), "подсказка ещё не показана");
+        } else {
+            assert_eq!(d, Duration::MAX, "без подсказок кадров нет");
+        }
+    }
+}
+
+#[test]
 fn mode_and_width_are_per_view() {
     let rig = Rig::new([800.0, 420.0]).warmed_up().with_accesskit();
     let nav = sample();

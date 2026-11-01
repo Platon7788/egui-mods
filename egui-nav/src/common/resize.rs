@@ -1,21 +1,20 @@
 //! Ширина панели: кромка перетаскивания (`resizable`) и зона возврата у
-//! края в режиме `Hidden` (`auto_hide`).
+//! края в режиме `Hidden` (`auto_hide`). Общие для `Sidebar` и `Rail` (у
+//! `Rail` кромка — у края панели дерева).
 
 use egui::{CursorIcon, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use egui_mods_core::sanitize::{clamp_or, finite_or};
 
 use crate::style::{NavStyle, Side};
 
-use super::Mem;
-
 /// Ширина кромки перетаскивания.
-pub(super) const EDGE_W: f32 = 4.0;
+const EDGE_W: f32 = 4.0;
 /// Ширина зоны возврата (`reveal_zone`).
-pub(super) const REVEAL_W: f32 = 4.0;
+pub(crate) const REVEAL_W: f32 = 4.0;
 
 /// Ширина после перетаскивания: шаг `snap` (конечный и положительный,
 /// иначе без привязки), затем зажим в `min..=max`. Нечисловое — `fallback`.
-pub(super) fn snap_width(raw: f32, min: f32, max: f32, snap: Option<f32>, fallback: f32) -> f32 {
+fn snap_width(raw: f32, min: f32, max: f32, snap: Option<f32>, fallback: f32) -> f32 {
     let raw = finite_or(raw, fallback);
     let snapped = match snap {
         Some(s) if s.is_finite() && s > 0.0 => (raw / s).round() * s,
@@ -25,8 +24,9 @@ pub(super) fn snap_width(raw: f32, min: f32, max: f32, snap: Option<f32>, fallba
 }
 
 /// Кромка у внутреннего края `rect` (у `Side::Left` — правого). Возвращает
-/// новую ширину, пока кромку тянут. `current` — ширина начала перетаскивания.
-pub(super) fn edge(
+/// новую ширину, пока кромку тянут. `current` — ширина, от которой считается
+/// перетаскивание; `drag_start` — память вида: она же в начале перетаскивания.
+pub(crate) fn edge(
     ui: &Ui,
     rect: Rect,
     side: Side,
@@ -34,7 +34,7 @@ pub(super) fn edge(
     style: &NavStyle,
     snap: Option<f32>,
     current: f32,
-    mem: &mut Mem,
+    drag_start: &mut Option<f32>,
 ) -> Option<f32> {
     let w = EDGE_W.min(rect.width()).max(0.0);
     let x = match side {
@@ -57,11 +57,11 @@ pub(super) fn edge(
             .vline(lx, er.y_range(), Stroke::new(1.0, style.fg_dim));
     }
     if resp.drag_started() {
-        mem.drag_start = Some(current);
+        *drag_start = Some(current);
     }
     let mut out = None;
     if (resp.dragged() || resp.drag_stopped())
-        && let Some(start) = mem.drag_start
+        && let Some(start) = *drag_start
         && let (Some(origin), Some(pos)) = ui
             .ctx()
             .input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
@@ -80,14 +80,14 @@ pub(super) fn edge(
         ));
     }
     if resp.drag_stopped() {
-        mem.drag_start = None;
+        *drag_start = None;
     }
     out
 }
 
 /// Режим `Hidden`: ничего не рисуется (ширина 0) или, с `auto_hide`, узкая
 /// зона у края. Возвращает занятый прямоугольник и «по зоне навели».
-pub(super) fn hidden(ui: &mut Ui, style: &NavStyle, auto_hide: bool) -> (Rect, bool) {
+pub(crate) fn hidden(ui: &mut Ui, style: &NavStyle, auto_hide: bool) -> (Rect, bool) {
     let h = ui.available_height();
     let h = if h.is_finite() { h.max(0.0) } else { 0.0 };
     let w = if auto_hide {

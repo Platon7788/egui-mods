@@ -54,9 +54,13 @@ pub(crate) struct Look<'a> {
     /// Режим рейки: только значки, бейдж-число → точка. В рейке у группы
     /// (раздел `Rail`) рисуется её значок `Group::icon`.
     pub mini: bool,
-    /// Роль строки в AccessKit (`TreeItem` у `Sidebar`; `Tab`/`Button` у
-    /// `Rail`).
+    /// Роль строки в AccessKit (`TreeItem` у `Sidebar` и панели `Rail`;
+    /// `Tab`/`Button` у рейки `Rail`). `selected` ставится только у `Tab`
+    /// и `TreeItem`.
     pub role: Role,
+    /// Глубина строки без отступа подписи: 1 у `Sidebar` (0 — заголовок
+    /// группы), 0 у панели `Rail` (её строки — с нуля, без заголовка).
+    pub indent_base: u8,
 }
 
 /// Строка `row` в прямоугольнике `rect`: отклик, рисунок, узел AccessKit.
@@ -99,8 +103,11 @@ pub(crate) fn paint<A>(
     let selected = look.marked.as_ref() == Some(&row.id);
 
     resp.widget_info(|| WidgetInfo::labeled(look.role, row.enabled, label));
+    let selectable = matches!(look.role, Role::Tab | Role::TreeItem);
     ui.ctx().accesskit_node_builder(resp.id, |n| {
-        n.set_selected(look.selected.as_ref() == Some(&row.id));
+        if selectable {
+            n.set_selected(look.selected.as_ref() == Some(&row.id));
+        }
         if row.expandable {
             n.set_expanded(row.expanded);
         }
@@ -148,7 +155,7 @@ pub(crate) fn paint<A>(
     let cy = rect.center().y;
     // Подпись заголовка группы — у левого края значка (та же ось), подписи
     // пунктов — после места под значок со сдвигом на глубину.
-    let depth = row.depth.saturating_sub(1);
+    let depth = row.depth.saturating_sub(look.indent_base);
     let g = row_geom(rect, depth, st, look.has_icons);
     let label_x = if header && look.has_icons {
         g.icon_rect.left()
