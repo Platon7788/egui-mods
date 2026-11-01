@@ -31,7 +31,8 @@ use egui_mods_core::sanitize::{clamp_or, finite_or};
 use crate::common::header::{self, Toggle};
 use crate::common::row::Look;
 use crate::common::session::Session;
-use crate::common::{NavOutput, PINNED_GAP, report_width, resize, shortcut, take_keys, view_key};
+use crate::common::width::{self, WidthMem};
+use crate::common::{NavOutput, PINNED_GAP, resize, shortcut, take_keys, view_key};
 use crate::model::{Nav, NavId, NodeRef};
 use crate::state::{NavMode, NavState};
 use crate::style::{NavStyle, Side};
@@ -43,15 +44,10 @@ use strip::Strip;
 struct Mem {
     /// Строка под курсором и время начала наведения (подсказка).
     tip: Option<(NavId, f64)>,
-    /// `NavOutput::width` прошлого кадра: при смене — один кадр.
-    last_width: Option<f32>,
-    /// Последний видимый режим: в него возвращает зона `auto_hide`.
-    last_visible: Option<NavMode>,
+    /// Анимация ширины, последний видимый режим, сообщённая ширина.
+    width: WidthMem,
     /// Ширина панели в начале перетаскивания кромки.
     drag_start: Option<f32>,
-    /// Режим и целевая ширина прошлого кадра: анимируется только смена
-    /// режима.
-    anim: Option<(NavMode, f32)>,
     /// Фокус в конце прошлого кадра был на строке панели: в кадре Esc egui
     /// снимает фокус до начала прохода, поэтому «был в панели» берётся
     /// отсюда.
@@ -279,33 +275,26 @@ impl Rail {
 
         let mode = state.mode(&self.key);
         if mode == NavMode::Hidden {
-            // Ширина анимации сброшена в 0: возврат растит вид от края.
-            ctx.animate_value_with_time(anim_id, 0.0, 0.0);
-            mem.anim = Some((NavMode::Hidden, 0.0));
             mem.tip = None;
             mem.focus_in_panel = false;
-            let (rect, reveal) = resize::hidden(ui, &style, self.auto_hide);
-            if reveal {
-                state.set_mode(&self.key, mem.last_visible.unwrap_or_default());
-                ctx.request_repaint();
-            }
-            // Желаемая ширина, а не нарисованная (как у `Sidebar`).
-            let wanted = if self.auto_hide {
-                resize::REVEAL_W
-            } else {
-                0.0
-            };
-            report_width(&ctx, &mut mem.last_width, wanted);
+            let h = width::hidden_frame(
+                ui,
+                &style,
+                self.auto_hide,
+                anim_id,
+                &mut mem.width,
+                state,
+                &self.key,
+            );
             ctx.data_mut(|d| d.insert_temp(mem_id, mem));
             return NavOutput {
                 action: shortcut_action,
                 selected_changed: state.selected() != before.as_ref(),
-                mode_changed: reveal,
-                width: wanted,
-                used_rect: rect,
+                mode_changed: h.revealed,
+                width: h.wanted,
+                used_rect: h.rect,
             };
         }
-        mem.last_visible = Some(mode);
         let show_panel = self.panel && mode == NavMode::Expanded;
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
 
@@ -367,13 +356,9 @@ impl Rail {
             style.max_width,
             style.width,
         );
+        // Цель `Rail` — рейка плюс панель (в `NavState` — ширина панели).
         let target = if show_panel { rail_w + stored } else { rail_w };
-        let secs = match mem.anim {
-            Some((m, t)) if m == mode && t != target => 0.0,
-            _ => style.anim_secs,
-        };
-        mem.anim = Some((mode, target));
-        let anim_w = finite_or(ctx.animate_value_with_time(anim_id, target, secs), target).max(0.0);
+        let anim_w = width::animated(&ctx, anim_id, &mut mem.width, mode, target, style.anim_secs);
         let avail_w = finite_or(ui.available_width(), target).max(0.0);
         let drawn_w = anim_w.min(avail_w);
         let panel_w = (target.min(avail_w).max(drawn_w) - rail_w).max(0.0);
@@ -546,7 +531,7 @@ impl Rail {
         }
         let focused = ctx.memory(|m| m.focused());
         mem.focus_in_panel = p.rows.iter().any(|r| Some(self.row_id(&r.id)) == focused);
-        report_width(&ctx, &mut mem.last_width, anim_w);
+        mem.width.report(&ctx, anim_w);
         ctx.data_mut(|d| d.insert_temp(mem_id, mem));
 
         let panel_action = p.action.take();

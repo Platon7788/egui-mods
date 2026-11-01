@@ -1,8 +1,9 @@
 //! Общие части видов `Sidebar` и `Rail`: результат кадра (`NavOutput`),
 //! рисование строки (`row`), заголовок (`header`), подсказка рейки (`tip`),
 //! обход модели по id (`lookup`), строки дерева и их клавиатура (`session`,
-//! `keyboard`), кромка и зона `Hidden` (`resize`), сочетания клавиш пунктов
-//! (`shortcut`), клавиши навигации и выбор узла.
+//! `keyboard`), кромка и зона `Hidden` (`resize`), анимируемая ширина и
+//! кадр `Hidden` (`width`), сочетания клавиш пунктов (`shortcut`), клавиши
+//! навигации и выбор узла.
 
 pub(crate) mod header;
 pub(crate) mod keyboard;
@@ -12,6 +13,7 @@ pub(crate) mod row;
 pub(crate) mod session;
 pub(crate) mod shortcut;
 pub(crate) mod tip;
+pub(crate) mod width;
 
 use egui::{Context, Event, FocusDirection, Key, Rect};
 
@@ -131,16 +133,4 @@ pub(crate) fn take_keys(ctx: &Context) -> Vec<NavKey> {
         ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
     }
     keys
-}
-
-/// Запомнить ширину для `NavOutput::width`; если она сменилась с прошлого
-/// кадра — попросить один кадр (приложение применит её к `Panel` только в
-/// следующем). Во время анимации кадры и так идут; устоявшаяся ширина
-/// кадров не просит. Первый кадр тоже просит следующий: приложению нужен
-/// кадр, чтобы применить ширину впервые.
-pub(crate) fn report_width(ctx: &Context, last: &mut Option<f32>, width: f32) {
-    if *last != Some(width) {
-        ctx.request_repaint();
-        *last = Some(width);
-    }
 }

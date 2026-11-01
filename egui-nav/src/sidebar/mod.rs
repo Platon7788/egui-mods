@@ -34,8 +34,9 @@ use egui_mods_core::sanitize::{clamp_or, finite_or};
 use crate::common::header::{self, Header};
 use crate::common::row::{self, Look};
 use crate::common::session::Session;
+use crate::common::width::WidthMem;
 use crate::common::{
-    NavOutput, PINNED_GAP, keyboard, label_of, report_width, resize, shortcut, take_keys,
+    NavOutput, PINNED_GAP, keyboard, label_of, resize, shortcut, take_keys, width,
 };
 use crate::model::{Nav, NavId};
 use crate::rows::Row;
@@ -59,18 +60,12 @@ struct Mem {
     /// Перевести фокус в первый пункт списка этой строки, как только он
     /// нарисован (список открыт с клавиатуры).
     enter: Option<NavId>,
-    /// Последний видимый режим: в него возвращает зона `auto_hide`.
-    last_visible: Option<NavMode>,
     /// Ширина в начале перетаскивания кромки.
     drag_start: Option<f32>,
-    /// Режим и целевая ширина прошлого кадра: анимируется только смена
-    /// режима.
-    anim: Option<(NavMode, f32)>,
     /// Строка рейки под курсором и время начала наведения (подсказка).
     tip: Option<(NavId, f64)>,
-    /// `NavOutput::width` прошлого кадра: при смене — один кадр, чтобы
-    /// приложение успело применить новую ширину к своей `Panel`.
-    last_width: Option<f32>,
+    /// Анимация ширины, последний видимый режим, сообщённая ширина.
+    width: WidthMem,
 }
 
 /// Боковая панель навигации. Рисуется в переданном `Ui` (не владеет
@@ -250,32 +245,24 @@ impl Sidebar {
         }
 
         if mode == NavMode::Hidden {
-            // Ширина анимации сброшена в 0: возврат растит панель от края.
-            ctx.animate_value_with_time(anim_id, 0.0, 0.0);
-            mem.anim = Some((NavMode::Hidden, 0.0));
-            let (rect, reveal) = resize::hidden(ui, &style, self.auto_hide);
-            if reveal {
-                state.set_mode(&self.key, mem.last_visible.unwrap_or_default());
-                ctx.request_repaint();
-            }
-            // Желаемая ширина, а не нарисованная: зона, зажатая узким `Ui`,
-            // иначе сообщила бы 0, `Panel` ушла бы в 0 — и зоны не стало бы.
-            let wanted = if self.auto_hide {
-                resize::REVEAL_W
-            } else {
-                0.0
-            };
-            report_width(&ctx, &mut mem.last_width, wanted);
+            let h = width::hidden_frame(
+                ui,
+                &style,
+                self.auto_hide,
+                anim_id,
+                &mut mem.width,
+                state,
+                &self.key,
+            );
             ctx.data_mut(|d| d.insert_temp(mem_id, mem));
             return NavOutput {
                 action: shortcut_action,
                 selected_changed: state.selected() != before.as_ref(),
-                mode_changed: reveal,
-                width: wanted,
-                used_rect: rect,
+                mode_changed: h.revealed,
+                width: h.wanted,
+                used_rect: h.rect,
             };
         }
-        mem.last_visible = Some(mode);
         let mini = mode == NavMode::Mini;
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut s = Session::new(nav, state, mode);
@@ -326,13 +313,9 @@ impl Sidebar {
             style.max_width,
             style.width,
         );
+        // Цель `Sidebar` — ширина самой панели (в `Mini` — рейки).
         let target = if mini { style.mini_width } else { stored };
-        let secs = match mem.anim {
-            Some((m, t)) if m == mode && t != target => 0.0,
-            _ => style.anim_secs,
-        };
-        mem.anim = Some((mode, target));
-        let anim_w = finite_or(ctx.animate_value_with_time(anim_id, target, secs), target).max(0.0);
+        let anim_w = width::animated(&ctx, anim_id, &mut mem.width, mode, target, style.anim_secs);
         let avail_w = finite_or(ui.available_width(), target).max(0.0);
         let drawn_w = anim_w.min(avail_w);
         let layout_w = if mini {
@@ -565,7 +548,7 @@ impl Sidebar {
             ctx.request_repaint();
         }
         mini::finish(&ctx, &mut mem, &pop, esc, |r| self.row_id(r));
-        report_width(&ctx, &mut mem.last_width, anim_w);
+        mem.width.report(&ctx, anim_w);
         ctx.data_mut(|d| d.insert_temp(mem_id, mem));
 
         let selected_changed = s.state.selected() != before.as_ref();
