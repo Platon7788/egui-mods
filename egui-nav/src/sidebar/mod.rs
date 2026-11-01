@@ -297,13 +297,20 @@ impl Sidebar {
                 state.set_mode(&self.key, mem.last_visible.unwrap_or_default());
                 ctx.request_repaint();
             }
-            report_width(&ctx, &mut mem, rect.width());
+            // Желаемая ширина, а не нарисованная: зона, зажатая узким `Ui`,
+            // иначе сообщила бы 0, `Panel` ушла бы в 0 — и зоны не стало бы.
+            let wanted = if self.auto_hide {
+                resize::REVEAL_W
+            } else {
+                0.0
+            };
+            report_width(&ctx, &mut mem, wanted);
             ctx.data_mut(|d| d.insert_temp(mem_id, mem));
             return NavOutput {
                 action: None,
                 selected_changed: false,
                 mode_changed: reveal,
-                width: rect.width(),
+                width: wanted,
                 used_rect: rect,
             };
         }

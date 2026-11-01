@@ -1482,3 +1482,114 @@ fn toggle_labels_are_configurable() {
     );
     assert!(button_rect(&out, "Развернуть панель").is_none());
 }
+
+/// Приложение, которое каждый кадр отдаёт `out.width` своей `Panel` с
+/// внутренними отступами рамки `MARGIN` (ширина применяется в следующем
+/// кадре).
+struct Feed {
+    rig: Rig,
+    nav: Nav<Act>,
+    state: NavState,
+    sidebar: Sidebar,
+    /// Внешняя ширина `Panel`.
+    panel_w: f32,
+    /// `true` — как `Panel::exact_width(out.width)` в egui: `out.width` —
+    /// внешняя ширина, `Ui` уже на `2 * MARGIN`. `false` — приложение
+    /// прибавляет отступы само (`exact_width(out.width + 2 * MARGIN)`).
+    outer: bool,
+}
+
+impl Feed {
+    const MARGIN: f32 = 8.0;
+
+    fn new(sidebar: Sidebar, outer: bool) -> Self {
+        Self {
+            rig: Rig::new([800.0, 420.0]).warmed_up(),
+            nav: sample(),
+            state: NavState::default(),
+            sidebar,
+            panel_w: 100.0,
+            outer,
+        }
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> (FrameOutput, NavOutput<Act>) {
+        let m = Self::MARGIN;
+        let inner = Rect::from_min_size(
+            Pos2::new(m, m),
+            egui::vec2((self.panel_w - 2.0 * m).max(0.0), 420.0 - 2.0 * m),
+        );
+        let (nav, state, sidebar) = (&self.nav, &mut self.state, &self.sidebar);
+        let mut out = None;
+        let f = self.rig.frame(events, |ui| {
+            let r = ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                sidebar.show(ui, nav, state)
+            });
+            out = Some(r.inner);
+        });
+        let out = out.expect("кадр");
+        self.panel_w = if self.outer {
+            out.width
+        } else {
+            out.width + 2.0 * m
+        };
+        (f, out)
+    }
+
+    fn settle(&mut self) -> (FrameOutput, NavOutput<Act>) {
+        let mut last = self.frame(vec![]);
+        for _ in 0..40 {
+            last = self.frame(vec![]);
+        }
+        last
+    }
+}
+
+#[test]
+fn auto_hide_zone_survives_width_feedback() {
+    let st = style();
+    let sidebar = || Sidebar::new("t").style(style()).auto_hide(true);
+
+    // Отступы прибавляет приложение: зона видна, наведение возвращает панель.
+    let mut f = Feed::new(sidebar(), false);
+    let (_, out) = f.settle();
+    assert_eq!(out.width, st.width);
+    f.state.set_mode("t", NavMode::Hidden);
+    let (frame, out) = f.settle();
+    assert_eq!(out.width, 4.0, "зона не пропала");
+    assert!(
+        (out.used_rect.width() - 4.0).abs() < 1e-3,
+        "{:?}",
+        out.used_rect
+    );
+    assert_eq!(frame.rects_with_fill(st.line).len(), 1, "зона нарисована");
+    assert_eq!(frame.repaint_delay(), Duration::MAX);
+    let zone = out.used_rect.center();
+    f.frame(vec![Event::PointerMoved(zone)]);
+    assert_eq!(
+        f.state.mode("t"),
+        NavMode::Expanded,
+        "наведение вернуло панель"
+    );
+    let (frame, out) = f.settle();
+    assert_eq!(out.width, st.width);
+    assert!((out.used_rect.width() - st.width).abs() < 0.5);
+    assert_eq!(frame.repaint_delay(), Duration::MAX);
+
+    // Как настоящая `Panel::exact_width(out.width)`: `Ui` уже на отступы.
+    // Сообщаемая ширина не усыхает кадр за кадром, в `Hidden` остаётся
+    // шириной зоны (нарисовать её некуда — это вопрос отступов приложения).
+    let mut f = Feed::new(sidebar(), true);
+    let (frame, out) = f.settle();
+    assert_eq!(out.width, st.width, "не усыхает на отступ");
+    assert!((out.used_rect.width() - (st.width - 2.0 * Feed::MARGIN)).abs() < 0.5);
+    assert_eq!(frame.repaint_delay(), Duration::MAX);
+    f.state.set_mode("t", NavMode::Hidden);
+    let (frame, out) = f.settle();
+    assert_eq!(out.width, 4.0, "в Hidden — ширина зоны, не 0");
+    assert_eq!(frame.repaint_delay(), Duration::MAX);
+    f.state.set_mode("t", NavMode::Expanded);
+    let (frame, out) = f.settle();
+    assert_eq!(out.width, st.width);
+    assert_eq!(frame.repaint_delay(), Duration::MAX);
+}
