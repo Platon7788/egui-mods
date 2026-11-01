@@ -28,7 +28,7 @@ egui-nav      = { path = ".", features = ["serde"] }
 
 [[example]]
 name = "nav-demo"
-path = "examples/demo.rs"
+path = "examples/demo/main.rs"
 
 [features]
 serde = ["dep:serde", "egui/serde"]

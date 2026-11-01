@@ -3,12 +3,14 @@
 A navigation panel for [egui](https://github.com/emilk/egui) 0.37: `Sidebar`,
 `Rail` and `Switcher` sharing one data model and one icon axis.
 
-Work in progress: `Sidebar` is available (stage 1) in three modes (`Expanded`,
-`Mini` icon rail, `Hidden`) with groups, nested items, badges, a pinned bottom
-group, item shortcuts, a single-Tab-stop keyboard model and AccessKit. The theme
-bridge (`egui-theme-kit`, feature `nav`) is there too. `Rail` (stage 2) has its
-section rail; the tree panel of the active section comes next. `Switcher` lands
-in stage 3.
+Work in progress: `Sidebar` (stage 1) has three modes (`Expanded`, `Mini` icon
+rail, `Hidden`), groups, nested items, badges, a pinned bottom group, item
+shortcuts, a single-Tab-stop keyboard model and AccessKit. `Rail` (stage 2) is a
+section rail with the tree panel of the active section; both views can reorder
+`draggable` items and groups by drag-and-drop (opt-in; the app applies the
+order). Both run on the same `Nav` and `NavState`, so you can switch the view
+without losing selection or expansion. The theme bridge (`egui-theme-kit`,
+feature `nav`) covers both. `Switcher` is planned for stage 3.
 
 Design rules: state changes recolour inside the widget shape (no accent fill,
 no highlight outside the widget); keyboard focus is a 1 px ring inside the row;
@@ -284,6 +286,34 @@ get no drag sense, no state is kept and nothing extra is drawn.
   dragging between different views/panels is not supported; keyboard-only
   reordering is not implemented (possible opt-in future work).
 
+#### Applying a reorder
+
+The crate only reports the drop. A typical app keeps the order in its own data
+(a list of ids per section) and rebuilds the `Nav` from it every frame, with
+`with_id` on every reorderable node so selection and expansion survive a move:
+
+```rust
+let out = Rail::new("main").reorder(true).show(ui, &nav, &mut state);
+if let Some(Reorder { moved, target, position }) = out.reorder {
+    // Remove `moved` from its place in your model, then put it
+    // before / after / inside `target`.
+    model.move_node(&moved, &target, position);
+}
+// next frame: nav = model.nav()  (Item::new(..).with_id(..).draggable(true))
+```
+
+`examples/demo/model.rs` is a complete implementation (items inside groups and
+containers, whole sections).
+
+### One state, two views
+
+`Sidebar` and `Rail` read the same `NavState` (selection, expansion; mode and
+width per view key). Showing `Sidebar::new("main")` or `Rail::new("main")` on
+the same `Nav` and `NavState` switches the view without losing the selection
+or the opened items. Note the width meaning differs: `NavState::width` is the
+whole sidebar for `Sidebar` but only the panel for `Rail`; the panel width
+fed back from `NavOutput::width` is the total in both.
+
 ## What it looks like
 
 Checked in a real release window (Night Rider, Day Rider and Slate Rider
@@ -304,13 +334,21 @@ accent ring inside the row. The result is visible in
 cargo run --release -p egui-nav --example nav-demo
 ```
 
-Left or right `Sidebar` with the width fed back from `NavOutput::width`, mode
-radio, toggles for every builder, a theme selector over the four packs through
+A view selector (`Sidebar` | `Rail`) on one `Nav` and one `NavState`, left or
+right, with the width fed back from `NavOutput::width` into a margin-free
+`Panel`; mode radio, toggles for every builder (`Rail`: `panel`,
+`panel_collapsible`, `tooltips`; shared: `reorder`, `resizable`, `snap`,
+`auto_hide`, `shortcuts`), a theme selector over the four packs through
 `nav_theme`, buttons that toggle an item's `enabled`, add a badge and insert an
-item before another (ids stay stable), and the `NavState` as JSON
-(`serde`). Environment variables for reproducible screenshots:
-`NAV_DEMO_PACK=<pack id>`, `NAV_DEMO_MODE=mini|hidden`, `NAV_DEMO_LONG=1`,
-`NAV_DEMO_TOOLTIPS=1`.
+item before another (ids stay stable), and the `NavState` as JSON (`serde`).
+With `reorder` on, some items and two sections are `draggable`, others are
+fixed (per-node control), "Архив" is a container that takes items inside; the
+app applies each `NavOutput::reorder` to its own model and shows the last
+event. The code is split into `examples/demo/{main,app,model}.rs`.
+Environment variables for reproducible screenshots: `NAV_DEMO_PACK=<pack id>`,
+`NAV_DEMO_VIEW=rail`, `NAV_DEMO_MODE=mini|hidden`, `NAV_DEMO_SIDE=right`,
+`NAV_DEMO_REORDER=1`, `NAV_DEMO_COLLAPSIBLE=1` (`Rail` `panel_collapsible`),
+`NAV_DEMO_LONG=1`, `NAV_DEMO_TOOLTIPS=1`.
 
 ## Features
 
