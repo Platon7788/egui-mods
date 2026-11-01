@@ -10,14 +10,17 @@
 #![deny(unsafe_code)]
 
 mod axis;
+mod common;
 mod keys;
 mod model;
+mod rail;
 mod rows;
 mod sidebar;
 mod state;
 mod style;
 
 pub use model::{Badge, BadgeKind, FlatItem, Glyph, Group, Item, Nav, NavId};
+pub use rail::Rail;
 pub use sidebar::{Header, NavOutput, Sidebar};
 pub use state::{NavMode, NavState};
 pub use style::{NavStyle, Side};

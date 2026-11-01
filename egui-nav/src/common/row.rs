@@ -1,6 +1,9 @@
 //! Рисование строки: значок на оси, подпись с многоточием, бейдж и стрелка
 //! раскрытия справа (в рейке — только значок или первая буква и точка
 //! бейджа); состояния — сменой цвета внутри формы строки.
+//!
+//! Общая для видов: `Sidebar` (строки дерева и рейка `Mini`) и `Rail`
+//! (разделы и кнопки закреплённого низа).
 
 use egui::text::TextFormat;
 use egui::{
@@ -28,12 +31,12 @@ const CHEVRON_W: f32 = 8.0;
 /// Зазор между элементами справа (стрелка, бейдж, подпись).
 const GAP: f32 = 6.0;
 /// Правый отступ подписи заголовка панели.
-pub(super) const RIGHT_PAD: f32 = 8.0;
+pub(crate) const RIGHT_PAD: f32 = 8.0;
 /// Радиус точки бейджа.
 const DOT_R: f32 = 3.0;
 
 /// Всё, что одинаково для строк кадра.
-pub(super) struct Look<'a> {
+pub(crate) struct Look<'a> {
     pub style: &'a NavStyle,
     /// Базовый id панели (id строки — `base.with(("row", id))`).
     pub base: Id,
@@ -48,12 +51,16 @@ pub(super) struct Look<'a> {
     /// предок верхнего уровня.
     pub marked: Option<NavId>,
     pub tab_stop: Option<NavId>,
-    /// Режим рейки: только значки, бейдж-число → точка.
+    /// Режим рейки: только значки, бейдж-число → точка. В рейке у группы
+    /// (раздел `Rail`) рисуется её значок `Group::icon`.
     pub mini: bool,
+    /// Роль строки в AccessKit (`TreeItem` у `Sidebar`; `Tab`/`Button` у
+    /// `Rail`).
+    pub role: Role,
 }
 
 /// Строка `row` в прямоугольнике `rect`: отклик, рисунок, узел AccessKit.
-pub(super) fn paint<A>(
+pub(crate) fn paint<A>(
     ui: &Ui,
     rect: Rect,
     row: &Row,
@@ -79,13 +86,19 @@ pub(super) fn paint<A>(
     }
 
     let (label, icon, badge) = match node.node {
-        NodeRef::Group(g) => (g.title.as_str(), None, g.badge),
+        // Значок группы — только в рейке (раздел `Rail`): у заголовка группы
+        // в развёрнутой панели место значка занимает подпись.
+        NodeRef::Group(g) => (
+            g.title.as_str(),
+            g.icon.as_ref().filter(|_| look.mini),
+            g.badge,
+        ),
         NodeRef::Item(i) => (i.label.as_str(), i.icon.as_ref(), i.badge),
     };
     let header = row.kind == RowKind::GroupHeader;
     let selected = look.marked.as_ref() == Some(&row.id);
 
-    resp.widget_info(|| WidgetInfo::labeled(Role::TreeItem, row.enabled, label));
+    resp.widget_info(|| WidgetInfo::labeled(look.role, row.enabled, label));
     ui.ctx().accesskit_node_builder(resp.id, |n| {
         n.set_selected(look.selected.as_ref() == Some(&row.id));
         if row.expandable {
@@ -195,7 +208,7 @@ pub(super) fn paint<A>(
 
 /// Подпись от `x` до `right` (длинная — с многоточием), по центру строки
 /// по метрикам шрифта (общая базовая линия у соседних строк).
-pub(super) fn paint_label(
+pub(crate) fn paint_label(
     painter: &Painter,
     text: &str,
     font: FontId,
@@ -214,7 +227,7 @@ pub(super) fn paint_label(
 
 /// Глиф значка с центром на оси `axis_x`, по чернилам. Размер шрифта
 /// зажат в `1..=Glyph::MAX_SIZE`, без шрифта — `icon_size` стиля.
-pub(super) fn paint_glyph(
+pub(crate) fn paint_glyph(
     painter: &Painter,
     glyph: &Glyph,
     axis_x: f32,
@@ -235,7 +248,7 @@ pub(super) fn paint_glyph(
 }
 
 /// Горизонтальная стрелка «›» (`right`) или «‹» с центром `c`.
-pub(super) fn paint_arrow(painter: &Painter, c: Pos2, right: bool, color: Color32) {
+pub(crate) fn paint_arrow(painter: &Painter, c: Pos2, right: bool, color: Color32) {
     let s = 3.0;
     let dx = if right { s / 2.0 } else { -s / 2.0 };
     let stroke = Stroke::new(1.5, color);

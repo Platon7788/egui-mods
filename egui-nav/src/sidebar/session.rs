@@ -1,88 +1,12 @@
 //! Состояние одного вызова `show`: обход модели по id и применение
 //! клика/клавиатуры к `NavState`.
 
-use std::collections::HashMap;
-
-use crate::model::{Nav, NavId, NavNode, NodeRef};
+use crate::common::{self, lookup::Lookup};
+use crate::model::{Nav, NavId};
 use crate::rows::{Row, RowKind, visible_rows};
 use crate::state::{NavMode, NavState};
 
-use super::mini::{self, PopupCmd};
-
-/// Узлы обхода по id, с предком верхнего уровня и номером группы.
-pub(super) struct Lookup<'n, A> {
-    nodes: Vec<NavNode<'n, A>>,
-    index: HashMap<NavId, usize>,
-    /// Индекс предка верхнего уровня (глубина 1; у такого пункта — он сам).
-    top: Vec<Option<usize>>,
-    /// Порядковый номер группы узла.
-    group: Vec<usize>,
-}
-
-impl<'n, A> Lookup<'n, A> {
-    pub(super) fn new(nav: &'n Nav<A>) -> Self {
-        let nodes = nav.walk();
-        let index = nodes
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.id.clone(), i))
-            .collect();
-        let (mut top, mut group) = (Vec::with_capacity(nodes.len()), Vec::new());
-        let (mut cur_top, mut cur_group) = (None, 0usize);
-        for (i, n) in nodes.iter().enumerate() {
-            match n.depth {
-                0 => {
-                    cur_group += usize::from(i > 0);
-                    cur_top = None;
-                }
-                1 => cur_top = Some(i),
-                _ => {}
-            }
-            top.push(cur_top);
-            group.push(cur_group);
-        }
-        Self {
-            nodes,
-            index,
-            top,
-            group,
-        }
-    }
-
-    pub(super) fn get(&self, id: &NavId) -> Option<&NavNode<'n, A>> {
-        self.index.get(id).map(|&i| &self.nodes[i])
-    }
-
-    /// Id предка верхнего уровня (для группы — `None`).
-    pub(super) fn top_of(&self, id: &NavId) -> Option<&NavId> {
-        let i = *self.index.get(id)?;
-        self.top[i].map(|t| &self.nodes[t].id)
-    }
-
-    /// Номер группы узла.
-    pub(super) fn group_of(&self, id: &NavId) -> Option<usize> {
-        self.index.get(id).map(|&i| self.group[i])
-    }
-
-    /// Потомки узла в порядке обхода (идут сразу за ним).
-    pub(super) fn subtree(&self, id: &NavId) -> &[NavNode<'n, A>] {
-        let Some(&i) = self.index.get(id) else {
-            return &[];
-        };
-        let d = self.nodes[i].depth;
-        let len = self.nodes[i + 1..]
-            .iter()
-            .take_while(|n| n.depth > d)
-            .count();
-        &self.nodes[i + 1..i + 1 + len]
-    }
-
-    /// Есть ли у узла видимые дети.
-    fn has_children(&self, id: &NavId) -> bool {
-        self.get(id)
-            .is_some_and(|n| mini::has_children(self.subtree(id), n.depth))
-    }
-}
+use super::mini::PopupCmd;
 
 /// Состояние одного вызова `show`: строки, состояние приложения, действие.
 pub(super) struct Session<'n, 's, A> {
@@ -112,16 +36,8 @@ impl<'n, 's, A: Clone> Session<'n, 's, A> {
 
     /// Выбрать узел и вернуть его действие (выключенный и без действия — нет).
     pub(super) fn activate(&mut self, id: &NavId) {
-        let Some(node) = self.lookup.get(id) else {
-            return;
-        };
-        let (enabled, action) = match node.node {
-            NodeRef::Item(i) => (i.enabled, i.action.as_ref()),
-            NodeRef::Group(g) => (true, g.action.as_ref()),
-        };
-        if enabled && let Some(a) = action {
-            self.state.select(id);
-            self.action = Some(a.clone());
+        if let Some(a) = common::activate(&self.lookup, self.state, id) {
+            self.action = Some(a);
         }
     }
 

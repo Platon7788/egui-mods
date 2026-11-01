@@ -1,59 +1,16 @@
 //! Клавиатура панели: события egui → `NavKey` → `keys::step` → состояние.
 //!
 //! Вызывается, только когда фокус egui на одной из строк панели. Свои
-//! клавиши съедаются из ввода кадра: иначе Enter/Space дали бы ещё и
-//! штатный «клик с клавиатуры» (`FAKE_PRIMARY_CLICKED`) — двойное
-//! переключение, а стрелки — пространственный переход фокуса egui.
-
-use egui::{Context, Event, FocusDirection, Key};
+//! клавиши съедаются из ввода кадра (`common::take_keys`).
 
 use crate::keys::{KeyResult, NavKey, step};
 use crate::model::NavId;
 use crate::state::NavMode;
 
+pub(super) use crate::common::take_keys;
+
 use super::mini::PopupCmd;
 use super::session::Session;
-
-/// Забрать из ввода кадра клавиши навигации без модификаторов (с
-/// автоповтором), по порядку. Если среди них стрелка — сбросить
-/// направление перехода фокуса, которое egui уже выставил в начале кадра.
-pub(super) fn take_keys(ctx: &Context) -> Vec<NavKey> {
-    let mut keys = Vec::new();
-    let mut arrow = false;
-    ctx.input_mut(|i| {
-        i.events.retain(|e| {
-            let Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = e
-            else {
-                return true;
-            };
-            if !modifiers.is_none() {
-                return true;
-            }
-            let k = match key {
-                Key::ArrowUp => NavKey::Up,
-                Key::ArrowDown => NavKey::Down,
-                Key::ArrowLeft => NavKey::Left,
-                Key::ArrowRight => NavKey::Right,
-                Key::Home => NavKey::Home,
-                Key::End => NavKey::End,
-                Key::Enter | Key::Space => NavKey::Enter,
-                _ => return true,
-            };
-            arrow |= matches!(k, NavKey::Up | NavKey::Down | NavKey::Left | NavKey::Right);
-            keys.push(k);
-            false
-        });
-    });
-    if arrow {
-        ctx.memory_mut(|m| m.move_focus(FocusDirection::None));
-    }
-    keys
-}
 
 /// Применить клавиши по очереди. Возвращает строку, на которую надо
 /// перенести фокус, — только если она отличается от `current` (`Home` на

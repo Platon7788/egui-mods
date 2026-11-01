@@ -1,13 +1,16 @@
 //! Sidebar в режиме `Expanded`: строки, группы, выбор, клавиатура,
 //! AccessKit, прокрутка, закреплённый низ, простой.
 
+mod common;
+
 use std::collections::HashMap;
 use std::time::Duration;
 
+use common::{circles, focused_label, glyph_center_x, inside, nodes, style, text_color};
 use egui::accesskit::{Node, NodeId, Role};
-use egui::{Color32, CursorIcon, Event, Key, Modifiers, Pos2, Rect, Shape, StrokeKind, Visuals};
+use egui::{Color32, CursorIcon, Event, Key, Modifiers, Pos2, Rect, Shape, StrokeKind};
 use egui_nav::{
-    Badge, Glyph, Group, Header, Item, Nav, NavId, NavMode, NavOutput, NavState, NavStyle, Sidebar,
+    Badge, Glyph, Group, Header, Item, Nav, NavId, NavMode, NavOutput, NavState, Sidebar,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -22,22 +25,6 @@ enum Act {
     Log,
     Settings,
     Files(u8),
-}
-
-/// Стиль с различимыми цветами: тесты ищут фигуры по цвету.
-fn style() -> NavStyle {
-    let mut s = NavStyle::from_visuals(&Visuals::dark());
-    s.fg = Color32::from_rgb(150, 150, 150);
-    s.fg_hover = Color32::from_rgb(250, 250, 250);
-    s.fg_dim = Color32::from_rgb(110, 110, 110);
-    s.fg_disabled = Color32::from_rgb(70, 70, 70);
-    s.bg = Color32::from_rgb(20, 21, 22);
-    s.selected_bg = Color32::from_rgb(60, 61, 62);
-    s.line = Color32::from_rgb(40, 41, 42);
-    s.accent = Color32::from_rgb(255, 0, 128);
-    s.warn = Color32::from_rgb(200, 160, 0);
-    s.critical = Color32::from_rgb(220, 30, 30);
-    s
 }
 
 fn sample() -> Nav<Act> {
@@ -201,13 +188,6 @@ impl Stand {
 
 // ---- AccessKit: строки, их прямоугольники и фокус ----
 
-fn nodes(out: &FrameOutput) -> Vec<(NodeId, Node)> {
-    out.accesskit_update()
-        .expect("AccessKit включён")
-        .nodes
-        .clone()
-}
-
 fn node(out: &FrameOutput, label: &str) -> Node {
     nodes(out)
         .into_iter()
@@ -230,26 +210,6 @@ fn row_rect(out: &FrameOutput, label: &str) -> Rect {
     )
 }
 
-fn focused_label(out: &FrameOutput) -> Option<String> {
-    let update = out.accesskit_update()?;
-    let focus = update.focus;
-    update
-        .nodes
-        .iter()
-        .find(|(i, _)| *i == focus)
-        .and_then(|(_, n)| n.label().map(str::to_owned))
-}
-
-fn text_color(out: &FrameOutput, text: &str) -> Color32 {
-    out.find_text(text)
-        .unwrap_or_else(|| panic!("нет текста {text}"))
-        .color
-}
-
-fn inside(outer: Rect, inner: Rect) -> bool {
-    outer.expand(0.01).contains_rect(inner)
-}
-
 /// Прямоугольник кнопки (`Role::Button`) с именем `label` по AccessKit.
 fn button_rect(out: &FrameOutput, label: &str) -> Option<Rect> {
     nodes(out)
@@ -263,23 +223,6 @@ fn button_rect(out: &FrameOutput, label: &str) -> Option<Rect> {
                 Pos2::new(b.x1 as f32, b.y1 as f32),
             )
         })
-}
-
-/// Горизонтальный центр галлеи с текстом `g`.
-fn glyph_center_x(out: &FrameOutput, g: &str) -> f32 {
-    let hit = out.find_text(g).unwrap_or_else(|| panic!("нет значка {g}"));
-    hit.pos.x + hit.galley.size().x / 2.0
-}
-
-/// Круги кадра (точки бейджей).
-fn circles(out: &FrameOutput) -> Vec<egui::epaint::CircleShape> {
-    out.flat()
-        .into_iter()
-        .filter_map(|s| match s {
-            Shape::Circle(c) => Some(c),
-            _ => None,
-        })
-        .collect()
 }
 
 /// Горизонтальные отрезки цвета `color`: `(y, x0, x1)`.
@@ -1804,4 +1747,21 @@ fn bare_key_shortcut_is_ignored_while_text_edit_has_focus() {
         run(ev::key(Key::F5, Modifiers::NONE), false).action,
         Some(Act::Settings)
     );
+}
+
+#[test]
+fn click_moves_keyboard_focus_when_focus_was_in_panel() {
+    let mut s = Stand::new([320.0, 420.0]);
+    s.key(Key::Tab);
+    let out = s.key(Key::ArrowDown);
+    assert_eq!(focused_label(&out).as_deref(), Some("Обзор"));
+    // Фокус в панели: клик переносит его на кликнутую строку.
+    let out = s.click("Журнал");
+    assert_eq!(focused_label(&out).as_deref(), Some("Журнал"));
+    assert_eq!(s.actions, [Act::Log]);
+    // Фокус вне панели: клик его не забирает.
+    s.rig.ctx().memory_mut(|m| m.request_focus(other()));
+    s.settle(vec![]);
+    s.click("Обзор");
+    assert_eq!(s.rig.ctx().memory(|m| m.focused()), None);
 }

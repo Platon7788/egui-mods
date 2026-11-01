@@ -6,8 +6,9 @@ A navigation panel for [egui](https://github.com/emilk/egui) 0.37: `Sidebar`,
 Work in progress: `Sidebar` is available (stage 1) in three modes (`Expanded`,
 `Mini` icon rail, `Hidden`) with groups, nested items, badges, a pinned bottom
 group, item shortcuts, a single-Tab-stop keyboard model and AccessKit. The theme
-bridge (`egui-theme-kit`, feature `nav`) is there too. `Rail` and `Switcher`
-land in the following stages.
+bridge (`egui-theme-kit`, feature `nav`) is there too. `Rail` (stage 2) has its
+section rail; the tree panel of the active section comes next. `Switcher` lands
+in stage 3.
 
 Design rules: state changes recolour inside the widget shape (no accent fill,
 no highlight outside the widget); keyboard focus is a 1 px ring inside the row;
@@ -86,10 +87,11 @@ edge, which a framed panel would swallow.
 | `Glyph` | Icon glyph text + optional `FontId` (`Glyph::MAX_SIZE` = 16 pt; larger is clamped) |
 | `Badge`, `BadgeKind` | `Badge::count(n)` / `Badge::dot()` with `.warning()` / `.critical()` |
 | `NavId` | Item identity: explicit `with_id`, or the label path (`Analysis/Frames`, repeats get `#1`, `#2`) |
-| `NavState` | Selection, expanded items and groups, mode and width per view; `selected / select / select_none / is_open / set_open / is_group_open / set_group_open / mode / set_mode / width / set_width` |
+| `NavState` | Selection, expanded items and groups, mode, width and active `Rail` section per view; `selected / select / select_none / is_open / set_open / is_group_open / set_group_open / mode / set_mode / width / set_width / section / set_section / clear_section` |
 | `NavMode` | `Expanded` (default), `Mini`, `Hidden` |
 | `NavStyle`, `Side` | Metrics and colours (`from_visuals`; every number is sanitised), `Left` / `Right` |
 | `Sidebar` | The view: `Sidebar::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` |
+| `Rail` | Section rail: `Rail::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` (see "`Rail`") |
 | `NavOutput<A>` | `action`, `selected_changed`, `mode_changed`, `width`, `used_rect` |
 
 ### `Sidebar` builders
@@ -106,6 +108,49 @@ edge, which a framed panel would swallow.
 | `.snap(Option<f32>)` | none | Width step while dragging (`None`, `0`, negative, `NaN`: no snapping) |
 | `.auto_hide(bool)` | off | In `Hidden` a 4 pt edge zone brings back the last visible mode on hover |
 | `.tooltips_in_mini(bool)` | off | Item name tooltip to the right of a rail row |
+
+### `Rail`
+
+A strip of section icons, `mini_width` wide, on the same icon axis as
+`Sidebar`. Every (non-pinned) `Group` is a section: its `icon` (or the first
+letter of its title), its `badge` as a dot, its `action`. Items of the pinned
+bottom group are action buttons pinned to the bottom of the rail.
+
+- **Click / Enter / Space on a section** makes it active
+  (`NavState::section(view)`, stored per view key) and selects its first
+  visible, enabled item with an action (pre-order), returning that action; a
+  section without such items returns the group's own `action` and selects the
+  group id. A section with no visible enabled item and no action is shown but
+  disabled.
+- **Active section when unset**: the section of the selected item, else the
+  first enabled section. `set_section` with an id that is not an enabled
+  section is ignored the same way; `clear_section` returns to the default.
+- **Pinned buttons** select their item and return its action without changing
+  the active section.
+- **Selection mark** (2 px at the outer edge) sits on the section of the
+  selected item, or on the pinned button; with no (or a stale) selection, on
+  the active section.
+- **Keyboard**: one Tab stop; Up/Down/Home/End over sections and pinned
+  buttons; Enter/Space act like a click. Clicking while the keyboard focus is
+  in the rail moves the focus to the clicked row.
+- **Shortcuts** work like in `Sidebar`; a shortcut of an item in another
+  section also makes that section active.
+- **AccessKit**: sections are `Role::Tab` inside one `Role::TabList`
+  (`selected` on the active one), pinned buttons are `Role::Button`.
+- `NavOutput::width` is `mini_width` (the wanted width, independent of the
+  `Ui`); `mode_changed` is always `false` for now. The rail does not read
+  `NavMode` yet.
+
+| Builder | Default | Effect |
+|---------|---------|--------|
+| `.style(NavStyle)` | `from_visuals` of the `Ui` | Metrics and colours |
+| `.side(Side)` | `Left` | Selection mark at the outer edge; tooltips on the content side |
+| `.shortcuts(bool)` | **on** | Handle `Item::shortcut` (one view per `Nav`) |
+| `.tooltips(bool)` | off | Section / button name tooltip (own layer, no repaint requests while shown) |
+| `.panel(bool)` | on | Tree panel of the active section — **not drawn yet** (next task); `panel(false)` is the complete rail-only mode |
+| `.panel_collapsible(bool)` | off | Stored for the tree panel (next task) |
+| `.resizable(bool)`, `.snap(Option<f32>)` | off, none | Stored for the tree panel edge (next task) |
+| `.toggle_labels(collapse, expand)` | «Свернуть панель» / «Развернуть панель» | Stored for the panel collapse button (next task) |
 
 ## Behaviour
 

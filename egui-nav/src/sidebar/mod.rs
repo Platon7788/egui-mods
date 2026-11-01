@@ -24,9 +24,7 @@ mod header;
 mod keyboard;
 mod mini;
 mod resize;
-mod row;
 mod session;
-mod shortcut;
 
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -37,17 +35,16 @@ use egui::{
 };
 use egui_mods_core::sanitize::{clamp_or, finite_or};
 
+use crate::common::row::{self, Look};
+use crate::common::{PINNED_GAP, report_width, shortcut};
 use crate::model::{Glyph, Nav, NavId, NavNode, NodeRef};
 use crate::rows::Row;
 use crate::state::{NavMode, NavState};
 use crate::style::{NavStyle, Side};
 
 use mini::PopupOut;
-use row::Look;
 use session::Session;
 
-/// Высота полосы над закреплённой группой (линия-разделитель посередине).
-const PINNED_GAP: f32 = 5.0;
 /// Высота разделителя групп в рейке (вместо заголовка группы).
 const MINI_SEP: f32 = 9.0;
 /// Отступ разделителя групп в рейке от краёв.
@@ -159,11 +156,7 @@ impl Sidebar {
     /// у строки без кавычек: `Sidebar::new("main")` → `state.width("main")`.
     #[must_use]
     pub fn new(id_salt: impl Hash + Debug) -> Self {
-        let debug = format!("{id_salt:?}");
-        let key = debug
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .map_or_else(|| debug.clone(), str::to_owned);
+        let key = crate::common::view_key(&id_salt);
         Self {
             id: Id::unique(("egui_nav_sidebar", id_salt)),
             key,
@@ -220,8 +213,9 @@ impl Sidebar {
         self
     }
 
-    /// Подсказки с названием пункта справа от строки в режиме `Mini`
-    /// (штатный `Tooltip` egui; по умолчанию выключено).
+    /// Подсказки с названием пункта справа от строки в режиме `Mini` (по
+    /// умолчанию выключено). Свой слой, а не штатный `Tooltip` egui:
+    /// показанная подсказка кадров не просит.
     #[must_use]
     pub fn tooltips_in_mini(mut self, on: bool) -> Self {
         self.tooltips_in_mini = on;
@@ -328,7 +322,7 @@ impl Sidebar {
             } else {
                 0.0
             };
-            report_width(&ctx, &mut mem, wanted);
+            report_width(&ctx, &mut mem.last_width, wanted);
             ctx.data_mut(|d| d.insert_temp(mem_id, mem));
             return NavOutput {
                 action: shortcut_action,
@@ -348,6 +342,7 @@ impl Sidebar {
         let current = focused
             .and_then(|f| s.rows.iter().find(|r| self.row_id(&r.id) == f))
             .map(|r| r.id.clone());
+        let focus_inside = current.is_some();
         // Прокрутка к новой строке — в `row::paint` по `gained_focus`.
         if let Some(current) = current {
             let keys = keyboard::take_keys(&ctx);
@@ -460,6 +455,7 @@ impl Sidebar {
             marked,
             tab_stop,
             mini,
+            role: Role::TreeItem,
         };
         ui.painter()
             .with_clip_rect(clip)
@@ -590,6 +586,11 @@ impl Sidebar {
         }
         if let Some(id) = clicked {
             s.click(&id);
+            // Фокус клавиатуры был в панели — он переходит на кликнутую
+            // строку, а не теряется (egui снимает его при клике мимо).
+            if focus_inside {
+                ctx.memory_mut(|m| m.request_focus(self.row_id(&id)));
+            }
         }
         let mode_changed = toggle.as_ref().is_some_and(egui::Response::clicked);
         if mode_changed {
@@ -620,7 +621,7 @@ impl Sidebar {
             ctx.request_repaint();
         }
         mini::finish(&ctx, &mut mem, &pop, esc, |r| self.row_id(r));
-        report_width(&ctx, &mut mem, anim_w);
+        report_width(&ctx, &mut mem.last_width, anim_w);
         ctx.data_mut(|d| d.insert_temp(mem_id, mem));
 
         let selected_changed = s.state.selected() != before.as_ref();
@@ -632,18 +633,6 @@ impl Sidebar {
             width: anim_w,
             used_rect: rect,
         }
-    }
-}
-
-/// Запомнить ширину для `NavOutput::width`; если она сменилась с прошлого
-/// кадра — попросить один кадр (приложение применит её к `Panel` только в
-/// следующем). Во время анимации кадры и так идут; устоявшаяся ширина
-/// кадров не просит. Первый кадр тоже просит следующий: приложению нужен
-/// кадр, чтобы применить ширину впервые.
-fn report_width(ctx: &egui::Context, mem: &mut Mem, width: f32) {
-    if mem.last_width != Some(width) {
-        ctx.request_repaint();
-        mem.last_width = Some(width);
     }
 }
 

@@ -9,22 +9,16 @@
 //! списке» берутся из прошлого кадра (`Mem`).
 
 use egui::containers::menu::SubMenuButton;
-use egui::{
-    Button, Context, CornerRadius, Id, LayerId, Order, Popup, Rect, RectAlign, Response, Stroke,
-    StrokeKind, Ui, pos2, vec2,
-};
-use egui_mods_core::sanitize::non_negative_or;
+use egui::{Button, Context, Id, Popup, RectAlign, Response, Ui};
 
+use crate::common::row::Look;
+use crate::common::tip;
 use crate::model::{NavId, NavNode, NodeRef};
 use crate::style::Side;
 
-use super::Mem;
-use super::row::Look;
+pub(super) use crate::common::lookup::has_children;
 
-/// Внутренний отступ подсказки.
-const TIP_PAD: egui::Vec2 = vec2(8.0, 4.0);
-/// Зазор между строкой и подсказкой.
-const TIP_GAP: f32 = 6.0;
+use super::Mem;
 
 /// Команда списку строки, решённая до рисования.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,11 +40,6 @@ pub(super) struct PopupOut {
     pub entries: Vec<Id>,
     /// Курсор над одной из строк рейки (для отсчёта подсказки).
     pub hovered: bool,
-}
-
-/// Есть ли у узла видимые дети. `subtree` — потомки узла в порядке обхода.
-pub(super) fn has_children<A>(subtree: &[NavNode<'_, A>], depth: usize) -> bool {
-    subtree.iter().any(|n| !n.hidden && n.depth == depth + 1)
 }
 
 /// Список детей строки `row` (отклик `resp`). `toggle` — по строке кликнули.
@@ -198,15 +187,8 @@ fn leaf<A>(
     r
 }
 
-/// Подсказка с названием у строки рейки (со стороны контента), после
-/// `interaction.tooltip_delay` неподвижного наведения.
-///
-/// Своя фигура на слое `Order::Tooltip`, а не штатный `Tooltip`: тот, пока
-/// показан, просит перерисовку каждый кадр (проверено на egui 0.37), а
-/// простой панели должен стоить 0 кадров. Ожидание задержки — один
-/// отложенный кадр (`request_repaint_after_secs`). Нажатие кнопки мыши
-/// прячет подсказку и начинает отсчёт заново; при открытом списке детей
-/// подсказок нет.
+/// Подсказка с названием у строки рейки (общий слой `common::tip`, без
+/// запросов кадров); при открытом списке детей подсказок нет.
 pub(super) fn tooltip(
     resp: &Response,
     row: &NavId,
@@ -215,45 +197,10 @@ pub(super) fn tooltip(
     mem: &mut Mem,
     out: &mut PopupOut,
 ) {
-    if !resp.hovered() || mem.popup_row.is_some() || label.is_empty() {
+    if mem.popup_row.is_some() {
         return;
     }
-    out.hovered = true;
-    let ctx = &resp.ctx;
-    let (now, pressed) = ctx.input(|i| (i.time, i.pointer.any_down() || i.pointer.any_released()));
-    let since = match &mem.tip {
-        Some((r, t)) if r == row && !pressed => *t,
-        _ => {
-            mem.tip = Some((row.clone(), now));
-            now
-        }
-    };
-    let delay = f64::from(non_negative_or(
-        ctx.global_style().interaction.tooltip_delay,
-        0.5,
-    ));
-    let wait = since + delay - now;
-    if wait > 0.0 {
-        ctx.request_repaint_after_secs(wait as f32);
-        return;
-    }
-    let st = look.style;
-    let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, resp.id.with("tip")));
-    let galley = painter.layout_no_wrap(label.to_owned(), look.font.clone(), st.fg_hover);
-    let size = galley.size() + 2.0 * TIP_PAD;
-    let x = match look.side {
-        Side::Left => resp.rect.right() + TIP_GAP,
-        Side::Right => resp.rect.left() - TIP_GAP - size.x,
-    };
-    let rect = Rect::from_min_size(pos2(x, resp.rect.center().y - size.y / 2.0), size);
-    painter.rect(
-        rect,
-        CornerRadius::same(4),
-        st.bg,
-        Stroke::new(1.0, st.line),
-        StrokeKind::Inside,
-    );
-    painter.galley(rect.min + TIP_PAD, galley, st.fg_hover);
+    out.hovered |= tip::show(resp, row, label, look, &mut mem.tip);
 }
 
 /// Конец кадра: список закрылся по Esc или выбором с клавиатуры — фокус

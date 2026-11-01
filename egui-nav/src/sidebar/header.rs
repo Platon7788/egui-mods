@@ -14,7 +14,7 @@ use crate::axis::row_geom;
 use crate::style::Side;
 
 use super::Header;
-use super::row::{self, Look, paint_glyph};
+use crate::common::row::{self, Look, paint_glyph};
 
 /// Доступное имя кнопки в развёрнутой панели (по умолчанию).
 pub(super) const COLLAPSE_LABEL: &str = "Свернуть панель";

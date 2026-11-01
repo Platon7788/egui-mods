@@ -30,7 +30,7 @@ fn has_candidate_input(ctx: &Context) -> bool {
 /// учитываются: сочетание работает и в свёрнутой группе, и в `Mini`/`Hidden`.
 /// Контейнер (`Item::container`, без действия) — не кандидат: его сочетание
 /// остаётся остальным виджетам.
-pub(super) fn consume<A: Clone>(ctx: &Context, nav: &Nav<A>, state: &mut NavState) -> Option<A> {
+pub(crate) fn consume<A: Clone>(ctx: &Context, nav: &Nav<A>, state: &mut NavState) -> Option<A> {
     if !has_candidate_input(ctx) {
         return None;
     }
