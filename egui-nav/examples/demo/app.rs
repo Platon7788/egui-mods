@@ -2,23 +2,28 @@
 
 use egui::{Context, Frame, Panel, RichText, ScrollArea, Ui};
 use egui_icons::icons::ICON_ANALYTICS;
-use egui_nav::{Header, Nav, NavMode, NavOutput, NavState, NavStyle, Rail, Side, Sidebar};
+use egui_nav::{
+    Header, Nav, NavMode, NavOutput, NavState, NavStyle, Rail, Side, Sidebar, Switcher,
+};
 
 use crate::model::{Act, Model, glyph};
 
-/// Ключ вида в `NavState`: общий у `Sidebar` и `Rail` (режим и ширина панели
+/// Ключ вида в `NavState`: общий у `Sidebar`, `Rail` и `Switcher` (режим и ширина панели
 /// остаются при смене вида).
 const VIEW: &str = "main";
 /// Шаг привязки ширины, pt.
 const SNAP_STEP: f32 = 16.0;
 /// Ширина панели до первого кадра, pt.
 const START_WIDTH: f32 = 224.0;
+/// Ширина панели с `Switcher`, pt (он занимает всю ширину `Ui`).
+const SWITCHER_WIDTH: f32 = 320.0;
 
 /// Какой вид показан.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Sidebar,
     Rail,
+    Switcher,
 }
 
 pub struct App {
@@ -41,6 +46,9 @@ pub struct App {
     panel: bool,
     panel_collapsible: bool,
     tooltips: bool,
+    // Только `Switcher`.
+    hint_bar: bool,
+    recent: bool,
     last_action: Option<Act>,
     last_reorder: Option<String>,
     /// Ширина, которую вид запросил в прошлом кадре.
@@ -65,10 +73,10 @@ impl App {
             state,
             pack,
             style: egui_theme_kit::widgets::nav_theme(&pack.palette),
-            view: if env("NAV_DEMO_VIEW").as_deref() == Some("rail") {
-                View::Rail
-            } else {
-                View::Sidebar
+            view: match env("NAV_DEMO_VIEW").as_deref() {
+                Some("rail") => View::Rail,
+                Some("switcher") => View::Switcher,
+                _ => View::Sidebar,
             },
             reorder: flag("NAV_DEMO_REORDER"),
             resizable: true,
@@ -85,6 +93,8 @@ impl App {
             panel: true,
             panel_collapsible: flag("NAV_DEMO_COLLAPSIBLE"),
             tooltips: flag("NAV_DEMO_TOOLTIPS"),
+            hint_bar: true,
+            recent: true,
             last_action: None,
             last_reorder: None,
             panel_width: START_WIDTH,
@@ -113,7 +123,10 @@ impl App {
             Side::Right => Panel::right("nav_right"),
         }
         .resizable(false)
-        .exact_size(self.panel_width)
+        .exact_size(match self.view {
+            View::Switcher => SWITCHER_WIDTH,
+            _ => self.panel_width,
+        })
         .show_separator_line(false)
         .frame(Frame::NONE.fill(self.style.bg));
         let out = match self.view {
@@ -124,6 +137,11 @@ impl App {
             }
             View::Rail => {
                 let view = self.rail();
+                let state = &mut self.state;
+                panel.show(ui, |ui| view.show(ui, nav, state)).inner
+            }
+            View::Switcher => {
+                let view = self.switcher();
                 let state = &mut self.state;
                 panel.show(ui, |ui| view.show(ui, nav, state)).inner
             }
@@ -159,9 +177,21 @@ impl App {
             .side(self.side)
     }
 
-    /// Результат кадра: ширина обратно в `Panel`, действие и перестановка.
+    fn switcher(&self) -> Switcher {
+        Switcher::new(VIEW)
+            .style(self.style)
+            .shortcuts(self.shortcuts)
+            .hint_bar(self.hint_bar)
+            .recent_limit(if self.recent { 5 } else { 0 })
+    }
+
+    /// Результат кадра: ширина обратно в `Panel` (кроме `Switcher`: его
+    /// ширина — ширина самой панели, ширину `Sidebar`/`Rail` он не
+    /// трогает), действие и перестановка.
     fn accept(&mut self, out: NavOutput<Act>) {
-        self.panel_width = out.width;
+        if self.view != View::Switcher {
+            self.panel_width = out.width;
+        }
         if let Some(action) = out.action {
             self.last_action = Some(action);
         }
@@ -191,6 +221,8 @@ impl App {
             self.state.mode(VIEW),
             self.state.section(VIEW).map(|id| id.as_str())
         ));
+        let recent: Vec<&str> = self.state.recent().iter().map(|id| id.as_str()).collect();
+        ui.label(format!("Недавние (NavState::recent): {recent:?}"));
         ui.label(format!(
             "Последняя перестановка: {}",
             self.last_reorder.as_deref().unwrap_or("—")
@@ -215,6 +247,7 @@ impl App {
             ui.label("Вид:");
             ui.radio_value(&mut self.view, View::Sidebar, "Sidebar");
             ui.radio_value(&mut self.view, View::Rail, "Rail");
+            ui.radio_value(&mut self.view, View::Switcher, "Switcher (Ctrl+K)");
             ui.separator();
             ui.label("Режим:");
             for (mode, name) in [
@@ -244,6 +277,13 @@ impl App {
                 ui.checkbox(&mut self.panel, "panel");
                 ui.checkbox(&mut self.panel_collapsible, "panel_collapsible");
                 ui.checkbox(&mut self.tooltips, "tooltips");
+            }
+            View::Switcher => {
+                ui.checkbox(&mut self.hint_bar, "hint_bar");
+                ui.checkbox(&mut self.recent, "недавние (recent_limit 5)");
+                if ui.button("Очистить недавние").clicked() {
+                    self.state.clear_recent();
+                }
             }
         });
         ui.horizontal_wrapped(|ui| {

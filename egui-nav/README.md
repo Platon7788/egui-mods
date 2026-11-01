@@ -10,8 +10,10 @@ section rail with the tree panel of the active section; both views can reorder
 `draggable` items and groups by drag-and-drop (opt-in; the app applies the
 order). Both run on the same `Nav` and `NavState`, so you can switch the view
 without losing selection or expansion. The theme bridge (`egui-theme-kit`,
-feature `nav`) covers both. `Switcher` (stage 3, in progress) is a flat,
-filterable list of the same items (see "`Switcher`").
+feature `nav`) covers both. `Switcher` (stage 3) is a flat,
+filterable list of the same items with a recent block, a hint bar and a
+`Ctrl+K` focus shortcut (see "`Switcher`"); it shares the `Nav` and `NavState`
+with the other two views.
 
 Design rules: state changes recolour inside the widget shape (no accent fill,
 no highlight outside the widget); keyboard focus is a 1 px ring inside the row;
@@ -418,11 +420,12 @@ accent ring inside the row. The result is visible in
 cargo run --release -p egui-nav --example nav-demo
 ```
 
-A view selector (`Sidebar` | `Rail`) on one `Nav` and one `NavState`, left or
+A view selector (`Sidebar` | `Rail` | `Switcher`) on one `Nav` and one `NavState`, left or
 right, with the width fed back from `NavOutput::width` into a margin-free
 `Panel`; mode radio, toggles for every builder (`Rail`: `panel`,
 `panel_collapsible`, `tooltips`; shared: `reorder`, `resizable`, `snap`,
-`auto_hide`, `shortcuts`), a theme selector over the four packs through
+`auto_hide`, `shortcuts`; `Switcher`: `hint_bar`, recent on/off and a button
+that clears them), a theme selector over the four packs through
 `nav_theme`, buttons that toggle an item's `enabled`, add a badge and insert an
 item before another (ids stay stable), and the `NavState` as JSON (`serde`).
 With `reorder` on, some items and two sections are `draggable`, others are
@@ -430,7 +433,7 @@ fixed (per-node control), "Архив" is a container that takes items inside; t
 app applies each `NavOutput::reorder` to its own model and shows the last
 event. The code is split into `examples/demo/{main,app,model}.rs`.
 Environment variables for reproducible screenshots: `NAV_DEMO_PACK=<pack id>`,
-`NAV_DEMO_VIEW=rail`, `NAV_DEMO_MODE=mini|hidden`, `NAV_DEMO_SIDE=right`,
+`NAV_DEMO_VIEW=rail|switcher`, `NAV_DEMO_MODE=mini|hidden`, `NAV_DEMO_SIDE=right`,
 `NAV_DEMO_REORDER=1`, `NAV_DEMO_COLLAPSIBLE=1` (`Rail` `panel_collapsible`),
 `NAV_DEMO_LONG=1`, `NAV_DEMO_TOOLTIPS=1`.
 

@@ -10,7 +10,7 @@
 //! ```
 //!
 //! Переменные окружения (для воспроизводимых скриншотов):
-//! `NAV_DEMO_PACK=<id пака>` (например `day-rider`), `NAV_DEMO_VIEW=rail`,
+//! `NAV_DEMO_PACK=<id пака>` (например `day-rider`), `NAV_DEMO_VIEW=rail|switcher`,
 //! `NAV_DEMO_MODE=mini|hidden`, `NAV_DEMO_SIDE=right`, `NAV_DEMO_REORDER=1`,
 //! `NAV_DEMO_LONG=1` (длинная подпись в первом пункте), `NAV_DEMO_TOOLTIPS=1`,
 //! `NAV_DEMO_COLLAPSIBLE=1` (кнопка сворачивания панели у `Rail`).

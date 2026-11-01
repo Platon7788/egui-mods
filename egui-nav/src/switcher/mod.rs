@@ -33,9 +33,9 @@ use std::hash::Hash;
 
 use egui::text_edit::TextEdit;
 use egui::{
-    Align, Context, Event, EventFilter, FocusDirection, FontId, Frame, Id, Key, KeyboardShortcut,
-    Layout, Margin, Modifiers, Rect, RichText, Role, ScrollArea, Sense, TextStyle, Ui, UiBuilder,
-    pos2, style::ScrollAnimation, vec2,
+    Align, Align2, Context, Event, EventFilter, FocusDirection, FontId, Frame, Id, Key,
+    KeyboardShortcut, Layout, Margin, Modifiers, Rect, RichText, Role, ScrollArea, Sense,
+    TextStyle, Ui, UiBuilder, pos2, style::ScrollAnimation, vec2,
 };
 use egui_mods_core::sanitize::finite_or;
 use egui_mods_core::shortcut::consume_first;
@@ -590,6 +590,9 @@ impl Switcher {
                 .text_color(st.fg_hover)
                 .hint_text(RichText::new(self.placeholder.as_str()).color(st.fg_dim))
                 .desired_width(text_rect.width())
+                // Текст по центру высоты поля (по умолчанию он у верхней кромки).
+                .min_size(text_rect.size())
+                .align(Align2::LEFT_CENTER)
                 .event_filter(EventFilter {
                     tab: false,
                     horizontal_arrows: true,
