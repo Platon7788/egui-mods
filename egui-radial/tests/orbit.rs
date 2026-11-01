@@ -1,0 +1,749 @@
+//! Орбита (Task 9, спека §7.1–7.5, §7.10, §9.1): раскладка, рисование, чипы,
+//! подписи, строка состояния, хаб, комета, анимация и простой.
+//!
+//! Проверки — по фигурам кадра (`FrameOutput::flat`): узлы — круги радиуса
+//! 25 на расстоянии 124 от центра, хаб — круг 30 в центре, комета — круг 5
+//! цвета акцента, чипы — скруглённые прямоугольники высотой не больше 26,
+//! подписи и строка состояния — тексты. Экран 600 × 600, панель `show_in` в
+//! квадрате 480 с центром (300, 300): стиль не масштабируется.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use egui::epaint::{CircleShape, RectShape};
+use egui::{Color32, Event, Modifiers, Pos2, Rect, Shape, Ui, Vec2, Visuals, pos2, vec2};
+use egui_radial::{
+    Badge, Child, Glyph, Hub, Labels, Node, Orbit, Radial, RadialOutput, RadialState, RadialStyle,
+    Size,
+};
+use egui_test_rig::{FrameOutput, Rig, ev};
+
+const M: Modifiers = Modifiers::NONE;
+const C: Pos2 = Pos2::new(300.0, 300.0);
+const RING: f32 = 124.0;
+const NODE_R: f32 = 25.0;
+const HUB_R: f32 = 30.0;
+/// Точка вне квадрата панели: указатель «ушёл».
+const AWAY: Pos2 = Pos2::new(595.0, 595.0);
+/// Строка состояния — ниже этой линии (подписи нижнего узла выше).
+const STATUS_Y: f32 = 485.0;
+
+fn style() -> RadialStyle {
+    RadialStyle::from_visuals(&Visuals::dark())
+}
+
+fn square() -> Rect {
+    Rect::from_center_size(C, Vec2::splat(480.0))
+}
+
+fn collapsed_state() -> RadialState {
+    let mut s = RadialState::default();
+    s.collapsed = true;
+    s
+}
+
+fn rig() -> Rig {
+    Rig::new([600.0, 600.0]).warmed_up()
+}
+
+/// Центр узла `i` из `n` вокруг центра `c`.
+fn node_at(c: Pos2, i: usize, n: usize) -> Pos2 {
+    let a = (-90.0 + 360.0 * i as f32 / n as f32).to_radians();
+    c + RING * vec2(a.cos(), a.sin())
+}
+
+fn node(i: usize, n: usize) -> Pos2 {
+    node_at(C, i, n)
+}
+
+/// Настройки панели теста.
+#[derive(Clone)]
+struct Cfg {
+    style: RadialStyle,
+    labels: Labels,
+    filter: String,
+    animate: bool,
+    hub: Hub<'static>,
+}
+
+impl Default for Cfg {
+    fn default() -> Self {
+        Self {
+            style: style(),
+            labels: Labels::Auto,
+            filter: String::new(),
+            animate: true,
+            hub: Hub::new(),
+        }
+    }
+}
+
+fn show(
+    ui: &mut Ui,
+    cfg: &Cfg,
+    radial: &Radial<'_, u32>,
+    state: &mut RadialState,
+) -> RadialOutput<u32> {
+    Orbit::new("orbit")
+        .style(cfg.style.clone())
+        .size(Size::Fixed(480.0))
+        .labels(cfg.labels)
+        .filter(&cfg.filter)
+        .animate(cfg.animate)
+        .hub(cfg.hub.clone())
+        .show_in(ui, square(), radial, state)
+}
+
+fn actions(n: usize) -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    for i in 0..n {
+        r.push(Node::new(format!("Пункт {i}"), i as u32));
+    }
+    r
+}
+
+fn circles(out: &FrameOutput) -> Vec<CircleShape> {
+    out.flat()
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Circle(c) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Узлы кольца вокруг `c`: круги радиуса 25 на расстоянии 124.
+fn node_circles_at(out: &FrameOutput, c: Pos2) -> Vec<CircleShape> {
+    circles(out)
+        .into_iter()
+        .filter(|s| {
+            (s.radius - NODE_R).abs() < 0.01 && ((s.center - c).length() - RING).abs() < 0.01
+        })
+        .collect()
+}
+
+fn node_circles(out: &FrameOutput) -> Vec<CircleShape> {
+    node_circles_at(out, C)
+}
+
+/// Угол точки от центра в `[0, 360)` (−90 — верх → 270).
+fn angle_of(p: Pos2) -> f32 {
+    let v = p - C;
+    v.y.atan2(v.x).to_degrees().rem_euclid(360.0)
+}
+
+/// Подписи узлов (тексты из `names` выше строки состояния).
+fn labels(out: &FrameOutput, names: &[&str]) -> BTreeSet<String> {
+    out.text_hits()
+        .into_iter()
+        .filter(|t| t.pos.y < STATUS_Y && names.contains(&t.text.as_str()))
+        .map(|t| t.text)
+        .collect()
+}
+
+fn set(v: &[&str]) -> BTreeSet<String> {
+    v.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn chip_rects(out: &FrameOutput) -> Vec<RectShape> {
+    out.rects()
+        .into_iter()
+        .filter(|r| r.rect.height() <= 26.5 && r.fill.a() > 0)
+        .collect()
+}
+
+#[test]
+fn ring_nodes_equal_angles_from_top_clockwise() {
+    let rig = rig();
+    let glyphs = ["1", "2", "3", "4", "5"];
+    let mut state = RadialState::default();
+    let cfg = Cfg {
+        labels: Labels::None,
+        ..Cfg::default()
+    };
+    let out = rig.settle(3, |ui| {
+        let mut r = Radial::new();
+        for (i, g) in glyphs.iter().enumerate() {
+            r.push(Node::new(format!("N{i}"), i as u32).glyph(Glyph::new(*g)));
+        }
+        let _ = show(ui, &cfg, &r, &mut state);
+    });
+    let nodes = node_circles(&out);
+    assert_eq!(nodes.len(), 5, "{nodes:?}");
+    for (i, g) in glyphs.iter().enumerate() {
+        // Значок узла `i` стоит в центре круга под углом −90 + 72·i.
+        let hit = out.find_text(g).expect("значок узла");
+        let c = Rect::from_min_size(hit.pos, hit.galley.size()).center();
+        let want = node(i, 5);
+        assert!(
+            (c - want).length() < 3.0,
+            "узел {i}: значок в {c:?}, ждали {want:?}"
+        );
+        assert!(
+            nodes.iter().any(|s| (s.center - want).length() < 0.01),
+            "нет круга узла {i} в {want:?}"
+        );
+        let a = angle_of(want);
+        let expect = (270.0 + 72.0 * i as f32).rem_euclid(360.0);
+        assert!((a - expect).abs() < 0.01, "узел {i}: угол {a}");
+    }
+}
+
+#[test]
+fn chips_open_on_enter_and_stay_inside_bounds_at_every_angle() {
+    const N: usize = 8;
+    let make = || {
+        let mut r = Radial::new();
+        for i in 0..N {
+            r.push(
+                Node::container(format!("Узел {i}"))
+                    .child(Child::new("Первый длинный пункт", 100 + i as u32))
+                    .child(Child::new("Второй", 200 + i as u32))
+                    .child(Child::new("Третий", 300 + i as u32)),
+            );
+        }
+        r
+    };
+    for i in 0..N {
+        let rig = rig();
+        let state = RefCell::new(RadialState::default());
+        let cfg = Cfg::default();
+        let mut f = |ui: &mut Ui| {
+            let _ = show(ui, &cfg, &make(), &mut state.borrow_mut());
+        };
+        let out = rig.frame(vec![], &mut f);
+        assert!(chip_rects(&out).is_empty(), "до раскрытия чипов нет");
+
+        let mut widths = Vec::new();
+        let mut out = rig.frame(ev::click(node(i, N), M), &mut f);
+        for frame in 0..90 {
+            let chips = chip_rects(&out);
+            for c in &chips {
+                assert!(
+                    square().expand(0.01).contains_rect(c.rect),
+                    "узел {i}, кадр {frame}: чип {:?} вне квадрата",
+                    c.rect
+                );
+            }
+            if frame == 8 {
+                // Ступенька: первый чип уже больше последнего.
+                assert_eq!(chips.len(), 3, "узел {i}: чипы вылетают с первых кадров");
+                assert!(
+                    chips[0].rect.width() > chips[2].rect.width() + 0.5,
+                    "узел {i}: нет ступеньки {chips:?}"
+                );
+            }
+            widths.push(chips.iter().map(|c| c.rect.width()).fold(0.0, f32::max));
+            let ev = if frame == 0 {
+                vec![Event::PointerMoved(AWAY)]
+            } else {
+                vec![]
+            };
+            out = rig.frame(ev, &mut f);
+        }
+        let chips = chip_rects(&out);
+        assert_eq!(chips.len(), 3, "узел {i}");
+        for c in &chips {
+            assert!((c.rect.width() - 78.0).abs() < 0.01 && (c.rect.height() - 26.0).abs() < 0.01);
+            assert!(square().contains_rect(c.rect));
+        }
+        assert!(
+            widths[0] < 70.0,
+            "узел {i}: чипы не анимировались: {widths:?}"
+        );
+        assert_eq!(
+            out.repaint_delay(),
+            Duration::MAX,
+            "узел {i}: анимация не кончилась"
+        );
+    }
+}
+
+#[test]
+fn labels_auto_show_hover_selected_match_only() {
+    let names = ["Альфа", "Бета", "Гамма", "Дельта"];
+    let make = || {
+        let mut r = Radial::new();
+        for (i, n) in names.iter().enumerate() {
+            r.push(Node::new(*n, i as u32));
+        }
+        r
+    };
+    let rig = rig();
+    let state = RefCell::new(RadialState::default());
+    let cfg = RefCell::new(Cfg::default());
+    let mut f = |ui: &mut Ui| {
+        let _ = show(ui, &cfg.borrow(), &make(), &mut state.borrow_mut());
+    };
+    let out = rig.frame(vec![], &mut f);
+    assert!(labels(&out, &names).is_empty(), "в покое подписей нет");
+
+    let out = rig.frame(vec![Event::PointerMoved(node(1, 4))], &mut f);
+    assert_eq!(labels(&out, &names), set(&["Бета"]), "наведённый");
+
+    let _ = rig.frame(ev::click(node(2, 4), M), &mut f);
+    let out = rig.frame(vec![Event::PointerMoved(AWAY)], &mut f);
+    assert_eq!(labels(&out, &names), set(&["Гамма"]), "выбранный");
+
+    cfg.borrow_mut().filter = "аль".to_owned();
+    let out = rig.frame(vec![], &mut f);
+    assert_eq!(
+        labels(&out, &names),
+        set(&["Альфа", "Гамма"]),
+        "совпавший + выбранный"
+    );
+
+    cfg.borrow_mut().filter.clear();
+    cfg.borrow_mut().labels = Labels::Always;
+    let out = rig.frame(vec![], &mut f);
+    assert_eq!(labels(&out, &names), set(&names), "Always");
+
+    cfg.borrow_mut().labels = Labels::None;
+    let out = rig.frame(vec![Event::PointerMoved(node(0, 4))], &mut f);
+    assert!(
+        labels(&out, &names).is_empty(),
+        "None: даже наведённый без подписи"
+    );
+}
+
+#[test]
+fn status_line_always_shows_title_and_live_text() {
+    let make = || {
+        Radial::new()
+            .node(Node::toggle("Свет", true))
+            .node(Node::gauge("Заряд", 0.5))
+            .node(Node::new("Карта", 1).hint("Открыть карту"))
+            .node(Node::stepper("Порог", 0.25, 0.0..=1.0, 0.05))
+    };
+    let rig = rig();
+    let state = RefCell::new(RadialState::default());
+    let cfg = RefCell::new(Cfg::default());
+    let mut f = |ui: &mut Ui| {
+        let _ = show(ui, &cfg.borrow(), &make(), &mut state.borrow_mut());
+    };
+    let status = |out: &FrameOutput| -> Vec<String> {
+        let mut v: Vec<_> = out
+            .text_hits()
+            .into_iter()
+            .filter(|t| t.pos.y >= STATUS_Y)
+            .collect();
+        v.sort_by(|a, b| a.pos.y.total_cmp(&b.pos.y));
+        v.into_iter().map(|t| t.text).collect()
+    };
+    let out = rig.frame(vec![], &mut f);
+    assert_eq!(status(&out), ["Выберите пункт", "наведите или нажмите"]);
+
+    for (i, want) in [
+        (0, ["Свет", "Вкл"]),
+        (1, ["Заряд", "50 %"]),
+        (2, ["Карта", "Открыть карту"]),
+        (3, ["Порог", "0.25"]),
+    ] {
+        let out = rig.frame(vec![Event::PointerMoved(node(i, 4))], &mut f);
+        assert_eq!(status(&out), want, "узел {i}");
+    }
+
+    cfg.borrow_mut().filter = "нет такого".to_owned();
+    let out = rig.frame(vec![Event::PointerMoved(AWAY)], &mut f);
+    assert_eq!(status(&out), ["Выберите пункт", "Ничего не найдено"]);
+}
+
+#[test]
+fn collapsed_draws_only_hub_and_keeps_square() {
+    let rig = rig();
+    let state = RefCell::new(collapsed_state());
+    let used = RefCell::new((Rect::NOTHING, 0.0_f32));
+    let mut f = |ui: &mut Ui| {
+        let top = ui.cursor().top();
+        let out = Orbit::new("c")
+            .style(style())
+            .size(Size::Fixed(480.0))
+            .show(ui, &actions(4), &mut state.borrow_mut());
+        *used.borrow_mut() = (out.used_rect, ui.cursor().top() - top);
+    };
+    let check = |out: &FrameOutput, what: &str| {
+        let (rect, advance) = *used.borrow();
+        assert_eq!(rect.size(), Vec2::splat(480.0), "{what}: квадрат тот же");
+        assert!(
+            advance >= 480.0,
+            "{what}: место в потоке выделено ({advance})"
+        );
+        let cs = circles(out);
+        assert_eq!(cs.len(), 1, "{what}: только хаб: {cs:?}");
+        assert!((cs[0].radius - HUB_R).abs() < 0.01 && cs[0].center == rect.center());
+        assert!(
+            out.texts().is_empty(),
+            "{what}: ни подписей, ни строки состояния"
+        );
+        assert!(chip_rects(out).is_empty());
+    };
+    let out = rig.settle(2, &mut f);
+    check(&out, "свёрнута с начала");
+
+    // Развернуть и свернуть хабом: после анимации — снова только хаб.
+    let hub = used.borrow().0.center();
+    let _ = rig.frame(ev::click(hub, M), &mut f);
+    let out = rig.settle(90, &mut f);
+    assert_eq!(node_circles_at(&out, hub).len(), 4, "развёрнута");
+    let _ = rig.frame(ev::click(hub, M), &mut f);
+    assert!(state.borrow().collapsed);
+    let out = rig.settle(90, &mut f);
+    let out2 = rig.frame(vec![Event::PointerMoved(AWAY)], &mut f);
+    check(&out2, "свёрнута хабом");
+    let _ = out;
+}
+
+#[test]
+fn hub_shows_status_when_collapsed() {
+    let rig = rig();
+    let state = RefCell::new(collapsed_state());
+    let cfg = Cfg {
+        hub: Hub::new()
+            .glyph(Glyph::new("Ж"))
+            .badge(Badge::count(3))
+            .progress(0.5),
+        ..Cfg::default()
+    };
+    let mut f = |ui: &mut Ui| {
+        let _ = show(ui, &cfg, &actions(4), &mut state.borrow_mut());
+    };
+    let segments = |out: &FrameOutput| {
+        out.flat()
+            .into_iter()
+            .filter(|s| matches!(s, Shape::LineSegment { .. }))
+            .count()
+    };
+    let out = rig.settle(2, &mut f);
+    let texts = out.texts();
+    assert!(texts.contains(&"Ж".to_owned()), "значок-статус: {texts:?}");
+    assert!(texts.contains(&"3".to_owned()), "бейдж хаба: {texts:?}");
+    let arc = out
+        .paths()
+        .into_iter()
+        .find(|p| {
+            p.points
+                .iter()
+                .all(|q| ((*q - C).length() - HUB_R).abs() < 0.05)
+        })
+        .expect("кольцо прогресса хаба");
+    // Половина круга: от верха по часовой до низа.
+    let (first, last) = (arc.points[0], *arc.points.last().unwrap());
+    assert!((first - pos2(300.0, 270.0)).length() < 0.05, "{first:?}");
+    assert!((last - pos2(300.0, 330.0)).length() < 0.05, "{last:?}");
+    assert_eq!(segments(&out), 0, "свёрнутая со значком — без плюса");
+
+    // Развёрнута: плюс (×) вместо значка; бейдж и прогресс остаются.
+    state.borrow_mut().collapsed = false;
+    let out = rig.settle(90, &mut f);
+    let texts = out.texts();
+    assert!(!texts.contains(&"Ж".to_owned()), "{texts:?}");
+    assert!(texts.contains(&"3".to_owned()));
+    assert_eq!(segments(&out), 2, "плюс, повёрнутый в ×");
+}
+
+#[test]
+fn comet_goes_shortest_way_and_accumulates() {
+    const N: usize = 8;
+    let rig = rig();
+    let state = RefCell::new(RadialState::default());
+    let cfg = Cfg {
+        labels: Labels::None,
+        ..Cfg::default()
+    };
+    let accent = style().accent;
+    let mut f = |ui: &mut Ui| {
+        let _ = show(ui, &cfg, &actions(N), &mut state.borrow_mut());
+    };
+    let comet = |out: &FrameOutput| -> f32 {
+        let c = circles(out)
+            .into_iter()
+            .find(|c| c.fill == accent && (c.radius - 5.0).abs() < 0.01)
+            .expect("комета");
+        assert!(((c.center - C).length() - RING).abs() < 0.05);
+        angle_of(c.center)
+    };
+    let node_angle = |i: usize| (270.0 + 45.0 * i as f32).rem_euclid(360.0);
+
+    let _ = rig.frame(vec![], &mut f);
+    let _ = rig.frame(ev::click(node(7, N), M), &mut f);
+    let out = rig.settle(80, &mut f);
+    assert!((comet(&out) - node_angle(7)).abs() < 0.05);
+
+    // 225° → 315°: кратчайшая дорога через верх (270°), не через низ.
+    let mut out = rig.frame(ev::click(node(1, N), M), &mut f);
+    let mut prev = comet(&out);
+    for _ in 0..80 {
+        let a = comet(&out);
+        assert!(
+            (224.9..=315.1).contains(&a),
+            "комета ушла длинной дорогой: {a}"
+        );
+        assert!(a >= prev - 0.01, "немонотонно: {prev} → {a}");
+        prev = a;
+        out = rig.frame(vec![], &mut f);
+    }
+    assert!((comet(&out) - node_angle(1)).abs() < 0.05);
+
+    // Полный оборот по часовой шагами по 90°: накопление без скачков через 0/360.
+    let mut total = 0.0;
+    for i in [3, 5, 7, 1] {
+        let mut out = rig.frame(ev::click(node(i, N), M), &mut f);
+        let mut prev = comet(&out);
+        for _ in 0..80 {
+            out = rig.frame(vec![], &mut f);
+            let a = comet(&out);
+            let d = (a - prev + 540.0).rem_euclid(360.0) - 180.0;
+            assert!(d >= -0.01, "шаг против часовой: {prev} → {a}");
+            total += d;
+            prev = a;
+        }
+        assert!((comet(&out) - node_angle(i)).abs() < 0.05, "узел {i}");
+        assert_eq!(
+            out.repaint_delay(),
+            Duration::MAX,
+            "комета стоит — кадров нет"
+        );
+    }
+    // Первый кадр каждого шага уже чуть сдвинут: оборот ≈ 360 минус четыре первых шага.
+    assert!(total > 300.0 && total <= 360.05, "оборот: {total}");
+}
+
+#[test]
+fn fill_opacity_scales_background_only() {
+    let render = |opacity: f32| {
+        let rig = rig();
+        let mut st = style();
+        st.fill_opacity = opacity;
+        let cfg = Cfg {
+            style: st,
+            labels: Labels::Always,
+            animate: false,
+            hub: Hub::new().badge(Badge::count(7)),
+            ..Cfg::default()
+        };
+        let mut state = RadialState::default();
+        rig.settle(2, |ui| {
+            let r = Radial::new()
+                .node(
+                    Node::new("Один", 1)
+                        .badge(Badge::count(2))
+                        .glyph(Glyph::new("A")),
+                )
+                .node(Node::new("Два", 2))
+                .node(Node::new("Три", 3));
+            let _ = show(ui, &cfg, &r, &mut state);
+        })
+    };
+    let full = render(1.0);
+    let half = render(0.5);
+    let st = style();
+
+    let fills =
+        |out: &FrameOutput| -> Vec<Color32> { node_circles(out).iter().map(|c| c.fill).collect() };
+    assert_eq!(fills(&full), vec![st.node_bg; 3]);
+    assert_eq!(fills(&half), vec![st.node_bg.gamma_multiply(0.5); 3]);
+
+    let hub = |out: &FrameOutput| {
+        circles(out)
+            .into_iter()
+            .find(|c| (c.radius - HUB_R).abs() < 0.01 && c.center == C)
+            .expect("хаб")
+            .fill
+    };
+    assert_eq!(hub(&full), st.node_bg);
+    assert_eq!(hub(&half), st.node_bg.gamma_multiply(0.5));
+
+    // Подложка площади: самый большой залитый круг в центре.
+    let backdrop = |out: &FrameOutput| {
+        circles(out)
+            .into_iter()
+            .filter(|c| c.center == C && c.fill.a() > 0)
+            .max_by(|a, b| a.radius.total_cmp(&b.radius))
+            .expect("подложка")
+            .fill
+    };
+    assert_eq!(backdrop(&full), st.bg);
+    assert_eq!(backdrop(&half), st.bg.gamma_multiply(0.5));
+
+    // Значки, текст, контуры и бейджи не меняются.
+    let texts = |out: &FrameOutput| -> Vec<(String, Color32)> {
+        let mut v: Vec<_> = out
+            .text_hits()
+            .into_iter()
+            .map(|t| (t.text, t.color))
+            .collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    };
+    assert_eq!(texts(&full), texts(&half));
+    assert!(!texts(&full).is_empty());
+    let strokes = |out: &FrameOutput| -> Vec<Color32> {
+        node_circles(out).iter().map(|c| c.stroke.color).collect()
+    };
+    assert_eq!(strokes(&full), strokes(&half));
+    let badges = |out: &FrameOutput| -> Vec<Color32> {
+        out.rects()
+            .into_iter()
+            .filter(|r| r.rect.height() <= 16.5)
+            .map(|r| r.fill)
+            .collect()
+    };
+    assert_eq!(badges(&full), vec![st.warn; 2]);
+    assert_eq!(badges(&half), vec![st.warn; 2]);
+}
+
+#[test]
+fn two_orbits_two_sessions_independent_state() {
+    let rig = Rig::new([1000.0, 500.0]).warmed_up();
+    let (ca, cb) = (pos2(250.0, 250.0), pos2(750.0, 250.0));
+    let a = RefCell::new(RadialState::default());
+    let b = RefCell::new(RadialState::default());
+    let mut f = |ui: &mut Ui| {
+        let r = actions(4);
+        for (session, c, state) in [(1, ca, &a), (2, cb, &b)] {
+            let _ = Orbit::new(("tab", session))
+                .style(style())
+                .size(Size::Fixed(480.0))
+                .show_in(
+                    ui,
+                    Rect::from_center_size(c, Vec2::splat(480.0)),
+                    &r,
+                    &mut state.borrow_mut(),
+                );
+        }
+    };
+    let _ = rig.frame(vec![], &mut f);
+    let _ = rig.frame(ev::click(node_at(ca, 0, 4), M), &mut f);
+    assert_eq!(a.borrow().selected_id().map(|_| ()), Some(()), "A выбрал");
+    assert_eq!(b.borrow().selected, None, "B не тронут");
+
+    // Свернуть B: пока B анимируется, A стоит на месте целиком.
+    let _ = rig.frame(ev::click(cb, M), &mut f);
+    assert!(b.borrow().collapsed && !a.borrow().collapsed);
+    let mut saw_b_moving = false;
+    let mut out = rig.frame(vec![Event::PointerMoved(pos2(500.0, 490.0))], &mut f);
+    for _ in 0..90 {
+        assert_eq!(
+            node_circles_at(&out, ca).len(),
+            4,
+            "A не анимируется вместе с B"
+        );
+        saw_b_moving |= circles(&out)
+            .iter()
+            .any(|c| c.center.x > 500.0 && c.radius < NODE_R - 0.5 && c.radius > 1.0);
+        out = rig.frame(vec![], &mut f);
+    }
+    assert!(saw_b_moving, "B сворачивался анимацией");
+    assert_eq!(node_circles_at(&out, cb).len(), 0, "B свёрнута");
+    assert!(
+        circles(&out).iter().filter(|c| c.center.x > 500.0).count() == 1,
+        "у B только хаб"
+    );
+    assert_eq!(out.repaint_delay(), Duration::MAX);
+}
+
+#[test]
+fn idle_after_expand_animation_finishes() {
+    let rig = rig();
+    let state = RefCell::new(collapsed_state());
+    let cfg = Cfg::default();
+    let r = || {
+        Radial::new()
+            .node(Node::container("Режим").child(Child::new("Атака", 9)))
+            .node(Node::new("Два", 2).badge(Badge::count(1)).progress(0.3))
+            .node(Node::new("Три", 3))
+    };
+    let mut f = |ui: &mut Ui| {
+        let _ = show(ui, &cfg, &r(), &mut state.borrow_mut());
+    };
+    let out = rig.settle(2, &mut f);
+    assert_eq!(out.repaint_delay(), Duration::MAX, "свёрнутая в покое");
+
+    let out = rig.frame(ev::click(C, M), &mut f);
+    assert_eq!(out.repaint_delay(), Duration::ZERO, "раскрытие началось");
+    let mut busy = 0;
+    loop {
+        let out = rig.frame(vec![], &mut f);
+        if out.repaint_delay() == Duration::MAX {
+            break;
+        }
+        busy += 1;
+        assert!(busy < 200, "анимация раскрытия не кончается");
+    }
+    assert!(busy > 10, "анимации не было: {busy} кадров");
+    for _ in 0..3 {
+        assert_eq!(rig.frame(vec![], &mut f).repaint_delay(), Duration::MAX);
+    }
+}
+
+#[test]
+fn animate_false_draws_final_state_in_one_frame() {
+    let mut zero = style();
+    zero.anim_secs = 0.0;
+    for (what, cfg) in [
+        (
+            "animate(false)",
+            Cfg {
+                animate: false,
+                ..Cfg::default()
+            },
+        ),
+        (
+            "anim_secs = 0",
+            Cfg {
+                style: zero.clone(),
+                ..Cfg::default()
+            },
+        ),
+    ] {
+        let rig = rig();
+        let state = RefCell::new(collapsed_state());
+        let r = || {
+            let mut r = Radial::new().node(
+                Node::container("Режим")
+                    .child(Child::new("Атака", 9))
+                    .child(Child::new("Защита", 8)),
+            );
+            for i in 1..4 {
+                r.push(Node::new(format!("Пункт {i}"), i));
+            }
+            r
+        };
+        let mut f = |ui: &mut Ui| {
+            let _ = show(ui, &cfg, &r(), &mut state.borrow_mut());
+        };
+        let _ = rig.settle(2, &mut f);
+        let out = rig.frame(ev::click(C, M), &mut f);
+        let nodes = node_circles(&out);
+        assert_eq!(nodes.len(), 4, "{what}: все узлы на местах в кадре клика");
+        for i in 0..4 {
+            assert!(
+                nodes
+                    .iter()
+                    .any(|c| (c.center - node(i, 4)).length() < 0.01),
+                "{what}: {i}"
+            );
+        }
+        // Кадр после запроса egui перерисовывает сам (`outstanding`), дальше — простой.
+        let out = rig.settle(2, &mut f);
+        assert_eq!(
+            out.repaint_delay(),
+            Duration::MAX,
+            "{what}: кадров больше не просит"
+        );
+
+        let out = rig.frame(ev::click(node(0, 4), M), &mut f);
+        let chips = chip_rects(&out);
+        assert_eq!(chips.len(), 2, "{what}: чипы в кадре клика");
+        for c in &chips {
+            assert!(
+                (c.rect.width() - 78.0).abs() < 0.01,
+                "{what}: чип полного размера"
+            );
+        }
+        let _ = rig.frame(vec![Event::PointerMoved(AWAY)], &mut f);
+        let out = rig.settle(2, &mut f);
+        assert_eq!(out.repaint_delay(), Duration::MAX, "{what}");
+    }
+}

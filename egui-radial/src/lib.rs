@@ -8,13 +8,16 @@
 //! данных [`model`], состояние [`state::RadialState`], события
 //! [`RadialEvent`] и выход [`RadialOutput`], ядро движка и ввод указателя;
 //! встроенные размещения [`Orbit::show`] / [`Orbit::show_in`] с размером
-//! [`Size`] (рисование пока отладочное).
+//! [`Size`], рисование орбиты (кольцо, комета, узлы, чипы, подписи, строка
+//! состояния, хаб со статусом) с анимацией раскрытия.
 
 mod anim;
 mod arrange;
 mod engine;
 mod geom;
 pub mod model;
+mod orbit;
+mod paint;
 mod place;
 pub mod state;
 pub mod style;
@@ -25,6 +28,7 @@ pub use model::{
     Badge, Child, Focus, Glyph, Hub, Labels, Node, NodeData, NodeKind, Radial, RadialBuffer,
     RadialId, Selection,
 };
-pub use place::{Orbit, Size};
+pub use orbit::Orbit;
+pub use place::Size;
 pub use state::RadialState;
 pub use style::RadialStyle;

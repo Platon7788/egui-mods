@@ -12,7 +12,9 @@ use crate::RadialOutput;
 use crate::model::Radial;
 use crate::state::RadialState;
 
-use super::{Orbit, panel, place_square};
+use crate::orbit::Orbit;
+
+use super::{panel, place_square};
 
 impl Orbit<'_> {
     /// Панель в потоке `ui`: квадрат по [`super::Size`] и `align` в доступной
