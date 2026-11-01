@@ -18,7 +18,7 @@
 //! | с детьми | как вид | `expanded` | + Expand / Collapse |
 //! | с удержанием | как вид | после первого `Click` — описание «подтвердите» | `Click` дважды за 3 с |
 //! | циклический | `MenuItem` / `Button` | — | Click, Focus |
-//! | хаб | `Button` | `expanded`, `active_descendant` | Click (+ Focus) |
+//! | хаб | `Button` | `expanded`, `active_descendant`, описание — статус (бейдж, прогресс) | Click (+ Focus) |
 //! | хаб popup | `Button` «Закрыть» | `active_descendant` (без `expanded`) | Click (+ Focus) |
 //!
 //! «k из n» — `position_in_set` / `size_of_set` (кольцо — места страницы,
@@ -49,8 +49,14 @@ const TEXT_MORE: &str = "Ещё";
 const TEXT_BACK: &str = "К началу";
 /// Описание узла с удержанием после первого AccessKit `Click`.
 const TEXT_CONFIRM: &str = "Нажмите ещё раз для подтверждения";
-/// Префикс числа бейджа в описании шага.
+/// Префикс числа бейджа в описании шага и хаба.
 const TEXT_BADGE: &str = "Счётчик: ";
+/// Бейджи-значки хаба в описании.
+const TEXT_DOT: &str = "Есть новое";
+const TEXT_WARNING: &str = "Предупреждение";
+const TEXT_CRITICAL: &str = "Критично";
+/// Префикс прогресса хаба в описании.
+const TEXT_PROGRESS: &str = "Прогресс: ";
 
 /// Роль корня панели по размещению (спека §7.8): `show`/`show_in` —
 /// навигация (U1, U2, U7), `show_popup` — меню (U3), `show_hud` — панель
@@ -88,6 +94,28 @@ pub(crate) struct Describer<'r, 'a, A> {
     /// Узел с удержанием, взведённый первым AccessKit `Click` (описание —
     /// просьба подтвердить).
     pub(crate) armed: Option<TargetKey>,
+    /// Статус хаба (`Orbit::hub`): бейдж и прогресс — описание хаба (у
+    /// свёрнутой панели это всё, что видно, U5/U8).
+    pub(crate) hub_badge: Option<Badge>,
+    pub(crate) hub_progress: Option<f32>,
+}
+
+/// Описание статуса хаба: «Счётчик: 3, Прогресс: 45 %»; `None` — статуса нет.
+#[must_use]
+pub(crate) fn hub_status(badge: Option<Badge>, progress: Option<f32>) -> Option<String> {
+    let b = badge.map(|b| match b {
+        Badge::Count(c) => format!("{TEXT_BADGE}{c}"),
+        Badge::Dot => TEXT_DOT.to_owned(),
+        Badge::Warning => TEXT_WARNING.to_owned(),
+        Badge::Critical => TEXT_CRITICAL.to_owned(),
+    });
+    let p = progress
+        .filter(|v| v.is_finite())
+        .map(|v| format!("{TEXT_PROGRESS}{:.0} %", v.clamp(0.0, 1.0) * 100.0));
+    match (b, p) {
+        (Some(b), Some(p)) => Some(format!("{b}, {p}")),
+        (b, p) => b.or(p),
+    }
 }
 
 fn bounds(r: Rect) -> AkRect {
@@ -133,6 +161,9 @@ impl<A> Describer<'_, '_, A> {
             }
             if let Some(a) = self.active {
                 n.set_active_descendant(a.accesskit_id());
+            }
+            if let Some(d) = hub_status(self.hub_badge, self.hub_progress) {
+                n.set_description(d);
             }
             return;
         }

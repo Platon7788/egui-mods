@@ -802,3 +802,40 @@ fn a11y_increment_on_stepper_returns_stepped() {
     s.frame(vec![ak(mode, Action::Collapse)]);
     assert_eq!(s.state.borrow().open, None);
 }
+
+/// Статус хаба (бейдж и прогресс `Orbit::hub`) — в описании узла хаба:
+/// у свёрнутой панели это всё, что видно (ревью T17, п. 11).
+#[test]
+fn a11y_hub_describes_badge_and_progress() {
+    use egui_radial::{Badge, Hub};
+    let rig = a11y_rig();
+    let mut st = RadialState::default();
+    st.collapsed = true;
+    let state = RefCell::new(st);
+    let hub = RefCell::new(Hub::new().badge(Badge::count(3)).progress(0.45));
+    let mut f = |ui: &mut Ui| {
+        let _ = Orbit::new("hub-ak")
+            .style(style())
+            .size(Size::Fixed(480.0))
+            .hub(hub.borrow().clone())
+            .show_in(ui, square(), &radial4(), &mut state.borrow_mut());
+    };
+    let _ = rig.frame(vec![], &mut f);
+    let out = rig.frame(vec![], &mut f);
+    let tree = Tree::of(&out);
+    let (_, n) = tree.by_label("Развернуть");
+    assert_eq!(n.description(), Some("Счётчик: 3, Прогресс: 45 %"));
+
+    *hub.borrow_mut() = Hub::new().badge(Badge::Critical);
+    let out = rig.frame(vec![], &mut f);
+    let tree = Tree::of(&out);
+    assert_eq!(
+        tree.by_label("Развернуть").1.description(),
+        Some("Критично")
+    );
+
+    *hub.borrow_mut() = Hub::new();
+    let out = rig.frame(vec![], &mut f);
+    let tree = Tree::of(&out);
+    assert_eq!(tree.by_label("Развернуть").1.description(), None);
+}

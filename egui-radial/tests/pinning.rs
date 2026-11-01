@@ -923,3 +923,54 @@ fn placement_serde_roundtrip() {
     let old: RadialState = serde_json::from_str(r#"{"selected": 1}"#).unwrap();
     assert_eq!(old.placement, None);
 }
+
+/// Свёрнутый HUD занимает только хаб: закреплённый у угла стоит хабом в
+/// углу (с отступом), свободный прижимается к рамке по хабу; раскрытие
+/// возвращает положение по всему квадрату (ревью T17, п. 24).
+#[test]
+fn collapsed_hud_is_placed_and_clamped_by_hub_footprint() {
+    // Хаб при 240 pt: 60 · 240/480 = 30 pt.
+    const HUB: f32 = 30.0;
+    let rig = rig();
+    let fx = Fx::new("collapsed-corner", Host::Screen);
+    {
+        let mut st = fx.st.borrow_mut();
+        st.collapsed = true;
+        st.placement = Some(Placement::Pinned {
+            anchor: Anchor::TopLeft,
+            margin: MARGIN,
+        });
+    }
+    let fxs = [&fx];
+    let mut f = scene(&fxs, |o| o);
+    let _ = rig.settle(3, &mut f);
+    let want = pos2(MARGIN + HUB * 0.5, MARGIN + HUB * 0.5);
+    assert!(close(fx.center(), want), "{:?} vs {want:?}", fx.center());
+
+    // Свободный у правого нижнего края — тоже хабом в углу.
+    fx.st.borrow_mut().placement = Some(Placement::floating_at(Anchor::BottomRight, Vec2::ZERO));
+    let _ = rig.settle(3, &mut f);
+    let want = pos2(800.0 - HUB * 0.5, 600.0 - HUB * 0.5);
+    assert!(close(fx.center(), want), "{:?} vs {want:?}", fx.center());
+
+    // Якорь у самого края прижимается по хабу, а не по квадрату.
+    fx.st.borrow_mut().placement = None;
+    let fx2 = Fx::new("collapsed-anchor", Host::Screen);
+    fx2.st.borrow_mut().collapsed = true;
+    let fxs2 = [&fx2];
+    let mut f2 = scene(&fxs2, |o| o.anchor(pos2(3.0, 3.0)));
+    let _ = rig.settle(3, &mut f2);
+    let want = pos2(HUB * 0.5, HUB * 0.5);
+    assert!(close(fx2.center(), want), "{:?} vs {want:?}", fx2.center());
+
+    // Раскрыт — тот же якорь по всему квадрату.
+    fx.st.borrow_mut().placement = Some(Placement::Pinned {
+        anchor: Anchor::TopLeft,
+        margin: MARGIN,
+    });
+    fx.st.borrow_mut().collapsed = false;
+    let _ = rig.settle(3, &mut f);
+    let c = fx.seen.borrow().used_rect.expect("кадр").center();
+    let want = pos2(MARGIN + D * 0.5, MARGIN + D * 0.5);
+    assert!(close(c, want), "{c:?} vs {want:?}");
+}

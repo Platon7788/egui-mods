@@ -69,6 +69,7 @@ pub struct Orbit<'a> {
     pub(crate) anchor: Option<Pos2>,
     pub(crate) offset: Vec2,
     pub(crate) close_on_click_outside: bool,
+    pub(crate) close_chips_on_click_outside: bool,
     pub(crate) close_on_action: bool,
     pub(crate) wheel_step: bool,
     /// Скорость анимаций экземпляра (`None` — `RadialStyle::anim_speed`).
@@ -105,6 +106,7 @@ impl<'a> Orbit<'a> {
             anchor: None,
             offset: Vec2::ZERO,
             close_on_click_outside: true,
+            close_chips_on_click_outside: true,
             close_on_action: true,
             wheel_step: false,
             animation_speed: None,
@@ -339,6 +341,18 @@ impl<'a> Orbit<'a> {
     /// нажатие, ушедшее миру, закрывает всегда (и достаётся миру как обычно).
     pub fn close_on_click_outside(mut self, on: bool) -> Self {
         self.close_on_click_outside = on;
+        self
+    }
+
+    /// Открытые чипы закрываются нажатием основной кнопки вне панели (спека
+    /// §7.5); по умолчанию **включено**. «Вне» — то же правило, что у popup:
+    /// нажатие, не доставшееся ни одному виджету панели (узел, чип, хаб,
+    /// подложка). Нажатие при этом уходит миру как обычно. Действует в
+    /// `show`, `show_in` и `show_hud`; popup по нажатию вне закрывается
+    /// целиком ([`Self::close_on_click_outside`]). Esc закрывает чипы, пока
+    /// фокус у панели.
+    pub fn close_chips_on_click_outside(mut self, on: bool) -> Self {
+        self.close_chips_on_click_outside = on;
         self
     }
 

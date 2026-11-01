@@ -28,6 +28,11 @@ pub const DEFAULT_THRESHOLD: f32 = 28.0;
 pub const DEFAULT_UNPIN_DISTANCE: f32 = 40.0;
 /// Отступ закреплённой панели от краёв рамки по умолчанию, pt.
 pub const DEFAULT_MARGIN: f32 = 12.0;
+/// Запас открепления над порогом магнита, pt: `unpin_distance` не меньше
+/// `threshold + UNPIN_HYSTERESIS`, иначе только что открепленную панель
+/// магнит тут же притягивает к тому же якорю (и при отпускании снова
+/// закрепляет) — дрожь событий `Unpinned`/`Pinned` и неоткрепляемая панель.
+pub const UNPIN_HYSTERESIS: f32 = 4.0;
 
 /// Рамка панели `show_hud` (спека §6.1).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -148,7 +153,10 @@ pub enum Pinning<'a> {
     /// разрешённого якоря, в пределах `threshold` панель прилипает к
     /// ближайшему, отпускание у якоря закрепляет (`RadialEvent::Pinned`).
     /// Тяга закреплённой панели дальше `unpin_distance` от якоря открепляет
-    /// (`RadialEvent::Unpinned`). Конструктор с умолчаниями — [`Pinning::snap`].
+    /// (`RadialEvent::Unpinned`). `unpin_distance` поднимается до
+    /// `threshold + `[`UNPIN_HYSTERESIS`], если задан меньше (иначе магнит
+    /// возвращал бы панель к якорю сразу после открепления). Конструктор с
+    /// умолчаниями — [`Pinning::snap`].
     Snap {
         /// Порог магнита, pt (по умолчанию 28).
         threshold: f32,
@@ -181,7 +189,8 @@ impl Pinning<'_> {
     }
 
     /// Числа очищены: порог, расстояние и отступ — не отрицательные конечные
-    /// (мусор — умолчание).
+    /// (мусор — умолчание); расстояние открепления не меньше
+    /// `threshold + UNPIN_HYSTERESIS`.
     #[must_use]
     pub(crate) fn sanitized(self) -> Self {
         match self {
@@ -190,13 +199,17 @@ impl Pinning<'_> {
                 unpin_distance,
                 margin,
                 anchors,
-            } => Self::Snap {
-                threshold: non_negative_or(threshold, DEFAULT_THRESHOLD).min(MAX_COORD),
-                unpin_distance: non_negative_or(unpin_distance, DEFAULT_UNPIN_DISTANCE)
-                    .min(MAX_COORD),
-                margin: non_negative_or(margin, DEFAULT_MARGIN).min(MAX_COORD),
-                anchors,
-            },
+            } => {
+                let threshold = non_negative_or(threshold, DEFAULT_THRESHOLD).min(MAX_COORD);
+                Self::Snap {
+                    threshold,
+                    unpin_distance: non_negative_or(unpin_distance, DEFAULT_UNPIN_DISTANCE)
+                        .max(threshold + UNPIN_HYSTERESIS)
+                        .min(MAX_COORD + UNPIN_HYSTERESIS),
+                    margin: non_negative_or(margin, DEFAULT_MARGIN).min(MAX_COORD),
+                    anchors,
+                }
+            }
             other => other,
         }
     }
@@ -541,6 +554,28 @@ mod tests {
             ),
             Some(Anchor::Bottom)
         );
+    }
+
+    #[test]
+    fn unpin_distance_never_below_threshold_plus_hysteresis() {
+        let snap = |threshold, unpin_distance| Pinning::Snap {
+            threshold,
+            unpin_distance,
+            margin: 0.0,
+            anchors: Anchors::Nine,
+        };
+        let unpin = |p: Pinning<'_>| match p.sanitized() {
+            Pinning::Snap { unpin_distance, .. } => unpin_distance,
+            _ => unreachable!(),
+        };
+        assert_eq!(unpin(snap(28.0, 40.0)), 40.0, "умолчания не трогаются");
+        assert_eq!(unpin(snap(60.0, 10.0)), 60.0 + UNPIN_HYSTERESIS);
+        assert_eq!(unpin(snap(0.0, 0.0)), UNPIN_HYSTERESIS);
+        assert_eq!(
+            unpin(snap(f32::NAN, f32::NAN)),
+            DEFAULT_UNPIN_DISTANCE.max(DEFAULT_THRESHOLD + UNPIN_HYSTERESIS)
+        );
+        assert!(unpin(snap(1e30, 1e30)).is_finite());
     }
 
     #[test]

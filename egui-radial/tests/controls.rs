@@ -122,6 +122,9 @@ struct Scene {
     /// Запросы перерисовки кода крейта, замеченные в последнем кадре (это
     /// запросы прошлого прохода, `Context::repaint_causes`).
     ours: Cell<usize>,
+    /// Панель не показывается (вкладка скрыта, HUD спрятан): приложение не
+    /// вызывает `show_in`, холст мира — как обычно.
+    hidden: Cell<bool>,
 }
 
 impl Scene {
@@ -143,6 +146,7 @@ impl Scene {
             late_wheel: Cell::new(0.0),
             focused: Cell::new(false),
             ours: Cell::new(0),
+            hidden: Cell::new(false),
         }
     }
 
@@ -161,6 +165,9 @@ impl Scene {
         );
         self.canvas_clicked
             .set(self.canvas_clicked.get() | canvas.clicked());
+        if self.hidden.get() {
+            return;
+        }
         let out = Orbit::new("ctl")
             .style(style())
             .size(Size::Fixed(480.0))
@@ -1065,4 +1072,87 @@ fn a11y_toggle_and_stepper_roles_and_actions() {
     assert!(near1(&stepped(&s.take()), 0.5));
     let out = s.frame(vec![]);
     assert_eq!(ak_node(&out, "Порог").1.value(), Some("0.6"));
+}
+
+// ---------------------------------------------------------------------------
+// Безопасность удержания (ревью T17, п. 1)
+
+#[test]
+fn hold_cancelled_when_panel_skipped_frames_and_released_meanwhile() {
+    // Два варианта пропуска: кнопку отпустили, пока панели не было, и
+    // кнопку держат дальше — в обоих при возвращении панели действия нет,
+    // одна отмена.
+    for released_while_hidden in [true, false] {
+        let s = Scene::with_rig(slow_rig());
+        s.frame(vec![]);
+        s.frame(ev::press(at(FIRE), M));
+        s.idle(2);
+        assert_eq!(cancelled(&s.take()), 0, "удержание идёт");
+
+        // «Вкладка скрыта» дольше срока удержания (20 кадров по 50 мс).
+        s.hidden.set(true);
+        s.idle(4);
+        if released_while_hidden {
+            let away = at(FIRE) + vec2(150.0, 0.0);
+            s.frame(ev::release(away, M));
+        }
+        s.idle(16);
+        // Указатель снова над узлом — и панель показана.
+        s.frame(vec![Event::PointerMoved(at(FIRE))]);
+        s.hidden.set(false);
+        s.frame(vec![]);
+        let out = s.idle(20);
+        let evs = s.take();
+        assert!(
+            actions(&evs).is_empty(),
+            "отпущено скрытым={released_while_hidden}: без действия {evs:?}"
+        );
+        assert_eq!(cancelled(&evs), 1, "одна отмена: {evs:?}");
+        assert!(hold_arcs(&out).is_empty());
+        assert_eq!(out.repaint_delay(), Duration::MAX, "кадров нет");
+    }
+}
+
+#[test]
+fn hold_release_in_the_frame_time_runs_out_cancels() {
+    // Кадр, в котором время вышло, несёт и отпускание (долгий кадр после
+    // подвисания): отпущенная кнопка действие не выполняет.
+    let s = Scene::with_rig(slow_rig());
+    s.frame(vec![]);
+    s.frame(ev::press(at(FIRE), M));
+    s.idle(2);
+    let _ = s
+        .rig
+        .frame_dt(1.0, ev::release(at(FIRE), M), |ui| s.draw(ui));
+    let evs = s.take();
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+    assert_eq!(cancelled(&evs), 1, "{evs:?}");
+}
+
+#[test]
+fn hold_completed_on_toggle_requests_one_followup_frame() {
+    // Переключатель под `Selection::Momentary`: состояние панели не
+    // меняется, ввода в кадре окончания нет — один кадр просит удержание.
+    let s = Scene::with_rig(slow_rig());
+    s.selection.set(Selection::Momentary);
+    s.v.light_hold.set(true);
+    s.frame(vec![]);
+    s.frame(ev::press(at(LIGHT), M));
+    let mut done = None;
+    for _ in 0..20 {
+        let out = s.frame(vec![]);
+        if !toggled(&s.take()).is_empty() {
+            done = Some(out);
+            break;
+        }
+    }
+    let out = done.expect("удержание кончилось переключением");
+    assert_eq!(
+        out.repaint_delay(),
+        Duration::ZERO,
+        "кадр следом: приложение показывает новое состояние"
+    );
+    s.frame(ev::release(at(LIGHT), M));
+    let out = s.idle(3);
+    assert_eq!(out.repaint_delay(), Duration::MAX, "потом простой");
 }

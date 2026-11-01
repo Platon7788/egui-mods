@@ -17,12 +17,16 @@
 //!   клик, Enter/Space-клик и сочетание его не выполняют. Мышь — нажатие
 //!   основной кнопкой на узле начинает удержание; Enter/Space на roving-узле —
 //!   по `key_down`. Пока идёт удержание, каждый кадр просится
-//!   `request_repaint` (и только тогда); события `HoldProgress` — при смене
-//!   доли с шагом 1/[`HOLD_STEPS`]; по окончании — `HoldProgress(1)` и действие
-//!   узла. **Отмена** (`HoldCancelled`): отпускание раньше срока,
+//!   `request_repaint` (и ещё один кадр после сработавшего); события
+//!   `HoldProgress` — при смене доли с шагом 1/[`HOLD_STEPS`]; по окончании —
+//!   `HoldProgress(1)` и действие узла. **Отмена** (`HoldCancelled`):
+//!   отпускание (проверяется раньше срока: отпущенная в кадре окончания
+//!   кнопка не выполняет),
 //!   `WindowFocused(false)` (или `RawInput::focused` упал), `PointerGone`,
 //!   выход указателя за точную форму узла, Esc, выключение панели или узла,
 //!   сворачивание, смена страницы/состава (цели нет в кадре), закрытие popup,
+//!   пропуск кадра (панель не показана в каком-то проходе между двумя
+//!   кадрами удержания — `ctx.cumulative_pass_nr`),
 //!   у клавиатуры — потеря фокуса и уход roving. Кнопки мыши после потери
 //!   фокуса окна считаются отпущенными: egui их не сбрасывает, поэтому
 //!   удержание начинается только по **событию** нажатия в этом кадре.
@@ -66,6 +70,11 @@ struct Hold {
     source: Source,
     start: f64,
     secs: f64,
+    /// Проход egui (`ctx.cumulative_pass_nr`), в котором удержание видели в
+    /// последний раз. Панель не показана в проходе между ними (вкладка
+    /// скрыта, HUD спрятан) — удержание отменяется: отпускание могло
+    /// случиться без нас.
+    pass: u64,
     /// Последний отданный шаг доли (`HoldProgress`).
     step: u32,
     /// Доля на этот кадр (рисование).
@@ -175,8 +184,11 @@ pub(crate) struct ControlsInput {
 /// После регистрации целей: удержание (старт, ход, отмена, окончание),
 /// фильтр кликов по узлам с удержанием, взвод AccessKit, клик по половинам
 /// шага, колесо шага. Команды дописываются в `io.cmds`, события удержания —
-/// в `events` (до событий команд). Возвращает «идёт удержание» — тогда
-/// размещение просит кадр.
+/// в `events` (до событий команд). Возвращает «нужен кадр»: идёт удержание
+/// (кадр каждый кадр) или оно только что кончилось действием — тогда один
+/// кадр следом, чтобы приложение показало итог (переключатель под
+/// `Selection::Momentary` состояния панели не меняет, а ввода в кадре
+/// удержания нет — egui сам кадр не сделает).
 pub(crate) fn after_register<A>(
     ctx: &Context,
     engine: &Engine,
@@ -188,17 +200,20 @@ pub(crate) fn after_register<A>(
 ) -> bool {
     let frame = engine.frame();
     let now = ctx.input(|i| i.time);
+    let pass = ctx.cumulative_pass_nr();
     filter_clicks(engine, radial, mem, io, now);
     wheel(ctx, frame, radial, mem, inp, io);
 
+    let mut done = false;
     if let Some(h) = mem.hold {
-        match advance(ctx, engine, radial, inp, h, now) {
+        match advance(ctx, engine, radial, inp, h, now, pass) {
             Advance::Cancel => mem.cancel(events),
             Advance::Done => {
                 if h.step < HOLD_STEPS as u32 {
                     events.push(RadialEvent::HoldProgress { id: h.id, t: 1.0 });
                 }
                 mem.hold = None;
+                done = true;
                 io.cmds.push(Command::Activate(h.key));
             }
             Advance::Going(t) => {
@@ -212,14 +227,15 @@ pub(crate) fn after_register<A>(
                 mem.hold = Some(Hold {
                     step: step.max(h.step),
                     t,
+                    pass,
                     ..h
                 });
             }
         }
     } else if inp.enabled && !inp.hub_only {
-        start(ctx, frame, radial, mem, inp, now, events);
+        start(ctx, frame, radial, mem, inp, (now, pass), events);
     }
-    mem.hold.is_some()
+    mem.hold.is_some() || done
 }
 
 /// Ход удержания в этом кадре.
@@ -236,8 +252,15 @@ fn advance<A>(
     inp: &ControlsInput,
     h: Hold,
     now: f64,
+    pass: u64,
 ) -> Advance {
     let frame = engine.frame();
+    // Пропуск кадров: панель не показывали между прошлым и этим проходом —
+    // что было с кнопкой, неизвестно; опасное действие без воли
+    // пользователя хуже лишней отмены (спека §2).
+    if pass != h.pass.wrapping_add(1) {
+        return Advance::Cancel;
+    }
     // Цель на месте и включена (страница, состав, сворачивание, выключение).
     let alive = inp.enabled
         && !inp.hub_only
@@ -261,7 +284,9 @@ fn advance<A>(
             (!still, !ctx.input(|i| i.key_down(k)))
         }
     };
-    if !alive || lost_window || hard_cancel {
+    // Отпускание проверяется раньше срока: отпущенная кнопка не выполняет
+    // действие, даже если время вышло.
+    if !alive || lost_window || hard_cancel || released {
         return Advance::Cancel;
     }
     let t = if h.secs > 0.0 {
@@ -271,8 +296,6 @@ fn advance<A>(
     };
     if t >= 1.0 {
         Advance::Done
-    } else if released {
-        Advance::Cancel
     } else {
         Advance::Going(t)
     }
@@ -287,7 +310,7 @@ fn start<A>(
     radial: &Radial<'_, A>,
     mem: &mut ControlsMemory,
     inp: &ControlsInput,
-    now: f64,
+    (now, pass): (f64, u64),
     events: &mut Vec<RadialEvent<A>>,
 ) {
     let (pressed_now, key_now, focused_window) = ctx.input(|i| {
@@ -337,6 +360,7 @@ fn start<A>(
         source,
         start: now,
         secs: dur.as_secs_f64(),
+        pass,
         step: 0,
         t: 0.0,
     });
@@ -423,7 +447,11 @@ fn wheel<A>(
     }
     // Над своим нарисованным колесо поглощается всегда (спайк, §7.9): тем,
     // кто читает прокрутку позже панели (`ScrollArea` вокруг неё), оно не
-    // достаётся.
+    // достаётся — ни сглаженная дельта, ни сырые события `MouseWheel`
+    // (события снимаются ниже, после подсчёта шагов). Дельту масштаба
+    // Ctrl+колесо (`zoom_delta`) egui 0.37 не даёт обнулить (поле закрыто):
+    // её читатель, не проверяющий наведение, получит её (README, Known
+    // limits).
     ctx.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
     let target = io.hovered_key().filter(|&k| {
         inp.enabled
@@ -436,6 +464,7 @@ fn wheel<A>(
     });
     let Some(key) = target else {
         mem.wheel = None;
+        strip_wheel(ctx);
         return;
     };
     let mut acc = match mem.wheel {
@@ -476,12 +505,20 @@ fn wheel<A>(
         steps
     });
     mem.wheel = Some((key, acc));
+    strip_wheel(ctx);
     if steps != 0 {
         io.cmds.push(Command::Step {
             target: key,
             delta: steps,
         });
     }
+}
+
+/// Снять события колеса кадра (поглощение над своим нарисованным).
+fn strip_wheel(ctx: &Context) {
+    ctx.input_mut(|i| {
+        i.events.retain(|e| !matches!(e, Event::MouseWheel { .. }));
+    });
 }
 
 /// Знаков после запятой для значения шага: столько, сколько у самого шага

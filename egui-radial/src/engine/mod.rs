@@ -38,7 +38,7 @@ mod tests;
 
 use egui::Pos2;
 
-use crate::arrange::{self, Arrangement, Decor, Params, Slot, Track};
+use crate::arrange::{self, Arrangement, Decor, Params, Slot};
 use crate::geom::Shape;
 use crate::model::{Radial, RadialId};
 use crate::state::RadialState;
@@ -81,7 +81,6 @@ impl Default for Engine {
                     c: Pos2::ZERO,
                     r: 0.0,
                 },
-                track: Track::None,
             },
             closing: Vec::new(),
             closing_parent: None,
@@ -173,15 +172,6 @@ impl Engine {
     /// Кадр последнего [`Self::run`].
     pub(crate) fn frame(&self) -> &Frame {
         &self.frame
-    }
-
-    /// Кадр для забора признаков (`take_dropped`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "предупреждение take_dropped — Task 13/17")
-    )]
-    pub(crate) fn frame_mut(&mut self) -> &mut Frame {
-        &mut self.frame
     }
 
     /// Места раскладки: `slots()[i]` ↔ `frame().items[i]`.

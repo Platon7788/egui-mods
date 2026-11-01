@@ -136,7 +136,8 @@ impl LiveMemory {
             e.sweeping = false;
         }
 
-        let changed = !first && badge.is_some() && badge != e.badge;
+        // Сравнивается видимое: `Count(150)` и `Count(151)` оба «99+».
+        let changed = !first && badge.is_some() && shown(badge) != shown(e.badge);
         e.badge = badge;
         let bid = bump_id(instance, key);
         let bump = if changed && times.bump > 0.0 {
@@ -157,15 +158,24 @@ impl LiveMemory {
     }
 
     /// Вычистить записи узлов, которых в модели больше нет. Дёшево в покое:
-    /// проход по модели — только когда записей заметно больше узлов.
+    /// проход по модели — только когда записей заметно больше узлов и детей
+    /// (у чипов свои записи).
     pub(crate) fn prune<A>(&mut self, radial: &Radial<'_, A>) {
-        if self.entries.len() <= 2 * radial.len() + 16 {
+        if self.entries.len() <= 2 * radial.total_len() + 16 {
             return;
         }
         self.entries.retain(|e| match e.key {
             LiveKey::Hub => true,
             LiveKey::Node(id) => radial.contains(id),
         });
+    }
+}
+
+/// Бейдж в том виде, в каком его видно: числа больше 99 рисуются «99+».
+fn shown(b: Option<Badge>) -> Option<Badge> {
+    match b {
+        Some(Badge::Count(n)) if n > 99 => Some(Badge::Count(100)),
+        other => other,
     }
 }
 
@@ -190,6 +200,32 @@ mod tests {
         assert!((bump_scale(1.0, 0.3) - 1.0).abs() < 1e-5);
         assert!((bump_scale(0.5, 0.3) - 1.3).abs() < 1e-5);
         assert_eq!(bump_scale(f32::NAN, 0.3), 1.0);
+    }
+
+    #[test]
+    fn badge_over_99_does_not_bump_when_display_is_same() {
+        assert_eq!(
+            shown(Some(Badge::Count(150))),
+            shown(Some(Badge::Count(151)))
+        );
+        assert_ne!(
+            shown(Some(Badge::Count(99))),
+            shown(Some(Badge::Count(100)))
+        );
+        assert_eq!(shown(Some(Badge::Dot)), Some(Badge::Dot));
+        let ctx = Context::default();
+        let mut m = LiveMemory::default();
+        let t = LiveTimes {
+            ring: 0.3,
+            bump: 0.3,
+        };
+        let id = Id::unique("live-test");
+        let k = LiveKey::Hub;
+        let _ = m.see(&ctx, id, k, None, Some(Badge::Count(150)), t);
+        let l = m.see(&ctx, id, k, None, Some(Badge::Count(151)), t);
+        assert_eq!(l.bump, 0.0, "оба «99+» — без подпрыгивания");
+        let l = m.see(&ctx, id, k, None, Some(Badge::Count(5)), t);
+        assert!(l.bump > 0.0, "видимое изменилось — подпрыгивание");
     }
 
     #[test]

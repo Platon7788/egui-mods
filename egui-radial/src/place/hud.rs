@@ -11,7 +11,11 @@
 //!   рамки (`super::pin::to_abs`), иначе `Orbit::placement`, иначе
 //!   `Orbit::anchor`, иначе `Orbit::align` в рамке; к двум последним —
 //!   `Orbit::offset`. Квадрат прижимается к рамке целиком.
-//! - Свёрнутая панель освобождает всё, кроме хаба.
+//! - Свёрнутая панель освобождает всё, кроме хаба: положение, прижим к
+//!   рамке, перенос и закрепление считаются по **занятому** — у свёрнутой
+//!   это хаб (свёрнутый HUD у угла стоит хабом в углу), у раскрытой —
+//!   весь квадрат. Раскрытие пересчитывает положение по квадрату (та же
+//!   доля хода / тот же якорь).
 //! - `Focus::Off` по умолчанию: клавиатура мира (WASD) не отбирается.
 //! - `Orbit::movable(true)`: тяга, начатая на хабе, двигает панель сразу под
 //!   указателем; `Orbit::pinning` — магнит к якорям с призраками (только во
@@ -98,18 +102,29 @@ impl Orbit<'_> {
         let layer = LayerId::new(order, instance);
         let host = pin::host_rect(self.host, ctx.content_rect());
         let d = self.size.diameter(host.size());
+        let base = self
+            .style
+            .clone()
+            .unwrap_or_else(|| RadialStyle::from_visuals(&ctx.global_style().visuals));
+        let scaled = arrange::scaled_style(&base, d);
+        // Занятое: свёрнутая — только хаб (спека §6: остальное свободно).
+        let fd = if state.collapsed {
+            scaled.hub_size.min(d)
+        } else {
+            d
+        };
         // Мусор в сохранённом положении (не конечные числа) — к начальному;
         // движок сделает то же в `clamp_to`, но центр нужен до него.
         if state.placement.is_some_and(|p| !p.is_finite()) {
             state.placement = None;
         }
         let rest = match state.placement.or(self.placement) {
-            Some(p) => pin::to_abs(p, host, d),
+            Some(p) => pin::to_abs(p, host, fd),
             None => pin::clamp_to_host(
                 self.anchor
-                    .unwrap_or_else(|| place_square(host, d, self.align).center())
+                    .unwrap_or_else(|| place_square(host, fd, self.align).center())
                     + self.offset,
-                d,
+                fd,
                 host,
             ),
         };
@@ -126,7 +141,7 @@ impl Orbit<'_> {
         let mem_id = instance.with("egui-radial.hud");
         let mut hm: HudMemory = ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default();
         let pinning = self.pinning.sanitized();
-        let drag = self.drag(ctx, &mut hm, state, pinning, host, d, rest);
+        let drag = self.drag(ctx, &mut hm, state, pinning, host, fd, rest);
         let center = drag.center;
         if drag.unpinned {
             events_before.push(RadialEvent::Unpinned);
@@ -142,16 +157,12 @@ impl Orbit<'_> {
             } = pinning
         {
             // Призраки — под панелью, только во время тяги.
-            let base = self
-                .style
-                .clone()
-                .unwrap_or_else(|| RadialStyle::from_visuals(ui.visuals()));
             let ghost = Ghost {
-                style: arrange::scaled_style(&base, d),
+                style: scaled,
                 hub_only: state.collapsed,
             };
             for &a in anchors.list() {
-                let c = pin::anchor_point(a, host, d, margin);
+                let c = pin::anchor_point(a, host, fd, margin);
                 ghost.paint(ui.painter(), c, drag.magnet == Some(a));
             }
         }
@@ -190,8 +201,12 @@ impl Orbit<'_> {
     }
 
     /// Тяга хаба за кадр: центр, магнит, закрепление и открепление.
-    /// `rest` — центр покоя (из положения); состояние пишется сразу.
-    #[allow(clippy::too_many_arguments)]
+    /// `rest` — центр покоя (из положения); `d` — сторона занятого (у
+    /// свёрнутой — хаб); состояние пишется сразу.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "вход тяги — плоские данные кадра"
+    )]
     fn drag(
         &self,
         ctx: &Context,

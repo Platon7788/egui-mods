@@ -33,23 +33,13 @@ pub(crate) enum Command {
     Shortcut(RadialId),
     /// Закрыть чипы (Esc, клик вне, AccessKit `Collapse`).
     CloseChips,
-    /// Следующая страница по циклу.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "клавиатурной команды страниц пока нет (только тесты движка)"
-        )
-    )]
+    /// Следующая страница по циклу (только тесты движка: клавиатурной
+    /// команды страниц нет, страницы листает циклический узел).
+    #[cfg(test)]
     NextPage,
-    /// Свернуть/развернуть панель.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "сворачивание идёт через HubPress (только тесты движка)"
-        )
-    )]
+    /// Свернуть/развернуть панель (только тесты движка: в работе
+    /// сворачивание идёт через [`Command::HubPress`]).
+    #[cfg(test)]
     ToggleCollapse,
     /// Нажатие хаба: в классе `Hub` — `HubClicked` (что показать, решает
     /// приложение), иначе — свернуть/развернуть.
@@ -118,11 +108,13 @@ pub(crate) fn apply<A: Clone>(
             shortcut(id, radial, frame, hub_only, state, input.selection, events);
         }
         Command::CloseChips => state.open = None,
+        #[cfg(test)]
         Command::NextPage => {
             if frame.pages.has_nav() {
                 go_page(frame.pages.next(state.page), state, events);
             }
         }
+        #[cfg(test)]
         Command::ToggleCollapse => toggle_collapse(state, events),
     }
     events.len() != n0 || snapshot(state) != before

@@ -306,10 +306,9 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     assert_eq!(f.open_slot, Some(2));
     assert!(f.items[2].flags.open && f.items[2].flags.child_selected);
     assert!(f.chips[0].flags.selected);
-    assert_eq!(f.take_dropped(), (false, false));
 
     // Состав сменился: узла «Режим» нет — раскрытие и выбор ребёнка сброшены,
-    // признаки для отладочного предупреждения подняты, чипов нет.
+    // чипов нет.
     let mut r2 = Radial::new();
     for (i, l) in LABELS.iter().enumerate().take(7) {
         r2.push(Node::new(*l, Act::N(i)).id(("n", i)));
@@ -317,12 +316,10 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     assert!(build(&mut f, &r2, &mut st, 4, "").is_empty());
     assert_eq!(st.open, None);
     assert_eq!(st.selected, None);
-    assert_eq!(f.take_dropped(), (true, true));
     assert!(f.chips.is_empty());
     assert_eq!(f.open_slot, None);
-    // Забранные признаки сняты; следующий кадр их не поднимает.
-    build(&mut f, &r2, &mut st, 4, "");
-    assert_eq!(f.take_dropped(), (false, false));
+    // Следующий кадр без изменений — без событий.
+    assert!(build(&mut f, &r2, &mut st, 4, "").is_empty());
 
     // Открытый чип + фильтр с совпадением на другой странице: автопереход
     // закрывает чипы (узел не на текущей странице), но это не «пропажа».
@@ -334,7 +331,6 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     let ev = build(&mut f, &r, &mut st, 4, "цель");
     assert_eq!(ev, [RadialEvent::PageChanged(2)]);
     assert_eq!(st.open, None);
-    assert_eq!(f.take_dropped(), (false, false));
     assert!(f.chips.is_empty());
 
     // Узел скрыт приложением — чипы закрываются (показывать нечего).
@@ -358,7 +354,6 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     };
     build(&mut f, &r3, &mut st, 4, "");
     assert_eq!(st.open, None);
-    assert_eq!(f.take_dropped(), (false, true));
     assert!(f.chips.is_empty());
 
     // Все дети скрыты — раскрывать нечем.
@@ -371,7 +366,6 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     st.set_open(Some(RadialId::new("mode")));
     build(&mut f, &r4, &mut st, 4, "");
     assert_eq!(st.open, None);
-    assert_eq!(f.take_dropped(), (false, true));
     assert!(!f.items[0].flags.has_children);
 
     // Свёрнутая панель закрывает чипы, но это не «пропажа».
@@ -384,7 +378,6 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     st.set_open(Some(RadialId::new("mode")));
     build(&mut f, &r, &mut st, 4, "");
     assert_eq!(st.open, None);
-    assert_eq!(f.take_dropped(), (false, false));
     assert!(f.chips.is_empty() && f.collapsed);
 }
 
@@ -784,7 +777,6 @@ fn events_vec_does_not_allocate_when_empty() {
         let (changed, ev) = run.go(&mut e, &r, &mut st, q, &[]);
         assert!(!changed, "q={q:?}");
         assert_eq!(ev.capacity(), 0, "q={q:?}");
-        assert_eq!(e.frame_mut().take_dropped(), (false, false));
     }
 }
 

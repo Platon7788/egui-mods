@@ -113,23 +113,12 @@ pub(crate) struct Slot {
     pub(crate) cell: Option<(i32, i32)>,
 }
 
-/// Трек (подложка под узлами).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Track {
-    /// Нет (панель свёрнута).
-    None,
-    /// Окружность.
-    Circle { c: Pos2, r: f32 },
-    /// Ломаная по кольцу сот радиуса `n` (строит рисование по `geom::ring`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "HexOrbit — этап 2"))]
-    HexRing { c: Pos2, s: f32, n: u32 },
-}
-
-/// Декор раскладки: хаб и трек.
+/// Декор раскладки: хаб. Трек кольца рисует `paint::paint_ring` сам (по
+/// радиусу кольца и стилю); трек сотовых раскладок появится вместе с ними
+/// (этап 2).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Decor {
     pub(crate) hub: Shape,
-    pub(crate) track: Track,
 }
 
 /// Вход раскладки.
@@ -146,8 +135,9 @@ pub(crate) struct Params<'s> {
     /// Стиль, уже приведённый [`scaled_style`] к `diameter`.
     pub(crate) style: &'s RadialStyle,
     /// Панель свёрнута: места всё равно раскладываются (анимация закрытия
-    /// рисуется по ним), но трек пропадает. Регистрировать узлы свёрнутой
-    /// панели — не дело раскладки (движок их пропускает).
+    /// рисуется по ним). Регистрировать узлы свёрнутой панели — не дело
+    /// раскладки (движок их пропускает). Орбита его не читает.
+    #[expect(dead_code, reason = "раскладки этапов 2–4 (трек сот, колесо)")]
     pub(crate) collapsed: bool,
     /// Площадь, к которой прижимаются чипы (обычно квадрат панели; у HUD —
     /// `content_rect`).
@@ -177,7 +167,7 @@ pub(crate) trait Arrangement {
     /// при `n > fit_capacity` раскладка обязана не перекрывать узлы (ужимает).
     fn layout(&self, n: usize, p: &Params<'_>, out: &mut Vec<Slot>);
 
-    /// Хаб и трек.
+    /// Хаб.
     fn decor(&self, p: &Params<'_>) -> Decor;
 
     /// Куда ведёт стрелка `dir` от места `i`. По умолчанию — кольцо в порядке
@@ -303,14 +293,6 @@ impl Arrangement for OrbitArrangement {
                 c: p.center,
                 r: p.style.hub_size * 0.5,
             },
-            track: if p.collapsed {
-                Track::None
-            } else {
-                Track::Circle {
-                    c: p.center,
-                    r: p.style.ring_radius,
-                }
-            },
         }
     }
 }
@@ -369,15 +351,6 @@ impl Arrangement for HexRing {
             hub: Shape::Hex {
                 c: p.center,
                 s: 1.75 * s,
-            },
-            track: if p.collapsed {
-                Track::None
-            } else {
-                Track::HexRing {
-                    c: p.center,
-                    s,
-                    n: 2,
-                }
             },
         }
     }
@@ -525,11 +498,8 @@ mod tests {
         }
         assert!(matches!(outs[0][0].shape, Shape::Circle { .. }));
         assert!(matches!(outs[1][0].shape, Shape::Hex { .. }));
-        assert!(matches!(arrs[0].decor(&p).track, Track::Circle { .. }));
-        assert!(matches!(
-            arrs[1].decor(&p).track,
-            Track::HexRing { n: 2, .. }
-        ));
+        assert!(matches!(arrs[0].decor(&p).hub, Shape::Circle { .. }));
+        assert!(matches!(arrs[1].decor(&p).hub, Shape::Hex { .. }));
         assert_ne!(center(&outs[0][1].shape), center(&outs[1][1].shape));
 
         // HexRing конечна: 12 мест, лишние не появляются.
@@ -540,13 +510,12 @@ mod tests {
         assert_eq!(out.len(), 12);
         assert_no_overlap(&out, "hex 12");
 
-        // Свёрнутая панель: трека нет, места есть.
+        // Свёрнутая панель: места всё равно есть (анимация закрытия).
         let pc = Params {
             collapsed: true,
             ..p
         };
         for a in arrs {
-            assert_eq!(a.decor(&pc).track, Track::None);
             a.layout(3, &pc, &mut out);
             assert_eq!(out.len(), 3);
         }

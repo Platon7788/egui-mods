@@ -306,6 +306,8 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
                 .filter(|_| focused_before)
                 .map(|k| input::widget_id(self.instance, k)),
             armed: inst.controls.armed(ctx.input(|i| i.time)),
+            hub_badge: self.orbit.hub.badge,
+            hub_progress: self.orbit.hub.progress,
         };
         let io = input::register(
             pui,
@@ -452,12 +454,31 @@ pub(crate) fn panel<A: Clone>(
         (io, focused) = p.pointer(&mut pui, &mut inst, &kin, backdrop);
         // Нажатие «вне» — только то, что не досталось ни одному виджету панели
         // (поглощённое панелью миру не ушло и popup не закрывает).
-        let pressed = ctx.input(|i| {
+        let (pressed, primary) = ctx.input(|i| {
             i.events
                 .iter()
-                .any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. }))
+                .fold((false, false), |(any, prim), e| match e {
+                    egui::Event::PointerButton {
+                        pressed: true,
+                        button,
+                        ..
+                    } => (true, prim || *button == egui::PointerButton::Primary),
+                    _ => (any, prim),
+                })
         });
         extra.pressed_outside = pressed && !io.press_hit;
+        // Чипы закрываются нажатием основной кнопкой вне панели (спека §7.5;
+        // тот же признак «не досталось ни одному виджету панели», что у
+        // popup). Popup закрывается целиком — у него это его правило.
+        if orbit.close_chips_on_click_outside
+            && enabled
+            && !place.hub_closes
+            && primary
+            && !io.press_hit
+            && state.open.is_some()
+        {
+            io.cmds.push(Command::CloseChips);
+        }
         if place.hub_closes && class != Class::Hub {
             // Хаб popup — «×»: закрыть, а не свернуть.
             let before = io.cmds.len();
@@ -473,7 +494,7 @@ pub(crate) fn panel<A: Clone>(
             pressed: inst.input.pressed_target(),
             wheel_step: orbit.wheel_step,
         };
-        let holding = controls::after_register(
+        let hold_frame = controls::after_register(
             &ctx,
             &inst.engine,
             radial,
@@ -482,8 +503,8 @@ pub(crate) fn panel<A: Clone>(
             &mut io,
             &mut out.events,
         );
-        if holding {
-            // Кадры — только пока идёт удержание.
+        if hold_frame {
+            // Кадры — только пока идёт удержание (и один после его конца).
             ctx.request_repaint();
         }
         changed |= p.run(&mut inst, state, &io.cmds, &mut out);

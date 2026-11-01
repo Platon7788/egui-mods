@@ -35,7 +35,9 @@ pub struct RadialStyle {
     pub icon_size: f32,
     /// Длительность анимации узла, секунды.
     pub anim_secs: f32,
-    /// Задержка между соседними узлами при появлении, миллисекунды.
+    /// Задержка между соседними узлами при появлении, миллисекунды (`0` —
+    /// без ступеньки: все узлы вылетают разом; до 1000; мусор и
+    /// отрицательное → 40).
     pub stagger_ms: f32,
     /// Множитель скорости всех анимаций (по умолчанию 1; `0.1..=5`, мусор и
     /// `<= 0` → 1): длительности и задержки делятся на него — раскрытие и
@@ -161,7 +163,13 @@ impl RadialStyle {
         s.chip_spread_deg = clamp_or(s.chip_spread_deg, 1.0, 90.0, 26.0);
         s.icon_size = clamp_or(s.icon_size, 1.0, 22.0, 20.0);
         s.anim_secs = clamp_or(positive_or(s.anim_secs, 0.55), 0.01, 10.0, 0.55);
-        s.stagger_ms = clamp_or(positive_or(s.stagger_ms, 40.0), 1.0, 1000.0, 40.0);
+        // Ноль — честный «без ступеньки», а не умолчание.
+        let stagger = if s.stagger_ms == 0.0 {
+            0.0
+        } else {
+            positive_or(s.stagger_ms, 40.0)
+        };
+        s.stagger_ms = clamp_or(stagger, 0.0, 1000.0, 40.0);
         s.anim_speed = sanitize_speed(s.anim_speed);
         s.fill_opacity = clamp_or(s.fill_opacity, 0.0, 1.0, 1.0);
         s.track_opacity = clamp_or(s.track_opacity, 0.0, 1.0, TRACK_OPACITY);
@@ -224,10 +232,13 @@ mod tests {
                 n.chip_spread_deg,
                 n.icon_size,
                 n.anim_secs,
-                n.stagger_ms,
             ] {
                 assert!(x.is_finite() && x > 0.0, "v={v}: {n:?}");
             }
+            assert!(
+                n.stagger_ms.is_finite() && (0.0..=1000.0).contains(&n.stagger_ms),
+                "v={v}: {n:?}"
+            );
             assert!((0.0..=1.0).contains(&n.fill_opacity), "v={v}: {n:?}");
             assert!((0.0..=1.0).contains(&n.track_opacity), "v={v}: {n:?}");
             assert!(
@@ -239,6 +250,11 @@ mod tests {
         }
         let d = RadialStyle::from_visuals(&Visuals::dark());
         assert_eq!(d, d.normalized());
+        // Ноль ступеньки — без ступеньки (не 40 мс); мусор — 40.
+        assert_eq!(hostile(0.0).normalized().stagger_ms, 0.0);
+        assert_eq!(hostile(-5.0).normalized().stagger_ms, 40.0);
+        assert_eq!(hostile(f32::NAN).normalized().stagger_ms, 40.0);
+        assert_eq!(hostile(1e9).normalized().stagger_ms, 1000.0);
     }
 
     #[test]

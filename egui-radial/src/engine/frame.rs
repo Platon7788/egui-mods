@@ -195,12 +195,6 @@ pub(crate) struct Frame {
     pub(crate) first_match: Option<RadialId>,
     /// Фильтр задан и ничего не совпало — «Ничего не найдено».
     pub(crate) nothing_found: bool,
-    /// Выбранный узел пропал из состава (или сменил id) — выбор сброшен.
-    /// Для отладочного предупреждения (спека §5.3). Признак копится (ИЛИ) до
-    /// [`Frame::take_dropped`].
-    dropped_selected: bool,
-    /// То же для раскрытого узла (пропал, скрыт или потерял видимых детей).
-    dropped_open: bool,
     /// На странице прошлого кадра было совпадение фильтра (автопереход при
     /// смене состава).
     page_had_match: bool,
@@ -224,8 +218,6 @@ impl Default for Frame {
             match_count: 0,
             first_match: None,
             nothing_found: false,
-            dropped_selected: false,
-            dropped_open: false,
             page_had_match: false,
             filter: FilterCache::default(),
             node_match: Vec::new(),
@@ -242,7 +234,7 @@ fn checked_of<A>(d: &NodeData<'_, A>) -> Option<bool> {
 
 impl Frame {
     /// Построить кадр. Состояние приводится к составу (`clamp_to`): пропавший
-    /// выбор/раскрытие сбрасываются (`dropped_*`), страница зажимается;
+    /// выбор/раскрытие сбрасываются, страница зажимается;
     /// раскрытый узел вне текущей страницы или скрытый закрывается. При смене
     /// строки фильтра, если на текущей странице совпадений нет, а на другой
     /// есть, — переход на страницу первого совпадения и одно `PageChanged`.
@@ -286,7 +278,6 @@ impl Frame {
         self.pages = geom::paginate(self.visible.len(), input.capacity);
 
         // Приведение состояния к составу.
-        let (sel0, open0) = (state.selected, state.open);
         state.clamp_to(radial, self.pages.count());
         // Скрытый узел или узел без видимых детей раскрывать нечем.
         if let Some(open) = state.open_id()
@@ -297,9 +288,7 @@ impl Frame {
         {
             state.open = None;
         }
-        self.dropped_selected |= sel0.is_some() && state.selected.is_none();
-        self.dropped_open |= open0.is_some() && state.open.is_none();
-        // Свёрнутая панель чипов не показывает (это не «пропажа»).
+        // Свёрнутая панель чипов не показывает.
         if state.collapsed {
             state.open = None;
         }
@@ -503,19 +492,6 @@ impl Frame {
             TargetKey::Hub => Some(Target::Hub),
         }
     }
-
-    /// Забрать накопленные признаки пропажи `(выбранного, раскрытого)` и
-    /// сбросить их.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "предупреждение о пропаже — Task 13/17")
-    )]
-    pub(crate) fn take_dropped(&mut self) -> (bool, bool) {
-        let r = (self.dropped_selected, self.dropped_open);
-        self.dropped_selected = false;
-        self.dropped_open = false;
-        r
-    }
 }
 
 /// Заголовок строки состояния.
@@ -594,14 +570,30 @@ pub(crate) fn status<'r, A>(
             StatusTitle::More { matches }
         };
     } else {
-        // Без наведения — выбранный, затем раскрытый узел (видимые).
+        // Без наведения — выбранный, затем раскрытый узел (видимые). При
+        // активном фильтре выбранный с другой страницы уступает первому
+        // совпадению: строка говорит о том, что фильтр нашёл.
         let by_id = |id: Option<RadialId>| {
             id.filter(|&id| radial.is_visible(id))
                 .and_then(|id| radial.find(id))
                 .map(|v| v.data)
         };
+        // Выбранный на странице: сам узел кольца или ребёнок узла кольца
+        // (`child_selected` поднят только у родителя выбранного).
+        let on_page = |id: RadialId| {
+            frame
+                .items
+                .iter()
+                .any(|it| it.id == Some(id) || it.flags.child_selected)
+        };
+        let selected = frame
+            .selected
+            .filter(|&id| !frame.filter_active || on_page(id));
+        let first = frame.first_match.filter(|_| frame.filter_active);
         let data = focus
             .and_then(|t| frame.target_data(radial, t).map(|(d, _)| d))
+            .or_else(|| by_id(selected))
+            .or_else(|| by_id(first))
             .or_else(|| by_id(frame.selected))
             .or_else(|| by_id(frame.open));
         if let Some(d) = data {
