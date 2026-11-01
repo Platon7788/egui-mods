@@ -251,9 +251,31 @@ pub(crate) fn focus_outline(painter: &Painter, shape: Shape, color: Color32) {
 // Текст, дуги, значки, бейджи
 // ---------------------------------------------------------------------------
 
+/// Размер шрифта, приведённый к полупунктам (не меньше 1 pt, мусор — 1 pt).
+///
+/// Каждый новый размер шрифта egui растеризует заново и хранит в атласе
+/// глифов навсегда: непрерывный размер (анимация масштаба, «подпрыгивание»
+/// бейджа) растил бы атлас без предела (нашёл стресс-тест `tests/stress.rs`).
+/// Полупункты ограничивают набор размеров при любой анимации. Сверху —
+/// [`MAX_FONT`]: глифы огромной панели (диаметр до 16384) заполняли бы атлас
+/// за кадр, а egui чистит заполненный больше чем на 80 % атлас в начале
+/// каждого прохода — растеризация заново каждый кадр.
+fn font_size(size: f32) -> f32 {
+    let s = (size * 2.0).round() * 0.5;
+    if s.is_finite() {
+        s.clamp(1.0, MAX_FONT)
+    } else {
+        1.0
+    }
+}
+
+/// Наибольший размер шрифта панели, pt.
+const MAX_FONT: f32 = 96.0;
+
 /// Однострочный текст `s` с якорем `align` в `pos`, обрезанный многоточием по
 /// `max_w`. Галлея раскладывается цветом-заглушкой: смена цвета (наведение,
-/// анимация прозрачности) не плодит новых галлей в кэше egui.
+/// анимация прозрачности) не плодит новых галлей в кэше egui. Размер шрифта —
+/// в полупунктах ([`font_size`]).
 #[expect(clippy::too_many_arguments, reason = "плоские параметры текста")]
 fn text(
     painter: &Painter,
@@ -268,7 +290,13 @@ fn text(
     if s.is_empty() || color.a() == 0 {
         return Rect::NOTHING;
     }
-    let font = font.cloned().unwrap_or_else(|| FontId::proportional(size));
+    let font = font.cloned().map_or_else(
+        || FontId::proportional(font_size(size)),
+        |mut f| {
+            f.size = font_size(f.size);
+            f
+        },
+    );
     let mut job = LayoutJob::simple_singleline(s.to_owned(), font, Color32::PLACEHOLDER);
     if max_w.is_finite() {
         job.wrap = TextWrapping::truncate_at_width(max_w.max(1.0));
@@ -322,8 +350,10 @@ fn icon(
     let inf = f32::INFINITY;
     match glyph {
         Some(g) => {
+            // Размер шрифта глифа — из приложения: мусор (NaN, ±∞, 0,
+            // отрицательный) → размер значка, затем 1..=размер значка.
             let font = g.font.clone().map(|mut f| {
-                f.size = f.size.min(size);
+                f.size = egui_mods_core::sanitize::finite_or(f.size, size).clamp(1.0, size);
                 f
             });
             text(
@@ -380,7 +410,7 @@ fn badge(painter: &Painter, c: Pos2, r: f32, b: Badge, st: &RadialStyle, k: f32,
                 n.to_string()
             };
             let h = (16.0 * k).max(12.0);
-            let font = FontId::proportional((10.5 * k).max(8.0));
+            let font = FontId::proportional(font_size((10.5 * k).max(8.0)));
             let job = LayoutJob::simple_singleline(label, font, Color32::PLACEHOLDER);
             let g = painter.layout_job(job);
             let w = (g.size().x + 8.0 * k).max(h);
@@ -556,7 +586,7 @@ pub(crate) fn paint<A>(
     }
     mem.live.prune(radial);
     if !hub_class {
-        paint_chips(&sc, engine, t);
+        paint_chips(ctx, &sc, engine, &mut mem.live, lt, t);
         if !sc.frame.collapsed && t.expand > 0.0 {
             paint_status(&sc, engine.chip_shapes(), t.expand);
         }
@@ -995,7 +1025,14 @@ fn paint_hub<A>(sc: &Scene<'_, '_, '_, '_, A>, hc: Pos2, hr: f32, expand: f32, l
 
 /// Чипы раскрытого узла (вылет от родителя) и закрывающиеся (обратная
 /// ступенька на месте).
-fn paint_chips<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine, t: Timing) {
+fn paint_chips<A>(
+    ctx: &egui::Context,
+    sc: &Scene<'_, '_, '_, '_, A>,
+    engine: &Engine,
+    lm: &mut LiveMemory,
+    lt: LiveTimes,
+    t: Timing,
+) {
     let frame = sc.frame;
     let nodes = sc.radial.nodes_slice();
     let parent_c = frame
@@ -1010,10 +1047,29 @@ fn paint_chips<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine, t: Timing) {
             .and_then(|nd| nd.children().get(ch.child_index))
             .map(|c| c.data());
         let key = TargetKey::Chip(ch.id);
+        // Живые значения ребёнка — как у узла: развёртка кольца и
+        // «подпрыгивание» бейджа только при смене данных.
+        let live = data.map_or(
+            Live {
+                ring: None,
+                bump: 0.0,
+            },
+            |d| {
+                lm.see(
+                    ctx,
+                    sc.inp.instance,
+                    LiveKey::Node(d.id()),
+                    ring_of(d),
+                    d.badge(),
+                    lt,
+                )
+            },
+        );
         let cs = ChipState {
             hot: sc.inp.enabled && sc.inp.hovered == Some(key),
             focused: sc.inp.focus == Some(key),
             hold: hold_of(sc.inp, key),
+            live,
         };
         chip(sc, *shape, parent_c, p, ch.flags, cs, data);
     }
@@ -1022,10 +1078,15 @@ fn paint_chips<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine, t: Timing) {
     for (j, cc) in closing.iter().enumerate() {
         let p = anim::stagger(1.0 - t.chips, j, mc, t.chip_per);
         let data = sc.radial.find(cc.id).map(|v| v.data);
+        // Закрывающийся чип — последние данные без анимации.
         let cs = ChipState {
             hot: false,
             focused: false,
             hold: None,
+            live: Live {
+                ring: data.and_then(ring_of).filter(|v| v.is_finite()),
+                bump: 0.0,
+            },
         };
         chip(
             sc,
@@ -1046,10 +1107,39 @@ struct ChipState {
     focused: bool,
     /// Доля идущего удержания.
     hold: Option<f32>,
+    /// Живые значения ребёнка (прогресс/индикатор, «подпрыгивание» бейджа).
+    live: Live,
+}
+
+/// Значение кольца данных: индикатор — его доля, иначе прогресс.
+fn ring_of<A>(d: &NodeData<'_, A>) -> Option<f32> {
+    match *d.kind() {
+        NodeKind::Gauge { value } => value,
+        _ => d.progress(),
+    }
+}
+
+/// Полоса доли `t` по нижнему краю внутри пилюли `rect` (скругление `rad`).
+fn bottom_bar(painter: &Painter, rect: Rect, rad: f32, t: f32, w: f32, color: Color32) {
+    let y = rect.bottom() - 0.5 - w * 0.5 - 1.0;
+    let (x0, x1) = (rect.left() + rad, rect.right() - rad);
+    if x1 > x0 && t > 0.0 && y.is_finite() {
+        let xe = x0 + (x1 - x0) * t.clamp(0.0, 1.0);
+        painter.line_segment(
+            [egui::pos2(x0, y), egui::pos2(xe, y)],
+            Stroke::new(w, color),
+        );
+    }
 }
 
 /// Чип: пилюля, вылетающая из `from` к своей форме с перелётом; прижата к
 /// квадрату на каждом кадре (перелёт не выносит чип за край).
+///
+/// Содержимое по данным ребёнка (то же, что у узла, в форме пилюли): значок
+/// (`glyph`) слева, отметка переключателя слева, у шага — значение с «−» и
+/// «+» у краёв, у индикатора — значение «NN %» вместо подписи и полоса доли
+/// по нижнему краю, у прогресса — такая же полоса (удержание её
+/// перекрывает), бейдж — в правом верхнем углу пилюли.
 fn chip<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     shape: Shape,
@@ -1120,10 +1210,19 @@ fn chip<A>(
     let kind = data.map(|d| d.kind());
     let mut max_w = rect.width() - 16.0 * k;
     let mut label_c = rect.center();
+    let left = egui::pos2(rect.left() + rect.height() * 0.5, rect.center().y);
     if let Some(&NodeKind::Toggle { on }) = kind {
         // Отметка слева внутри пилюли; подпись — правее неё.
-        let at = egui::pos2(rect.left() + rect.height() * 0.5, rect.center().y);
-        toggle_mark(sc.painter, at, (3.0 * u).max(1.5), on, st, a);
+        toggle_mark(sc.painter, left, (3.0 * u).max(1.5), on, st, a);
+        max_w -= rect.height() * 0.5;
+        label_c.x += rect.height() * 0.25;
+    } else if let Some(d) = data
+        && let Some(g) = d.glyph()
+        && !matches!(kind, Some(NodeKind::Stepper { .. }))
+    {
+        // Значок слева внутри пилюли (не больше её высоты); подпись правее.
+        let isz = (st.icon_size * scale).min(rect.height() * 0.7);
+        icon(sc.painter, left, Some(g), "", isz, mul(fg, a));
         max_w -= rect.height() * 0.5;
         label_c.x += rect.height() * 0.25;
     }
@@ -1162,6 +1261,23 @@ fn chip<A>(
                 inf,
             );
         }
+    } else if let Some(&NodeKind::Gauge { .. }) = kind {
+        // Индикатор-чип: значение вместо подписи (подпись — в строке
+        // состояния при наведении).
+        let s = cs.live.ring.map_or_else(
+            || TEXT_NO_VALUE.to_owned(),
+            |v| format!("{:.0} %", v.clamp(0.0, 1.0) * 100.0),
+        );
+        text(
+            sc.painter,
+            label_c,
+            Align2::CENTER_CENTER,
+            &s,
+            size_pt,
+            None,
+            mul(fg, a),
+            max_w,
+        );
     } else {
         let label = data.map_or("", |d| d.label());
         text(
@@ -1175,17 +1291,19 @@ fn chip<A>(
             max_w,
         );
     }
+    let w = 2.0 * u.max(0.5);
     if let Some(t) = cs.hold {
         // Удержание — полоса по нижнему краю внутри пилюли.
-        let w = 2.0 * u.max(0.5);
-        let y = rect.bottom() - 0.5 - w * 0.5 - 1.0;
-        let (x0, x1) = (rect.left() + rad, rect.right() - rad);
-        if x1 > x0 && t > 0.0 {
-            let xe = x0 + (x1 - x0) * t.clamp(0.0, 1.0);
-            let s = Stroke::new(w, mul(st.fg_hover, a));
-            sc.painter
-                .line_segment([egui::pos2(x0, y), egui::pos2(xe, y)], s);
-        }
+        bottom_bar(sc.painter, rect, rad, t, w, mul(st.fg_hover, a));
+    } else if let Some(v) = cs.live.ring {
+        // Прогресс или доля индикатора — та же полоса цветом акцента.
+        bottom_bar(sc.painter, rect, rad, v, w, mul(st.accent, a));
+    }
+    if let Some(b) = data.and_then(|d| d.badge()) {
+        // Бейдж — на правом торце пилюли (угол «правый верх», как у узла).
+        let ub = u * live::bump_scale(cs.live.bump, BUMP_AMP);
+        let end = egui::pos2(rect.right() - rad, rect.center().y);
+        badge(sc.painter, end, rad, b, st, ub, a);
     }
 }
 

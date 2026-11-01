@@ -12,10 +12,12 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use egui::epaint::{CircleShape, RectShape};
-use egui::{Color32, Event, Modifiers, Pos2, Rect, Shape, Ui, Vec2, Visuals, pos2, vec2};
+use egui::{
+    Color32, Event, FontId, Id, Modifiers, Pos2, Rect, Shape, Ui, Vec2, Visuals, pos2, vec2,
+};
 use egui_radial::{
-    Badge, Child, Glyph, Hub, Labels, Node, Orbit, Radial, RadialOutput, RadialState, RadialStyle,
-    Size,
+    Badge, Child, Glyph, Hub, Labels, Node, Orbit, Radial, RadialId, RadialOutput, RadialState,
+    RadialStyle, Size,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -927,5 +929,197 @@ fn disabled_parent_ui_dims_and_ignores_clicks() {
     assert!(!fills.is_empty());
     for fill in fills {
         assert_ne!(fill, st.node_bg, "приглушено");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Ревью T17: чипы, строка состояния при фильтре, враждебные шрифты глифов
+
+/// Узел с детьми всех видов данных: индикатор, бейдж с прогрессом, значок.
+fn rich_box() -> Radial<'static, u32> {
+    Radial::new()
+        .node(
+            Node::container("Ящик")
+                .id("box")
+                .child(Child::gauge("Заряд", 0.42).id("g"))
+                .child(
+                    Child::new("Почта", 7)
+                        .id("mail")
+                        .badge(Badge::count(5))
+                        .progress(0.5),
+                )
+                .child(Child::new("Звезда", 8).id("star").glyph(Glyph::new("★"))),
+        )
+        .node(Node::new("Карта", 1))
+        .node(Node::new("Склад", 2))
+}
+
+#[test]
+fn chips_draw_child_gauge_value_badge_progress_and_glyph() {
+    let rig = rig();
+    let mut state = RadialState::default();
+    state.set_open(Some(RadialId::new("box")));
+    let st = style();
+    let out = rig.settle(90, |ui| {
+        let _ = show(ui, &Cfg::default(), &rich_box(), &mut state);
+    });
+    let texts = out.texts();
+    assert!(
+        texts.contains(&"42 %".to_owned()),
+        "значение индикатора: {texts:?}"
+    );
+    assert!(texts.contains(&"5".to_owned()), "бейдж ребёнка: {texts:?}");
+    assert!(texts.contains(&"★".to_owned()), "значок ребёнка: {texts:?}");
+    assert!(texts.contains(&"Почта".to_owned()), "{texts:?}");
+    // Полосы доли по нижнему краю (индикатор и прогресс) — цветом акцента,
+    // внутри своих пилюль.
+    // Пилюли чипов (бейдж — тоже скруглённый прямоугольник, но узкий).
+    let chips: Vec<_> = chip_rects(&out)
+        .into_iter()
+        .filter(|c| c.rect.width() > 40.0)
+        .collect();
+    assert_eq!(chips.len(), 3, "{chips:?}");
+    let bars: Vec<_> = out
+        .flat()
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::LineSegment { points, stroke } if stroke.color == st.accent => Some(points),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bars.len(), 2, "две полосы: {bars:?}");
+    for [a, b] in &bars {
+        assert!(
+            chips
+                .iter()
+                .any(|c| c.rect.contains(*a) && c.rect.contains(*b)),
+            "полоса внутри чипа: {a:?}–{b:?}"
+        );
+    }
+    assert_eq!(
+        out.repaint_delay(),
+        Duration::MAX,
+        "живые значения не будят"
+    );
+}
+
+#[test]
+fn status_with_filter_prefers_first_match_over_selected_on_other_page() {
+    let names = ["Альфа", "Бета", "Гамма", "Дельта", "Эпсилон", "Цель"];
+    let make = || {
+        let mut r = Radial::new();
+        for (i, n) in names.iter().enumerate() {
+            r.push(Node::new(*n, i as u32));
+        }
+        r
+    };
+    let rig = rig();
+    let state = RefCell::new(RadialState::default());
+    let filter = RefCell::new(String::new());
+    let mut f = |ui: &mut Ui| {
+        let q = filter.borrow().clone();
+        let _ = Orbit::new("orbit")
+            .style(style())
+            .size(Size::Fixed(480.0))
+            .capacity(3)
+            .filter(&q)
+            .show_in(ui, square(), &make(), &mut state.borrow_mut());
+    };
+    let status = |out: &FrameOutput| -> Vec<String> {
+        let mut v: Vec<_> = out
+            .text_hits()
+            .into_iter()
+            .filter(|t| t.pos.y >= STATUS_Y)
+            .collect();
+        v.sort_by(|a, b| a.pos.y.total_cmp(&b.pos.y));
+        v.into_iter().map(|t| t.text).collect()
+    };
+    let _ = rig.frame(vec![], &mut f);
+    let _ = rig.frame(ev::click(node(0, 3), M), &mut f);
+    let out = rig.frame(vec![Event::PointerMoved(AWAY)], &mut f);
+    assert_eq!(status(&out).first().map(String::as_str), Some("Альфа"));
+
+    // Фильтр нашёл «Цель» на последней странице: строка — о ней, а не о
+    // выбранной «Альфе» со страницы 0.
+    *filter.borrow_mut() = "цел".to_owned();
+    let _ = rig.frame(vec![], &mut f);
+    let out = rig.frame(vec![], &mut f);
+    assert_eq!(state.borrow().page, 2, "автопереход к совпадению");
+    assert_eq!(status(&out).first().map(String::as_str), Some("Цель"));
+
+    // Фильтр совпал и с выбранной на текущей странице — она главнее.
+    *filter.borrow_mut() = "а".to_owned();
+    state.borrow_mut().set_page(0);
+    let _ = rig.frame(vec![], &mut f);
+    let out = rig.frame(vec![], &mut f);
+    assert_eq!(status(&out).first().map(String::as_str), Some("Альфа"));
+}
+
+/// Чипы закрываются нажатием вне панели — `show_in` и `show_hud`; нажатие
+/// по чипу их не закрывает; выключатель `close_chips_on_click_outside`.
+#[test]
+fn chips_close_on_click_outside_inline_and_hud() {
+    for hud in [false, true] {
+        for on in [true, false] {
+            let rig = rig();
+            let state = RefCell::new(RadialState::default());
+            let mut f = |ui: &mut Ui| {
+                let o = Orbit::new("orbit")
+                    .style(style())
+                    .size(Size::Fixed(480.0))
+                    .close_chips_on_click_outside(on);
+                if hud {
+                    let ctx = ui.ctx().clone();
+                    let _ = o.anchor(C).show_hud(
+                        &ctx,
+                        Id::unique("chips-hud"),
+                        &rich_box(),
+                        &mut state.borrow_mut(),
+                    );
+                } else {
+                    let _ = o.show_in(ui, square(), &rich_box(), &mut state.borrow_mut());
+                }
+            };
+            let what = format!("hud={hud} on={on}");
+            let _ = rig.frame(vec![], &mut f);
+            let _ = rig.frame(ev::click(node(0, 3), M), &mut f);
+            let out = rig.settle(60, &mut f);
+            assert!(state.borrow().open.is_some(), "{what}: чипы открыты");
+            // Нажатие по чипу-индикатору (поглощается без действия).
+            let gauge = chip_rects(&out)
+                .into_iter()
+                .find(|c| {
+                    out.text_hits()
+                        .iter()
+                        .any(|t| t.text == "42 %" && c.rect.contains(t.pos + vec2(1.0, 1.0)))
+                })
+                .expect("чип индикатора");
+            let _ = rig.frame(vec![Event::PointerMoved(gauge.rect.center())], &mut f);
+            let _ = rig.frame(ev::click(gauge.rect.center(), M), &mut f);
+            assert!(state.borrow().open.is_some(), "{what}: чип не закрывает");
+            // Нажатие вне панели.
+            let _ = rig.frame(vec![Event::PointerMoved(AWAY)], &mut f);
+            let _ = rig.frame(ev::click(AWAY, M), &mut f);
+            assert_eq!(state.borrow().open.is_none(), on, "{what}: нажатие вне");
+            let out = rig.settle(60, &mut f);
+            assert_eq!(out.repaint_delay(), Duration::MAX, "{what}: простой");
+        }
+    }
+}
+
+#[test]
+fn hostile_glyph_font_sizes_do_not_panic() {
+    let rig = rig();
+    let mut state = RadialState::default();
+    for v in [0.0, -5.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1e30] {
+        let _ = rig.settle(3, |ui| {
+            let r =
+                Radial::new()
+                    .node(Node::new("А", 1).glyph(Glyph::new("X").font(FontId::proportional(v))))
+                    .node(Node::container("Б").child(
+                        Child::new("В", 2).glyph(Glyph::new("Y").font(FontId::monospace(v))),
+                    ));
+            let _ = show(ui, &Cfg::default(), &r, &mut state);
+        });
     }
 }
