@@ -23,7 +23,7 @@
 - Cargo строго последовательно, `CARGO_INCREMENTAL=0`; параллельные сборки запрещены; субагенты — только последовательно; без своих `target`.
 - Гейты каждой задачи: `cargo test -p egui-radial --all-features`, `cargo clippy -p egui-radial --all-targets --all-features -- -D warnings`, `cargo fmt -p egui-radial -- --check` (rustfmt пишет LF — фантомные «M» от CRLF игнорировать, не откатывать). Финал — `bash scripts/check.sh` целиком.
 - Визуальные правки проверяются скриншотом реального окна (процедура `menu_shot.ps1`/`crop.py` в scratchpad сессии; Alt нельзя, фокус через Shift).
-- Модели исполнителей: Opus — Task 2, 7, 8, 9, 10, 11, 12, 13, 14, 19; Sonnet — остальные.
+- Модели исполнителей: Opus — Task 2, 7, 8, 9, 10, 11, 11b, 12, 13, 14, 19; Sonnet — остальные.
 
 ## Review Focus
 
@@ -166,6 +166,16 @@
 
 - [ ] **Step 1: Failing tests (фикстура U8 целиком):** `hud_over_canvas_passes_wheel_and_click_from_empty_space`, `is_pointer_over_egui_true_over_node_false_over_empty`, `two_huds_have_deterministic_order_and_bring_to_front_works`, `popup_over_hud_draws_and_hits_above`, `movable_off_by_default_and_drag_moves_hud_immediately_and_emits_moved_on_release`, `movable_clamps_to_content_rect`, `popup_closes_on_escape_click_outside_and_action_with_options`, `popup_focus_returns_to_previous_widget`, `popup_open_animation_plays_each_time_open_toggles`, `hub_class_emits_hub_clicked_instead_of_internal_popup`.
 - [ ] **Step 2–4:** run/implement/gates. **Step 5: Commit** `feat(egui-radial): show_hud и show_popup, слои и перенос`.
+
+### Task 11b: Рамка (`Host`), положение относительно рамки, закрепление и открепление
+
+**Files:** Create `egui-radial/src/place/pin.rs`, `egui-radial/tests/pinning.rs`; Modify `place/hud.rs`, `state.rs` (`RadialState::placement`), `orbit.rs` (builders `host`, `pinning`), `engine/events.rs` (`Pinned`, `Unpinned`, `DockRequested`, `Moved` в координатах рамки), демо.
+
+**Interfaces:** `Host::{Screen, Rect(Rect)}`; `Placement::{Floating{frac: Vec2, offset: Vec2}, Pinned{anchor: Anchor, margin: f32}}` (`serde`); `Anchor` (9 значений); `Pinning::{Off, Snap{threshold, unpin_distance, anchors}}`; чистые функции `pin::{anchor_points, nearest_anchor, to_abs, to_rel, clamp_to_host}`. Спека §6.1.
+
+- [ ] **Step 1: Failing tests:** `placement_survives_host_resize_floating_and_pinned`, `pinned_follows_host_edges_when_host_changes`, `drag_shows_ghost_anchors_and_snaps_within_threshold`, `release_near_anchor_emits_pinned_and_state_is_pinned`, `drag_beyond_unpin_distance_emits_unpinned_and_goes_floating`, `host_rect_clips_panel_and_clamps_drag`, `hidden_parent_keeps_state_when_not_called`, `two_tabs_two_placements_independent`, `pinning_off_by_default_no_ghosts_no_events`, `pin_math_oracle_roundtrip_with_degenerate_hosts` (0, 1 pt, huge, NaN), `ghosts_request_frames_only_while_dragging`, `host_screen_is_content_rect_and_order_middle_for_tab_scope`.
+- [ ] **Step 2: Run** — FAIL; **Step 3: Implement** (Opus), в демо добавить перенос/закрепление и вкладку-родителя («панель живёт во вкладке: переключение вкладок, изменение размера»); скриншоты призраков якорей и закреплённого состояния.
+- [ ] **Step 4:** гейты; **Step 5: Commit** `feat(egui-radial): рамка Host, положение, закрепление и открепление`.
 
 ### Task 12: Элементы управления — переключатель, шаг, индикатор, удержание
 
