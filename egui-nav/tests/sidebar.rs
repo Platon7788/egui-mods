@@ -1593,3 +1593,215 @@ fn auto_hide_zone_survives_width_feedback() {
     assert_eq!(out.width, st.width);
     assert_eq!(frame.repaint_delay(), Duration::MAX);
 }
+
+// ---- Сочетания клавиш пунктов ----
+
+/// `Ctrl`, как его отдаёт настоящий бэкенд на Windows/Linux.
+const CTRL: Modifiers = Modifiers {
+    ctrl: true,
+    command: true,
+    ..Modifiers::NONE
+};
+
+fn sc(m: Modifiers, k: Key) -> egui::KeyboardShortcut {
+    egui::KeyboardShortcut::new(m, k)
+}
+
+/// Дерево с сочетаниями во всех «трудных» местах: глубоко в сворачиваемой
+/// группе, у выключенных и невидимых пунктов, у контейнера.
+fn shortcut_nav() -> Nav<Act> {
+    Nav::new()
+        .group(
+            Group::new("Анализ")
+                .item(Item::new("Обзор", Act::Overview).shortcut(sc(Modifiers::COMMAND, Key::Num1)))
+                .item(
+                    Item::new("Выкл", Act::Off)
+                        .enabled(false)
+                        .shortcut(sc(Modifiers::COMMAND, Key::Num2)),
+                )
+                .item(Item::new("Ветка", Act::Branch).enabled(false).child(
+                    Item::new("Лист", Act::Leaf).shortcut(sc(Modifiers::COMMAND, Key::Num3)),
+                ))
+                .item(
+                    Item::new("Скрыт", Act::Files(0)).visible(false).child(
+                        Item::new("Под скрытым", Act::Files(1))
+                            .shortcut(sc(Modifiers::COMMAND, Key::Num4)),
+                    ),
+                )
+                .item(
+                    Item::container("Папка")
+                        .shortcut(sc(Modifiers::COMMAND, Key::Num5))
+                        .child(Item::new("Вложенный", Act::Nested)),
+                ),
+        )
+        .group(
+            Group::new("Сервис")
+                .item(
+                    Item::new("Инструменты", Act::Files(2)).child(
+                        Item::new("Журнал", Act::Log).shortcut(sc(Modifiers::COMMAND, Key::L)),
+                    ),
+                )
+                .item(Item::new("Копия", Act::Files(3)).shortcut(sc(Modifiers::COMMAND, Key::C)))
+                .item(Item::new("Обновить", Act::Settings).shortcut(sc(Modifiers::NONE, Key::F5))),
+        )
+}
+
+#[test]
+fn item_shortcut_fires_and_selects_even_when_group_is_collapsed_and_panel_is_mini_or_hidden() {
+    let log = id("Сервис/Инструменты/Журнал");
+    let mut s = Stand::with(shortcut_nav(), [400.0, 420.0]);
+    // Группа свёрнута, родитель пункта не раскрыт.
+    s.state.set_group_open(&id("Сервис"), false);
+    s.frame(vec![]);
+    s.frame(ev::key(Key::L, CTRL));
+    let out = s.last.clone().expect("кадр");
+    assert_eq!(out.action, Some(Act::Log), "свёрнутая группа");
+    assert!(out.selected_changed);
+    assert_eq!(s.state.selected(), Some(&log));
+
+    for mode in [NavMode::Mini, NavMode::Hidden] {
+        s.state.select_none();
+        s.set_mode(mode);
+        let before = s.actions.len();
+        s.frame(ev::key(Key::L, CTRL));
+        let out = s.last.clone().expect("кадр");
+        assert_eq!(out.action, Some(Act::Log), "{mode:?}");
+        assert!(out.selected_changed, "{mode:?}");
+        assert_eq!(s.state.selected(), Some(&log), "{mode:?}");
+        assert_eq!(s.actions.len(), before + 1, "ровно один раз: {mode:?}");
+        // Повторное сочетание при том же выборе: действие есть, выбор не
+        // менялся.
+        s.frame(ev::key(Key::L, CTRL));
+        let out = s.last.clone().expect("кадр");
+        assert_eq!(out.action, Some(Act::Log), "{mode:?}");
+        assert!(!out.selected_changed, "{mode:?}");
+    }
+}
+
+#[test]
+fn second_view_with_shortcuts_false_does_not_double_fire() {
+    let rig = Rig::new([800.0, 420.0]).warmed_up().with_accesskit();
+    let nav = shortcut_nav();
+    let mut state = NavState::default();
+    let a = Sidebar::new("a").style(style());
+    // Второй вид рисуется первым: без `.shortcuts(false)` сочетание забрал бы он.
+    let b = Sidebar::new("b").style(style()).shortcuts(false);
+    let mut run = |events: Vec<Event>| {
+        let mut outs = None;
+        let column = |x: f32| {
+            egui::UiBuilder::new().max_rect(Rect::from_min_size(
+                Pos2::new(x, 0.0),
+                egui::vec2(400.0, 420.0),
+            ))
+        };
+        rig.frame(events, |ui| {
+            let ob = ui.scope_builder(column(400.0), |ui| b.show(ui, &nav, &mut state));
+            let oa = ui.scope_builder(column(0.0), |ui| a.show(ui, &nav, &mut state));
+            outs = Some((oa.inner, ob.inner));
+        });
+        outs.expect("кадр")
+    };
+    run(vec![]);
+    run(vec![]);
+    let (oa, ob) = run(ev::key(Key::Num1, CTRL));
+    assert_eq!(ob.action, None, "вид без сочетаний");
+    assert!(!ob.selected_changed);
+    assert_eq!(oa.action, Some(Act::Overview));
+    assert!(oa.selected_changed);
+    let (oa, ob) = run(vec![]);
+    assert_eq!((oa.action, ob.action), (None, None), "не повторяется");
+}
+
+#[test]
+fn disabled_and_hidden_items_shortcuts_do_not_fire() {
+    let mut s = Stand::with(shortcut_nav(), [400.0, 420.0]);
+    for (key, what) in [
+        (Key::Num2, "выключенный пункт"),
+        (Key::Num3, "ребёнок выключенного"),
+        (Key::Num4, "под невидимым"),
+    ] {
+        s.frame(ev::key(key, CTRL));
+        let out = s.last.clone().expect("кадр");
+        assert_eq!(out.action, None, "{what}");
+        assert!(!out.selected_changed, "{what}");
+    }
+    assert_eq!(s.state.selected(), None);
+    assert!(s.actions.is_empty());
+}
+
+#[test]
+fn container_shortcut_does_not_select() {
+    let mut s = Stand::with(shortcut_nav(), [400.0, 420.0]);
+    s.frame(ev::key(Key::Num5, CTRL));
+    let out = s.last.clone().expect("кадр");
+    assert_eq!(out.action, None);
+    assert!(!out.selected_changed);
+    assert_eq!(s.state.selected(), None);
+    // Контейнер — не кандидат: его клавиша не съедена, остаётся другим.
+    let left = s.rig.ctx().input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::Key {
+                    key: Key::Num5,
+                    pressed: true,
+                    ..
+                }
+            )
+        })
+    });
+    assert!(left, "сочетание контейнера не съедено");
+}
+
+#[test]
+fn ctrl_c_shortcut_fires_from_copy_event() {
+    let mut s = Stand::with(shortcut_nav(), [400.0, 420.0]);
+    // egui-winit превращает Ctrl+C в `Event::Copy` и `Event::Key` не шлёт.
+    s.frame(vec![Event::Copy]);
+    let out = s.last.clone().expect("кадр");
+    assert_eq!(out.action, Some(Act::Files(3)));
+    assert_eq!(s.state.selected(), Some(&id("Сервис/Копия")));
+}
+
+#[test]
+fn bare_key_shortcut_is_ignored_while_text_edit_has_focus() {
+    let rig = Rig::new([600.0, 420.0]).warmed_up().with_accesskit();
+    let nav = shortcut_nav();
+    let mut state = NavState::default();
+    let sidebar = Sidebar::new("t").style(style());
+    let mut text = String::new();
+    let mut run = |events: Vec<Event>, focus_text: bool| {
+        let mut out = None;
+        rig.frame(events, |ui| {
+            out = Some(sidebar.show(ui, &nav, &mut state));
+            let te = ui.put(
+                Rect::from_min_size(Pos2::new(450.0, 10.0), egui::vec2(120.0, 20.0)),
+                egui::TextEdit::singleline(&mut text),
+            );
+            if focus_text {
+                te.request_focus();
+            }
+        });
+        out.expect("кадр")
+    };
+    run(vec![], true);
+    run(vec![], true);
+    assert_eq!(
+        run(ev::key(Key::F5, Modifiers::NONE), true).action,
+        None,
+        "F5 без модификаторов — у поля"
+    );
+    assert_eq!(
+        run(ev::key(Key::L, CTRL), true).action,
+        Some(Act::Log),
+        "Ctrl+L полю не нужен"
+    );
+    // Фокус ушёл из поля — F5 снова работает.
+    rig.ctx()
+        .memory_mut(|m| m.surrender_focus(m.focused().expect("фокус в поле")));
+    run(vec![], false);
+    assert_eq!(
+        run(ev::key(Key::F5, Modifiers::NONE), false).action,
+        Some(Act::Settings)
+    );
+}

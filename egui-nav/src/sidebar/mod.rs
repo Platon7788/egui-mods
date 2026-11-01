@@ -3,6 +3,8 @@
 //! `Hidden`.
 //!
 //! Устройство кадра:
+//! 0. сочетания клавиш пунктов (`shortcut`) — первыми, в любом режиме,
+//!    включая `Hidden`;
 //! 1. клавиатура (`keyboard`) — по строкам и фокусу начала кадра, до
 //!    рисования, чтобы раскрытие и выбор с клавиатуры были видны в том же
 //!    кадре;
@@ -24,6 +26,7 @@ mod mini;
 mod resize;
 mod row;
 mod session;
+mod shortcut;
 
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -105,7 +108,8 @@ impl Header {
 /// `selected_changed` (или раскрытие) поменяли его.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NavOutput<A> {
-    /// Действие пункта, выбранного в этом кадре кликом или Enter/Space.
+    /// Действие пункта, выбранного в этом кадре кликом, Enter/Space или
+    /// сочетанием клавиш пункта.
     pub action: Option<A>,
     /// `NavState::selected` в этом кадре стал другим.
     pub selected_changed: bool,
@@ -247,9 +251,20 @@ impl Sidebar {
         self
     }
 
-    /// Обрабатывать сочетания клавиш пунктов (по умолчанию включено; второй
-    /// вид на том же `Nav` выключает). Значение хранится; сочетания
-    /// подключаются в Task 6.
+    /// Обрабатывать сочетания клавиш пунктов (`Item::shortcut`; по умолчанию
+    /// включено). Сработавшее сочетание выбирает пункт и возвращает его
+    /// действие в `NavOutput::action`, как клик. Работает в любом режиме
+    /// (`Mini`, `Hidden`) и для пунктов в свёрнутых группах и ветках;
+    /// выключенные пункты, невидимые и всё под выключенным или невидимым
+    /// предком не срабатывают, контейнер (`Item::container`) не выбирается.
+    /// Политика — общая с `egui-menu` (`egui_mods_core::shortcut`): сначала
+    /// сочетания с большим числом Alt/Shift, `Ctrl+C/X/V` по
+    /// `Event::Copy/Cut/Paste`, при фокусе в `TextEdit` клавиши поля и
+    /// сочетания без модификаторов не перехватываются.
+    ///
+    /// Один вид на `Nav` держит сочетания: если тот же `Nav` показывают два
+    /// вида, второму — `.shortcuts(false)`. Иначе сочетание забирает тот,
+    /// кто рисуется в кадре первым.
     #[must_use]
     pub fn shortcuts(mut self, on: bool) -> Self {
         self.shortcuts = on;
@@ -279,6 +294,15 @@ impl Sidebar {
         let mut mem: Mem = ctx.data_mut(|d| d.get_temp(mem_id)).unwrap_or_default();
         let anim_id = self.id.with("width");
         let mode = state.mode(&self.key);
+        let before = state.selected().cloned();
+
+        // 0. Сочетания пунктов — до всего, в том числе до раннего выхода
+        // `Hidden`: они работают в любом режиме.
+        let shortcut_action = if self.shortcuts {
+            shortcut::consume(&ctx, nav, state)
+        } else {
+            None
+        };
 
         // Список детей бывает только в рейке.
         if mode != NavMode::Mini
@@ -307,8 +331,8 @@ impl Sidebar {
             report_width(&ctx, &mut mem, wanted);
             ctx.data_mut(|d| d.insert_temp(mem_id, mem));
             return NavOutput {
-                action: None,
-                selected_changed: false,
+                action: shortcut_action,
+                selected_changed: state.selected() != before.as_ref(),
                 mode_changed: reveal,
                 width: wanted,
                 used_rect: rect,
@@ -317,7 +341,6 @@ impl Sidebar {
         mem.last_visible = Some(mode);
         let mini = mode == NavMode::Mini;
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
-        let before = state.selected().cloned();
         let mut s = Session::new(nav, state, mode);
 
         // 1. Клавиатура — только когда фокус на одной из строк панели.
@@ -602,7 +625,8 @@ impl Sidebar {
 
         let selected_changed = s.state.selected() != before.as_ref();
         NavOutput {
-            action: s.action,
+            // Клик/клавиатура этого кадра идут после сочетания и важнее.
+            action: s.action.or(shortcut_action),
             selected_changed,
             mode_changed,
             width: anim_w,

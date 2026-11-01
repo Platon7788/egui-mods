@@ -5,8 +5,22 @@ A navigation panel for [egui](https://github.com/emilk/egui) 0.37: `Sidebar`,
 
 Work in progress: `Sidebar` is available (rows, groups, selection, keyboard
 with a single Tab stop, AccessKit, scrolling with a pinned bottom group) in
-three modes: `Expanded`, `Mini` (an icon rail) and `Hidden`. Shortcuts, the
-theme bridge, `Rail` and `Switcher` land in the following stages.
+three modes: `Expanded`, `Mini` (an icon rail) and `Hidden`, with item
+shortcuts. The theme bridge, `Rail` and `Switcher` land in the following
+stages.
+
+- Item shortcuts (`Item::shortcut`) work globally, like a click: the item is
+  selected and its action comes back in `NavOutput::action`. They fire in every
+  mode (also `Mini` and `Hidden`) and for items inside collapsed groups or
+  branches; disabled and invisible items, and anything under a disabled or
+  invisible parent, do not fire; a container (`Item::container`) is never
+  selected and its shortcut is left to other widgets. The parsing policy is
+  shared with `egui-menu` (`egui_mods_core::shortcut::consume_first`): more
+  Alt/Shift first, `Ctrl+C/X/V` via `Event::Copy/Cut/Paste`, keys owned by a
+  focused `TextEdit` and modifier-less shortcuts are left to the field.
+  **One view per `Nav` owns the shortcuts:** when two views show the same
+  `Nav`, give the second one `.shortcuts(false)` (on by default); otherwise
+  whichever view is drawn first in the frame takes the shortcut.
 
 - Modes are stored per view in `NavState` (`set_mode(view, mode)`); the width
   change between modes is animated with `animate_value_with_time` and stops
