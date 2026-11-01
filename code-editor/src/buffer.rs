@@ -19,6 +19,9 @@ pub(crate) struct Buffer<'a> {
     pub hex_auto_space: bool,
     /// Предел длины в байтах UTF-8 ([`crate::EditorConfig::max_len`]).
     pub max_len: Option<usize>,
+    pub admission: Option<&'a dyn crate::EditAdmission>,
+    /// При замене выделения проверяем итоговую вставку, не промежуточное удаление.
+    pub replacing: bool,
     /// Текст до кадра ввода; задан вместе с `max_len`.
     pub frame_start: Option<&'a str>,
     /// Кадр отклонён: текст вернулся к `frame_start`, дальнейшие правки
@@ -80,6 +83,21 @@ impl TextBuffer for Buffer<'_> {
         if self.read_only || self.refused {
             return;
         }
+        let byte = self.text.byte_index_from_char_index(cursor.index).0;
+        let accepted = self.admission.map_or(Some(text.len()), |p| {
+            p.admit(self.text, byte..byte, text, true)
+        });
+        let Some(n) = accepted
+            .filter(|&n| n <= text.len() && text.is_char_boundary(n) && (text.is_empty() || n > 0))
+        else {
+            if let Some(start) = self.frame_start {
+                self.text.clear();
+                self.text.push_str(start);
+            }
+            self.refused = true;
+            return;
+        };
+        let text = &text[..n];
         self.insert_typed(cursor, text);
         // Предел проверяется после форматирования (отступ, пробелы HEX,
         // регистр). Отказ возвращает текст кадра целиком: удалённое
@@ -124,6 +142,20 @@ impl TextBuffer for Buffer<'_> {
     }
     fn delete_char_range(&mut self, range: Range<CharIndex>) {
         if !self.read_only && !self.refused {
+            if !self.replacing
+                && let Some(policy) = self.admission
+            {
+                let bytes = self.text.byte_index_from_char_index(range.start).0
+                    ..self.text.byte_index_from_char_index(range.end).0;
+                if policy.admit(self.text, bytes, "", false).is_none() {
+                    if let Some(start) = self.frame_start {
+                        self.text.clear();
+                        self.text.push_str(start);
+                    }
+                    self.refused = true;
+                    return;
+                }
+            }
             self.text.delete_char_range(range);
         }
     }
@@ -172,6 +204,8 @@ mod tests {
             uppercase: UppercaseMode::All,
             hex_auto_space: false,
             max_len: None,
+            admission: None,
+            replacing: false,
             frame_start: None,
             refused: false,
         }

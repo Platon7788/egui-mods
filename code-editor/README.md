@@ -240,3 +240,5 @@ Continuous repaint in this capture mode is deliberate and confined to the demo.
 The language/token modules are adapted from the user's Dear ImGui implementation;
 its license notice is retained in [NOTICE](NOTICE). Architecture and validation
 are recorded in [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
+
+Optional `CodeEditor::set_admission(Some(Arc<dyn EditAdmission>))` validates proposed insertions and `edit` calls using UTF-8 byte ranges. A policy may accept a whole prefix of newly inserted text; zero nonempty insertion is a refusal. Search replacements require full acceptance. Policies stay outside syntax highlighting. `set_text` and Undo/Redo restore exact snapshots without applying admission; consumers must validate loaded documents before executing them.

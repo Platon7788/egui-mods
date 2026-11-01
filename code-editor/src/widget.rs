@@ -120,6 +120,7 @@ struct FrameEvents {
     /// Навигация, Backspace/Delete и undo/redo текст не удлиняют (undo/redo
     /// предел не ограничивает).
     grows: bool,
+    deletes: bool,
     /// Paste или IME: данные не преобразуются и не форматируются.
     paste_or_ime: bool,
     /// IME commit непустого текста.
@@ -139,6 +140,12 @@ impl FrameEvents {
         for event in events {
             match event {
                 Event::Text(_) => scan.grows = true,
+                Event::Cut
+                | Event::Key {
+                    key: Key::Backspace | Key::Delete,
+                    pressed: true,
+                    ..
+                } => scan.deletes = true,
                 Event::Paste(_) => {
                     scan.grows = true;
                     scan.paste_or_ime = true;
@@ -232,6 +239,8 @@ struct Body<'a> {
     metrics: &'a Metrics,
     policy: InputPolicy,
     frame_start: Option<&'a str>,
+    admission: Option<&'a dyn crate::EditAdmission>,
+    replacing: bool,
     navigation: Option<CCursorRange>,
     reset_scroll: bool,
 }
@@ -280,6 +289,8 @@ impl CodeEditor {
                 metrics: &metrics,
                 policy,
                 frame_start: frame_start.as_ref().map(|start| start.text.as_str()),
+                admission: self.admission.as_deref(),
+                replacing: events.grows,
                 navigation,
                 reset_scroll,
             },
@@ -477,11 +488,14 @@ impl CodeEditor {
         events: &FrameEvents,
         focused: bool,
     ) -> Option<FrameStart> {
-        self.config.max_len?;
-        events.needs_snapshot(focused).then(|| FrameStart {
-            text: self.text.clone(),
-            state: TextEditState::load(ui.ctx(), editor_id),
-        })
+        if self.config.max_len.is_none() && self.admission.is_none() {
+            return None;
+        }
+        (events.needs_snapshot(focused) || (self.admission.is_some() && events.deletes && focused))
+            .then(|| FrameStart {
+                text: self.text.clone(),
+                state: TextEditState::load(ui.ctx(), editor_id),
+            })
     }
 
     /// TextBuffer не знает происхождения вставки. Смешанный кадр с Paste/IME
@@ -899,6 +913,8 @@ fn paint_body(ui: &mut Ui, body: Body<'_>) -> Painted {
         metrics,
         policy,
         frame_start,
+        admission,
+        replacing,
         navigation,
         reset_scroll,
     } = body;
@@ -936,6 +952,8 @@ fn paint_body(ui: &mut Ui, body: Body<'_>) -> Painted {
                             uppercase: policy.uppercase,
                             hex_auto_space: policy.hex_auto_space,
                             max_len: config.max_len,
+                            admission,
+                            replacing,
                             frame_start,
                             refused: false,
                         };

@@ -1410,3 +1410,148 @@ fn viewport_blank_space_accepts_focus_and_typing_for_empty_and_short_documents()
         }
     }
 }
+
+#[test]
+fn domain_admission_partial_paste_is_one_undo_and_refusal_restores_selection() {
+    struct Lines;
+    impl code_editor::EditAdmission for Lines {
+        fn admit(
+            &self,
+            text: &str,
+            range: std::ops::Range<usize>,
+            replacement: &str,
+            partial: bool,
+        ) -> Option<usize> {
+            if replacement.is_empty() {
+                return Some(0);
+            }
+            if text.len() - range.len() + replacement.len() <= 12 {
+                return Some(replacement.len());
+            }
+            if !partial {
+                return None;
+            }
+            let mut end = 0;
+            for line in replacement.split_inclusive('\n') {
+                if !line.ends_with('\n') || text.len() - range.len() + end + line.len() > 12 {
+                    break;
+                }
+                end += line.len();
+            }
+            (end > 0).then_some(end)
+        }
+    }
+    let rig = rig();
+    let mut editor = CodeEditor::new("AA\nZZ\n");
+    editor.set_admission(Some(Arc::new(Lines)));
+    editor.goto(1, 0);
+    focus(&rig, &mut editor);
+    rig.frame(vec![Event::Paste("BB\nCC\nDD\n".into())], |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "AA\nBB\nCC\nZZ\n");
+    rig.frame(ev::key(Key::Z, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "AA\nZZ\n");
+    rig.frame(
+        ev::key(
+            Key::Z,
+            Modifiers {
+                shift: true,
+                ..COMMAND
+            },
+        ),
+        |ui| {
+            editor.show(ui, "editor");
+        },
+    );
+    assert_eq!(editor.text(), "AA\nBB\nCC\nZZ\n");
+    rig.frame(ev::key(Key::A, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    let selected = editor.selected_text().to_owned();
+    rig.frame(vec![Event::Paste("no newline long text".into())], |ui| {
+        let o = editor.show(ui, "editor");
+        assert!(o.edit_refused);
+    });
+    assert_eq!(editor.text(), "AA\nBB\nCC\nZZ\n");
+    assert_eq!(editor.selected_text(), selected);
+    assert_eq!(
+        editor.edit(0..0, "XX"),
+        Err(code_editor::EditError::Admission)
+    );
+    editor.search.query = "AA".into();
+    editor.search.replacement = "too long replacement".into();
+    assert_eq!(editor.replace_all(), 0);
+}
+
+#[test]
+fn admission_refusal_undo_matches_native_selection_history_oracle() {
+    struct RejectLong;
+    impl code_editor::EditAdmission for RejectLong {
+        fn admit(
+            &self,
+            text: &str,
+            range: std::ops::Range<usize>,
+            replacement: &str,
+            _partial: bool,
+        ) -> Option<usize> {
+            (text.len() - range.len() + replacement.len() <= 12).then_some(replacement.len())
+        }
+    }
+    fn scenario(refuse: bool) -> Vec<String> {
+        let rig = rig();
+        let mut editor = CodeEditor::new("AA\nZZ\n");
+        editor.set_admission(Some(Arc::new(RejectLong)));
+        editor.goto(1, 0);
+        focus(&rig, &mut editor);
+        rig.frame(vec![Event::Paste("BB\nCC\n".into())], |ui| {
+            editor.show(ui, "editor");
+        });
+        rig.frame(ev::key(Key::Z, COMMAND), |ui| {
+            editor.show(ui, "editor");
+        });
+        rig.frame(
+            ev::key(
+                Key::Z,
+                Modifiers {
+                    shift: true,
+                    ..COMMAND
+                },
+            ),
+            |ui| {
+                editor.show(ui, "editor");
+            },
+        );
+        rig.frame(ev::key(Key::A, COMMAND), |ui| {
+            editor.show(ui, "editor");
+        });
+        let selected = editor.selected_text().to_owned();
+        rig.frame(
+            if refuse {
+                vec![Event::Paste("no newline long text".into())]
+            } else {
+                vec![]
+            },
+            |ui| {
+                let out = editor.show(ui, "editor");
+                assert_eq!(out.edit_refused, refuse);
+            },
+        );
+        assert_eq!(editor.selected_text(), selected);
+        let mut trace = vec![editor.text().to_owned()];
+        for _ in 0..3 {
+            rig.frame(ev::key(Key::Z, COMMAND), |ui| {
+                editor.show(ui, "editor");
+            });
+            trace.push(editor.text().to_owned());
+        }
+        trace
+    }
+    assert_eq!(
+        scenario(true),
+        scenario(false),
+        "refused edit must preserve the native undo sequence, including cursor-only snapshots"
+    );
+}

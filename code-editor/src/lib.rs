@@ -145,6 +145,22 @@ pub enum MarkerKind {
     Breakpoint,
 }
 
+/// Доменная проверка правки без зависимости редактора от формата документа.
+/// Возвращает длину принятого префикса replacement в байтах UTF-8 или None.
+/// Частичный префикс допустим только при partial=true; 0 при непустой вставке
+/// означает отказ, включая восстановление заменяемого выделения. Загрузка
+/// set_text и точные снимки Undo/Redo намеренно не преобразуются.
+pub trait EditAdmission: Send + Sync {
+    /// range относится к исходному text; буфер и границы UTF-8 уже проверены.
+    fn admit(
+        &self,
+        text: &str,
+        range: Range<usize>,
+        replacement: &str,
+        partial: bool,
+    ) -> Option<usize>;
+}
+
 /// Причина отказа программной правки. Отказ не меняет текст и undo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -155,6 +171,8 @@ pub enum EditError {
     InvalidRange,
     /// Документ перерос бы [`EditorConfig::max_len`].
     TooLong,
+    /// Доменная политика отклонила правку.
+    Admission,
 }
 
 /// Маркер с пояснением; номер строки отсчитывается от нуля.
@@ -188,6 +206,7 @@ pub struct CodeEditor {
     /// Подписи панели поиска.
     pub labels: EditorLabels,
     text: String,
+    admission: Option<std::sync::Arc<dyn EditAdmission>>,
     saved: String,
     modified: bool,
     revision: u64,
@@ -238,6 +257,7 @@ impl CodeEditor {
             theme: EditorTheme::default(),
             search: SearchState::default(),
             labels: EditorLabels::default(),
+            admission: None,
             saved: text.clone(),
             text,
             modified: false,
@@ -258,6 +278,32 @@ impl CodeEditor {
         };
         editor.index_lines();
         editor
+    }
+
+    /// Установить доменную политику ввода и программных правок. По умолчанию отсутствует.
+    pub fn set_admission(&mut self, admission: Option<std::sync::Arc<dyn EditAdmission>>) {
+        self.admission = admission;
+    }
+
+    fn admitted_len(
+        &self,
+        range: Range<usize>,
+        replacement: &str,
+        partial: bool,
+    ) -> Result<usize, EditError> {
+        let len = self
+            .admission
+            .as_ref()
+            .map_or(Some(replacement.len()), |p| {
+                p.admit(&self.text, range, replacement, partial)
+            });
+        len.filter(|&n| {
+            n <= replacement.len()
+                && replacement.is_char_boundary(n)
+                && (partial || n == replacement.len())
+                && (replacement.is_empty() || n > 0)
+        })
+        .ok_or(EditError::Admission)
     }
 
     /// Текущий документ (исходные UTF-8 байты, включая CRLF).
@@ -372,6 +418,9 @@ impl CodeEditor {
     /// - [`EditError::TooLong`] — документ стал бы длиннее
     ///   [`EditorConfig::max_len`] (и длиннее, чем был).
     ///
+    /// - [`EditError::Admission`] — доменная политика отказала в правке.
+    ///
+    /// При политике допуска может быть принят только префикс replacement.
     /// При любой ошибке текст, курсор и undo не меняются.
     pub fn edit(&mut self, range: Range<usize>, replacement: &str) -> Result<bool, EditError> {
         if self.config.read_only {
@@ -383,6 +432,8 @@ impl CodeEditor {
         if previous == replacement {
             return Ok(false);
         }
+        let accepted = self.admitted_len(range.clone(), replacement, true)?;
+        let replacement = &replacement[..accepted];
         if self.exceeds_limit(self.text.len() - range.len() + replacement.len()) {
             return Err(EditError::TooLong);
         }
@@ -479,7 +530,9 @@ impl CodeEditor {
             self.search.options,
         );
         if text != self.text {
-            if self.exceeds_limit(text.len()) {
+            if self.exceeds_limit(text.len())
+                || self.admitted_len(0..self.text.len(), &text, false).is_err()
+            {
                 self.edit_refused = true;
                 return 0;
             }
@@ -505,6 +558,13 @@ impl CodeEditor {
             return false;
         }
         if self.text[range.clone()] == self.search.replacement {
+            return false;
+        }
+        if self
+            .admitted_len(range.clone(), &self.search.replacement, false)
+            .is_err()
+        {
+            self.edit_refused = true;
             return false;
         }
         if self.exceeds_limit(self.text.len() - range.len() + self.search.replacement.len()) {
