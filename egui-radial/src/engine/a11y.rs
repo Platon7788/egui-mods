@@ -32,7 +32,7 @@
 use egui::accesskit::{Action, Node, Rect as AkRect, Role, Toggled};
 use egui::{Context, Event, Id, Rect, Ui};
 
-use crate::model::{Focus, NodeKind, Radial};
+use crate::model::{Badge, Focus, NodeKind, Radial};
 
 use super::Engine;
 use super::command::Command;
@@ -49,6 +49,8 @@ const TEXT_MORE: &str = "Ещё";
 const TEXT_BACK: &str = "К началу";
 /// Описание узла с удержанием после первого AccessKit `Click`.
 const TEXT_CONFIRM: &str = "Нажмите ещё раз для подтверждения";
+/// Префикс числа бейджа в описании шага.
+const TEXT_BADGE: &str = "Счётчик: ";
 
 /// Роль корня панели по размещению (спека §7.8): `show`/`show_in` —
 /// навигация (U1, U2, U7), `show_popup` — меню (U3), `show_hud` — панель
@@ -225,6 +227,17 @@ impl<A> Describer<'_, '_, A> {
             NodeKind::Container => {
                 n.set_role(item_role);
                 n.add_action(Action::Click);
+            }
+        }
+        if let Some(Badge::Count(c)) = d.badge() {
+            // Полное число бейджа (на экране — «99+»): значением, а у шага,
+            // чьё значение — число шага, — описанием (если не занято).
+            if matches!(d.kind(), NodeKind::Stepper { .. }) {
+                if self.armed != Some(key) {
+                    n.set_description(format!("{TEXT_BADGE}{c}"));
+                }
+            } else {
+                n.set_value(c.to_string());
             }
         }
         if r.flags.has_children {

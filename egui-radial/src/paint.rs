@@ -24,6 +24,10 @@
 //!   когда комета стоит, угол приводится `anim::normalize_accumulated` с
 //!   нулевым временем (без кадра).
 //!
+//! - живые значения (`engine::live`) — кольцо прогресса/индикатора и статус
+//!   хаба развёртываются `animate_value_with_time` к новому значению, бейдж
+//!   «подпрыгивает» одним затухающим значением; только при смене данных.
+//!
 //! `.animate(false)` и нулевой `anim_secs` передают нулевое время — итоговое
 //! состояние рисуется в том же кадре.
 
@@ -39,6 +43,7 @@ use crate::engine::controls;
 use crate::engine::frame::{
     Flags, Frame, Item, ItemKind, StatusLive, StatusTitle, TargetKey, status,
 };
+use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
 use crate::geom::{self, Class, Shape};
 use crate::model::{Badge, Glyph, Hub, Labels, NodeData, NodeKind, Radial, RadialId, Selection};
 use crate::style::RadialStyle;
@@ -49,6 +54,12 @@ const RING_K: f32 = 0.9 / 0.55;
 const COMET_K: f32 = 0.8 / 0.55;
 const CHIP_K: f32 = 0.45 / 0.55;
 const CHIP_STAGGER_K: f32 = 45.0 / 40.0;
+/// Живые значения: развёртка кольца 0,45 с и «подпрыгивание» бейджа 0,35 с
+/// при 0,55 с у узлов.
+const LIVE_RING_K: f32 = 0.45 / 0.55;
+const LIVE_BUMP_K: f32 = 0.35 / 0.55;
+/// Наибольший прирост размера бейджа при «подпрыгивании».
+const BUMP_AMP: f32 = 0.3;
 /// Непрозрачность приглушённого фильтром узла.
 const DIM: f32 = 0.26;
 /// Множитель цветов выключенной панели.
@@ -93,6 +104,8 @@ pub(crate) struct PaintMemory {
     chip_parent: Option<RadialId>,
     /// Накопленный угол кометы (цель анимации), градусы.
     comet: Option<f32>,
+    /// Живые значения: последнее увиденное у узлов и хаба.
+    live: LiveMemory,
 }
 
 /// Вход рисования.
@@ -509,24 +522,31 @@ pub(crate) fn paint<A>(
         k: scale_of(inp.square.width()),
         fade: if inp.enabled { 1.0 } else { PANEL_DISABLED },
     };
-    let t = timing(ui.ctx(), &sc, engine, mem);
+    let ctx = ui.ctx();
+    let t = timing(ctx, &sc, engine, mem);
+    let lt = live_times(&sc);
     let hub_class = inp.class == Class::Hub;
     if !hub_class && t.expand > 0.0 {
         paint_ring(&sc, t);
-        paint_comet(ui.ctx(), &sc, mem, t);
-        paint_nodes(&sc, t);
+        paint_comet(ctx, &sc, mem, t);
+        paint_nodes(ctx, &sc, &mut mem.live, lt, t);
     }
     if let Shape::Circle { c, r } = engine.decor().hub {
         let turn = if hub_class { 0.0 } else { t.expand };
+        let hub = inp.hub;
+        let hl = mem
+            .live
+            .see(ctx, inp.instance, LiveKey::Hub, hub.progress, hub.badge, lt);
         if inp.expand.is_some() && !hub_class && t.expand < 1.0 {
             // Popup появляется и исчезает целиком: хаб — вместе с раскрытием.
             let mut hp = painter.clone();
             hp.multiply_opacity(t.expand);
-            paint_hub(&Scene { painter: &hp, ..sc }, c, r, turn);
+            paint_hub(&Scene { painter: &hp, ..sc }, c, r, turn, hl);
         } else {
-            paint_hub(&sc, c, r, turn);
+            paint_hub(&sc, c, r, turn, hl);
         }
     }
+    mem.live.prune(radial);
     if !hub_class {
         paint_chips(&sc, engine, t);
         if !sc.frame.collapsed && t.expand > 0.0 {
@@ -590,6 +610,15 @@ fn timing<A>(
         per: a / node_span,
         chips: (1.0 - (mem.chip_phase - v).abs()).clamp(0.0, 1.0),
         chip_per: chip_secs / chip_span,
+    }
+}
+
+/// Длительности живых значений (нулевые без анимации).
+fn live_times<A>(sc: &Scene<'_, '_, '_, '_, A>) -> LiveTimes {
+    let a = if sc.inp.animate { sc.st.anim_secs } else { 0.0 };
+    LiveTimes {
+        ring: a * LIVE_RING_K,
+        bump: a * LIVE_BUMP_K,
     }
 }
 
@@ -679,11 +708,19 @@ struct NodePaint<'d, 'a, A> {
     focused: bool,
     /// Доля идущего удержания этого узла.
     hold: Option<f32>,
+    /// Живые значения: кольцо (анимированное) и «подпрыгивание» бейджа.
+    live: Live,
     data: Option<&'d NodeData<'a, A>>,
 }
 
 /// Узлы кольца и их подписи.
-fn paint_nodes<A>(sc: &Scene<'_, '_, '_, '_, A>, t: Timing) {
+fn paint_nodes<A>(
+    ctx: &egui::Context,
+    sc: &Scene<'_, '_, '_, '_, A>,
+    lm: &mut LiveMemory,
+    lt: LiveTimes,
+    t: Timing,
+) {
     let n = sc.frame.items.len().min(sc.slots.len());
     let nodes = sc.radial.nodes_slice();
     for (i, (slot, item)) in sc.slots.iter().zip(&sc.frame.items).enumerate() {
@@ -697,6 +734,30 @@ fn paint_nodes<A>(sc: &Scene<'_, '_, '_, '_, A>, t: Timing) {
         let q = anim::spring_overshoot(p);
         let scale = NODE_SCALE0 + (1.0 - NODE_SCALE0) * q;
         let (c, _) = circle_of(slot.shape);
+        let data = match item.kind {
+            ItemKind::Node { index } => nodes.get(index).map(|nd| nd.data()),
+            ItemKind::Nav { .. } => None,
+        };
+        let live = match data {
+            Some(d) => {
+                let ring = match *d.kind() {
+                    NodeKind::Gauge { value } => value,
+                    _ => d.progress(),
+                };
+                lm.see(
+                    ctx,
+                    sc.inp.instance,
+                    LiveKey::Node(d.id()),
+                    ring,
+                    d.badge(),
+                    lt,
+                )
+            }
+            None => Live {
+                ring: None,
+                bump: 0.0,
+            },
+        };
         let np = NodePaint {
             shape: placed(slot.shape, sc.center + (c - sc.center) * q, scale),
             scale,
@@ -707,10 +768,8 @@ fn paint_nodes<A>(sc: &Scene<'_, '_, '_, '_, A>, t: Timing) {
             hot: sc.inp.enabled && on && sc.inp.hovered == Some(key),
             focused: sc.inp.focus == Some(key),
             hold: hold_of(sc.inp, key),
-            data: match item.kind {
-                ItemKind::Node { index } => nodes.get(index).map(|nd| nd.data()),
-                ItemKind::Nav { .. } => None,
-            },
+            live,
+            data,
         };
         paint_node(sc, item, &np);
         paint_label(sc, slot, item, &np);
@@ -795,11 +854,7 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
                 let at = pos + vec2(0.0, rr * 0.62);
                 toggle_mark(p, at, (3.0 * u).max(1.5), on, st, a);
             }
-            let ring_value = match *d.kind() {
-                NodeKind::Gauge { value } => value,
-                _ => d.progress(),
-            };
-            if let Some(v) = ring_value {
+            if let Some(v) = np.live.ring {
                 progress_ring(p, pos, rr, v, k, mul(st.accent, a));
             }
             if let Some(t) = np.hold {
@@ -807,6 +862,7 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
                 progress_ring(p, pos, rr - 3.0 * k, t, k, mul(st.fg_hover, a));
             }
             if let Some(b) = d.badge() {
+                let u = u * live::bump_scale(np.live.bump, BUMP_AMP);
                 badge(p, pos, rr, b, st, u, a);
             }
         }
@@ -876,8 +932,9 @@ fn paint_label<A>(
 }
 
 /// Хаб: плюс, повёрнутый в × по раскрытию; свёрнутая — значок-статус `Hub`;
-/// бейдж и прогресс хаба — всегда.
-fn paint_hub<A>(sc: &Scene<'_, '_, '_, '_, A>, hc: Pos2, hr: f32, expand: f32) {
+/// бейдж и прогресс хаба — всегда (живые: `live` — анимированный прогресс и
+/// «подпрыгивание» бейджа).
+fn paint_hub<A>(sc: &Scene<'_, '_, '_, '_, A>, hc: Pos2, hr: f32, expand: f32, live: Live) {
     let (p, st, k, fade) = (sc.painter, sc.st, sc.k, sc.fade);
     let hub = sc.inp.hub;
     let hot = sc.inp.enabled && sc.inp.hovered == Some(TargetKey::Hub);
@@ -911,11 +968,12 @@ fn paint_hub<A>(sc: &Scene<'_, '_, '_, '_, A>, hc: Pos2, hr: f32, expand: f32) {
             p.line_segment([hc - v, hc + v], s);
         }
     }
-    if let Some(v) = hub.progress {
+    if let Some(v) = live.ring {
         progress_ring(p, hc, hr, v, k, mul(st.accent, fade));
     }
     if let Some(b) = hub.badge {
-        badge(p, hc, hr, b, st, k, fade);
+        let u = k * live::bump_scale(live.bump, BUMP_AMP);
+        badge(p, hc, hr, b, st, u, fade);
     }
 }
 
