@@ -1,6 +1,7 @@
 //! Демо egui-radial: орбита во вкладке (U1/U2), два независимых HUD над
 //! «радаром» (U8), палитра по Ctrl+Space (U3) и узкая док-панель с классами
-//! размера (U7). Слева — пульт (тема, подписи, ёмкость, размер,
+//! размера (U7), панели во вкладке-родителе (рамка `Host::Rect`, перенос,
+//! закрепление у якорей, две вкладки со своими положениями). Слева — пульт (тема, подписи, ёмкость, размер,
 //! `fill_opacity`, подложка, анимация), живое событие «+1 загрузка, профайлер
 //! +17 %», счётчик кадров (демо само кадров не просит — в покое он стоит) и
 //! журнал `RadialEvent`.
@@ -10,7 +11,7 @@
 //! ```
 //!
 //! Переменные окружения (для воспроизводимых скриншотов):
-//! `RADIAL_DEMO_TAB=hud|popup|dock`, `RADIAL_DEMO_PACK=<id пака>`,
+//! `RADIAL_DEMO_TAB=hud|popup|dock|host`, `RADIAL_DEMO_PACK=<id пака>`,
 //! `RADIAL_DEMO_LIGHT=1` (первый светлый пак), `RADIAL_DEMO_FILTER=<строка>`,
 //! `RADIAL_DEMO_COLLAPSED=1`, `RADIAL_DEMO_OPEN=<id узла>` (раскрытые чипы,
 //! например `memory`), `RADIAL_DEMO_SELECT=<id узла>`, `RADIAL_DEMO_SIZE=<pt>`,
@@ -19,7 +20,10 @@
 //! `RADIAL_DEMO_BACKDROP=1`, `RADIAL_DEMO_NOANIM=1`, `RADIAL_DEMO_POPUP=1`
 //! (палитра открыта), `RADIAL_DEMO_HUD_COLLAPSED=1`,
 //! `RADIAL_DEMO_HUD_OPEN=b.mode`, `RADIAL_DEMO_BATTLE=1` (автобой идёт),
-//! `RADIAL_DEMO_SPEED=<0.25..4>` (скорость анимаций), `RADIAL_DEMO_SLOW=1` (×0.25).
+//! `RADIAL_DEMO_SPEED=<0.25..4>` (скорость анимаций), `RADIAL_DEMO_SLOW=1` (×0.25),
+//! `RADIAL_DEMO_HOST_W=<0.3..1>` / `RADIAL_DEMO_HOST_H=<0.3..1>` (размер рамки
+//! вкладки-родителя), `RADIAL_DEMO_INNER=2` (вторая внутренняя вкладка),
+//! `RADIAL_DEMO_PINMODE=off|corners|grid` (по умолчанию магнит к 9 якорям).
 
 mod app;
 mod model;

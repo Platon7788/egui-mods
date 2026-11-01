@@ -11,7 +11,8 @@ use egui::{
     Panel, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 use egui_radial::{
-    Class, Labels, Orbit, Radial, RadialEvent, RadialId, RadialState, RadialStyle, Selection, Size,
+    Anchor, Anchors, Class, Host, Labels, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId,
+    RadialState, RadialStyle, Selection, Size,
 };
 
 use crate::model::{Act, Camera, Mode, Model};
@@ -28,6 +29,41 @@ enum Tab {
     Hud,
     Popup,
     Dock,
+    Host,
+}
+
+/// Режим закрепления на вкладке «Панель во вкладке-родителе».
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PinMode {
+    Off,
+    Nine,
+    Corners,
+    Grid,
+}
+
+impl PinMode {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Off => "Выкл",
+            Self::Nine => "Магнит: 9 якорей",
+            Self::Corners => "Магнит: углы",
+            Self::Grid => "Сетка 40",
+        }
+    }
+
+    fn pinning(self) -> Pinning<'static> {
+        match self {
+            Self::Off => Pinning::Off,
+            Self::Nine => Pinning::snap(),
+            Self::Corners => Pinning::Snap {
+                threshold: 28.0,
+                unpin_distance: 40.0,
+                margin: 12.0,
+                anchors: Anchors::Corners,
+            },
+            Self::Grid => Pinning::Grid { step: 40.0 },
+        }
+    }
 }
 
 impl Tab {
@@ -37,6 +73,7 @@ impl Tab {
             Self::Hud => "HUD над радаром",
             Self::Popup => "Попап по Ctrl+Space",
             Self::Dock => "Узкая док-панель",
+            Self::Host => "Панель во вкладке-родителе",
         }
     }
 }
@@ -72,6 +109,14 @@ pub struct App {
     quick_state: RadialState,
     palette_state: RadialState,
     dock_state: RadialState,
+    /// Вкладка-родитель: активная внутренняя вкладка, состояния и `Id`
+    /// панелей двух вкладок, размер рамки (доли тела), режим закрепления.
+    inner_tab: usize,
+    tab_states: [RadialState; 2],
+    tab_ids: [Id; 2],
+    host_w: f32,
+    host_h: f32,
+    pin_mode: PinMode,
     popup_open: bool,
     popup_anchor: Pos2,
     battle_id: Id,
@@ -129,6 +174,12 @@ impl App {
         if let Some(open) = env("RADIAL_DEMO_HUD_OPEN") {
             battle_state.set_open(Some(RadialId::new(open.as_str())));
         }
+        let mut tab_states = [RadialState::default(), RadialState::default()];
+        // Первая вкладка начинает закреплённой в правом нижнем углу.
+        tab_states[0].placement = Some(Placement::Pinned {
+            anchor: Anchor::BottomRight,
+            margin: 12.0,
+        });
         let mut model = Model::new();
         if flag("RADIAL_DEMO_BATTLE") {
             model.battle_on = true;
@@ -141,6 +192,7 @@ impl App {
                 Some("hud") => Tab::Hud,
                 Some("popup") => Tab::Popup,
                 Some("dock") => Tab::Dock,
+                Some("host") => Tab::Host,
                 _ => Tab::Orbit,
             },
             query: env("RADIAL_DEMO_FILTER").unwrap_or_default(),
@@ -166,6 +218,20 @@ impl App {
             quick_state: RadialState::default(),
             palette_state: RadialState::default(),
             dock_state: RadialState::default(),
+            inner_tab: usize::from(env("RADIAL_DEMO_INNER").as_deref() == Some("2")),
+            tab_states,
+            tab_ids: [
+                Id::unique(("radial-demo.tab-hud", 1)),
+                Id::unique(("radial-demo.tab-hud", 2)),
+            ],
+            host_w: num("RADIAL_DEMO_HOST_W", 1.0).clamp(0.3, 1.0),
+            host_h: num("RADIAL_DEMO_HOST_H", 1.0).clamp(0.3, 1.0),
+            pin_mode: match env("RADIAL_DEMO_PINMODE").as_deref() {
+                Some("off") => PinMode::Off,
+                Some("corners") => PinMode::Corners,
+                Some("grid") => PinMode::Grid,
+                _ => PinMode::Nine,
+            },
             popup_open: flag("RADIAL_DEMO_POPUP"),
             popup_anchor: pos2(f32::NAN, f32::NAN),
             battle_id: Id::unique(("radial-demo.battle", 1)),
@@ -220,6 +286,7 @@ impl App {
             Tab::Hud => self.radar(ui),
             Tab::Popup => popup_help(ui),
             Tab::Dock => self.dock_tab(ui),
+            Tab::Host => self.host_tab(ui),
         });
         if self.tab == Tab::Hud {
             self.huds(&ctx);
@@ -543,7 +610,7 @@ impl App {
     fn tabs(&mut self, ui: &mut Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            for tab in [Tab::Orbit, Tab::Hud, Tab::Popup, Tab::Dock] {
+            for tab in [Tab::Orbit, Tab::Hud, Tab::Popup, Tab::Dock, Tab::Host] {
                 ui.selectable_value(&mut self.tab, tab, tab.title());
             }
             ui.separator();
@@ -753,7 +820,7 @@ impl App {
             rect.left_top() + vec2(12.0, 10.0),
             Align2::LEFT_TOP,
             "Пустое место панелей пропускает клик, тягу и колесо к радару. Хаб автобоя \
-             переносится тягой.",
+             переносится тягой и закрепляется у краёв радара.",
             FontId::proportional(12.0),
             st.fg_dim,
         );
@@ -775,6 +842,8 @@ impl App {
             .animation_speed(self.speed())
             .backdrop(self.backdrop)
             .movable(true)
+            .host(Host::Rect(r))
+            .pinning(Pinning::snap())
             .wheel_step(true)
             .hub(self.model.battle_hub())
             .anchor(pos2(r.left() + battle_d * 0.5 + 24.0, r.center().y))
@@ -891,6 +960,113 @@ impl App {
     }
 }
 
+impl App {
+    /// Панель во вкладке-родителе (спека §6.1): у каждой из двух внутренних
+    /// вкладок своя HUD-панель в рамке `Host::Rect(тело вкладки)` со своим
+    /// `RadialState` (положение, закрепление); скрытая вкладка просто не
+    /// вызывает `show_hud`. Размер рамки — ползунки.
+    fn host_tab(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Рамка");
+            ui.add(egui::Slider::new(&mut self.host_w, 0.3..=1.0).text("ширина"));
+            ui.add(egui::Slider::new(&mut self.host_h, 0.3..=1.0).text("высота"));
+        });
+        ui.horizontal(|ui| {
+            ui.label("Закрепление");
+            for m in [PinMode::Nine, PinMode::Corners, PinMode::Grid, PinMode::Off] {
+                ui.selectable_value(&mut self.pin_mode, m, m.title());
+            }
+        });
+        let state_text = |s: &RadialState| match s.placement {
+            Some(Placement::Pinned { anchor, .. }) => format!("Pinned({anchor:?})"),
+            Some(Placement::Floating { frac, .. }) => {
+                format!("Floating({:.2}, {:.2})", frac.x, frac.y)
+            }
+            _ => "начальное (по центру)".to_owned(),
+        };
+        ui.label(
+            RichText::new(format!(
+                "Вкладка 1: {} · Вкладка 2: {}",
+                state_text(&self.tab_states[0]),
+                state_text(&self.tab_states[1])
+            ))
+            .monospace(),
+        );
+        ui.label(
+            RichText::new(
+                "Тяните хаб: призраки якорей видны только во время тяги, у якоря панель \
+                 прилипает, отпустите — Pinned. Закреплённая следует за рамкой; тяга дальше \
+                 40 pt — Unpinned. Ctrl+D — DockRequested (слот выбирает приложение).",
+            )
+            .weak(),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (i, name) in ["Вкладка 1", "Вкладка 2"].into_iter().enumerate() {
+                ui.selectable_value(&mut self.inner_tab, i, name);
+            }
+        });
+        let avail = ui.available_rect_before_wrap();
+        let body = Rect::from_min_size(
+            avail.min,
+            vec2(avail.width() * self.host_w, avail.height() * self.host_h),
+        );
+        ui.allocate_rect(avail, Sense::hover());
+        let style = self.style();
+        let painter = ui.painter();
+        painter.rect_filled(body, CornerRadius::same(6), ui.visuals().extreme_bg_color);
+        painter.rect_stroke(
+            body,
+            CornerRadius::same(6),
+            Stroke::new(1.0, style.line),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            body.left_top() + vec2(12.0, 10.0),
+            Align2::LEFT_TOP,
+            format!(
+                "Тело вкладки {} — рамка Host::Rect {:.0} × {:.0}",
+                self.inner_tab + 1,
+                body.width(),
+                body.height()
+            ),
+            FontId::proportional(12.0),
+            style.fg_dim,
+        );
+
+        let i = self.inner_tab;
+        let radial = self.model.quick();
+        let glyph = if i == 0 {
+            egui_icons::icons::ICON_BOLT
+        } else {
+            egui_icons::icons::ICON_APPS
+        };
+        let d = 240.0_f32.min(body.height() - 8.0).max(160.0);
+        let ctx = ui.ctx().clone();
+        let out = Orbit::new("tab-hud")
+            .style(style)
+            .size(Size::Fixed(d))
+            .selection(Selection::Momentary)
+            .labels(self.labels)
+            .animate(self.animate)
+            .animation_speed(self.speed())
+            .backdrop(self.backdrop)
+            .hub(egui_radial::Hub::new().glyph(crate::model::glyph(glyph)))
+            .movable(true)
+            .host(Host::Rect(body))
+            .pinning(self.pin_mode.pinning())
+            .dock_request_key(Some(KeyboardShortcut::new(Modifiers::CTRL, Key::D)))
+            .show_hud(&ctx, self.tab_ids[i], &radial, &mut self.tab_states[i]);
+        let src = if i == 0 {
+            "вкладка 1"
+        } else {
+            "вкладка 2"
+        };
+        self.log_events(src, &radial, &out.events);
+        self.apply_quick(&out.events);
+    }
+}
+
 fn popup_help(ui: &mut Ui) {
     ui.add_space(12.0);
     ui.heading("Палитра у указателя");
@@ -920,6 +1096,9 @@ fn describe(radial: &Radial<'_, Act>, e: &RadialEvent<Act>) -> String {
         RadialEvent::PageChanged(p) => format!("PageChanged({p})"),
         RadialEvent::Collapsed(c) => format!("Collapsed({c})"),
         RadialEvent::Moved(p) => format!("Moved({:.0}, {:.0})", p.x, p.y),
+        RadialEvent::Pinned(a) => format!("Pinned({a:?})"),
+        RadialEvent::Unpinned => "Unpinned".to_owned(),
+        RadialEvent::DockRequested => "DockRequested".to_owned(),
         RadialEvent::HubClicked => "HubClicked".to_owned(),
         RadialEvent::Closed => "Closed".to_owned(),
         RadialEvent::HoldProgress { id, t } => format!("HoldProgress({}, {t:.2})", name(id)),

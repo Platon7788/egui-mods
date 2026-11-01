@@ -21,7 +21,7 @@
 //!   Каждое открытие (после полного закрытия) — как у обычного меню: чипы
 //!   закрыты (`RadialState::open = None`), roving-фокус на хабе.
 
-use egui::{Context, Id, LayerId, Pos2, Rect, Vec2};
+use egui::{Context, Id, LayerId, Order, Pos2, Rect, Vec2};
 
 use crate::RadialOutput;
 use crate::engine::a11y::PanelRole;
@@ -33,7 +33,8 @@ use crate::orbit::Orbit;
 use crate::paint::expand_id;
 use crate::state::RadialState;
 
-use super::layer::{self, clamp_center};
+use super::layer;
+use super::pin::clamp_to_host;
 use super::{Place, panel};
 
 /// Popup между кадрами (в `Memory` рядом с записью экземпляра).
@@ -107,10 +108,10 @@ impl Orbit<'_> {
         pm.open = open;
         state.collapsed = false;
 
-        let layer = LayerId::new(self.order, instance);
+        let layer = LayerId::new(self.order.unwrap_or(Order::Foreground), instance);
         let content = ctx.content_rect();
         let d = self.size.diameter(content.size());
-        let square = Rect::from_center_size(clamp_center(anchor, d, content), Vec2::splat(d));
+        let square = Rect::from_center_size(clamp_to_host(anchor, d, content), Vec2::splat(d));
         let place = Place {
             request_focus: self.request_focus || (rising && focus != Focus::Off),
             escape_unfocused: true,
@@ -120,7 +121,7 @@ impl Orbit<'_> {
             reset: rising && !pm.shown,
             ..Place::layer(&self, square, content, PanelRole::Menu, focus)
         };
-        let mut ui = layer::layer_ui(ctx, layer);
+        let mut ui = layer::layer_ui(ctx, layer, content);
         let (mut out, extra) = panel(&self, &mut ui, instance, &place, radial, state);
         drop(ui);
 

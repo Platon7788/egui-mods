@@ -11,7 +11,8 @@
 //! [`Size`], рисование орбиты (кольцо, комета, узлы, чипы, подписи, строка
 //! состояния, хаб со статусом) с анимацией раскрытия; клавиатура (одна
 //! остановка Tab, roving-фокус, сочетания узлов) и дерево AccessKit;
-//! размещения над миром [`Orbit::show_hud`] (свой слой, перенос) и
+//! размещения над миром [`Orbit::show_hud`] (свой слой, рамка [`Host`],
+//! перенос, закрепление у якорей [`Pinning`], положение [`Placement`]) и
 //! [`Orbit::show_popup`] (палитра с закрытием и возвратом фокуса);
 //! элементы управления — переключатель, шаг (половины, ←/→, колесо),
 //! индикатор и подтверждение удержанием (`hold_to_confirm`); живые значения
@@ -36,5 +37,7 @@ pub use model::{
 };
 pub use orbit::Orbit;
 pub use place::Size;
+pub use place::pin;
+pub use place::pin::{Anchor, Anchors, Host, Pinning, Placement};
 pub use state::RadialState;
 pub use style::RadialStyle;

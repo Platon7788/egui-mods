@@ -7,10 +7,11 @@
 //! (`crate::place::hud`), `show_popup` (`crate::place::popup`); рисование —
 //! `crate::paint`.
 
-use egui::{Align2, AsIdSalt, IdSalt, Order, Pos2, Vec2};
+use egui::{Align2, AsIdSalt, IdSalt, KeyboardShortcut, Order, Pos2, Vec2};
 
 use crate::model::{Focus, Hub, Labels, Selection};
 use crate::place::Size;
+use crate::place::pin::{Host, Pinning, Placement};
 use crate::style::RadialStyle;
 
 /// Круговая панель «Орбита» (спека §9.1): узлы на кольце вокруг хаба.
@@ -58,7 +59,13 @@ pub struct Orbit<'a> {
     pub(crate) shortcuts: bool,
     pub(crate) request_focus: bool,
     pub(crate) movable: bool,
-    pub(crate) order: Order,
+    /// `None` — умолчание: `Middle` у HUD с `Host::Rect`, иначе `Foreground`.
+    pub(crate) order: Option<Order>,
+    pub(crate) host: Host,
+    pub(crate) pinning: Pinning<'a>,
+    /// Начальное положение HUD, пока `RadialState::placement` пуст.
+    pub(crate) placement: Option<Placement>,
+    pub(crate) dock_request_key: Option<KeyboardShortcut>,
     pub(crate) anchor: Option<Pos2>,
     pub(crate) offset: Vec2,
     pub(crate) close_on_click_outside: bool,
@@ -90,7 +97,11 @@ impl<'a> Orbit<'a> {
             shortcuts: false,
             request_focus: false,
             movable: false,
-            order: Order::Foreground,
+            order: None,
+            host: Host::Screen,
+            pinning: Pinning::Off,
+            placement: None,
+            dock_request_key: None,
             anchor: None,
             offset: Vec2::ZERO,
             close_on_click_outside: true,
@@ -211,7 +222,7 @@ impl<'a> Orbit<'a> {
     }
 
     /// Положение квадрата в избыточной области (по умолчанию по центру). У
-    /// `show_hud` избыточная область — `ctx.content_rect()`.
+    /// `show_hud` избыточная область — рамка [`Self::host`].
     pub fn align(mut self, align: Align2) -> Self {
         self.align = align;
         self
@@ -231,28 +242,87 @@ impl<'a> Orbit<'a> {
 
     /// Перенос HUD мышью (по умолчанию **выключен**; только `show_hud`, у
     /// остальных размещений игнорируется). Тяга, начатая на хабе, двигает
-    /// панель сразу под указателем (центр — в `RadialState::hud_pos`, квадрат
-    /// панели прижат к `ctx.content_rect()` целиком); при отпускании —
-    /// `RadialEvent::Moved(центр)`. Тяга, начатая на узле, панель не двигает;
-    /// короткое нажатие хаба по-прежнему сворачивает/разворачивает.
+    /// панель сразу под указателем (положение — в `RadialState::placement`
+    /// относительно рамки [`Self::host`], квадрат панели прижат к рамке
+    /// целиком); при отпускании — `RadialEvent::Moved(центр в координатах
+    /// рамки)`. Тяга, начатая на узле, панель не двигает; короткое нажатие
+    /// хаба по-прежнему сворачивает/разворачивает. Закрепление у краёв —
+    /// [`Self::pinning`].
     pub fn movable(mut self, on: bool) -> Self {
         self.movable = on;
         self
     }
 
-    /// Порядок слоя HUD/popup (по умолчанию `Order::Foreground`). Внутри
+    /// Порядок слоя HUD/popup. По умолчанию `Order::Foreground`, у HUD с
+    /// рамкой `Host::Rect` (панель вкладки) — `Order::Middle`: ниже
+    /// всплывающих окон приложения. Внутри
     /// одного `Order` HUD-ы лежат в порядке первого показа; поднять —
     /// [`crate::RadialOutput::bring_to_front`]. Popup каждый кадр встаёт
     /// наверх своего `Order`, поэтому при равном `Order` он выше HUD.
     pub fn order(mut self, order: Order) -> Self {
-        self.order = order;
+        self.order = Some(order);
         self
     }
 
-    /// Центр HUD в точке `pos` вместо выравнивания [`Self::align`] в
-    /// `ctx.content_rect()`. `RadialState::hud_pos` (перенос) главнее якоря.
+    /// Центр HUD в экранной точке `pos` вместо выравнивания [`Self::align`]
+    /// в рамке (квадрат прижимается к рамке). У popup — точка открытия
+    /// задаётся аргументом `show_popup`. `RadialState::placement` (перенос,
+    /// закрепление) и [`Self::placement`] главнее якоря.
     pub fn anchor(mut self, pos: Pos2) -> Self {
         self.anchor = Some(pos);
+        self
+    }
+
+    /// Рамка HUD (спека §6.1; по умолчанию `Host::Screen` —
+    /// `ctx.content_rect()`). `Host::Rect(rect)` — тело вкладки или
+    /// док-панели, которое приложение даёт **каждый кадр до** `show_hud`:
+    /// положение считается относительно рамки, перенос и прижим ограничены
+    /// ею, панель обрезается по ней (не вылезает на соседние вкладки), слой по
+    /// умолчанию `Order::Middle`. Рамка пересекается с окном; мусор (NaN,
+    /// `±∞`, отрицательный размер) не паникует: не конечная рамка — окно,
+    /// пустое пересечение — рамка нулевого размера (панель не видна и не
+    /// принимает ввод, состояние не меняется). Скрыта вкладка — просто не
+    /// вызывайте `show_hud`: `RadialState` и память экземпляра остаются (у
+    /// каждой вкладки свой `hud_id`).
+    pub fn host(mut self, host: Host) -> Self {
+        self.host = host;
+        self
+    }
+
+    /// Начальное положение HUD относительно рамки, пока
+    /// `RadialState::placement` пуст (перенос и закрепление пишут туда). Без
+    /// него — [`Self::anchor`], иначе [`Self::align`] в рамке; к обоим
+    /// прибавляется [`Self::offset`].
+    pub fn placement(mut self, placement: Placement) -> Self {
+        self.placement = Some(placement);
+        self
+    }
+
+    /// Закрепление при переносе HUD (по умолчанию `Pinning::Off`; работает
+    /// только вместе с [`Self::movable`]). `Pinning::snap()` — магнит к
+    /// девяти якорям рамки: во время тяги хаба рисуются призраки панели у
+    /// разрешённых якорей (контур 1 px внутри формы, ближайший в пределах
+    /// порога — цветом), панель прилипает к ближайшему якорю в пределах
+    /// `threshold`, отпускание у якоря — `RadialEvent::Pinned(якорь)` и
+    /// `Placement::Pinned`. Закреплённая панель следует за рамкой при любом
+    /// размере и остаётся переносимой: тяга дальше `unpin_distance` от якоря
+    /// — `RadialEvent::Unpinned` и `Placement::Floating`. `Pinning::Grid` —
+    /// угол квадрата прилипает к сетке, положение остаётся свободным.
+    /// Призраки рисуются и магнит действует только во время тяги; кадров
+    /// закрепление само не просит.
+    pub fn pinning(mut self, pinning: Pinning<'a>) -> Self {
+        self.pinning = pinning;
+        self
+    }
+
+    /// Сочетание «встроить панель в раскладку» (по умолчанию нет): нажатие,
+    /// пока HUD показан и включён, шлёт `RadialEvent::DockRequested` — слот
+    /// и переход на `show` выбирает приложение. Срабатывает без фокуса
+    /// панели и съедается; пока фокус в текстовом поле, сочетание без
+    /// модификаторов не перехватывается (`egui_mods_core::shortcut`). Только
+    /// `show_hud`.
+    pub fn dock_request_key(mut self, key: Option<KeyboardShortcut>) -> Self {
+        self.dock_request_key = key;
         self
     }
 

@@ -17,8 +17,8 @@ use egui::{
     Visuals, pos2, vec2,
 };
 use egui_radial::{
-    Child, Class, Node, Orbit, Radial, RadialEvent, RadialOutput, RadialState, RadialStyle,
-    Selection, Size,
+    Child, Class, Node, Orbit, Placement, Radial, RadialEvent, RadialOutput, RadialState,
+    RadialStyle, Selection, Size, pin,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -399,6 +399,8 @@ fn popup_over_hud_draws_and_hits_above() {
 // ---------------------------------------------------------------------------
 // Перенос и прижим.
 
+/// Положение относительно рамки — доля хода: после пересчёта центр может
+/// отличаться на единицу последнего знака `f32`.
 fn center_of(seen: &RefCell<Seen>) -> Pos2 {
     seen.borrow().used_rect.expect("кадр был").center()
 }
@@ -416,7 +418,7 @@ fn movable_off_by_default_and_drag_moves_hud_immediately_and_emits_moved_on_rele
     rig.settle(2, &mut f);
     rig.drag(C, C + vec2(60.0, 40.0), 4, M, &mut f);
     assert_eq!(center_of(&seen), C);
-    assert_eq!(st.borrow().hud_pos, None);
+    assert_eq!(st.borrow().placement, None);
     assert!(
         !seen
             .borrow()
@@ -468,7 +470,12 @@ fn movable_off_by_default_and_drag_moves_hud_immediately_and_emits_moved_on_rele
         })
         .collect();
     assert_eq!(moved, [want]);
-    assert_eq!(st.borrow().hud_pos, Some(want));
+    let saved = pin::to_abs(
+        st.borrow().placement.expect("положение записано"),
+        screen(),
+        480.0,
+    );
+    assert!(saved.distance(want) < 1e-3, "{saved:?} {want:?}");
     assert!(
         !seen
             .borrow()
@@ -479,7 +486,10 @@ fn movable_off_by_default_and_drag_moves_hud_immediately_and_emits_moved_on_rele
     );
     assert!(!w.borrow().dragged);
     rig.settle(2, &mut f);
-    assert_eq!(center_of(&seen), want, "положение из hud_pos");
+    assert!(
+        center_of(&seen).distance(want) < 1e-3,
+        "положение из placement"
+    );
 
     // Короткий клик хаба по-прежнему сворачивает.
     rig.frame(ev::click(want, M), &mut f);
@@ -498,7 +508,7 @@ fn drag_from_node_does_not_move_hud() {
     rig.settle(2, &mut f);
     rig.drag(node(0), node(0) + vec2(60.0, 40.0), 4, M, &mut f);
     assert_eq!(center_of(&seen), C);
-    assert_eq!(st.borrow().hud_pos, None);
+    assert_eq!(st.borrow().placement, None);
     assert!(
         seen.borrow().events.is_empty(),
         "{:?}",
@@ -532,18 +542,32 @@ fn movable_clamps_to_content_rect() {
 
 #[test]
 fn hud_clamps_whole_square_to_content_rect() {
+    let garbage = Placement::Floating {
+        frac: vec2(f32::NAN, 0.5),
+        offset: Vec2::ZERO,
+    };
     for (pos, anchor, size, want) in [
-        (Some(pos2(10.0, 10.0)), None, 480.0, pos2(240.0, 240.0)),
+        (
+            Some(pin::to_rel(pos2(10.0, 10.0), screen(), 480.0)),
+            None,
+            480.0,
+            pos2(240.0, 240.0),
+        ),
         (None, Some(pos2(790.0, 590.0)), 480.0, pos2(560.0, 360.0)),
         (None, Some(pos2(0.0, 0.0)), 200.0, pos2(100.0, 100.0)),
-        // Мусор в `hud_pos` движок сбрасывает — положение по якорю.
-        (Some(pos2(f32::NAN, 5.0)), None, 200.0, C),
+        // Мусор в `placement` сбрасывается — положение по якорю.
+        (
+            Some(garbage),
+            Some(pos2(300.0, 200.0)),
+            200.0,
+            pos2(300.0, 200.0),
+        ),
         // Больше экрана по высоте — по центру по этой оси.
         (None, Some(pos2(0.0, 0.0)), 700.0, pos2(350.0, 300.0)),
     ] {
         let rig = rig();
         let mut s = RadialState::default();
-        s.hud_pos = pos;
+        s.placement = pos;
         let st = RefCell::new(s);
         let (w, seen) = (RefCell::default(), RefCell::default());
         let mut f = scene(&w, &st, &seen, move |o| {

@@ -1,13 +1,14 @@
 //! Состояние панели, которое хранит приложение (спека §5.4).
 //!
 //! Здесь только то, что приложение может захотеть сохранить или задать само:
-//! выбор, раскрытый пункт, страница, сворачивание, сдвиг поля, слоты, позиция
-//! HUD. Анимации, лупа, фокус, прошлые значения живых бейджей и момент
+//! выбор, раскрытый пункт, страница, сворачивание, сдвиг поля, слоты,
+//! положение HUD относительно рамки. Анимации, лупа, фокус, прошлые значения живых бейджей и момент
 //! открытия живут в `Memory` по `Id` экземпляра и сюда не попадают.
 
-use egui::{Pos2, Vec2};
+use egui::Vec2;
 
 use crate::model::{NodeKind, Radial, RadialId};
+use crate::place::pin::Placement;
 
 /// Состояние круговой панели. Одно на экземпляр; клон независим.
 ///
@@ -34,8 +35,10 @@ pub struct RadialState {
     pub pan: Vec2,
     /// Закреплённые узлы по слотам (`HexField::slots`); `None` — пустой слот.
     pub slots: Vec<Option<u64>>,
-    /// Позиция HUD после переноса (`movable`); `None` — у якоря.
-    pub hud_pos: Option<Pos2>,
+    /// Положение HUD относительно рамки (`Host`) после переноса или
+    /// закрепления; `None` — начальное (`Orbit::placement`, `anchor`,
+    /// `align`). Не зависит от размера рамки (спека §6.1).
+    pub placement: Option<Placement>,
 }
 
 impl RadialState {
@@ -78,7 +81,8 @@ impl RadialState {
     /// - `open` — если узла нет, он не верхнего уровня или у него нет детей;
     /// - `page` зажимается в `0..pages` (`0` при `pages == 0`);
     /// - неизвестные id в `slots` становятся пустыми слотами (длина та же);
-    /// - не конечные компоненты `pan` → `0`, не конечная `hud_pos` → `None`.
+    /// - не конечные компоненты `pan` → `0`, `placement` с не конечными
+    ///   числами → `None`.
     ///
     /// Скрытые и выключенные узлы остаются: видимость временна, выбор — нет.
     /// Возвращает `true`, если что-то изменилось.
@@ -116,11 +120,8 @@ impl RadialState {
             self.pan = Vec2::new(finite_or_zero(self.pan.x), finite_or_zero(self.pan.y));
             changed = true;
         }
-        if self
-            .hud_pos
-            .is_some_and(|p| !p.x.is_finite() || !p.y.is_finite())
-        {
-            self.hud_pos = None;
+        if self.placement.is_some_and(|p| !p.is_finite()) {
+            self.placement = None;
             changed = true;
         }
         changed
@@ -138,7 +139,8 @@ fn finite_or_zero(v: f32) -> f32 {
 mod tests {
     use super::*;
     use crate::model::{Child, Node, Radial, RadialId};
-    use egui::{Pos2, Vec2, vec2};
+    use crate::place::pin::Placement;
+    use egui::{Vec2, vec2};
 
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Act {
@@ -154,7 +156,7 @@ mod tests {
         assert!(!s.collapsed);
         assert_eq!(s.pan, Vec2::ZERO);
         assert!(s.slots.is_empty());
-        assert_eq!(s.hud_pos, None);
+        assert_eq!(s.placement, None);
         assert_eq!(s.selected_id(), None);
         assert_eq!(s.open_id(), None);
     }
@@ -169,7 +171,10 @@ mod tests {
         s.collapsed = true;
         s.pan = vec2(3.0, -4.0);
         s.slots = vec![Some(7), None];
-        s.hud_pos = Some(egui::pos2(10.0, 20.0));
+        s.placement = Some(Placement::Pinned {
+            anchor: crate::place::pin::Anchor::BottomRight,
+            margin: 8.0,
+        });
         let json = serde_json::to_string(&s).unwrap();
         let back: RadialState = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);
@@ -179,7 +184,7 @@ mod tests {
         assert_eq!(old.selected, Some(5));
         assert_eq!(old.page, 0);
         assert!(old.slots.is_empty());
-        assert_eq!(old.hud_pos, None);
+        assert_eq!(old.placement, None);
         let empty: RadialState = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, RadialState::default());
     }
@@ -215,7 +220,10 @@ mod tests {
             page: 9,
             slots: vec![Some(id("нет")), Some(id("a")), None],
             pan: vec2(f32::NAN, 2.0),
-            hud_pos: Some(Pos2::new(f32::INFINITY, 0.0)),
+            placement: Some(Placement::Floating {
+                frac: vec2(f32::INFINITY, 0.0),
+                offset: Vec2::ZERO,
+            }),
             ..RadialState::default()
         };
         assert!(s.clamp_to(&r, 3));
@@ -224,7 +232,7 @@ mod tests {
         assert_eq!(s.page, 2);
         assert_eq!(s.slots, vec![None, Some(id("a")), None]);
         assert_eq!(s.pan, vec2(0.0, 2.0));
-        assert_eq!(s.hud_pos, None);
+        assert_eq!(s.placement, None);
 
         let mut s = RadialState::default();
         s.select(RadialId::new("t"));

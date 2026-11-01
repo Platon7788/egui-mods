@@ -4,12 +4,14 @@
 //! Встроенные размещения — в [`inline`] (`show` выделяет квадрат, `show_in`
 //! только рисует и регистрирует узлы); слои над миром — [`hud`]
 //! (`show_hud`, постоянный) и [`popup`] (`show_popup`, открывается по
-//! параметру); общая механика слоя — [`layer`]. Билдер вида —
+//! параметру); общая механика слоя — [`layer`]; рамка, положение и
+//! закрепление HUD (чистая математика) — [`pin`]. Билдер вида —
 //! `crate::orbit::Orbit`, рисование — `crate::paint`.
 
 pub(crate) mod hud;
 pub(crate) mod inline;
 pub(crate) mod layer;
+pub mod pin;
 pub(crate) mod popup;
 
 use egui::{Align2, Context, Id, Rect, Ui, UiBuilder, Vec2, vec2};
