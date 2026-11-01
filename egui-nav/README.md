@@ -223,10 +223,27 @@ it, filling the given `Ui` (it does not own a `Panel`). Same `Nav`, same
   first selectable match; with an empty query it starts on the selected item.
   The cursor row is scrolled into view.
 - **No result**: a dim message, `Enter` does nothing.
+- **Focus shortcut**: `Ctrl+K` (`Cmd+K` on macOS) focuses the field from
+  anywhere, also while another text field has focus (the shared
+  `consume_first` policy: a shortcut with a modifier fires there, a plain key
+  does not). It is checked before the item shortcuts. Change it with
+  `.focus_shortcut(Some(..))`, turn it off with `.focus_shortcut(None)`.
+- **Recent**: selecting an item by click or `Enter` puts it first in
+  `NavState::recent()` (no duplicates, trimmed to `recent_limit`; the app can
+  also call `push_recent` / `clear_recent`, and the list is serialised with the
+  state — older saved states without it load with an empty list). While the
+  query is empty a "Недавние" block above the full list shows the recent items
+  that are still in the `Nav`, visible and enabled; the full list below is
+  unchanged, so an item can appear in both. The cursor moves through the block
+  like through any rows; the selection mark is shown only in the full list.
+  `.recent_limit(0)` turns the feature off (nothing is recorded, no block).
+  Stale ids are not pruned from the state; with the default limit they take
+  slots until pushed out by new selections.
 - **Cost**: only the visible rows are laid out (the list is virtualised). The
   filter is linear in the total label length and its result is cached in egui
-  memory, recomputed only when the query text or the item paths / action
-  presence change (a hash of them is checked every frame), so a changed `Nav`
+  memory, recomputed only when the query text, the item ids / paths / action
+  presence (a hash of them is checked every frame) or the shown recent items
+  change, so a changed `Nav`
   never shows a stale list. But every frame the switcher draws (hover,
   typing) it walks the whole `Nav` like the other views: O(items), plus
   O(k²) for the repeat numbering of auto ids within one list of k siblings.
@@ -248,7 +265,10 @@ it, filling the given `Ui` (it does not own a `Panel`). Same `Nav`, same
 | `.empty_label(text)` | «Нет совпадений «{}»» | No-result message; the first `{}` is replaced by the trimmed query |
 | `.shortcuts(bool)` | **on** | Handle `Item::shortcut` (one view per `Nav`) |
 | `.hint_bar(bool)` | off | A bottom bar with key hints |
-| `.hint_label(text)` | «Up/Down: выбор   Enter: открыть   Esc: сброс» | Text of that bar (keep to glyphs your fonts have) |
+| `.hint_label(text)` | «Up/Down: выбор   Enter: открыть   Esc: сброс» + «Ctrl+K: поиск» if a focus shortcut is set | Text of that bar (keep to glyphs your fonts have) |
+| `.focus_shortcut(Option<KeyboardShortcut>)` | `Ctrl+K` | Shortcut that focuses the field; `None` — none |
+| `.recent_limit(usize)` | 5 | Size of the "Recent" block; `0` turns it off |
+| `.recent_label(text)` | «Недавние» | Title of that block |
 
 `NavOutput::width` is the width of the `Ui` the switcher filled (no
 animation, no repaint requests); `mode_changed` is always `false`.

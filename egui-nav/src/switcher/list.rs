@@ -9,8 +9,9 @@
 //! **Кэш** (`Cache` в памяти egui по id вида) хранит результат
 //! [`filter_rows`] и раскладку строк списка. Считается заново, только когда
 //! сменился текст запроса или **отпечаток** источника — хэш всего, от чего
-//! зависит фильтр и раскладка: число пунктов, у каждого путь подписей
-//! (группа, предки, подпись) и наличие действия. Смена `enabled`, значка или
+//! зависит фильтр и раскладка: число пунктов, у каждого id, путь подписей
+//! (группа, предки, подпись) и наличие действия; а также показанные
+//! «Недавние» (см. [`Cache`]). Смена `enabled`, значка или
 //! бейджа результат не меняет (они читаются из `Nav` каждый кадр), поэтому
 //! в отпечаток не входит. Отпечаток считается каждый кадр за
 //! `O(сумма длин подписей)` без выделений памяти. Сам источник строится
@@ -24,7 +25,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use crate::model::{FlatItem, Item, Nav, NodeRef};
+use crate::model::{FlatItem, Item, Nav, NavId, NodeRef};
 
 use super::filter::{Match, filter_rows};
 
@@ -72,6 +73,9 @@ impl<'a, A> Source<'a, A> {
         let mut h = DefaultHasher::new();
         self.flat.len().hash(&mut h);
         for f in &self.flat {
+            // Id входит: от него зависят строки «Недавних» (явный `with_id`
+            // может смениться при тех же подписях).
+            f.id.as_str().hash(&mut h);
             f.path.len().hash(&mut h);
             for p in &f.path {
                 p.hash(&mut h);
@@ -85,6 +89,8 @@ impl<'a, A> Source<'a, A> {
 /// Строка списка.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Line {
+    /// Приглушённый заголовок блока «Недавние».
+    Recent,
     /// Приглушённая подпись группы (заголовок группы пункта `flat[i]`).
     Group(usize),
     /// Приглушённая подпись контейнера `flat[i]`.
@@ -94,26 +100,94 @@ pub(super) enum Line {
 }
 
 /// Результат фильтра и раскладка строк для запроса `query`.
+///
+/// **«Недавние»** (только с пустым запросом): блок над полным списком —
+/// заголовок `Line::Recent` и строки недавних пунктов, которые ещё есть в
+/// источнике, видимы, включены и с действием. Их записи идут **первыми** в
+/// `matches` (`matches[..recent.len()]`), полный список под ними не
+/// меняется (пункт может быть и там, и там). Так курсор и клавиатура
+/// работают с недавними как с обычными строками, без особых случаев; строки
+/// блока отличаются только id отклика (`paint::recent_row_id`), чтобы два
+/// отклика одного пункта не столкнулись.
 #[derive(Clone, Debug)]
 pub(super) struct Cache {
     pub query: String,
     pub fingerprint: u64,
+    /// Недавние, по которым построен блок (`NavState::recent`, обрезанные
+    /// пределом; пусто, если блок выключен или запрос не пуст).
+    pub recent_ids: Vec<NavId>,
+    /// Индексы в источнике недавних, которые в нём есть (с действием, без
+    /// учёта `enabled`), без повторов.
+    pub recent_found: Vec<usize>,
+    /// Показанные недавние: `recent_found`, включённые на момент постройки.
+    pub recent: Vec<usize>,
     pub matches: Arc<Vec<Match>>,
     pub lines: Arc<Vec<Line>>,
 }
 
 impl Cache {
-    /// Посчитать для источника `src` и запроса `query`.
+    /// Годится ли кэш для запроса `query`, отпечатка и недавних `recent_ids`
+    /// источника `src`. Смена `enabled` недавнего пункта меняет блок, поэтому
+    /// проверяется каждый кадр — за `O(недавних)`, без выделений.
+    pub(super) fn is_valid<A>(
+        &self,
+        src: &Source<'_, A>,
+        query: &str,
+        fingerprint: u64,
+        recent_ids: &[NavId],
+    ) -> bool {
+        self.query == query
+            && self.fingerprint == fingerprint
+            && self.recent_ids == recent_ids
+            && shown(&src.flat, &self.recent_found).eq(self.recent.iter().copied())
+    }
+
+    /// Посчитать для источника `src`, запроса `query` и недавних
+    /// `recent_ids` (новые первыми; учитываются только при пустом запросе).
     ///
-    /// С пустым запросом — все пункты с действием в исходном порядке, перед
-    /// пунктами группы — подпись группы (если у группы есть название),
-    /// контейнеры — подписями на своём месте. С запросом — только
-    /// совпадения, без подписей.
-    pub(super) fn build<A>(src: &Source<'_, A>, query: &str, fingerprint: u64) -> Self {
-        let matches = filter_rows(&src.flat, query);
-        let lines = if query.trim().is_empty() {
-            let mut lines = Vec::with_capacity(src.flat.len());
-            let mut next = 0usize;
+    /// С пустым запросом — блок «Недавние» (если в нём есть что показать),
+    /// затем все пункты с действием в исходном порядке, перед пунктами
+    /// группы — подпись группы (если у группы есть название), контейнеры —
+    /// подписями на своём месте. С запросом — только совпадения, без
+    /// подписей и без «Недавних».
+    pub(super) fn build<A>(
+        src: &Source<'_, A>,
+        query: &str,
+        fingerprint: u64,
+        recent_ids: &[NavId],
+    ) -> Self {
+        let empty = query.trim().is_empty();
+        // Поиск недавних — `O(недавних × пунктов)`, только при постройке.
+        let mut recent_found: Vec<usize> = Vec::new();
+        if empty {
+            for id in recent_ids {
+                if let Some(i) = src
+                    .flat
+                    .iter()
+                    .position(|f| &f.id == id && f.action.is_some())
+                    && !recent_found.contains(&i)
+                {
+                    recent_found.push(i);
+                }
+            }
+        }
+        let recent: Vec<usize> = shown(&src.flat, &recent_found).collect();
+        let r = recent.len();
+        let mut matches: Vec<Match> = recent
+            .iter()
+            .map(|&index| Match {
+                index,
+                ranges: Vec::new(),
+            })
+            .collect();
+        matches.extend(filter_rows(&src.flat, query));
+        let lines = if empty {
+            let mut lines = Vec::with_capacity(src.flat.len() + r + 1);
+            if r > 0 {
+                lines.push(Line::Recent);
+                lines.extend((0..r).map(Line::Item));
+            }
+            let mut next = r;
             let mut group: Option<&str> = None;
             for (i, f) in src.flat.iter().enumerate() {
                 let g = f.path.first().copied().unwrap_or_default();
@@ -137,8 +211,22 @@ impl Cache {
         Self {
             query: query.to_owned(),
             fingerprint,
+            recent_ids: recent_ids.to_vec(),
+            recent_found,
+            recent,
             matches: Arc::new(matches),
             lines: Arc::new(lines),
         }
     }
+}
+
+/// Показываемые из найденных недавних `found`: включённые.
+fn shown<'s, A>(
+    flat: &'s [FlatItem<'_, A>],
+    found: &'s [usize],
+) -> impl Iterator<Item = usize> + 's {
+    found
+        .iter()
+        .copied()
+        .filter(|&i| flat.get(i).is_some_and(|f| f.enabled))
 }

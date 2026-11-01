@@ -638,7 +638,7 @@ fn accesskit_listbox_roles() {
 }
 
 #[test]
-fn hint_bar_is_off_by_default_and_lists_keys() {
+fn hint_bar_shows_keys_only_when_enabled() {
     let mut s = Stand::new();
     let out = s.frame(vec![]);
     assert!(!out.texts().iter().any(|t| t.contains("Enter")));
@@ -649,11 +649,30 @@ fn hint_bar_is_off_by_default_and_lists_keys() {
         .into_iter()
         .find(|t| t.contains("Enter"))
         .expect("строка подсказок");
-    // Только буквы и ASCII: стрелок и тире может не быть в шрифтах egui.
+    // По умолчанию в строке и сочетание фокуса — в записи egui для этой ОС.
+    let focus = s
+        .rig
+        .ctx()
+        .format_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::K));
+    let tail = format!("{focus}: поиск");
+    assert!(hint.ends_with(&tail), "{hint}");
+    // Только буквы и ASCII: стрелок и тире может не быть в шрифтах egui
+    // (запись сочетания — забота egui, она проверяет шрифты сама).
+    let own = hint.trim_end_matches(&tail);
     assert!(
-        hint.chars().all(|c| c.is_alphanumeric() || c.is_ascii()),
+        own.chars().all(|c| c.is_alphanumeric() || c.is_ascii()),
         "{hint}"
     );
+    // Без сочетания фокуса — без его подсказки.
+    let sw = switcher().hint_bar(true).focus_shortcut(None);
+    let mut s = Stand::with(sample(), [320.0, 420.0], sw);
+    let out = s.frame(vec![]);
+    let hint = out
+        .texts()
+        .into_iter()
+        .find(|t| t.contains("Enter"))
+        .expect("строка подсказок");
+    assert!(!hint.contains("поиск"), "{hint}");
     let mut s = Stand::with(
         sample(),
         [320.0, 420.0],
@@ -661,4 +680,291 @@ fn hint_bar_is_off_by_default_and_lists_keys() {
     );
     let out = s.frame(vec![]);
     assert!(out.has_text("Up/Down Enter Esc"));
+}
+
+// ---- «Недавние» и сочетание фокуса ----
+
+/// Строки с подписью `label` сверху вниз (пункт бывает и в «Недавних», и в
+/// полном списке).
+fn rows_of(out: &FrameOutput, label: &str) -> Vec<(Rect, Node)> {
+    options(out)
+        .into_iter()
+        .filter(|o| o.0 == label)
+        .map(|o| (o.1, o.2))
+        .collect()
+}
+
+/// Есть ли рамка курсора внутри строки `row`.
+fn ring_in(out: &FrameOutput, row: Rect) -> bool {
+    let accent = style().accent;
+    out.rects().into_iter().any(|r| {
+        r.stroke.color == accent && r.stroke.width > 0.0 && row.expand(0.5).contains_rect(r.rect)
+    })
+}
+
+#[test]
+fn recent_block_lists_only_existing_enabled_items() {
+    let st = style();
+    let mut s = Stand::new();
+    for r in [
+        "Сервис/Архив",   // контейнер — без действия
+        "Сервис/Отчёты",  //
+        "нет/такого",     // удалён из `Nav`
+        "Анализ/Скрытый", // невидим
+        "Анализ/Выкл",    // выключен
+        "Анализ/Утечки",  //
+    ] {
+        s.state.push_recent(&id(r), 10);
+    }
+    let out = s.settle(vec![]);
+    let mut want = vec!["Утечки", "Отчёты"];
+    want.extend(ALL);
+    assert_eq!(option_labels(&out), want, "блок над полным списком");
+    assert_eq!(common::text_color(&out, "Недавние"), st.fg_dim);
+
+    // Выбор помечается только в полном списке.
+    s.state.select(&id("Анализ/Утечки"));
+    let out = s.settle(vec![]);
+    let leaks = rows_of(&out, "Утечки");
+    assert_eq!(leaks.len(), 2);
+    assert_eq!(leaks[0].1.is_selected(), Some(false), "строка «Недавних»");
+    assert_eq!(
+        leaks[1].1.is_selected(),
+        Some(true),
+        "строка полного списка"
+    );
+    assert_eq!(out.rects_with_fill(st.accent).len(), 1, "одна метка выбора");
+
+    // Курсор ходит по строкам блока как по обычным.
+    s.state.select_none();
+    let out = s.focus_field();
+    assert_eq!(highlighted(&out).as_deref(), Some("Утечки"));
+    assert!(ring_in(&out, rows_of(&out, "Утечки")[0].0), "в блоке");
+    let out = s.key(Key::ArrowDown);
+    assert_eq!(highlighted(&out).as_deref(), Some("Отчёты"));
+    let out = s.key(Key::ArrowDown);
+    assert_eq!(highlighted(&out).as_deref(), Some("Обзор"));
+    s.frame(ev::key(Key::Enter, Modifiers::NONE));
+    assert_eq!(s.last().action, Some(Act::Overview));
+
+    // С запросом блока нет.
+    let out = s.typed("отч");
+    assert_eq!(option_labels(&out), ["Отчёты"]);
+    assert!(!out.has_text("Недавние"));
+
+    // Выбор Enter поднял «Обзор» и обрезал список пределом 5: «Отчёты»
+    // (пятый после устаревших записей) выпал из `NavState::recent`.
+    assert_eq!(s.state.recent().len(), 5);
+    assert_eq!(s.state.recent()[0], id("Анализ/Обзор"));
+
+    // Выключенный позже пункт пропадает из блока, включённый — возвращается.
+    s.key(Key::Escape);
+    s.state.clear_recent();
+    s.state.push_recent(&id("Сервис/Отчёты"), 5);
+    s.state.push_recent(&id("Анализ/Утечки"), 5);
+    let mut nav = sample();
+    nav.groups[1].items[1].enabled = false;
+    s.nav = nav;
+    let out = s.settle(vec![]);
+    assert_eq!(option_labels(&out)[..2], ["Утечки", "Обзор"]);
+    s.nav = sample();
+    let out = s.settle(vec![]);
+    assert_eq!(option_labels(&out)[..3], ["Утечки", "Отчёты", "Обзор"]);
+
+    // Предел, свой заголовок, выключенная возможность.
+    let mut s = Stand::with(
+        sample(),
+        [320.0, 420.0],
+        switcher().recent_limit(1).recent_label("Recent"),
+    );
+    s.state.push_recent(&id("Сервис/Отчёты"), 5);
+    s.state.push_recent(&id("Анализ/Утечки"), 5);
+    let out = s.settle(vec![]);
+    assert!(out.has_text("Recent") && !out.has_text("Недавние"));
+    assert_eq!(option_labels(&out)[..2], ["Утечки", "Обзор"]);
+    let mut s = Stand::with(sample(), [320.0, 420.0], switcher().recent_limit(0));
+    s.state.push_recent(&id("Анализ/Утечки"), 5);
+    let out = s.settle(vec![]);
+    assert_eq!(option_labels(&out), ALL, "recent_limit(0) — блока нет");
+    assert!(!out.has_text("Недавние"));
+}
+
+#[test]
+fn selecting_pushes_recent() {
+    let mut s = Stand::new();
+    s.focus_field();
+    s.typed("журн");
+    s.frame(ev::key(Key::Enter, Modifiers::NONE));
+    assert_eq!(s.state.recent(), [id("Сервис/Архив/Журнал")]);
+    let out = s.key(Key::Escape);
+    let mut want = vec!["Журнал"];
+    want.extend(ALL);
+    assert_eq!(option_labels(&out), want);
+    let rows = rows_of(&out, "Журнал");
+    assert!(
+        ring_in(&out, rows[1].0) && !ring_in(&out, rows[0].0),
+        "курсор — на выбранном в полном списке, не в блоке"
+    );
+
+    // Клик по строке полного списка.
+    let row = rows_of(&out, "Отчёты")[0].0;
+    s.frame(ev::click(row.center(), Modifiers::NONE));
+    let out = s.settle(vec![]);
+    assert_eq!(
+        s.state.recent(),
+        [id("Сервис/Отчёты"), id("Сервис/Архив/Журнал")]
+    );
+    // Клик по строке «Недавних» — тот же выбор, пункт поднимается наверх.
+    let row = rows_of(&out, "Журнал")[0].0;
+    s.frame(ev::click(row.center(), Modifiers::NONE));
+    s.settle(vec![]);
+    assert_eq!(s.actions, [Act::Log, Act::Reports, Act::Log]);
+    assert_eq!(s.state.selected(), Some(&id("Сервис/Архив/Журнал")));
+    assert_eq!(
+        s.state.recent(),
+        [id("Сервис/Архив/Журнал"), id("Сервис/Отчёты")]
+    );
+    // Сочетание пункта — не выбор в списке: недавние не меняет.
+    s.settle(ev::key(Key::R, CTRL));
+    assert_eq!(s.actions.last(), Some(&Act::Reports));
+    assert_eq!(s.state.recent()[0], id("Сервис/Архив/Журнал"));
+    let out = s.settle(vec![]);
+    assert_eq!(out.repaint_delay(), Duration::MAX, "простой с блоком");
+
+    // `recent_limit(0)`: выбор не пишет в недавние.
+    let mut s = Stand::with(sample(), [320.0, 420.0], switcher().recent_limit(0));
+    s.focus_field();
+    s.typed("журн");
+    s.frame(ev::key(Key::Enter, Modifiers::NONE));
+    assert_eq!(s.last().action, Some(Act::Log));
+    assert!(s.state.recent().is_empty());
+}
+
+#[test]
+fn focus_shortcut_focuses_the_field_from_anywhere() {
+    let mut s = Stand::new();
+    assert!(!s.field_focused());
+    let out = s.settle(ev::key(Key::K, CTRL));
+    assert!(s.field_focused(), "Ctrl+K ставит фокус в поле");
+    assert_eq!(highlighted(&out).as_deref(), Some("Обзор"), "курсор виден");
+    assert!(s.actions.is_empty());
+    // Повтор, пока фокус уже в поле, ничего не ломает; ввод идёт в поле.
+    s.settle(ev::key(Key::K, CTRL));
+    assert!(s.field_focused());
+    let out = s.typed("обз");
+    assert_eq!(option_labels(&out), ["Обзор"]);
+    s.frame(ev::key(Key::Enter, Modifiers::NONE));
+    assert_eq!(s.last().action, Some(Act::Overview));
+    // После снятия фокуса — снова.
+    s.key(Key::Escape);
+    s.key(Key::Escape);
+    assert!(!s.field_focused());
+    let out = s.settle(ev::key(Key::K, CTRL));
+    assert!(s.field_focused());
+    assert_eq!(out.repaint_delay(), Duration::MAX, "простой после фокуса");
+}
+
+/// Кадр с чужим полем ввода (id `other`) над видом.
+fn frame_with_other(s: &mut Stand, other: &mut String, events: Vec<Event>) -> FrameOutput {
+    let (nav, state, sw) = (&s.nav, &mut s.state, &s.sw);
+    s.rig.frame(events, |ui| {
+        ui.add(egui::TextEdit::singleline(other).id(egui::Id::unique("other")));
+        sw.show(ui, nav, state);
+    })
+}
+
+fn other_focused(s: &Stand) -> bool {
+    s.rig
+        .ctx()
+        .memory(|m| m.has_focus(egui::Id::unique("other")))
+}
+
+/// Стенд с чужим полем ввода в фокусе.
+fn stand_with_other_focused(sw: Switcher) -> (Stand, String) {
+    let mut s = Stand::with(sample(), [320.0, 420.0], sw);
+    let mut other = String::new();
+    frame_with_other(&mut s, &mut other, vec![]);
+    s.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(egui::Id::unique("other")));
+    frame_with_other(&mut s, &mut other, vec![]);
+    frame_with_other(&mut s, &mut other, ev::text("ab"));
+    assert_eq!(other, "ab");
+    assert!(other_focused(&s));
+    (s, other)
+}
+
+#[test]
+fn focus_shortcut_works_with_text_edit_focused_elsewhere() {
+    let (mut s, mut other) = stand_with_other_focused(switcher());
+    // Сочетание с модификатором срабатывает и при фокусе в чужом поле.
+    frame_with_other(&mut s, &mut other, ev::key(Key::K, CTRL));
+    frame_with_other(&mut s, &mut other, vec![]);
+    assert!(!other_focused(&s), "чужое поле отдало фокус");
+    assert!(s.field_focused(), "фокус в поле переключателя");
+    frame_with_other(&mut s, &mut other, ev::text("обз"));
+    let out = frame_with_other(&mut s, &mut other, vec![]);
+    assert_eq!(other, "ab", "чужое поле не изменилось");
+    assert_eq!(option_labels(&out), ["Обзор"]);
+
+    // Сочетание без модификатора у чужого поля ввод не отбирает.
+    let slash = KeyboardShortcut::new(Modifiers::NONE, Key::Slash);
+    let (mut s, mut other) = stand_with_other_focused(switcher().focus_shortcut(Some(slash)));
+    let mut events = ev::key(Key::Slash, Modifiers::NONE);
+    events.extend(ev::text("/"));
+    frame_with_other(&mut s, &mut other, events);
+    frame_with_other(&mut s, &mut other, vec![]);
+    assert!(other_focused(&s), "фокус остался в чужом поле");
+    assert_eq!(other, "ab/");
+}
+
+#[test]
+fn custom_or_none_focus_shortcut() {
+    // Своё сочетание: Ctrl+K больше не действует.
+    let ctrl_shift = Modifiers {
+        shift: true,
+        ..CTRL
+    };
+    let sc = KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    let mut s = Stand::with(
+        sample(),
+        [320.0, 420.0],
+        switcher().focus_shortcut(Some(sc)),
+    );
+    s.settle(ev::key(Key::K, CTRL));
+    assert!(!s.field_focused(), "Ctrl+K не задано");
+    s.settle(ev::key(Key::F, ctrl_shift));
+    assert!(s.field_focused(), "своё сочетание");
+
+    // Без модификатора — работает, когда фокус не в поле ввода.
+    let slash = KeyboardShortcut::new(Modifiers::NONE, Key::Slash);
+    let mut s = Stand::with(
+        sample(),
+        [320.0, 420.0],
+        switcher().focus_shortcut(Some(slash)),
+    );
+    s.settle(ev::key(Key::Slash, Modifiers::NONE));
+    assert!(s.field_focused());
+
+    // `None` — без сочетания.
+    let mut s = Stand::with(sample(), [320.0, 420.0], switcher().focus_shortcut(None));
+    s.settle(ev::key(Key::K, CTRL));
+    assert!(!s.field_focused());
+
+    // Сочетание фокуса важнее сочетания пункта с теми же клавишами.
+    let nav = || {
+        sample().group(
+            Group::new("Ещё").item(
+                Item::new("Поиск", Act::N(1))
+                    .shortcut(KeyboardShortcut::new(Modifiers::COMMAND, Key::K)),
+            ),
+        )
+    };
+    let mut s = Stand::with(nav(), [320.0, 420.0], switcher());
+    s.settle(ev::key(Key::K, CTRL));
+    assert!(s.field_focused());
+    assert!(s.actions.is_empty());
+    let mut s = Stand::with(nav(), [320.0, 420.0], switcher().focus_shortcut(None));
+    s.settle(ev::key(Key::K, CTRL));
+    assert_eq!(s.actions, [Act::N(1)], "без сочетания фокуса — пункт");
 }

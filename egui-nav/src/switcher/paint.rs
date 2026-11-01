@@ -52,7 +52,15 @@ pub(super) fn row_id(base: Id, id: &NavId) -> Id {
     base.with(("row", id.as_str()))
 }
 
+/// Id строки пункта `id` в блоке «Недавние» (тот же пункт есть и в полном
+/// списке — откликам нужны разные id).
+pub(super) fn recent_row_id(base: Id, id: &NavId) -> Id {
+    base.with(("recent", id.as_str()))
+}
+
 /// Строка пункта: отклик, рисунок, узел AccessKit `ListBoxOption`.
+/// `recent` — строка блока «Недавние» (другой id отклика).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn item_row<A>(
     ui: &Ui,
     rect: Rect,
@@ -60,6 +68,7 @@ pub(super) fn item_row<A>(
     item: &Item<A>,
     ranges: &[Range<usize>],
     highlighted: bool,
+    recent: bool,
     look: &Look<'_>,
 ) -> Response {
     let st = look.style;
@@ -70,9 +79,16 @@ pub(super) fn item_row<A>(
     } else {
         Sense::hover()
     };
-    let resp = ui.interact(rect, row_id(look.base, &flat.id), sense);
+    let id = if recent {
+        recent_row_id(look.base, &flat.id)
+    } else {
+        row_id(look.base, &flat.id)
+    };
+    let resp = ui.interact(rect, id, sense);
     let label = item.label.as_str();
-    let selected = look.selected == Some(&flat.id);
+    // Выбор помечается только в полном списке: строка «Недавних» — ярлык,
+    // и в списке не бывает двух выбранных строк (в том числе для AccessKit).
+    let selected = !recent && look.selected == Some(&flat.id);
     resp.widget_info(|| WidgetInfo::labeled(Role::ListBoxOption, enabled, label));
     ui.ctx()
         .accesskit_node_builder(resp.id, |n| n.set_selected(selected));

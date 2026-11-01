@@ -44,6 +44,10 @@ pub struct NavState {
     open: BTreeSet<NavId>,
     closed_groups: BTreeSet<NavId>,
     views: BTreeMap<String, ViewState>,
+    /// Недавно выбранные в `Switcher` пункты, новые первыми. Поле добавлено
+    /// позже: старые сохранённые состояния без него читаются пустым списком
+    /// (`serde(default)` всей структуры).
+    recent: Vec<NavId>,
 }
 
 impl NavState {
@@ -140,6 +144,31 @@ impl NavState {
             v.section = None;
         }
     }
+
+    /// Недавно выбранные пункты, новые первыми (ведёт `Switcher` или
+    /// приложение). Устаревшие id (удалённые, скрытые, выключенные пункты)
+    /// остаются здесь, `Switcher` их просто не показывает.
+    #[must_use]
+    pub fn recent(&self) -> &[NavId] {
+        &self.recent
+    }
+
+    /// Ставит `id` первым в недавние: прежняя запись того же id убирается,
+    /// список обрезается до `limit`; `limit == 0` очищает список.
+    pub fn push_recent(&mut self, id: &NavId, limit: usize) {
+        if limit == 0 {
+            self.recent.clear();
+            return;
+        }
+        self.recent.retain(|r| r != id);
+        self.recent.insert(0, id.clone());
+        self.recent.truncate(limit);
+    }
+
+    /// Очищает недавние.
+    pub fn clear_recent(&mut self) {
+        self.recent.clear();
+    }
 }
 
 #[cfg(test)]
@@ -217,6 +246,51 @@ mod tests {
             t.set_mode("a", NavMode::Mini);
             t
         });
+    }
+
+    #[test]
+    fn push_recent_moves_to_front_no_duplicates_and_trims() {
+        let mut s = NavState::default();
+        let ids = ["a", "b", "c", "d"].map(NavId::new);
+        for i in &ids {
+            s.push_recent(i, 3);
+        }
+        assert_eq!(s.recent(), [ids[3].clone(), ids[2].clone(), ids[1].clone()]);
+        // Повтор — на первое место, без дубля.
+        s.push_recent(&ids[1], 3);
+        assert_eq!(s.recent(), [ids[1].clone(), ids[3].clone(), ids[2].clone()]);
+        // Меньший предел обрезает хвост.
+        s.push_recent(&ids[0], 2);
+        assert_eq!(s.recent(), [ids[0].clone(), ids[1].clone()]);
+        s.clear_recent();
+        assert!(s.recent().is_empty());
+    }
+
+    #[test]
+    fn recent_zero_limit_disables() {
+        let mut s = NavState::default();
+        s.push_recent(&NavId::new("a"), 0);
+        assert!(s.recent().is_empty(), "0 ничего не добавляет");
+        s.push_recent(&NavId::new("a"), 5);
+        s.push_recent(&NavId::new("b"), 0);
+        assert!(s.recent().is_empty(), "0 очищает");
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn recent_serde_roundtrip_and_old_state_without_field() {
+        let mut s = NavState::default();
+        s.push_recent(&NavId::new("a/b"), 5);
+        s.push_recent(&NavId::new("c"), 5);
+        let text = serde_json::to_string(&s).unwrap();
+        let back: NavState = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.recent(), [NavId::new("c"), NavId::new("a/b")]);
+        assert_eq!(s, back);
+        // Состояние, сохранённое до появления поля.
+        let old = r#"{"selected":"x","open":[],"closed_groups":[],"views":{}}"#;
+        let back: NavState = serde_json::from_str(old).unwrap();
+        assert!(back.recent().is_empty());
+        assert_eq!(back.selected(), Some(&NavId::new("x")));
     }
 
     #[cfg(feature = "serde")]

@@ -1,14 +1,16 @@
 //! Вид `Switcher` (этап 3): плоский список пунктов с полем фильтра.
 //!
 //! Устройство кадра:
-//! 0. сочетания клавиш пунктов (`common::shortcut`) — первыми;
+//! 0. сочетание фокуса поля (`focus_shortcut`), затем сочетания клавиш
+//!    пунктов (`common::shortcut`) — первыми;
 //! 1. клавиши поля (только пока фокус в поле): Up/Down, Ctrl+Home/End,
 //!    Enter, Esc забираются из ввода **до** `TextEdit` — иначе поле само
 //!    сдвинуло бы текстовый курсор, а Enter снял бы с него фокус; Esc
 //!    обрабатывается сразу (очистить запрос или снять фокус);
 //! 2. поле (`TextEdit` без рамки egui, рамка и лупа — свои, `paint`);
 //! 3. источник (`list::Source`) и результат фильтра — из кэша, если не
-//!    сменились запрос и отпечаток `Nav` (`list::Cache`);
+//!    сменились запрос, отпечаток `Nav` и показанные «Недавние»
+//!    (`list::Cache`; блок «Недавние» — первые записи результата);
 //! 4. курсор (`cursor`): при смене запроса — заново, иначе зажимается;
 //!    затем клавиши кадра; Enter выбирает пункт под курсором;
 //! 5. список — `ScrollArea::show_viewport`: раскладываются и рисуются
@@ -31,11 +33,12 @@ use std::hash::Hash;
 
 use egui::text_edit::TextEdit;
 use egui::{
-    Align, Context, Event, EventFilter, FocusDirection, FontId, Frame, Id, Key, Layout, Margin,
-    Rect, RichText, Role, ScrollArea, Sense, TextStyle, Ui, UiBuilder, pos2,
-    style::ScrollAnimation, vec2,
+    Align, Context, Event, EventFilter, FocusDirection, FontId, Frame, Id, Key, KeyboardShortcut,
+    Layout, Margin, Modifiers, Rect, RichText, Role, ScrollArea, Sense, TextStyle, Ui, UiBuilder,
+    pos2, style::ScrollAnimation, vec2,
 };
 use egui_mods_core::sanitize::finite_or;
+use egui_mods_core::shortcut::consume_first;
 
 use crate::common::lookup::Lookup;
 use crate::common::{NavOutput, activate, shortcut};
@@ -53,6 +56,14 @@ const EMPTY_LABEL: &str = "Нет совпадений «{}»";
 /// Строка подсказок по умолчанию: только буквы и ASCII (стрелок и тире
 /// может не быть в шрифтах egui по умолчанию).
 const HINT_LABEL: &str = "Up/Down: выбор   Enter: открыть   Esc: сброс";
+/// Подпись сочетания фокуса в строке подсказок по умолчанию.
+const FOCUS_HINT: &str = "поиск";
+/// Заголовок блока «Недавние» по умолчанию.
+const RECENT_LABEL: &str = "Недавние";
+/// Размер блока «Недавние» по умолчанию.
+const RECENT_LIMIT: usize = 5;
+/// Сочетание фокуса поля по умолчанию: `Ctrl+K` (`Cmd+K` на macOS).
+const FOCUS_SHORTCUT: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::K);
 
 /// Память вида между кадрами (временные данные egui по id вида, не
 /// `NavState`).
@@ -109,6 +120,19 @@ enum FieldKey {
 /// запрос, второй Esc — снять фокус с поля. При смене запроса курсор встаёт
 /// на первый доступный пункт; с пустым запросом — на выбранный.
 ///
+/// **Сочетание фокуса** (`focus_shortcut`, по умолчанию `Ctrl+K`) ставит
+/// фокус в поле откуда угодно; политика — общая `consume_first`: пока фокус
+/// в другом текстовом поле, сочетание с модификатором срабатывает, без
+/// модификатора — нет. Проверяется раньше сочетаний пунктов.
+///
+/// **Недавние** (`recent_limit`, по умолчанию 5; `0` — выключено): выбор
+/// пункта кликом или Enter ставит его первым в `NavState::recent`. Пока
+/// запрос пуст, над полным списком — блок с заголовком `recent_label` из
+/// недавних пунктов, которые ещё есть в `Nav`, видимы и включены. Полный
+/// список под блоком не меняется (пункт может быть в обоих); курсор ходит
+/// по строкам блока как по обычным, выбор помечается только в полном
+/// списке. С запросом блока нет.
+///
 /// **AccessKit.** Поле — `TextInput` с именем-подсказкой (`placeholder`) и
 /// `active_descendant` на строке курсора; список — `ListBox`, строки —
 /// `ListBoxOption` (`selected`, недоступность); сообщение пустого
@@ -128,7 +152,11 @@ pub struct Switcher {
     style: Option<NavStyle>,
     placeholder: String,
     empty_label: String,
-    hint_label: String,
+    /// `None` — текст по умолчанию (с сочетанием фокуса, если оно задано).
+    hint_label: Option<String>,
+    recent_label: String,
+    recent_limit: usize,
+    focus_shortcut: Option<KeyboardShortcut>,
     shortcuts: bool,
     hint_bar: bool,
 }
@@ -143,7 +171,10 @@ impl Switcher {
             style: None,
             placeholder: PLACEHOLDER.to_owned(),
             empty_label: EMPTY_LABEL.to_owned(),
-            hint_label: HINT_LABEL.to_owned(),
+            hint_label: None,
+            recent_label: RECENT_LABEL.to_owned(),
+            recent_limit: RECENT_LIMIT,
+            focus_shortcut: Some(FOCUS_SHORTCUT),
             shortcuts: true,
             hint_bar: false,
         }
@@ -176,10 +207,37 @@ impl Switcher {
     }
 
     /// Текст строки подсказок (`hint_bar`). По умолчанию «Up/Down: выбор
-    /// Enter: открыть   Esc: сброс».
+    /// Enter: открыть   Esc: сброс» и, если задано сочетание фокуса, «Ctrl+K:
+    /// поиск» (сочетание — в записи `Context::format_shortcut`).
     #[must_use]
     pub fn hint_label(mut self, text: impl Into<String>) -> Self {
-        self.hint_label = text.into();
+        self.hint_label = Some(text.into());
+        self
+    }
+
+    /// Сколько недавно выбранных пунктов показывать блоком «Недавние» над
+    /// списком (по умолчанию 5). `0` — возможность выключена: выбор не
+    /// пишет в `NavState::recent`, блока нет.
+    #[must_use]
+    pub fn recent_limit(mut self, limit: usize) -> Self {
+        self.recent_limit = limit;
+        self
+    }
+
+    /// Заголовок блока «Недавние» (по умолчанию «Недавние»).
+    #[must_use]
+    pub fn recent_label(mut self, text: impl Into<String>) -> Self {
+        self.recent_label = text.into();
+        self
+    }
+
+    /// Сочетание, которое ставит фокус в поле (по умолчанию `Ctrl+K`,
+    /// `Cmd+K` на macOS); `None` — без сочетания. Пока фокус в другом
+    /// текстовом поле, срабатывает только сочетание с модификатором
+    /// (`consume_first`).
+    #[must_use]
+    pub fn focus_shortcut(mut self, shortcut: Option<KeyboardShortcut>) -> Self {
+        self.focus_shortcut = shortcut;
         self
     }
 
@@ -216,7 +274,13 @@ impl Switcher {
         let field_id = self.id.with("field");
         let before = state.selected().cloned();
 
-        // 0. Сочетания пунктов.
+        // 0. Сочетание фокуса (раньше сочетаний пунктов: при совпадении
+        // выигрывает оно), затем сочетания пунктов.
+        if let Some(sc) = self.focus_shortcut
+            && consume_first(&ctx, &[(sc, ())]).is_some()
+        {
+            ctx.memory_mut(|m| m.request_focus(field_id));
+        }
         let shortcut_action = if self.shortcuts {
             shortcut::consume(&ctx, nav, state)
         } else {
@@ -248,7 +312,9 @@ impl Switcher {
         let h = if avail_h.is_finite() {
             avail_h.max(0.0)
         } else {
-            row_h * (src.flat.len() as f32 + 2.0)
+            // Поле, подписи групп, блок «Недавние» с заголовком — с запасом.
+            let recent = state.recent().len().min(self.recent_limit);
+            row_h * ((src.flat.len() + recent) as f32 + 3.0)
         };
         let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         let clip = rect.intersect(ui.clip_rect());
@@ -271,20 +337,32 @@ impl Switcher {
         self.field(ui, field_rect, clip, field_id, &st, &body, &mut mem.query);
         let focused = ctx.memory(|m| m.has_focus(field_id));
 
-        // 3. Результат фильтра: из кэша, пока не сменились запрос и `Nav`.
+        // 3. Результат фильтра: из кэша, пока не сменились запрос, `Nav` и
+        // показанные «Недавние».
         let fingerprint = src.fingerprint();
+        let query_empty = mem.query.trim().is_empty();
+        let recent_ids: &[NavId] = if query_empty {
+            let r = state.recent();
+            &r[..r.len().min(self.recent_limit)]
+        } else {
+            &[]
+        };
         let query_changed = mem.cache.as_ref().is_none_or(|c| c.query != mem.query);
-        if query_changed
-            || mem
-                .cache
-                .as_ref()
-                .is_some_and(|c| c.fingerprint != fingerprint)
+        // Блок «Недавние» сменился (выбор поднял пункт наверх, пункт
+        // выключили): индексы курсора сдвинулись — его ставят заново.
+        let mut recent_changed = false;
+        if !mem
+            .cache
+            .as_ref()
+            .is_some_and(|c| c.is_valid(&src, &mem.query, fingerprint, recent_ids))
         {
-            mem.cache = Some(Cache::build(&src, &mem.query, fingerprint));
+            let fresh = Cache::build(&src, &mem.query, fingerprint, recent_ids);
+            recent_changed = mem.cache.as_ref().is_none_or(|c| c.recent != fresh.recent);
+            mem.cache = Some(fresh);
         }
         let cache = mem.cache.clone().expect("кэш только что построен");
         let (matches, lines) = (&*cache.matches, &*cache.lines);
-        let query_empty = mem.query.trim().is_empty();
+        let recent_n = cache.recent.len();
 
         // 4. Курсор и клавиши кадра.
         let flat = &src.flat;
@@ -292,9 +370,10 @@ impl Switcher {
         // фокуса полем и при смене выбора извне (приложение, сочетание):
         // курсор начинается на выбранном пункте. Иначе — зажать.
         let gained = focused && !mem.focused;
-        let reanchor = query_empty && (gained || mem.selected.as_ref() != state.selected());
+        let reanchor =
+            query_empty && (gained || recent_changed || mem.selected.as_ref() != state.selected());
         mem.highlight = if query_changed || reanchor {
-            cursor::initial(flat, matches, query_empty, state.selected())
+            cursor::initial(flat, matches, query_empty, state.selected(), recent_n)
         } else {
             cursor::clamp(flat, matches, mem.highlight)
         };
@@ -314,7 +393,7 @@ impl Switcher {
                 && let Some(m) = matches.get(mem.highlight)
                 && cursor::selectable(flat, m)
             {
-                action = activate(&Lookup::new(nav), state, &flat[m.index].id).or(action);
+                action = self.pick(nav, state, &flat[m.index].id).or(action);
             }
         }
 
@@ -367,6 +446,9 @@ impl Switcher {
                 for (i, line) in lines.iter().enumerate().take(last).skip(first) {
                     let r = line_rect(i);
                     match *line {
+                        Line::Recent => {
+                            paint::caption(ui.painter(), r, &self.recent_label, &look);
+                        }
                         Line::Group(f) => {
                             let g = flat[f].path.first().copied().unwrap_or_default();
                             paint::caption(ui.painter(), r, g, &look);
@@ -385,6 +467,7 @@ impl Switcher {
                                 src.items[m.index],
                                 &m.ranges,
                                 hl,
+                                mi < recent_n,
                                 &look,
                             );
                             if hl {
@@ -406,7 +489,7 @@ impl Switcher {
             paint::hint_bar(
                 &painter.with_clip_rect(hint_rect.intersect(clip)),
                 hint_rect,
-                &self.hint_label,
+                &self.hint_text(&ctx),
                 &look,
             );
         }
@@ -422,7 +505,7 @@ impl Switcher {
             && let Some(m) = matches.get(mi)
             && cursor::selectable(flat, m)
         {
-            action = activate(&Lookup::new(nav), state, &flat[m.index].id).or(action);
+            action = self.pick(nav, state, &flat[m.index].id).or(action);
             mem.highlight = mi;
             if was_focused {
                 ctx.memory_mut(|m| m.request_focus(field_id));
@@ -441,6 +524,28 @@ impl Switcher {
             width: rect.width(),
             used_rect: rect,
             reorder: None,
+        }
+    }
+
+    /// Выбрать пункт `id` (клик, Enter): `activate` и, если выбор состоялся
+    /// и «Недавние» включены, поставить пункт первым в `NavState::recent`.
+    fn pick<A: Clone>(&self, nav: &Nav<A>, state: &mut NavState, id: &NavId) -> Option<A> {
+        let action = activate(&Lookup::new(nav), state, id)?;
+        if self.recent_limit > 0 {
+            state.push_recent(id, self.recent_limit);
+        }
+        Some(action)
+    }
+
+    /// Текст строки подсказок: заданный приложением или по умолчанию (с
+    /// сочетанием фокуса, если оно есть).
+    fn hint_text(&self, ctx: &Context) -> String {
+        match (&self.hint_label, self.focus_shortcut) {
+            (Some(text), _) => text.clone(),
+            (None, Some(sc)) => {
+                format!("{HINT_LABEL}   {}: {FOCUS_HINT}", ctx.format_shortcut(&sc))
+            }
+            (None, None) => HINT_LABEL.to_owned(),
         }
     }
 
@@ -544,5 +649,12 @@ mod tests {
         assert_eq!(s.empty_label, EMPTY_LABEL);
         assert!(s.shortcuts);
         assert!(!s.hint_bar);
+        assert_eq!(s.hint_label, None);
+        assert_eq!(s.recent_label, RECENT_LABEL);
+        assert_eq!(s.recent_limit, 5);
+        assert_eq!(
+            s.focus_shortcut,
+            Some(KeyboardShortcut::new(Modifiers::COMMAND, Key::K))
+        );
     }
 }

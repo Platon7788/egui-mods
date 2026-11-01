@@ -18,17 +18,22 @@ pub(super) fn selectable<A>(flat: &[FlatItem<'_, A>], m: &Match) -> bool {
         .is_some_and(|f| f.enabled && f.action.is_some())
 }
 
-/// Курсор для нового запроса.
+/// Курсор для нового запроса. Первые `recent` записей `matches` — блок
+/// «Недавние»: выбранный пункт ищется под ним, в полном списке (место
+/// пункта — там; иначе курсор прыгал бы к блоку после каждого выбора).
 pub(super) fn initial<A>(
     flat: &[FlatItem<'_, A>],
     matches: &[Match],
     query_empty: bool,
     selected: Option<&NavId>,
+    recent: usize,
 ) -> usize {
     let on_selected = selected.filter(|_| query_empty).and_then(|sel| {
         matches
             .iter()
+            .skip(recent)
             .position(|m| selectable(flat, m) && flat.get(m.index).is_some_and(|f| &f.id == sel))
+            .map(|p| p + recent)
     });
     on_selected.or_else(|| first(flat, matches)).unwrap_or(0)
 }
