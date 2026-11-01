@@ -282,7 +282,17 @@ does not flicker at a boundary. Selection and page survive a class change.
   display only; marks come from you (`Node::checked`).
 - `Labels::Auto` (default; hovered, focused, selected and filter-matching nodes),
   `Always`, `None`. The status line in the middle always shows the title and a
-  live part (switch state, stepper value, gauge, hint, "Nothing found").
+  live part (switch state, stepper value, gauge, hint, "Nothing found"). With
+  nothing hovered it describes the selected node; while a filter is active and
+  the selected node is not on the current page, it describes the first match
+  instead.
+- Chips (the children of the open node) close on Esc while the panel has focus
+  and on a primary press outside the panel (`Orbit::close_chips_on_click_outside`,
+  default on; "outside" is the same rule as for the popup: a press that no panel
+  widget received). A chip shows its child's data like a node does, in pill
+  form: glyph and switch mark on the left, the stepper value with "-"/"+", the
+  gauge value as "NN %" instead of the label, a bottom bar for progress and
+  gauge, the badge at the right end.
 - Pages: with more nodes than `capacity` (default 8) the ring shows
   `capacity - 1` nodes plus one cycling node ("More" / "Back to start").
   `RadialEvent::PageChanged` reports changes.
@@ -326,7 +336,7 @@ AccessKit tree (nodes are real child widgets, so the tree is valid):
 | gauge | `ProgressIndicator` | - |
 | container / node with children | `MenuItem` with `expanded` | `Expand`, `Collapse` |
 | chip | its kind's role, in a nested group under the open node | as its kind |
-| hub | the focusable element, sets `active_descendant`; "k of n" positions | `Click` |
+| hub | the focusable element, sets `active_descendant`; "k of n" positions; description = hub status (`Hub` badge and progress, e.g. "Счётчик: 3, Прогресс: 45 %") | `Click` |
 
 `hold_to_confirm` through AccessKit `Click` needs two clicks within 3 s (the
 first one arms it and the description asks for confirmation).
@@ -345,8 +355,9 @@ first one arms it and the description asks for confirmation).
 - **A drag started on a node does not pan the world** (nodes register
   `Sense::CLICK | Sense::DRAG`, without `FOCUSABLE`, so they never become Tab stops).
 - **The wheel** over any drawn element is swallowed (`smooth_scroll_delta` is
-  zeroed); it changes a stepper only with `Orbit::wheel_step(true)` (or
-  `Node::wheel_step`). Over empty space it goes to the world.
+  zeroed and the frame's `MouseWheel` events are removed); it changes a stepper
+  only with `Orbit::wheel_step(true)` (or `Node::wheel_step`). Over empty space
+  it goes to the world.
 - `RadialOutput::pointer_over` is the reliable "the pointer is over a node or
   the hub" signal for a host that handles its own input (a game world not drawn
   by egui). For HUD and popup the layer is also kept in `Areas::order` with the
@@ -363,10 +374,15 @@ first one arms it and the description asks for confirmation).
 not run the action; holding the mouse button, or Enter/Space on the roving node,
 does. A ring (a bar for a chip) fills inside the shape; `HoldProgress` is sent in
 steps of 1/20, and at the end `HoldProgress { t: 1.0 }` and the action. It is
-cancelled (`HoldCancelled`) by early release, window focus loss, the pointer
-leaving the window or the shape, Esc, disabling, collapsing, a page change,
-popup close or focus moving away. Frames are requested only while holding. It
-uses real time and is not affected by `animation_speed`.
+cancelled (`HoldCancelled`) by release (checked before the time runs out: a
+button released in the frame the time is up does not fire), window focus loss,
+the pointer leaving the window or the shape, Esc, disabling, collapsing, a page
+change, popup close, focus moving away, or a **skipped frame**: if the panel was
+not shown in some pass between two hold frames (a hidden tab, a HUD hidden by a
+hotkey), the hold is cancelled when it comes back, whatever the button does.
+Frames are requested only while holding, plus one frame after a hold that fired
+(so the app shows a switched toggle even without input). It uses real time and
+is not affected by `animation_speed`.
 
 ## Host, placement, pinning, movable (HUD)
 
@@ -384,14 +400,19 @@ travel plus a pixel offset) or `Pinned { anchor, margin }` (one of nine
 `Anchor`s). Resizing the host keeps a floating panel at the same fraction and a
 pinned one at its corner or edge. While `placement` is `None` the initial place
 comes from `Orbit::placement`, else `Orbit::anchor`, else `align` in the host
-(plus `offset`).
+(plus `offset`). A **collapsed** HUD occupies only its hub: placement, clamping,
+dragging and pinning use the hub's size, so a collapsed panel pinned to a corner
+sits in that corner (with the margin); expanding re-places the full square by
+the same fraction or anchor.
 
 `Orbit::movable(true)` (off by default): a drag started on the hub moves the
 panel right under the pointer; a drag from a node does not. `Moved(pos)` is sent
 on release. Pinning is opt-in (needs `movable`): `Pinning::snap()` draws ghost
 outlines at the allowed anchors during the drag, snaps within `threshold`
 (28 pt), sends `Pinned(anchor)` on release and `Unpinned` once a pinned panel is
-dragged farther than `unpin_distance` (40 pt); `Pinning::Grid { step }` snaps
+dragged farther than `unpin_distance` (40 pt; raised to at least
+`threshold + pin::UNPIN_HYSTERESIS` so the magnet cannot pull a just-unpinned
+panel back to the same anchor); `Pinning::Grid { step }` snaps
 the square's corner to a grid. `Orbit::dock_request_key(Some(shortcut))` sends
 `DockRequested` (the app picks the slot and switches to `show`). Ghosts and the
 magnet exist only during a drag and never request frames. The pure geometry is
@@ -410,7 +431,10 @@ request frames only while they run. `Orbit::animate(false)` (or
 `RadialStyle::anim_speed` (default `1.0`, clamped to `0.1..=5`; NaN, infinity,
 zero and negative fall back to `1.0`) and the per-instance builder
 `Orbit::animation_speed(f32)` divide every animation duration and delay. 5x can
-look choppy at 60 Hz. Egui does not report the OS "reduce motion" setting; wire
+look choppy at 60 Hz. `RadialStyle::stagger_ms == 0` means no stagger (all nodes
+fly out together). Font sizes are quantised to half points and capped at 96 pt,
+so animated scales and the badge bump do not grow egui's glyph atlas and a huge
+panel does not overflow it (egui clears an atlas over 80 % full every pass). Egui does not report the OS "reduce motion" setting; wire
 `animate(false)` to your own switch.
 
 Live values (badge, progress ring, gauge, hub status, even of a collapsed panel)
@@ -440,12 +464,19 @@ let orbit = egui_radial::Orbit::new("themed").style(style);
 
 An idle panel costs zero frames: `repaint_delay == Duration::MAX` after any
 trigger event. Without animation the panel is idle no later than the second
-frame after an event; with animation, after it ends. `tests/idle.rs` is a table
-over all triggers (expanding, collapsing, selection, chips, filter, page,
-badge/progress, comet, hold completion and every cancel, popup open/close and
-focus return, HUD drag, size-class change, roving, shortcut, stepper, switch,
-AccessKit action). There is no infinite animation anywhere. Pinning ghosts and
-the magnet exist only during a drag.
+frame after an event (egui itself serves every input and every repaint request
+with two frames); with animation, after the animation the trigger starts plus
+those two frames, with a per-row budget. `tests/idle.rs` is a table over all
+triggers (expanding, collapsing, selection, chips open/closed by click, Esc and
+a click outside, filter, page, badge/progress, comet, hold completion and every
+cancel including Esc and window focus loss, popup open/close by Esc and by a
+click outside, focus return, HUD drag, collapse, pin and unpin, size-class
+change, Tab focus, roving, shortcut, stepper click and wheel, a wheel over a
+non-stepper node, switch, AccessKit `Click`, `Expand` and `Focus`). There is no
+infinite animation anywhere. Pinning ghosts and the magnet exist only during a
+drag. `tests/stress.rs` drives all four placements with a deterministic random
+event and data generator (hostile numbers, membership changes, resizes) and
+checks for panics, non-finite shapes and growth of live memory.
 
 ## Known limits
 
@@ -453,6 +484,10 @@ the magnet exist only during a drag.
   that reads `smooth_scroll_delta` **before** `show_in` still gets the wheel
   (egui offers no way to take it back). Read it after, or put the world in a
   lower layer.
+- **Ctrl+wheel zoom delta.** Over a node the panel zeroes `smooth_scroll_delta`
+  and removes `MouseWheel` events, but egui 0.37 keeps the Ctrl+wheel zoom factor
+  in a private field: a reader of `zoom_delta()` after the panel that does not
+  check hover still gets it.
 - **Residual popup-order risk.** A HUD shown for the first time while a foreign
   egui `Popup` is already open is drawn above it until the next click or
   re-opening of that popup. The panel's own popup raises itself every frame and
@@ -469,8 +504,9 @@ the magnet exist only during a drag.
   open as chips on an arc (the specification calls for a `Popup`-style list).
 - **No debug warning for a changed id.** Duplicate explicit ids panic in debug,
   but a changed id of the selected/open node is silently dropped by `clamp_to`.
-- **The filter status** shows the selected node of another page instead of the
-  first match while a filter is active.
+- **Page change is instant.** The ring swaps the node contents without an
+  animation and the comet appears/disappears at once (smoothing is planned with
+  the profiling pass).
 - Stages 2-4 views (`HexOrbit`, `HexField`, `Fan`, `Wheel`) and `SlotRequested`
   are not implemented yet.
 - `Orbit::movable`, `host`, `placement`, `pinning` and `dock_request_key` apply to `show_hud` only.
