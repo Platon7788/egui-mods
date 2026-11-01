@@ -956,6 +956,7 @@ name = "egui-host"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "egui-icons",
  "egui-menu",
  "egui-mods-core",
  "egui-test-rig",

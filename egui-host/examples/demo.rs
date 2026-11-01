@@ -23,7 +23,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, Stroke};
-use egui_host::chrome::{self, ChromeStyle, MenuSlot, TitleBar};
+use egui_host::chrome::{self, ChromeStyle, IconButton, TitleBar, TitleLayout};
 use egui_host::{
     ChromeConfig, Frame, Host, HostApp, HostConfig, HostStats, Presence, Published, TrayConfig,
     TrayMode, Waker, WindowCtl,
@@ -36,6 +36,7 @@ enum Act {
     Quit,
     Spin,
     Spinner,
+    Panel,
 }
 
 fn demo_menus() -> Vec<egui_menu::Menu<Act>> {
@@ -624,29 +625,61 @@ impl HostApp for Demo {
             .show_separator_line(false)
             .show(ui, |ui| {
                 let mut chosen = None;
+                let mut icon_act = None;
+                let menus = &self.menus;
+                let panel_on = self.panel;
                 chrome::title_bar_with(
                     ui,
                     frame,
                     &TitleBar::new(&title, &style),
-                    MenuSlot::default(),
-                    |ui| {
-                        let menu_style = egui_menu::MenuStyle {
-                            fg: style.fg.gamma_multiply(0.8),
-                            fg_hover: style.hover,
-                            ..egui_menu::MenuStyle::from_visuals(ui.visuals())
-                        };
-                        chosen = egui_menu::MenuBar::new("demo")
-                            .style(menu_style)
-                            .alt_activation(true)
-                            .show(ui, &self.menus)
-                            .action;
+                    TitleLayout::default(),
+                    |slots| {
+                        slots.menu(|ui| {
+                            let menu_style = egui_menu::MenuStyle {
+                                fg: style.fg.gamma_multiply(0.8),
+                                fg_hover: style.hover,
+                                ..egui_menu::MenuStyle::from_visuals(ui.visuals())
+                            };
+                            chosen = egui_menu::MenuBar::new("demo")
+                                .style(menu_style)
+                                .alt_activation(true)
+                                .show(ui, menus)
+                                .action;
+                        });
+                        // Справа налево: первый — крайний правый.
+                        slots.trailing(|ui| {
+                            let font = egui::FontId::new(16.0, egui_icons::Icon::family());
+                            let settings = egui_icons::icons::ICON_SETTINGS.codepoint;
+                            let label = if panel_on {
+                                "Скрыть панель статистики"
+                            } else {
+                                "Показать панель статистики"
+                            };
+                            if IconButton::new(settings, label)
+                                .font(font.clone())
+                                .show(ui, &style)
+                                .clicked()
+                            {
+                                icon_act = Some(Act::Panel);
+                            }
+                            let tray = egui_icons::icons::ICON_MINIMIZE.codepoint;
+                            if IconButton::new(tray, "В трей")
+                                .font(font)
+                                .show(ui, &style)
+                                .clicked()
+                            {
+                                icon_act = Some(Act::Tray);
+                            }
+                        });
                     },
                 );
+                let chosen = chosen.or(icon_act);
                 match chosen {
                     Some(Act::Tray) => frame.hide_to_tray(),
                     Some(Act::Quit) => frame.close(),
                     Some(Act::Spin) => self.spin = !self.spin,
                     Some(Act::Spinner) => self.spinner = !self.spinner,
+                    Some(Act::Panel) => self.panel = !self.panel,
                     None => {}
                 }
             });
@@ -813,6 +846,7 @@ fn main() {
         if fonts {
             egui_host::fonts::install(cc.egui_ctx);
         }
+        egui_icons::install(cc.egui_ctx);
         let data_on = sc == Scenario::Data;
         let table_on = sc == Scenario::Table;
         let counter = Published::new(0u64, cc.waker.clone());

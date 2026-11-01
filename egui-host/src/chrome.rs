@@ -204,61 +204,176 @@ enum WinButton {
 /// Если заголовок кладут в `Panel::top`, контейнеру нужен `Frame::NONE`:
 /// отступы рамки по умолчанию дают двухцветный край вокруг полосы.
 pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response {
-    title_bar_impl(ui, frame, bar, None::<(MenuSlot, fn(&mut Ui))>)
+    title_bar_impl(
+        ui,
+        frame,
+        bar,
+        &TitleLayout::default(),
+        TitleSlots::default(),
+    )
 }
 
-/// Где стоит слот приложения в полосе заголовка ([`title_bar_with`]).
+/// Какие кнопки системы рисует заголовок. Выключенная кнопка не рисуется и
+/// места не занимает; остальные сдвигаются к правому краю.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowButtons {
+    /// «Свернуть».
+    pub minimize: bool,
+    /// «Развернуть / восстановить».
+    pub maximize: bool,
+    /// «Закрыть».
+    pub close: bool,
+}
+
+impl WindowButtons {
+    /// Все три кнопки (по умолчанию).
+    pub const ALL: Self = Self {
+        minimize: true,
+        maximize: true,
+        close: true,
+    };
+    /// Только «закрыть» — диалоги и палитры.
+    pub const CLOSE_ONLY: Self = Self {
+        minimize: false,
+        maximize: false,
+        close: true,
+    };
+    /// Без кнопок системы (окно закрывает само приложение).
+    pub const NONE: Self = Self {
+        minimize: false,
+        maximize: false,
+        close: false,
+    };
+
+    fn count(self) -> usize {
+        usize::from(self.minimize) + usize::from(self.maximize) + usize::from(self.close)
+    }
+}
+
+impl Default for WindowButtons {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// Раскладка заголовка со слотами приложения ([`title_bar_with`]). Умолчания
+/// ничего не меняют: три кнопки системы, слоты пусты.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct MenuSlot {
-    /// Какую долю места правее иконки может занять название (0..=1). Остаток
-    /// достаётся слоту: название усекается «…» раньше, чем слот начнёт прятать
-    /// своё содержимое. По умолчанию 0.4.
+pub struct TitleLayout {
+    /// Какую долю места правее иконки может занять название (0..=1), когда
+    /// есть слот меню. Остаток достаётся меню: название усекается «…» раньше,
+    /// чем меню начнёт прятать пункты. По умолчанию 0.4.
     pub title_share: f32,
-    /// Зазор между названием и слотом, точки. По умолчанию 6.
+    /// Зазор между названием, меню и слотом справа, точки. По умолчанию 6.
     pub gap: f32,
+    /// Кнопки системы.
+    pub buttons: WindowButtons,
+    /// Разворачивает ли окно двойной клик по пустой части. `None` — как
+    /// кнопка «развернуть» (`buttons.maximize`): у диалога без неё двойной
+    /// клик тоже не разворачивает. По умолчанию `None`.
+    pub double_click_maximize: Option<bool>,
 }
 
-impl Default for MenuSlot {
+impl Default for TitleLayout {
     fn default() -> Self {
         Self {
             title_share: 0.4,
             gap: 6.0,
+            buttons: WindowButtons::ALL,
+            double_click_maximize: None,
         }
     }
 }
 
-/// [`title_bar`] со слотом между названием и кнопками системы — например, с
-/// полосой меню (`egui_menu::MenuBar`).
-///
-/// `slot` получает дочерний `Ui` на свободном участке полосы справа от
-/// названия: слева направо, по центру по вертикали, ширина — остаток до кнопок
-/// (`ui.available_width()`); рисовать вне его границ нельзя (клип). Что слот
-/// занял (`ui.min_rect()` после вызова), не перетаскивает окно и не
-/// сворачивает его двойным кликом — клики достаются слоту; слева от слота и
-/// правее него окно переносится как обычно. Слот должен занять свое место
-/// (`ui.allocate_*`, `ui.add`): виджеты, поставленные через `interact`/`put`
-/// без выделения места, зона переноса перекрыла бы. Всё остальное — как у
-/// [`title_bar`], который ведёт себя точно так же без слота.
-pub fn title_bar_with(
-    ui: &mut Ui,
-    frame: &mut Frame,
-    bar: &TitleBar<'_>,
-    slot: MenuSlot,
-    content: impl FnOnce(&mut Ui),
-) -> Response {
-    title_bar_impl(ui, frame, bar, Some((slot, content)))
+type SlotFn<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
+
+/// Слоты заголовка, которые заполняет приложение в замыкании
+/// [`title_bar_with`]. Порядок вызовов не важен: хост сам рисует сначала
+/// слот справа (он главнее), потом название и меню.
+#[derive(Default)]
+pub struct TitleSlots<'a> {
+    menu: Option<SlotFn<'a>>,
+    trailing: Option<SlotFn<'a>>,
 }
 
-fn title_bar_impl<F: FnOnce(&mut Ui)>(
+impl<'a> TitleSlots<'a> {
+    /// Меню (или другое содержимое) правее названия. Получает дочерний `Ui`
+    /// слева направо, по центру по вертикали, шириной в остаток между
+    /// названием и слотом справа; не влезшее обрезается клипом, поэтому полоса
+    /// меню (`egui_menu::MenuBar`) сама прячет пункты в «…».
+    pub fn menu(&mut self, content: impl FnOnce(&mut Ui) + 'a) -> &mut Self {
+        self.menu = Some(Box::new(content));
+        self
+    }
+
+    /// Кнопки и значки справа, перед кнопками системы ([`IconButton`]). Дочерний
+    /// `Ui` идёт **справа налево** без зазоров (встык, как кнопки системы;
+    /// промежуток — `ui.add_space`): первый добавленный виджет — крайний правый.
+    /// При нехватке места этот слот главнее меню — сжимается меню.
+    pub fn trailing(&mut self, content: impl FnOnce(&mut Ui) + 'a) -> &mut Self {
+        self.trailing = Some(Box::new(content));
+        self
+    }
+}
+
+/// [`title_bar`] со слотами приложения и настраиваемой раскладкой: меню правее
+/// названия, значки справа, свой набор кнопок системы.
+///
+/// Занятое слотами не переносит окно и не разворачивает его двойным кликом —
+/// клики достаются слотам; левее меню (название) и между меню и слотом справа
+/// окно переносится как обычно. Слот должен занять своё место
+/// (`ui.allocate_*`, `ui.add`): виджеты, поставленные через `interact`/`put`
+/// без выделения места, зона переноса перекрыла бы. Без слотов и с
+/// `TitleLayout::default()` поведение такое же, как у [`title_bar`].
+///
+/// ```no_run
+/// # use egui_host::chrome::*;
+/// # fn f(ui: &mut egui::Ui, frame: &mut egui_host::Frame, style: &ChromeStyle) {
+/// title_bar_with(
+///     ui,
+///     frame,
+///     &TitleBar::new("Моё приложение", style),
+///     TitleLayout {
+///         buttons: WindowButtons { maximize: false, ..WindowButtons::ALL },
+///         ..TitleLayout::default()
+///     },
+///     |slots| {
+///         slots.trailing(|ui| {
+///             if IconButton::new("⚙", "Настройки").show(ui, style).clicked() {
+///                 // ...
+///             }
+///         });
+///     },
+/// );
+/// # }
+/// ```
+pub fn title_bar_with<'a>(
     ui: &mut Ui,
     frame: &mut Frame,
     bar: &TitleBar<'_>,
-    slot: Option<(MenuSlot, F)>,
+    layout: TitleLayout,
+    content: impl FnOnce(&mut TitleSlots<'a>),
+) -> Response {
+    let mut slots = TitleSlots::default();
+    content(&mut slots);
+    title_bar_impl(ui, frame, bar, &layout, slots)
+}
+
+fn title_bar_impl(
+    ui: &mut Ui,
+    frame: &mut Frame,
+    bar: &TitleBar<'_>,
+    layout: &TitleLayout,
+    slots: TitleSlots<'_>,
 ) -> Response {
     let labels = &bar.labels;
     let normalized = bar.style.normalized();
     let style = &normalized;
     let bar = TitleBar { style, ..*bar };
+    let defaults = TitleLayout::default();
+    let share = clamp_or(layout.title_share, 0.0, 1.0, defaults.title_share);
+    let gap = non_negative_or(layout.gap, defaults.gap);
+    let buttons = layout.buttons;
     let width = non_negative_or(
         ui.available_width(),
         non_negative_or(ui.clip_rect().width(), 0.0),
@@ -271,9 +386,16 @@ fn title_bar_impl<F: FnOnce(&mut Ui)>(
     let painter = ui.painter_at(strip);
     painter.rect_filled(strip, CornerRadius::ZERO, style.bg);
 
-    // Кнопки справа налево: закрыть, развернуть, свернуть.
-    let bw = style.button_width.min(width / 3.0);
-    let button_rect = |i: f32| {
+    // Кнопки справа налево: закрыть, развернуть, свернуть (выключенные
+    // пропускаются, остальные прижимаются к краю).
+    let n = buttons.count();
+    let bw = if n == 0 {
+        0.0
+    } else {
+        style.button_width.min(width / n as f32)
+    };
+    let button_rect = |i: usize| {
+        let i = i as f32;
         Rect::from_min_max(
             pos2(strip.right() - bw * (i + 1.0), strip.top()),
             pos2(strip.right() - bw * i, strip.bottom()),
@@ -285,66 +407,81 @@ fn title_bar_impl<F: FnOnce(&mut Ui)>(
         WinButton::Maximize
     };
     let base = ui.scope_id().with("egui_host_titlebar");
-    if window_button(
-        ui,
-        base.with("close"),
-        button_rect(0.0),
-        WinButton::Close,
-        style,
-        labels,
-    )
-    .clicked()
-    {
-        frame.close();
+    let mut slot_i = 0;
+    if buttons.close {
+        let r = button_rect(slot_i);
+        slot_i += 1;
+        if window_button(ui, base.with("close"), r, WinButton::Close, style, labels).clicked() {
+            frame.close();
+        }
     }
-    if window_button(ui, base.with("max"), button_rect(1.0), mid, style, labels).clicked() {
-        frame.toggle_maximize();
+    if buttons.maximize {
+        let r = button_rect(slot_i);
+        slot_i += 1;
+        if window_button(ui, base.with("max"), r, mid, style, labels).clicked() {
+            frame.toggle_maximize();
+        }
     }
-    if window_button(
-        ui,
-        base.with("min"),
-        button_rect(2.0),
-        WinButton::Minimize,
-        style,
-        labels,
-    )
-    .clicked()
-    {
-        match bar.minimize {
-            MinimizeAction::Minimize => frame.minimize(),
-            MinimizeAction::HideToTray => frame.hide_to_tray(),
+    if buttons.minimize {
+        let r = button_rect(slot_i);
+        if window_button(ui, base.with("min"), r, WinButton::Minimize, style, labels).clicked() {
+            match bar.minimize {
+                MinimizeAction::Minimize => frame.minimize(),
+                MinimizeAction::HideToTray => frame.hide_to_tray(),
+            }
+        }
+    }
+    let buttons_left = strip.right() - bw * n as f32;
+
+    // Слот справа главнее: он занимает место раньше названия и меню.
+    let child_ui = |ui: &mut Ui, rect: Rect, salt: &str, layout: egui::Layout| {
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(salt)
+                .max_rect(rect)
+                .layout(layout),
+        );
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        child
+    };
+    let mut right_edge = buttons_left;
+    if let Some(trailing) = slots.trailing {
+        let rect = Rect::from_min_max(strip.min, pos2(buttons_left, strip.bottom()));
+        if rect.is_finite() && rect.width() > 0.0 {
+            let layout = egui::Layout::right_to_left(egui::Align::Center);
+            let mut child = child_ui(ui, rect, "egui_host_titlebar_trailing", layout);
+            // Значки встык, как кнопки системы; зазор — `ui.add_space`.
+            child.spacing_mut().item_spacing = Vec2::ZERO;
+            trailing(&mut child);
+            let used = child.min_rect();
+            if used.width() > 0.0 && used.is_finite() {
+                right_edge = (used.left() - gap).clamp(strip.left(), buttons_left);
+            }
         }
     }
 
-    // Пустая часть — всё левее кнопок. Двойной клик важнее начала переноса.
-    let drag_rect = Rect::from_min_max(strip.min, pos2(strip.right() - bw * 3.0, strip.bottom()));
-    // Слот занимает середину; перенос остаётся слева и справа от него.
+    // Название и меню — левее слота справа. Двойной клик важнее начала переноса.
+    let drag_rect = Rect::from_min_max(strip.min, pos2(right_edge, strip.bottom()));
+    // Меню занимает середину; перенос остаётся слева и справа от него.
     let mut zones = [drag_rect, Rect::NOTHING];
-    match slot {
+    match slots.menu {
         None => {
             paint_title(&painter, drag_rect, &bar, None, 0.0);
         }
-        Some((cfg, content)) => {
-            let share = clamp_or(cfg.title_share, 0.0, 1.0, MenuSlot::default().title_share);
-            let gap = non_negative_or(cfg.gap, MenuSlot::default().gap);
-            // Слоту всегда остаётся минимум — квадрат высоты полосы (гамбургер
+        Some(menu) => {
+            // Меню всегда остаётся минимум — квадрат высоты полосы (гамбургер
             // полосы меню): иначе при длинном названии меню пропало бы целиком.
             let reserve = style.height.min(drag_rect.width()) + gap;
             let title_end = paint_title(&painter, drag_rect, &bar, Some(share), reserve);
             let left = (title_end + gap).min(drag_rect.right());
-            let slot_rect = Rect::from_min_max(
+            let menu_rect = Rect::from_min_max(
                 pos2(left, strip.top()),
                 pos2(drag_rect.right().max(left), strip.bottom()),
             );
-            if slot_rect.is_finite() {
-                let mut child = ui.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt("egui_host_titlebar_slot")
-                        .max_rect(slot_rect)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                child.set_clip_rect(slot_rect.intersect(ui.clip_rect()));
-                content(&mut child);
+            if menu_rect.is_finite() {
+                let layout = egui::Layout::left_to_right(egui::Align::Center);
+                let mut child = child_ui(ui, menu_rect, "egui_host_titlebar_slot", layout);
+                menu(&mut child);
                 let used = child.min_rect();
                 if used.width() > 0.0 {
                     zones = [
@@ -358,11 +495,14 @@ fn title_bar_impl<F: FnOnce(&mut Ui)>(
             }
         }
     }
+    let double_click_maximizes = layout.double_click_maximize.unwrap_or(buttons.maximize);
     for (i, zone) in zones.into_iter().enumerate() {
         if zone.is_finite() && zone.width() > 0.0 {
             let drag = ui.interact(zone, base.with(("drag", i)), Sense::click_and_drag());
             if drag.double_clicked() {
-                frame.toggle_maximize();
+                if double_click_maximizes {
+                    frame.toggle_maximize();
+                }
             } else if drag.drag_started_by(egui::PointerButton::Primary) {
                 frame.begin_drag();
             }
@@ -471,6 +611,102 @@ fn window_button(
         WinButton::Close => draw_close(&painter, center, r, stroke),
     }
     resp
+}
+
+/// Кнопка-значок для слота справа ([`TitleSlots::trailing`]) в стиле кнопок
+/// системы: на всю высоту полосы, наведение и фокус — сменой цвета внутри
+/// формы (без заливки), фокус — подчёркивание, доступное имя и подсказка из
+/// `label`.
+///
+/// `glyph` рисуется шрифтом `font` (по умолчанию пропорциональный 16 pt); для
+/// значков `egui-icons` — `FontId::new(16.0, Icon::family())` и кодовая точка
+/// значка. Размер глифа не больше [`IconButton::MAX_GLYPH_SIZE`] (16): крупнее
+/// значок выглядел бы тяжелее линейных значков кнопок системы, поэтому больший
+/// размер молча зажимается.
+#[derive(Debug, Clone)]
+pub struct IconButton<'a> {
+    glyph: &'a str,
+    label: &'a str,
+    font: Option<FontId>,
+    enabled: bool,
+}
+
+impl<'a> IconButton<'a> {
+    /// Наибольший размер глифа, pt; и размер по умолчанию.
+    pub const MAX_GLYPH_SIZE: f32 = 16.0;
+
+    /// Кнопка с глифом и подписью (она же доступное имя и подсказка).
+    #[must_use]
+    pub fn new(glyph: &'a str, label: &'a str) -> Self {
+        Self {
+            glyph,
+            label,
+            font: None,
+            enabled: true,
+        }
+    }
+
+    /// Шрифт глифа; размер больше [`Self::MAX_GLYPH_SIZE`] (и нечисло)
+    /// зажимается.
+    #[must_use]
+    pub fn font(mut self, font: FontId) -> Self {
+        self.font = Some(font);
+        self
+    }
+
+    /// Выключенная кнопка приглушена и не нажимается.
+    #[must_use]
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Рисует кнопку в `ui` (в слоте справа — следующей слева от предыдущей).
+    pub fn show(self, ui: &mut Ui, style: &ChromeStyle) -> Response {
+        let style = style.normalized();
+        let h = non_negative_or(ui.available_height(), style.height).min(style.height);
+        let w = style
+            .button_width
+            .min(non_negative_or(ui.available_width(), 0.0));
+        let sense = if self.enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, mut resp) = ui.allocate_exact_size(vec2(w, h), sense);
+        egui_mods_core::input::filter_button_activation(ui, &mut resp);
+        let label = self.label;
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, self.enabled, label));
+        let hot = self.enabled && (resp.hovered() || resp.has_focus());
+        let t = ui
+            .ctx()
+            .animate_bool_with_time(resp.id, hot, style.hover_fade);
+        let rest = style.fg.gamma_multiply(REST_DIM);
+        let col = if self.enabled {
+            rest.lerp_to_gamma(style.hover, t)
+        } else {
+            rest.gamma_multiply(0.5)
+        };
+        let painter = ui.painter_at(rect);
+        let mut font = self
+            .font
+            .unwrap_or_else(|| FontId::proportional(Self::MAX_GLYPH_SIZE));
+        font.size = clamp_or(font.size, 1.0, Self::MAX_GLYPH_SIZE, Self::MAX_GLYPH_SIZE);
+        let galley = painter.layout_no_wrap(self.glyph.to_owned(), font, Color32::PLACEHOLDER);
+        let pos =
+            egui_mods_core::text::ink_centered(rect.center(), &galley, painter.pixels_per_point());
+        painter.galley(pos, galley, col);
+        if resp.has_focus() {
+            painter.line_segment(
+                [
+                    rect.left_bottom() + vec2(8.0, -3.0),
+                    rect.right_bottom() + vec2(-8.0, -3.0),
+                ],
+                Stroke::new(1.0, style.fg),
+            );
+        }
+        resp.on_hover_text(label)
+    }
 }
 
 /// Привязывает точку к середине физического пикселя: штрих по центру ложится

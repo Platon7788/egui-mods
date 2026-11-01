@@ -57,6 +57,8 @@ accesskit = ["egui-winit/accesskit"]
 egui-test-rig = { path = "../egui-test-rig" }
 # Пример `demo`: полоса меню в заголовке (`chrome::title_bar_with`).
 egui-menu     = { path = "../egui-menu" }
+# Значки в слоте справа заголовка (`IconButton`) в демо.
+egui-icons    = { path = "../egui-icons" }
 # Только пример `demo` (`--prof`, feature `prof`): учёт аллокаций по кадрам.
 prof-alloc    = { path = "../../useful-lib/prof-alloc" }
 

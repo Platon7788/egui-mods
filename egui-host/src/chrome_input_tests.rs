@@ -345,18 +345,20 @@ fn tiny_hovered_chrome_finishes_animation_and_keeps_finite_geometry() {
     );
 }
 
-/// Заголовок с кнопкой в слоте; возвращает прямоугольник кнопки.
+/// Заголовок с кнопкой в слоте меню; возвращает прямоугольник кнопки.
 fn slot_bar(ui: &mut Ui, frame: &mut Frame, style: &ChromeStyle, clicked: &mut bool) -> Rect {
     let mut rect = Rect::NOTHING;
     title_bar_with(
         ui,
         frame,
         &TitleBar::new("Slot", style),
-        MenuSlot::default(),
-        |ui| {
-            let r = ui.button("Menu");
-            *clicked |= r.clicked();
-            rect = r.rect;
+        TitleLayout::default(),
+        |slots| {
+            slots.menu(|ui| {
+                let r = ui.button("Menu");
+                *clicked |= r.clicked();
+                rect = r.rect;
+            });
         },
     );
     rect
@@ -379,8 +381,6 @@ fn slot_gets_clicks_and_does_not_start_window_drag() {
         rect.min.x > 8.0 + 20.0,
         "слот правее названия, а не поверх него: {rect:?}"
     );
-    // Клик по кнопке слота: кнопка нажата, окно не двигается и не
-    // разворачивается двойным кликом.
     rig.frame(ev::click(rect.center(), egui::Modifiers::NONE), |ui| {
         slot_bar(ui, &mut frame, &style, &mut clicked);
     });
@@ -395,7 +395,6 @@ fn slot_gets_clicks_and_does_not_start_window_drag() {
         frame.take_commands().is_empty(),
         "слот не отдаёт клики окну"
     );
-    // Нажатие и движение на кнопке — тоже не перенос окна.
     rig.drag(
         rect.center(),
         rect.center() + vec2(30.0, 0.0),
@@ -424,7 +423,6 @@ fn drag_zones_left_and_right_of_slot_still_move_the_window() {
         });
     }
     let y = rect.center().y;
-    // Правее слота: пустая полоса до кнопок системы.
     let right = pos2(rect.right() + 40.0, y);
     rig.drag(
         right,
@@ -440,7 +438,6 @@ fn drag_zones_left_and_right_of_slot_still_move_the_window() {
         vec![Command::BeginDrag],
         "правая зона"
     );
-    // Левее слота: на самом названии.
     let left = pos2(rect.left() - 14.0, y);
     rig.drag(
         left,
@@ -456,7 +453,6 @@ fn drag_zones_left_and_right_of_slot_still_move_the_window() {
         vec![Command::BeginDrag],
         "левая зона"
     );
-    // Двойной клик справа разворачивает окно, как без слота.
     rig.frame(ev::double_click(right, egui::Modifiers::NONE), |ui| {
         slot_bar(ui, &mut frame, &style, &mut clicked);
     });
@@ -468,21 +464,21 @@ fn slot_limits_title_to_its_share_of_the_row() {
     let rig = Rig::new([500.0, 200.0]).warmed_up();
     let style = ChromeStyle::default();
     let mut frame = Frame::new(WindowState::default());
-    // Без слота название занимает всё место до кнопок.
     let long = "Очень длинное название окна, которое должно целиком влезать в полосу";
     let plain = rig.frame(vec![], |ui| {
         title_bar(ui, &mut frame, &TitleBar::new(long, &style));
     });
     let plain_w = plain.find_text(long).map(|h| h.galley.size().x);
-    // Со слотом название ограничено долей полосы и усекается.
     let with = rig.frame(vec![], |ui| {
         title_bar_with(
             ui,
             &mut frame,
             &TitleBar::new(long, &style),
-            MenuSlot::default(),
-            |ui| {
-                let _ = ui.button("Menu");
+            TitleLayout::default(),
+            |slots| {
+                slots.menu(|ui| {
+                    let _ = ui.button("Menu");
+                });
             },
         );
     });
@@ -498,7 +494,7 @@ fn slot_limits_title_to_its_share_of_the_row() {
 }
 
 #[test]
-fn hostile_slot_config_keeps_geometry_finite() {
+fn hostile_layout_keeps_geometry_finite() {
     for value in [f32::NAN, f32::INFINITY, -5.0, 0.0, 1e9] {
         let rig = Rig::new([300.0, 100.0]).warmed_up();
         let style = ChromeStyle::default();
@@ -508,12 +504,18 @@ fn hostile_slot_config_keeps_geometry_finite() {
                 ui,
                 &mut frame,
                 &TitleBar::new("hostile", &style),
-                MenuSlot {
+                TitleLayout {
                     title_share: value,
                     gap: value,
+                    ..TitleLayout::default()
                 },
-                |ui| {
-                    let _ = ui.button("x");
+                |slots| {
+                    slots.menu(|ui| {
+                        let _ = ui.button("x");
+                    });
+                    slots.trailing(|ui| {
+                        let _ = IconButton::new("⚙", "x").show(ui, &style);
+                    });
                 },
             );
         });
@@ -538,21 +540,302 @@ fn long_title_never_squeezes_the_slot_to_nothing() {
                 ui,
                 &mut frame,
                 &TitleBar::new(long, &style),
-                // Название хочет всё место.
-                MenuSlot {
+                TitleLayout {
                     title_share: 1.0,
-                    gap: 6.0,
+                    ..TitleLayout::default()
                 },
-                |ui| {
-                    rect = ui
-                        .allocate_exact_size(vec2(style.height, 10.0), Sense::click())
-                        .0
+                |slots| {
+                    slots.menu(|ui| {
+                        rect = ui
+                            .allocate_exact_size(vec2(style.height, 10.0), Sense::click())
+                            .0
+                    });
                 },
             );
         });
     }
     assert!(
         rect.width() >= style.height - 0.5,
-        "слоту осталось не меньше квадрата высоты полосы: {rect:?}"
+        "меню осталось не меньше квадрата высоты полосы: {rect:?}"
     );
+}
+
+// ---- Набор кнопок системы и слот справа ----
+
+fn button_id(ui: &Ui, name: &str) -> Id {
+    ui.scope_id().with("egui_host_titlebar").with(name)
+}
+
+fn layout_frame(
+    rig: &Rig,
+    frame: &mut Frame,
+    style: &ChromeStyle,
+    layout: TitleLayout,
+    events: Vec<egui::Event>,
+) -> (Vec<Id>, Vec<Rect>) {
+    let mut ids = vec![];
+    let mut rects = vec![];
+    rig.frame(events, |ui| {
+        ids = ["close", "max", "min"]
+            .iter()
+            .map(|n| button_id(ui, n))
+            .collect();
+        title_bar_with(ui, frame, &TitleBar::new("T", style), layout, |slots| {
+            slots.trailing(|ui| {
+                let a = IconButton::new("A", "Первая").show(ui, style);
+                let b = IconButton::new("B", "Вторая").show(ui, style);
+                rects = vec![a.rect, b.rect];
+            });
+        });
+    });
+    (ids, rects)
+}
+
+#[test]
+fn disabled_window_buttons_are_not_drawn_and_the_rest_hug_the_edge() {
+    let rig = Rig::new([400.0, 100.0]).warmed_up();
+    let style = ChromeStyle::default();
+    let mut frame = Frame::new(WindowState::default());
+    let layout = TitleLayout {
+        buttons: WindowButtons::CLOSE_ONLY,
+        ..TitleLayout::default()
+    };
+    for _ in 0..3 {
+        layout_frame(&rig, &mut frame, &style, layout, vec![]);
+    }
+    let (ids, _) = layout_frame(&rig, &mut frame, &style, layout, vec![]);
+    let (close, max, min) = (ids[0], ids[1], ids[2]);
+    let r = rig.ctx().read_response(close).expect("close нарисована");
+    assert!(
+        (r.rect.right() - 400.0).abs() < 0.5,
+        "«закрыть» у самого края: {:?}",
+        r.rect
+    );
+    assert!(rig.ctx().read_response(max).is_none(), "«развернуть» нет");
+    assert!(rig.ctx().read_response(min).is_none(), "«свернуть» нет");
+    // Клик по месту, где была «развернуть», не разворачивает.
+    let p = pos2(400.0 - style.button_width * 1.5, style.height / 2.0);
+    layout_frame(
+        &rig,
+        &mut frame,
+        &style,
+        layout,
+        ev::click(p, egui::Modifiers::NONE),
+    );
+    assert!(!frame.take_commands().contains(&Command::ToggleMaximize));
+}
+
+#[test]
+fn no_system_buttons_at_all_is_valid() {
+    let rig = Rig::new([300.0, 100.0]).warmed_up();
+    let style = ChromeStyle::default();
+    let mut frame = Frame::new(WindowState::default());
+    let layout = TitleLayout {
+        buttons: WindowButtons::NONE,
+        ..TitleLayout::default()
+    };
+    for _ in 0..3 {
+        layout_frame(&rig, &mut frame, &style, layout, vec![]);
+    }
+    let (_, rects) = layout_frame(&rig, &mut frame, &style, layout, vec![]);
+    assert!(
+        (rects[0].right() - 300.0).abs() < 0.5,
+        "значки у самого края: {rects:?}"
+    );
+}
+
+#[test]
+fn double_click_follows_the_maximize_button_unless_overridden() {
+    let style = ChromeStyle::default();
+    let run = |buttons: WindowButtons, dc: Option<bool>| {
+        let rig = Rig::new([400.0, 100.0]).warmed_up();
+        let mut frame = Frame::new(WindowState::default());
+        let layout = TitleLayout {
+            buttons,
+            double_click_maximize: dc,
+            ..TitleLayout::default()
+        };
+        let draw = |ui: &mut Ui, frame: &mut Frame| {
+            title_bar_with(ui, frame, &TitleBar::new("T", &style), layout, |_| {});
+        };
+        for _ in 0..3 {
+            rig.frame(vec![], |ui| draw(ui, &mut frame));
+        }
+        let p = pos2(200.0, style.height / 2.0);
+        rig.frame(ev::double_click(p, egui::Modifiers::NONE), |ui| {
+            draw(ui, &mut frame)
+        });
+        frame.take_commands().contains(&Command::ToggleMaximize)
+    };
+    assert!(run(WindowButtons::ALL, None), "по умолчанию разворачивает");
+    assert!(
+        !run(WindowButtons::CLOSE_ONLY, None),
+        "без кнопки «развернуть» — не разворачивает"
+    );
+    assert!(run(WindowButtons::CLOSE_ONLY, Some(true)), "явное «да»");
+    assert!(!run(WindowButtons::ALL, Some(false)), "явное «нет»");
+}
+
+#[test]
+fn trailing_icons_stack_right_to_left_and_get_the_clicks() {
+    let rig = Rig::new([500.0, 100.0]).warmed_up();
+    let style = ChromeStyle::default();
+    let mut frame = Frame::new(WindowState::default());
+    let layout = TitleLayout::default();
+    let mut rects = vec![];
+    for _ in 0..3 {
+        (_, rects) = layout_frame(&rig, &mut frame, &style, layout, vec![]);
+    }
+    let (a, b) = (rects[0], rects[1]);
+    assert!(
+        a.left() > b.left(),
+        "первая добавленная — правее: {rects:?}"
+    );
+    assert!(
+        a.right() <= 500.0 - 3.0 * style.button_width + 0.5,
+        "значки левее кнопок системы: {a:?}"
+    );
+    // Двойной клик по значку окно не трогает.
+    layout_frame(
+        &rig,
+        &mut frame,
+        &style,
+        layout,
+        ev::double_click(a.center(), egui::Modifiers::NONE),
+    );
+    assert!(frame.take_commands().is_empty());
+    // Левее значков перенос работает.
+    let free = pos2(b.left() - 20.0, a.center().y);
+    rig.drag(
+        free,
+        free + vec2(10.0, 0.0),
+        3,
+        egui::Modifiers::NONE,
+        |ui| {
+            title_bar_with(ui, &mut frame, &TitleBar::new("T", &style), layout, |s| {
+                s.trailing(|ui| {
+                    let _ = IconButton::new("A", "Первая").show(ui, &style);
+                    let _ = IconButton::new("B", "Вторая").show(ui, &style);
+                });
+            });
+        },
+    );
+    assert_eq!(frame.take_commands(), vec![Command::BeginDrag]);
+}
+
+#[test]
+fn trailing_slot_has_priority_over_the_menu() {
+    let rig = Rig::new([300.0, 100.0]).warmed_up();
+    let style = ChromeStyle::default();
+    let mut frame = Frame::new(WindowState::default());
+    let mut menu_right = 0.0;
+    let mut icon_left = f32::MAX;
+    for _ in 0..3 {
+        rig.frame(vec![], |ui| {
+            title_bar_with(
+                ui,
+                &mut frame,
+                &TitleBar::new("Заголовок", &style),
+                TitleLayout::default(),
+                |slots| {
+                    slots.menu(|ui| {
+                        // Меню, жадное до места: его обрезает клип.
+                        ui.allocate_exact_size(vec2(1000.0, 10.0), Sense::hover());
+                        menu_right = ui.clip_rect().right();
+                    });
+                    slots.trailing(|ui| {
+                        icon_left = IconButton::new("A", "A").show(ui, &style).rect.left();
+                    });
+                },
+            );
+        });
+    }
+    assert!(
+        menu_right <= icon_left,
+        "меню не заходит на значки: меню до {menu_right}, значок с {icon_left}"
+    );
+}
+
+#[test]
+fn icon_button_click_hover_and_accessible_name() {
+    let rig = Rig::new([400.0, 100.0]).warmed_up().with_accesskit();
+    let style = ChromeStyle::default();
+    let clicked = std::cell::Cell::new(0);
+    let rect_cell = std::cell::Cell::new(Rect::NOTHING);
+    let draw = |ui: &mut Ui| {
+        let r = IconButton::new("⚙", "Настройки").show(ui, &style);
+        rect_cell.set(r.rect);
+        if r.clicked() {
+            clicked.set(clicked.get() + 1);
+        }
+    };
+    for _ in 0..3 {
+        rig.frame(vec![], draw);
+    }
+    let rect = rect_cell.get();
+    rig.frame(ev::click(rect.center(), egui::Modifiers::NONE), draw);
+    assert_eq!(clicked.get(), 1);
+    // Высота — полоса, ширина — кнопка системы.
+    assert!((rect.height() - style.height).abs() < 0.5, "{rect:?}");
+    assert!((rect.width() - style.button_width).abs() < 0.5, "{rect:?}");
+    let out = rig.frame(vec![], draw);
+    let tree = out.accesskit_update().expect("accesskit включён");
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Настройки")),
+        "доступное имя «Настройки»"
+    );
+}
+
+#[test]
+fn disabled_icon_button_does_not_click_and_idle_costs_nothing() {
+    let rig = Rig::new([400.0, 100.0]).dt(0.1).warmed_up();
+    let style = ChromeStyle::default();
+    let clicked = std::cell::Cell::new(false);
+    let rect_cell = std::cell::Cell::new(Rect::NOTHING);
+    let draw = |ui: &mut Ui| {
+        let r = IconButton::new("⚙", "x").enabled(false).show(ui, &style);
+        rect_cell.set(r.rect);
+        if r.clicked() {
+            clicked.set(true);
+        }
+    };
+    for _ in 0..3 {
+        rig.frame(vec![], draw);
+    }
+    let rect = rect_cell.get();
+    rig.frame(ev::click(rect.center(), egui::Modifiers::NONE), draw);
+    assert!(!clicked.get());
+    let mut out = rig.frame(vec![], draw);
+    for _ in 0..20 {
+        out = rig.frame(vec![], draw);
+    }
+    assert_eq!(out.repaint_delay(), Duration::MAX, "простой — 0 кадров");
+}
+
+#[test]
+fn icon_glyph_is_never_larger_than_16() {
+    let rig = Rig::new([400.0, 100.0]).warmed_up();
+    let style = ChromeStyle::default();
+    for requested in [18.0, 40.0, 1e9, f32::INFINITY, f32::NAN] {
+        let out = rig.frame(vec![], |ui| {
+            let font = egui::FontId::proportional(requested);
+            let _ = IconButton::new("Q", "q").font(font).show(ui, &style);
+        });
+        let hit = out.find_text("Q").expect("глиф нарисован");
+        let size = hit.galley.job.sections[0].format.font_id.size;
+        assert!(
+            (1.0..=IconButton::MAX_GLYPH_SIZE).contains(&size),
+            "запрошено {requested}, нарисовано {size}"
+        );
+    }
+    // Меньше — как просили.
+    let out = rig.frame(vec![], |ui| {
+        let _ = IconButton::new("Q", "q")
+            .font(egui::FontId::proportional(12.0))
+            .show(ui, &style);
+    });
+    let hit = out.find_text("Q").unwrap();
+    assert_eq!(hit.galley.job.sections[0].format.font_id.size, 12.0);
 }
