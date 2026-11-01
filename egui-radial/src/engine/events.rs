@@ -1,6 +1,6 @@
 //! События и выход панели (спека §5.5).
 
-use egui::{Pos2, Rect};
+use egui::{Context, LayerId, Pos2, Rect};
 
 use crate::geom::Class;
 use crate::model::RadialId;
@@ -81,6 +81,8 @@ pub struct RadialOutput<A> {
     /// Панель держит фокус клавиатуры (хаб в фокусе; внутри — roving-фокус
     /// движка). При `Focus::Off` всегда `false`.
     pub focused: bool,
+    /// Слой панели у `show_hud`/`show_popup` (у встроенных — `None`).
+    pub layer: Option<LayerId>,
 }
 
 impl<A> Default for RadialOutput<A> {
@@ -92,6 +94,7 @@ impl<A> Default for RadialOutput<A> {
             used_rect: Rect::NOTHING,
             class: Class::Full,
             focused: false,
+            layer: None,
         }
     }
 }
@@ -102,5 +105,15 @@ impl<A> RadialOutput<A> {
     #[must_use]
     pub fn has_events(&self) -> bool {
         !self.events.is_empty()
+    }
+
+    /// Поднять слой панели наверх его `Order` (`ctx.move_to_top`): HUD,
+    /// показанный раньше, окажется над показанными позже. Отрисовка и
+    /// попадание меняются согласованно. У встроенных размещений ничего не
+    /// делает.
+    pub fn bring_to_front(&self, ctx: &Context) {
+        if let Some(layer) = self.layer {
+            ctx.move_to_top(layer);
+        }
     }
 }

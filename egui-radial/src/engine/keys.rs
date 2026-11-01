@@ -58,9 +58,16 @@ pub(crate) struct KeyMemory {
     into_chips: Option<RadialId>,
     /// Кандидаты сочетаний: буфер переиспользуется между кадрами.
     shortcuts: Vec<(KeyboardShortcut, RadialId)>,
+    /// В этом кадре был второй Esc (чипов нет): popup закрывается.
+    escaped: bool,
 }
 
 impl KeyMemory {
+    /// Второй Esc в этом кадре (сбрасывает признак).
+    pub(crate) fn take_escaped(&mut self) -> bool {
+        std::mem::take(&mut self.escaped)
+    }
+
     /// Roving-цель (`None` — хаб).
     #[must_use]
     pub(crate) fn roving(&self) -> Option<TargetKey> {
@@ -87,6 +94,9 @@ pub(crate) struct KeyInput {
     pub(crate) hub_only: bool,
     /// Сочетания узлов включены (`Orbit::shortcuts`).
     pub(crate) shortcuts: bool,
+    /// Esc обрабатывается и без фокуса панели, если фокуса нет ни у кого
+    /// (popup: закрывается по Esc и при `Focus::Off`).
+    pub(crate) escape_unfocused: bool,
 }
 
 /// Хаб фокусируемый в этом кадре (чувство с `FOCUSABLE`).
@@ -159,6 +169,7 @@ pub(crate) fn before(
     cmds: &mut Vec<Command>,
 ) {
     mem.into_chips = None;
+    mem.escaped = false;
     if !inp.enabled {
         return;
     }
@@ -173,20 +184,24 @@ pub(crate) fn before(
     let frame = engine.frame();
 
     // Esc. Без фильтра (первый кадр фокуса) egui уже снял фокус в
-    // `begin_pass`: «был в фокусе» — по прошлому кадру.
-    if (has || (had && nobody)) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+    // `begin_pass`: «был в фокусе» — по прошлому кадру. Popup слушает Esc и
+    // без фокуса, если фокуса нет ни у кого (`escape_unfocused`).
+    if (has || (had && nobody) || (inp.escape_unfocused && nobody))
+        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+    {
         match frame.open.filter(|_| !inp.hub_only) {
             Some(open) => {
                 cmds.push(Command::CloseChips);
                 mem.roving = Some(TargetKey::Node(open));
-                if !has {
+                if !has && had {
                     ctx.memory_mut(|m| m.request_focus(hub));
                 }
             }
             None => {
-                // Второй Esc: фокус — миру (закрытие popup — Task 11).
+                // Второй Esc: фокус — миру; popup по признаку закрывается.
                 ctx.memory_mut(|m| m.surrender_focus(hub));
                 mem.roving = None;
+                mem.escaped = true;
             }
         }
         return;

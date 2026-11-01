@@ -46,12 +46,11 @@ const TEXT_BACK: &str = "К началу";
 
 /// Роль корня панели по размещению (спека §7.8): `show`/`show_in` —
 /// навигация (U1, U2, U7), `show_popup` — меню (U3), `show_hud` — панель
-/// инструментов (U4, U5, U8). Задаёт размещение (HUD и popup — Task 11).
+/// инструментов (U4, U5, U8). Задаёт размещение.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PanelRole {
     Navigation,
     Menu,
-    #[expect(dead_code, reason = "show_hud — Task 11")]
     Toolbar,
 }
 

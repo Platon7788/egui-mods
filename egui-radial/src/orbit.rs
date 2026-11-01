@@ -3,10 +3,11 @@
 //!
 //! Узлы стоят на кольце вокруг хаба равными углами от верха по часовой
 //! стрелке; дети раскрытого узла вылетают чипами по дуге того же угла.
-//! Размещения — `show` / `show_in` (`crate::place::inline`); рисование —
+//! Размещения — `show` / `show_in` (`crate::place::inline`), `show_hud`
+//! (`crate::place::hud`), `show_popup` (`crate::place::popup`); рисование —
 //! `crate::paint`.
 
-use egui::{Align2, AsIdSalt, IdSalt};
+use egui::{Align2, AsIdSalt, IdSalt, Order, Pos2, Vec2};
 
 use crate::model::{Focus, Hub, Labels, Selection};
 use crate::place::Size;
@@ -26,8 +27,8 @@ use crate::style::RadialStyle;
 /// Клавиатура (спека §7.7): при `Focus::Tab` хаб — единственная остановка
 /// Tab; внутри ←/↑ и →/↓ ходят по кольцу (и по чипам), Home/End — края,
 /// Enter/Space — выбор (на узле с детьми — раскрыть и перейти к первому
-/// чипу), Esc — закрыть чипы и вернуться к родителю, второй Esc отдаёт фокус.
-/// `wheel_step`, `movable` и `order` добавляют задачи 11–12.
+/// чипу), Esc — закрыть чипы и вернуться к родителю, второй Esc отдаёт фокус
+/// (у popup — закрывает его). `wheel_step` добавляет задача 12.
 #[derive(Clone, Debug)]
 #[must_use]
 pub struct Orbit<'a> {
@@ -41,11 +42,19 @@ pub struct Orbit<'a> {
     pub(crate) animate: bool,
     pub(crate) enabled: bool,
     pub(crate) align: Align2,
-    pub(crate) focus: Focus,
+    /// `None` — умолчание размещения: `Tab` у встроенных, `Off` у HUD,
+    /// `Manual` с захватом при открытии у popup.
+    pub(crate) focus: Option<Focus>,
     pub(crate) hub: Hub<'a>,
     pub(crate) backdrop: bool,
     pub(crate) shortcuts: bool,
     pub(crate) request_focus: bool,
+    pub(crate) movable: bool,
+    pub(crate) order: Order,
+    pub(crate) anchor: Option<Pos2>,
+    pub(crate) offset: Vec2,
+    pub(crate) close_on_click_outside: bool,
+    pub(crate) close_on_action: bool,
 }
 
 impl<'a> Orbit<'a> {
@@ -64,11 +73,17 @@ impl<'a> Orbit<'a> {
             animate: true,
             enabled: true,
             align: Align2::CENTER_CENTER,
-            focus: Focus::default(),
+            focus: None,
             hub: Hub::default(),
             backdrop: false,
             shortcuts: false,
             request_focus: false,
+            movable: false,
+            order: Order::Foreground,
+            anchor: None,
+            offset: Vec2::ZERO,
+            close_on_click_outside: true,
+            close_on_action: true,
         }
     }
 
@@ -158,18 +173,70 @@ impl<'a> Orbit<'a> {
         self
     }
 
-    /// Положение квадрата в избыточной области (по умолчанию по центру).
+    /// Положение квадрата в избыточной области (по умолчанию по центру). У
+    /// `show_hud` избыточная область — `ctx.content_rect()`.
     pub fn align(mut self, align: Align2) -> Self {
         self.align = align;
         self
     }
 
-    /// Фокусируемость с клавиатуры (по умолчанию `Focus::Tab`): `Tab` — хаб в
-    /// порядке Tab (единственная остановка панели); `Manual` — фокус только по
-    /// [`Self::request_focus`]; `Off` — панель фокус не берёт и, если он у
-    /// хаба оказался, отдаёт (`egui_wants_keyboard_input()` мира не ломается).
+    /// Фокусируемость с клавиатуры. Умолчание зависит от размещения:
+    /// `show`/`show_in` — `Focus::Tab`, `show_hud` — `Focus::Off`, `show_popup`
+    /// — `Focus::Manual` с захватом фокуса при открытии и возвратом при
+    /// закрытии. `Tab` — хаб в порядке Tab (единственная остановка панели);
+    /// `Manual` — фокус только по [`Self::request_focus`] (у popup — ещё и при
+    /// открытии); `Off` — панель фокус не берёт и, если он у хаба оказался,
+    /// отдаёт (`egui_wants_keyboard_input()` мира не ломается).
     pub fn focus(mut self, focus: Focus) -> Self {
-        self.focus = focus;
+        self.focus = Some(focus);
+        self
+    }
+
+    /// Перенос HUD мышью (по умолчанию **выключен**; только `show_hud`, у
+    /// остальных размещений игнорируется). Тяга, начатая на хабе, двигает
+    /// панель сразу под указателем (центр — в `RadialState::hud_pos`, квадрат
+    /// панели прижат к `ctx.content_rect()` целиком); при отпускании —
+    /// `RadialEvent::Moved(центр)`. Тяга, начатая на узле, панель не двигает;
+    /// короткое нажатие хаба по-прежнему сворачивает/разворачивает.
+    pub fn movable(mut self, on: bool) -> Self {
+        self.movable = on;
+        self
+    }
+
+    /// Порядок слоя HUD/popup (по умолчанию `Order::Foreground`). Внутри
+    /// одного `Order` HUD-ы лежат в порядке первого показа; поднять —
+    /// [`crate::RadialOutput::bring_to_front`]. Popup каждый кадр встаёт
+    /// наверх своего `Order`, поэтому при равном `Order` он выше HUD.
+    pub fn order(mut self, order: Order) -> Self {
+        self.order = order;
+        self
+    }
+
+    /// Центр HUD в точке `pos` вместо выравнивания [`Self::align`] в
+    /// `ctx.content_rect()`. `RadialState::hud_pos` (перенос) главнее якоря.
+    pub fn anchor(mut self, pos: Pos2) -> Self {
+        self.anchor = Some(pos);
+        self
+    }
+
+    /// Сдвиг HUD после выравнивания или якоря, pt (по умолчанию нулевой).
+    pub fn offset(mut self, offset: Vec2) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Popup закрывается нажатием вне форм панели (узлов, чипов, хаба); по
+    /// умолчанию **включено**. Само нажатие уходит миру как обычно.
+    pub fn close_on_click_outside(mut self, on: bool) -> Self {
+        self.close_on_click_outside = on;
+        self
+    }
+
+    /// Popup закрывается после выбора действия (`RadialEvent::Action`); по
+    /// умолчанию **включено**. Переключатели, шаги и раскрытие узла (в том
+    /// числе действие с детьми, раскрывшее чипы) popup не закрывают.
+    pub fn close_on_action(mut self, on: bool) -> Self {
+        self.close_on_action = on;
         self
     }
 

@@ -79,6 +79,14 @@ pub(crate) struct InputMemory {
     press: Option<Press>,
 }
 
+impl InputMemory {
+    /// Нажатие закреплено и начато на хабе (перенос HUD).
+    #[must_use]
+    pub(crate) fn pressing_hub(&self) -> bool {
+        self.press.is_some_and(|p| p.target == Some(TargetKey::Hub))
+    }
+}
+
 /// Что регистрировать в этом кадре.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct InputOptions {

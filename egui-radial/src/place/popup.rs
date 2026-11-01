@@ -1,0 +1,152 @@
+//! `show_popup` (спека §6, U3/U4/U6): всплывающая палитра у точки.
+//!
+//! - Приложение вызывает `show_popup` **каждый кадр**; `open` ведёт анимацию
+//!   открытия и закрытия (раскрытие кольца, хаб проявляется вместе с ним).
+//!   Каждое открытие проигрывает анимацию заново: в кадре открытия момент
+//!   открытия пишется в `Memory`, анимация раскрытия сбрасывается в ноль.
+//!   Закрытая панель с закончившейся анимацией не рисуется, слой не держит и
+//!   кадров не просит — `show_popup` сразу возвращает пустой выход.
+//! - Закрытие — событием `RadialEvent::Closed` (решение за приложением: оно
+//!   передаёт `open = false`): второй Esc (первый закрывает чипы), нажатие
+//!   вне форм панели (`Orbit::close_on_click_outside`), выбор действия
+//!   (`Orbit::close_on_action`), нажатие хаба-«×». В классе `Hub` нажатие
+//!   хаба шлёт `HubClicked` (что показать — решает приложение).
+//! - Фокус: при открытии хаб забирает фокус клавиатуры (по умолчанию
+//!   `Focus::Manual` с запросом; `Focus::Off` — без захвата), при закрытии
+//!   фокус возвращается виджету, державшему его до открытия.
+//! - Слой — `LayerId::new(order, Id экземпляра)`, каждый показанный кадр в
+//!   `Areas::order` (`set_state`) и наверх своего `Order` (`move_to_top`):
+//!   popup выше HUD того же `Order`. Роль AccessKit корня — `Menu`.
+//! - `RadialState::collapsed` в popup не используется (сбрасывается).
+
+use egui::{Context, Id, LayerId, Pos2, Rect, Vec2};
+
+use crate::RadialOutput;
+use crate::engine::a11y::PanelRole;
+use crate::engine::events::RadialEvent;
+use crate::engine::frame::TargetKey;
+use crate::engine::input::widget_id;
+use crate::model::{Focus, Radial};
+use crate::orbit::Orbit;
+use crate::paint::expand_id;
+use crate::state::RadialState;
+
+use super::layer::{self, clamp_center};
+use super::{Place, panel};
+
+/// Popup между кадрами (в `Memory` рядом с записью экземпляра).
+#[derive(Clone, Copy, Debug, Default)]
+struct PopupMemory {
+    /// `open` прошлого вызова.
+    open: bool,
+    /// Панель рисовалась в прошлом кадре (открыта или закрывается).
+    shown: bool,
+    /// Время кадра последнего открытия.
+    opened_at: Option<f64>,
+    /// Виджет в фокусе до открытия (ему фокус вернётся при закрытии).
+    prev_focus: Option<Id>,
+}
+
+impl Orbit<'_> {
+    /// Всплывающая палитра с центром в `anchor` (квадрат прижат к
+    /// `ctx.content_rect()` целиком), открытая, пока `open`.
+    ///
+    /// Вызывайте каждый кадр, передавая `anchor` постоянным на время
+    /// открытия (например, позицию указателя в момент открытия). По
+    /// `RadialEvent::Closed` приложение передаёт `open = false` — тогда
+    /// проигрывается анимация закрытия, после неё вызов ничего не делает и
+    /// кадров не просит. `Id` экземпляра — `Id::NULL.with_salt(соль Orbit::new)`.
+    pub fn show_popup<A: Clone>(
+        self,
+        ctx: &Context,
+        anchor: Pos2,
+        open: bool,
+        radial: &Radial<'_, A>,
+        state: &mut RadialState,
+    ) -> RadialOutput<A> {
+        let instance = Id::NULL.with_salt(self.salt);
+        let mem_id = instance.with("egui-radial.popup");
+        let mut pm: PopupMemory = ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default();
+        if !open && !pm.open && !pm.shown {
+            return RadialOutput::default();
+        }
+
+        let now = ctx.input(|i| i.time);
+        let hub = widget_id(instance, TargetKey::Hub);
+        let focus = self.focus.unwrap_or(Focus::Manual);
+        let rising = open && !pm.open;
+        if rising {
+            pm.opened_at = Some(now);
+            if !pm.shown {
+                // Анимация раскрытия — с нуля: «длительность» ~0 сбрасывает
+                // значение прошлого открытия. Кадр-продолжение просим сами
+                // (в этом кадре значение ещё ноль, egui кадра не попросит).
+                let _ = ctx.animate_bool_with_time(expand_id(instance), false, f32::MIN_POSITIVE);
+                ctx.request_repaint();
+            }
+            pm.prev_focus = (focus != Focus::Off)
+                .then(|| ctx.memory(|m| m.focused()))
+                .flatten()
+                .filter(|&f| f != hub);
+        }
+        if !open && pm.open {
+            // Закрытие: фокус — тому, кто держал его до открытия, если он
+            // всё ещё у хаба или ни у кого.
+            let (has, nobody) = ctx.memory(|m| (m.has_focus(hub), m.focused().is_none()));
+            if has || nobody {
+                match pm.prev_focus {
+                    Some(prev) => ctx.memory_mut(|m| m.request_focus(prev)),
+                    None if has => ctx.memory_mut(|m| m.surrender_focus(hub)),
+                    None => {}
+                }
+            }
+            pm.prev_focus = None;
+        }
+        pm.open = open;
+        state.collapsed = false;
+
+        let layer = LayerId::new(self.order, instance);
+        let content = ctx.content_rect();
+        let d = self.size.diameter(content.size());
+        let square = Rect::from_center_size(clamp_center(anchor, d, content), Vec2::splat(d));
+        let place = Place {
+            square,
+            role: PanelRole::Menu,
+            chip_bounds: content,
+            focus,
+            request_focus: self.request_focus || (rising && focus != Focus::Off),
+            escape_unfocused: true,
+            hub_closes: true,
+            interactive: open,
+            expand: Some(open),
+        };
+        let mut ui = layer::layer_ui(ctx, layer);
+        let (mut out, extra) = panel(&self, &mut ui, instance, &place, radial, state);
+        drop(ui);
+
+        if open {
+            // Действие с детьми ещё и раскрывает чипы — тогда popup остаётся.
+            let has = |f: fn(&RadialEvent<A>) -> bool| out.events.iter().any(f);
+            let action = self.close_on_action
+                && has(|e| matches!(e, RadialEvent::Action(_)))
+                && !has(|e| matches!(e, RadialEvent::Opened(_)));
+            // Нажатие в кадре открытия (тем же нажатием и открыли) не в счёт.
+            let outside =
+                self.close_on_click_outside && extra.pressed_outside && pm.opened_at != Some(now);
+            if extra.escaped || extra.hub_pressed || action || outside {
+                out.events.push(RadialEvent::Closed);
+                // Приложение ответит `open = false` следующим кадром.
+                ctx.request_repaint();
+            }
+        }
+
+        pm.shown = open || extra.expand > 0.0;
+        if pm.shown {
+            layer::set_state(ctx, layer, extra.hot_rect.filter(|_| open));
+            ctx.move_to_top(layer);
+        }
+        ctx.data_mut(|m| m.insert_temp(mem_id, pm));
+        out.layer = Some(layer);
+        out
+    }
+}

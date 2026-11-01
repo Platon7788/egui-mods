@@ -1,0 +1,898 @@
+//! Размещения над миром (Task 11, спека §6): `show_hud` и `show_popup`, слои,
+//! перенос.
+//!
+//! Фикстура U8: экран 800 × 600; мир — `ScrollArea` с холстом
+//! `click_and_drag` на всю ширину, холст ещё и сам читает колесо, пока
+//! указатель над ним (как `Scene`: `contains_pointer`). Поверх — HUD
+//! (`show_hud`) квадратом 480 с центром (400, 300): при 480 pt стиль не
+//! масштабируется — кольцо 124, узел 50, хаб 60, четыре узла сверху, справа,
+//! снизу и слева.
+
+use std::cell::{Cell, RefCell};
+use std::time::Duration;
+
+use egui::epaint::CircleShape;
+use egui::{
+    Color32, Event, Id, Key, LayerId, Modifiers, Pos2, Rect, ScrollArea, Sense, Shape, Ui, Vec2,
+    Visuals, pos2, vec2,
+};
+use egui_radial::{
+    Child, Class, Node, Orbit, Radial, RadialEvent, RadialOutput, RadialState, RadialStyle,
+    Selection, Size,
+};
+use egui_test_rig::{FrameOutput, Rig, ev};
+
+const M: Modifiers = Modifiers::NONE;
+const C: Pos2 = Pos2::new(400.0, 300.0);
+const RING: f32 = 124.0;
+/// Пустое место панели: между хабом (r 30) и кольцом.
+const EMPTY: Pos2 = Pos2::new(400.0, 240.0);
+/// Далеко от панели (над миром).
+const AWAY: Pos2 = Pos2::new(60.0, 560.0);
+const FILL_A: Color32 = Color32::from_rgb(11, 12, 13);
+const FILL_B: Color32 = Color32::from_rgb(31, 32, 33);
+const FILL_POP: Color32 = Color32::from_rgb(51, 52, 53);
+
+fn node(i: usize) -> Pos2 {
+    let a = (-90.0 + 90.0 * i as f32).to_radians();
+    C + RING * vec2(a.cos(), a.sin())
+}
+
+fn screen() -> Rect {
+    Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))
+}
+
+fn rig() -> Rig {
+    Rig::new([800.0, 600.0]).warmed_up()
+}
+
+fn style(fill: Color32) -> RadialStyle {
+    let mut s = RadialStyle::from_visuals(&Visuals::dark());
+    s.node_bg = fill;
+    s.fill_opacity = 1.0;
+    s
+}
+
+/// Четыре действия `base + 1 ..= base + 4`; у третьего — два ребёнка.
+fn radial(base: u32) -> Radial<'static, u32> {
+    Radial::new()
+        .node(Node::new("Один", base + 1))
+        .node(Node::new("Два", base + 2))
+        .node(
+            Node::new("Три", base + 3)
+                .child(Child::new("Альфа", base + 31))
+                .child(Child::new("Бета", base + 32)),
+        )
+        .node(Node::new("Четыре", base + 4))
+}
+
+fn hud_id() -> Id {
+    Id::unique("hud_a")
+}
+
+fn hud() -> Orbit<'static> {
+    Orbit::new("hud")
+        .style(style(FILL_A))
+        .size(Size::Fixed(480.0))
+        .anchor(C)
+}
+
+fn popup() -> Orbit<'static> {
+    Orbit::new("pop")
+        .style(style(FILL_POP))
+        .size(Size::Fixed(480.0))
+        .selection(Selection::Momentary)
+}
+
+#[derive(Default)]
+struct World {
+    /// Мир — `ScrollArea` с холстом (иначе голый холст `interact` на весь
+    /// экран, как игровой мир: корневой `Ui` свободен, и над пустым местом
+    /// `is_pointer_over_egui()` ложен).
+    scroll: bool,
+    clicked: bool,
+    dragged: bool,
+    /// Колесо, прочитанное холстом под указателем (как `Scene`).
+    wheel: f32,
+    /// Сдвиг `ScrollArea`.
+    offset: f32,
+    /// Клавиша W дошла до мира.
+    key_w: bool,
+}
+
+/// Мир под панелью: холст на весь экран или `ScrollArea` с холстом на 2000 pt.
+fn world(ui: &mut Ui, w: &RefCell<World>) {
+    if !w.borrow().scroll {
+        let resp = ui.interact(ui.max_rect(), Id::unique("canvas"), Sense::click_and_drag());
+        let mut w = w.borrow_mut();
+        w.clicked |= resp.clicked();
+        w.dragged |= resp.dragged();
+        if resp.contains_pointer() {
+            w.wheel += ui.input(|i| i.smooth_scroll_delta.y.abs());
+        }
+        w.key_w |= ui.input(|i| i.key_pressed(Key::W));
+        return;
+    }
+    let out = ScrollArea::vertical()
+        .id_salt("world")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let (_, resp) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 2000.0), Sense::click_and_drag());
+            let mut w = w.borrow_mut();
+            w.clicked |= resp.clicked();
+            w.dragged |= resp.dragged();
+            if resp.contains_pointer() {
+                w.wheel += ui.input(|i| i.smooth_scroll_delta.y.abs());
+            }
+            w.key_w |= ui.input(|i| i.key_pressed(Key::W));
+        });
+    w.borrow_mut().offset = out.state.clamped_offset().y;
+}
+
+#[derive(Default)]
+struct Seen {
+    events: Vec<RadialEvent<u32>>,
+    pointer_over: bool,
+    used_rect: Option<Rect>,
+    class: Option<Class>,
+    focused: bool,
+    layer: Option<LayerId>,
+}
+
+impl Seen {
+    fn take(&mut self, out: RadialOutput<u32>) {
+        self.events.extend(out.events);
+        self.pointer_over = out.pointer_over;
+        self.used_rect = Some(out.used_rect);
+        self.class = Some(out.class);
+        self.focused = out.focused;
+        self.layer = out.layer;
+    }
+}
+
+/// Кадр фикстуры: мир, затем HUD с настройкой `cfg`.
+fn scene<'a>(
+    w: &'a RefCell<World>,
+    st: &'a RefCell<RadialState>,
+    seen: &'a RefCell<Seen>,
+    cfg: impl Fn(Orbit<'static>) -> Orbit<'static> + 'a,
+) -> impl FnMut(&mut Ui) + 'a {
+    move |ui: &mut Ui| {
+        world(ui, w);
+        let ctx = ui.ctx().clone();
+        let out = cfg(hud()).show_hud(&ctx, hud_id(), &radial(0), &mut st.borrow_mut());
+        seen.borrow_mut().take(out);
+    }
+}
+
+fn actions(events: &[RadialEvent<u32>]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            RadialEvent::Action(a) => Some(*a),
+            _ => None,
+        })
+        .collect()
+}
+
+fn closed(events: &[RadialEvent<u32>]) -> usize {
+    events
+        .iter()
+        .filter(|e| matches!(e, RadialEvent::Closed))
+        .count()
+}
+
+fn circles(out: &FrameOutput) -> Vec<CircleShape> {
+    out.flat()
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Circle(c) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Индекс первого круга с заливкой `fill` в порядке отрисовки.
+fn paint_index(out: &FrameOutput, fill: Color32) -> Option<usize> {
+    out.flat()
+        .iter()
+        .position(|s| matches!(s, Shape::Circle(c) if c.fill == fill))
+}
+
+/// Кадры без событий, пока egui просит перерисовку; число таких кадров.
+fn run_until_idle(rig: &Rig, mut f: impl FnMut(&mut Ui)) -> usize {
+    let mut busy = 0;
+    while rig.frame(vec![], &mut f).repaint_delay() != Duration::MAX {
+        busy += 1;
+        assert!(busy < 400, "анимация не кончается");
+    }
+    busy
+}
+
+// ---------------------------------------------------------------------------
+// HUD над миром: сквозной ввод, поглощение, `is_pointer_over_egui`.
+
+#[test]
+fn hud_over_canvas_passes_wheel_and_click_from_empty_space() {
+    for scroll in [true, false] {
+        let rig = rig();
+        let w = RefCell::new(World {
+            scroll,
+            ..World::default()
+        });
+        let (st, seen) = (RefCell::default(), RefCell::default());
+        let mut f = scene(&w, &st, &seen, |o| o);
+        rig.settle(2, &mut f);
+
+        rig.frame(ev::click(EMPTY, M), &mut f);
+        assert!(w.borrow().clicked, "клик по пустому месту HUD — миру");
+
+        rig.drag(EMPTY, EMPTY + vec2(0.0, 30.0), 4, M, &mut f);
+        assert!(w.borrow().dragged, "тяга с пустого места — миру");
+
+        rig.frame(vec![Event::PointerMoved(EMPTY)], &mut f);
+        rig.frame(vec![ev::wheel(vec2(0.0, -120.0), M)], &mut f);
+        rig.settle(20, &mut f);
+        let w = w.borrow();
+        if scroll {
+            assert!(w.offset > 0.0, "ScrollArea под пустым местом прокрутилась");
+        }
+        assert!(
+            w.wheel > 0.0,
+            "холст (как Scene) получил колесо, ScrollArea: {scroll}"
+        );
+        assert!(
+            seen.borrow().events.is_empty(),
+            "{:?}",
+            seen.borrow().events
+        );
+    }
+}
+
+#[test]
+fn wheel_over_node_is_absorbed_not_leaked() {
+    let rig = rig();
+    let w = RefCell::new(World {
+        scroll: true,
+        ..World::default()
+    });
+    let (st, seen) = (RefCell::default(), RefCell::default());
+    let mut f = scene(&w, &st, &seen, |o| o);
+    rig.settle(2, &mut f);
+    rig.frame(vec![Event::PointerMoved(node(0))], &mut f);
+    rig.frame(vec![ev::wheel(vec2(0.0, -120.0), M)], &mut f);
+    rig.settle(20, &mut f);
+    {
+        let w = w.borrow();
+        assert_eq!(w.offset, 0.0, "колесо над узлом миру не ушло");
+        assert_eq!(w.wheel, 0.0, "и холсту тоже");
+    }
+    rig.frame(ev::click(node(0), M), &mut f);
+    assert_eq!(actions(&seen.borrow().events), [1]);
+    assert!(!w.borrow().clicked, "узел поглотил клик");
+}
+
+#[test]
+fn is_pointer_over_egui_true_over_node_false_over_empty() {
+    let rig = rig();
+    let (w, st, seen) = (RefCell::default(), RefCell::default(), RefCell::default());
+    let mut f = scene(&w, &st, &seen, |o| o);
+    rig.settle(2, &mut f);
+    let probe = |at: Pos2, f: &mut dyn FnMut(&mut Ui)| {
+        rig.frame(vec![Event::PointerMoved(at)], &mut *f);
+        let ctx = rig.ctx();
+        (ctx.is_pointer_over_egui(), ctx.egui_wants_pointer_input())
+    };
+    assert_eq!(probe(node(1), &mut f), (true, true), "над узлом");
+    assert!(seen.borrow().pointer_over);
+    assert_eq!(probe(EMPTY, &mut f), (false, false), "над пустым местом");
+    assert!(!seen.borrow().pointer_over);
+    assert_eq!(probe(C, &mut f), (true, true), "над хабом");
+
+    // Тяга, начатая на узле и ушедшая на пустое место: панель держит указатель.
+    rig.frame(ev::press(node(0), M), &mut f);
+    rig.frame(vec![Event::PointerMoved(EMPTY)], &mut f);
+    assert!(seen.borrow().pointer_over, "тяга с узла — pointer_over");
+    assert!(rig.ctx().egui_wants_pointer_input());
+    rig.frame(ev::release(EMPTY, M), &mut f);
+    assert!(!w.borrow().dragged, "мир не панорамировался");
+    rig.frame(vec![Event::PointerMoved(EMPTY)], &mut f);
+    assert!(!seen.borrow().pointer_over);
+}
+
+// ---------------------------------------------------------------------------
+// Слои: два HUD, popup над HUD.
+
+#[test]
+fn two_huds_have_deterministic_order_and_bring_to_front_works() {
+    let rig = rig();
+    let (sa, sb) = (RefCell::default(), RefCell::default());
+    let (ea, eb) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+    let raise_a = Cell::new(false);
+    let mut f = |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let a = hud().show_hud(&ctx, Id::unique("hud_a"), &radial(0), &mut sa.borrow_mut());
+        if raise_a.take() {
+            a.bring_to_front(&ctx);
+        }
+        ea.borrow_mut().take(a);
+        let b = Orbit::new("hud_b")
+            .style(style(FILL_B))
+            .size(Size::Fixed(480.0))
+            .anchor(C)
+            .show_hud(&ctx, Id::unique("hud_b"), &radial(10), &mut sb.borrow_mut());
+        eb.borrow_mut().take(b);
+    };
+    let out = rig.settle(2, &mut f);
+    assert!(
+        paint_index(&out, FILL_B) > paint_index(&out, FILL_A),
+        "B показан позже — рисуется выше"
+    );
+    rig.frame(ev::click(node(0), M), &mut f);
+    assert_eq!(actions(&eb.borrow().events), [11], "B выше и в попадании");
+    assert!(actions(&ea.borrow().events).is_empty());
+
+    // Повтор кадров порядок не меняет.
+    let out = rig.settle(3, &mut f);
+    assert!(paint_index(&out, FILL_B) > paint_index(&out, FILL_A));
+
+    let layer_a = ea.borrow().layer.expect("слой HUD");
+    assert_eq!(
+        layer_a,
+        LayerId::new(egui::Order::Foreground, Id::unique("hud_a"))
+    );
+    // Выход встроенной панели слоя не имеет — ничего не делает.
+    RadialOutput::<u32>::default().bring_to_front(rig.ctx());
+    raise_a.set(true);
+    ea.borrow_mut().events.clear();
+    eb.borrow_mut().events.clear();
+    let out = rig.settle(2, &mut f);
+    assert!(
+        paint_index(&out, FILL_A) > paint_index(&out, FILL_B),
+        "после bring_to_front(A) A рисуется выше"
+    );
+    rig.frame(ev::click(node(1), M), &mut f);
+    assert_eq!(actions(&ea.borrow().events), [2], "и получает клик");
+    assert!(actions(&eb.borrow().events).is_empty());
+}
+
+#[test]
+fn popup_over_hud_draws_and_hits_above() {
+    for popup_first in [false, true] {
+        let rig = rig();
+        let (sh, sp) = (RefCell::default(), RefCell::default());
+        let (eh, ep) = (RefCell::new(Seen::default()), RefCell::new(Seen::default()));
+        let (show_hud, open) = (Cell::new(!popup_first), Cell::new(popup_first));
+        let mut f = |ui: &mut Ui| {
+            let ctx = ui.ctx().clone();
+            if show_hud.get() {
+                let h = hud().show_hud(&ctx, hud_id(), &radial(0), &mut sh.borrow_mut());
+                eh.borrow_mut().take(h);
+            }
+            let p = popup().show_popup(&ctx, C, open.get(), &radial(20), &mut sp.borrow_mut());
+            ep.borrow_mut().take(p);
+        };
+        run_until_idle(&rig, &mut f);
+        // Второй слой появляется позже первого.
+        show_hud.set(true);
+        open.set(true);
+        run_until_idle(&rig, &mut f);
+        let out = rig.frame(vec![], &mut f);
+        assert!(
+            paint_index(&out, FILL_POP) > paint_index(&out, FILL_A),
+            "popup рисуется над HUD (popup первым: {popup_first})"
+        );
+        rig.frame(ev::click(node(0), M), &mut f);
+        assert_eq!(
+            actions(&ep.borrow().events),
+            [21],
+            "popup первым: {popup_first}"
+        );
+        assert!(
+            actions(&eh.borrow().events).is_empty(),
+            "HUD клика не получил"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Перенос и прижим.
+
+fn center_of(seen: &RefCell<Seen>) -> Pos2 {
+    seen.borrow().used_rect.expect("кадр был").center()
+}
+
+#[test]
+fn movable_off_by_default_and_drag_moves_hud_immediately_and_emits_moved_on_release() {
+    // Выключено: тяга хаба ничего не двигает и миру не уходит.
+    let rig = rig();
+    let (w, st, seen) = (
+        RefCell::default(),
+        RefCell::<RadialState>::default(),
+        RefCell::default(),
+    );
+    let mut f = scene(&w, &st, &seen, |o| o);
+    rig.settle(2, &mut f);
+    rig.drag(C, C + vec2(60.0, 40.0), 4, M, &mut f);
+    assert_eq!(center_of(&seen), C);
+    assert_eq!(st.borrow().hud_pos, None);
+    assert!(
+        !seen
+            .borrow()
+            .events
+            .iter()
+            .any(|e| matches!(e, RadialEvent::Moved(_)))
+    );
+    assert!(!w.borrow().dragged, "тяга хаба миру не ушла");
+
+    // Включено: панель сразу под указателем, `Moved` — при отпускании.
+    let rig = self::rig();
+    let (w, st, seen) = (
+        RefCell::default(),
+        RefCell::<RadialState>::default(),
+        RefCell::default(),
+    );
+    let mut f = scene(&w, &st, &seen, |o| o.movable(true));
+    rig.settle(2, &mut f);
+    let grab = C + vec2(10.0, 5.0); // в хабе, не в центре
+    rig.frame(ev::press(grab, M), &mut f);
+    for step in 1..=4 {
+        let p = grab + vec2(15.0, 10.0) * step as f32;
+        rig.frame(vec![Event::PointerMoved(p)], &mut f);
+        assert_eq!(
+            center_of(&seen),
+            p - vec2(10.0, 5.0),
+            "шаг {step}: панель нарисована под указателем в том же кадре"
+        );
+        assert!(seen.borrow().pointer_over);
+        assert!(
+            !seen
+                .borrow()
+                .events
+                .iter()
+                .any(|e| matches!(e, RadialEvent::Moved(_))),
+            "Moved только при отпускании"
+        );
+    }
+    let end = grab + vec2(60.0, 40.0);
+    rig.frame(ev::release(end, M), &mut f);
+    let want = end - vec2(10.0, 5.0);
+    let moved: Vec<_> = seen
+        .borrow()
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            RadialEvent::Moved(p) => Some(*p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moved, [want]);
+    assert_eq!(st.borrow().hud_pos, Some(want));
+    assert!(
+        !seen
+            .borrow()
+            .events
+            .iter()
+            .any(|e| matches!(e, RadialEvent::Collapsed(_))),
+        "тяга хаба — не клик"
+    );
+    assert!(!w.borrow().dragged);
+    rig.settle(2, &mut f);
+    assert_eq!(center_of(&seen), want, "положение из hud_pos");
+
+    // Короткий клик хаба по-прежнему сворачивает.
+    rig.frame(ev::click(want, M), &mut f);
+    assert!(seen.borrow().events.contains(&RadialEvent::Collapsed(true)));
+}
+
+#[test]
+fn drag_from_node_does_not_move_hud() {
+    let rig = rig();
+    let (w, st, seen) = (
+        RefCell::default(),
+        RefCell::<RadialState>::default(),
+        RefCell::default(),
+    );
+    let mut f = scene(&w, &st, &seen, |o| o.movable(true));
+    rig.settle(2, &mut f);
+    rig.drag(node(0), node(0) + vec2(60.0, 40.0), 4, M, &mut f);
+    assert_eq!(center_of(&seen), C);
+    assert_eq!(st.borrow().hud_pos, None);
+    assert!(
+        seen.borrow().events.is_empty(),
+        "{:?}",
+        seen.borrow().events
+    );
+    assert!(!w.borrow().dragged, "тяга с узла миру не ушла");
+}
+
+#[test]
+fn movable_clamps_to_content_rect() {
+    let rig = rig();
+    let (w, st, seen) = (
+        RefCell::default(),
+        RefCell::<RadialState>::default(),
+        RefCell::default(),
+    );
+    let mut f = scene(&w, &st, &seen, |o| o.movable(true));
+    rig.settle(2, &mut f);
+    rig.drag(C, pos2(790.0, 590.0), 5, M, &mut f);
+    let r = seen.borrow().used_rect.unwrap();
+    assert!(screen().contains_rect(r), "{r:?}");
+    assert_eq!(r.center(), pos2(560.0, 360.0));
+    assert!(
+        seen.borrow()
+            .events
+            .contains(&RadialEvent::Moved(pos2(560.0, 360.0)))
+    );
+    rig.drag(pos2(560.0, 360.0), pos2(-50.0, -50.0), 5, M, &mut f);
+    assert_eq!(center_of(&seen), pos2(240.0, 240.0));
+}
+
+#[test]
+fn hud_clamps_whole_square_to_content_rect() {
+    for (pos, anchor, size, want) in [
+        (Some(pos2(10.0, 10.0)), None, 480.0, pos2(240.0, 240.0)),
+        (None, Some(pos2(790.0, 590.0)), 480.0, pos2(560.0, 360.0)),
+        (None, Some(pos2(0.0, 0.0)), 200.0, pos2(100.0, 100.0)),
+        // Мусор в `hud_pos` движок сбрасывает — положение по якорю.
+        (Some(pos2(f32::NAN, 5.0)), None, 200.0, C),
+        // Больше экрана по высоте — по центру по этой оси.
+        (None, Some(pos2(0.0, 0.0)), 700.0, pos2(350.0, 300.0)),
+    ] {
+        let rig = rig();
+        let mut s = RadialState::default();
+        s.hud_pos = pos;
+        let st = RefCell::new(s);
+        let (w, seen) = (RefCell::default(), RefCell::default());
+        let mut f = scene(&w, &st, &seen, move |o| {
+            let o = o.size(Size::Fixed(size));
+            match anchor {
+                Some(a) => o.anchor(a),
+                None => o,
+            }
+        });
+        rig.settle(2, &mut f);
+        let r = seen.borrow().used_rect.unwrap();
+        assert_eq!(r.center(), want, "{pos:?} {anchor:?} {size}");
+        if size <= 600.0 {
+            assert!(screen().contains_rect(r), "{r:?}");
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Popup.
+
+struct Pop {
+    open: Cell<bool>,
+    state: RefCell<RadialState>,
+    seen: RefCell<Seen>,
+    world: RefCell<World>,
+}
+
+impl Pop {
+    fn new() -> Self {
+        Self {
+            open: Cell::new(false),
+            state: RefCell::default(),
+            seen: RefCell::default(),
+            world: RefCell::default(),
+        }
+    }
+
+    /// Кадр приложения: мир, popup; по `Closed` приложение закрывает.
+    fn frame<'a>(
+        &'a self,
+        cfg: impl Fn(Orbit<'static>) -> Orbit<'static> + 'a,
+    ) -> impl FnMut(&mut Ui) + 'a {
+        move |ui: &mut Ui| {
+            world(ui, &self.world);
+            let ctx = ui.ctx().clone();
+            let out = cfg(popup()).show_popup(
+                &ctx,
+                C,
+                self.open.get(),
+                &radial(20),
+                &mut self.state.borrow_mut(),
+            );
+            if closed(&out.events) > 0 {
+                self.open.set(false);
+            }
+            self.seen.borrow_mut().take(out);
+        }
+    }
+}
+
+/// Открыть popup и дождаться конца анимации.
+fn open_settled(rig: &Rig, p: &Pop, f: &mut dyn FnMut(&mut Ui)) {
+    p.open.set(true);
+    run_until_idle(rig, &mut *f);
+    p.seen.borrow_mut().events.clear();
+}
+
+#[test]
+fn popup_closes_on_escape_click_outside_and_action_with_options() {
+    // Esc.
+    let rig = rig();
+    let p = Pop::new();
+    let mut f = p.frame(|o| o);
+    open_settled(&rig, &p, &mut f);
+    rig.frame(ev::key(Key::Escape, M), &mut f);
+    assert_eq!(closed(&p.seen.borrow().events), 1, "Esc");
+    assert!(!p.open.get());
+
+    // Нажатие вне форм: закрывает, нажатие уходит миру; с опцией — нет.
+    for (on, want) in [(true, 1), (false, 0)] {
+        let rig = self::rig();
+        let p = Pop::new();
+        let mut f = p.frame(move |o| o.close_on_click_outside(on));
+        open_settled(&rig, &p, &mut f);
+        rig.frame(ev::click(AWAY, M), &mut f);
+        rig.frame(ev::click(EMPTY, M), &mut f);
+        assert_eq!(
+            closed(&p.seen.borrow().events),
+            want,
+            "клик вне, опция {on}"
+        );
+        assert!(p.world.borrow().clicked, "нажатие вне ушло миру");
+    }
+
+    // Выбор действия: закрывает; с опцией — нет. Чипы-раскрытие не закрывают.
+    for (on, want) in [(true, 1), (false, 0)] {
+        let rig = self::rig();
+        let p = Pop::new();
+        let mut f = p.frame(move |o| o.close_on_action(on));
+        open_settled(&rig, &p, &mut f);
+        rig.frame(ev::click(node(1), M), &mut f);
+        let seen = p.seen.borrow();
+        assert_eq!(actions(&seen.events), [22]);
+        assert_eq!(closed(&seen.events), want, "действие, опция {on}");
+    }
+
+    // Хаб-«×» закрывает.
+    let rig = self::rig();
+    let p = Pop::new();
+    let mut f = p.frame(|o| o);
+    open_settled(&rig, &p, &mut f);
+    rig.frame(ev::click(C, M), &mut f);
+    assert_eq!(closed(&p.seen.borrow().events), 1, "хаб");
+    assert!(
+        !p.seen
+            .borrow()
+            .events
+            .contains(&RadialEvent::Collapsed(true))
+    );
+
+    // Нажатие, которым popup открыли (тот же кадр), его не закрывает.
+    let rig = self::rig();
+    let p = Pop::new();
+    let mut f = p.frame(|o| o);
+    rig.settle(2, &mut f);
+    p.open.set(true);
+    rig.frame(ev::click(AWAY, M), &mut f);
+    assert_eq!(closed(&p.seen.borrow().events), 0, "кадр открытия");
+    assert!(p.open.get());
+}
+
+#[test]
+fn popup_escape_closes_chips_first_then_popup() {
+    let rig = rig();
+    let p = Pop::new();
+    let mut f = p.frame(|o| o);
+    open_settled(&rig, &p, &mut f);
+    rig.frame(ev::click(node(2), M), &mut f);
+    assert!(p.state.borrow().open.is_some(), "чипы раскрыты");
+    assert_eq!(closed(&p.seen.borrow().events), 0, "раскрытие не закрывает");
+    rig.settle(2, &mut f);
+
+    rig.frame(ev::key(Key::Escape, M), &mut f);
+    assert_eq!(p.state.borrow().open, None, "первый Esc закрыл чипы");
+    assert_eq!(closed(&p.seen.borrow().events), 0);
+    assert!(p.open.get());
+    rig.settle(2, &mut f);
+
+    rig.frame(ev::key(Key::Escape, M), &mut f);
+    assert_eq!(
+        closed(&p.seen.borrow().events),
+        1,
+        "второй Esc закрыл popup"
+    );
+}
+
+#[test]
+fn popup_focus_returns_to_previous_widget() {
+    let rig = rig();
+    let p = Pop::new();
+    let button = Cell::new(None::<Id>);
+    let mut inner = p.frame(|o| o);
+    let mut f = |ui: &mut Ui| {
+        let r = ui.button("До");
+        button.set(Some(r.id));
+        inner(ui);
+    };
+    rig.settle(2, &mut f);
+    let btn = button.get().unwrap();
+    rig.ctx().memory_mut(|m| m.request_focus(btn));
+    rig.settle(2, &mut f);
+    assert!(rig.ctx().memory(|m| m.has_focus(btn)));
+
+    p.open.set(true);
+    rig.settle(3, &mut f);
+    assert!(p.seen.borrow().focused, "popup захватил фокус при открытии");
+    assert!(!rig.ctx().memory(|m| m.has_focus(btn)));
+
+    rig.frame(ev::key(Key::Escape, M), &mut f);
+    assert!(!p.open.get(), "закрыт по Esc");
+    rig.settle(2, &mut f);
+    assert!(
+        rig.ctx().memory(|m| m.has_focus(btn)),
+        "фокус вернулся кнопке"
+    );
+
+    // И при закрытии выбором.
+    p.open.set(true);
+    rig.settle(3, &mut f);
+    assert!(p.seen.borrow().focused);
+    rig.frame(ev::click(node(0), M), &mut f);
+    assert!(!p.open.get());
+    rig.settle(2, &mut f);
+    assert!(rig.ctx().memory(|m| m.has_focus(btn)), "после выбора");
+}
+
+#[test]
+fn popup_open_animation_plays_each_time_open_toggles() {
+    let rig = rig();
+    let p = Pop::new();
+    let mut f = p.frame(|o| o);
+    rig.settle(2, &mut f);
+    for round in 0..3 {
+        p.open.set(true);
+        let first = rig.frame(vec![], &mut f);
+        assert_eq!(
+            first.repaint_delay(),
+            Duration::ZERO,
+            "раунд {round}: кадр открытия"
+        );
+        let mid = rig.frame(vec![], &mut f);
+        let small = circles(&mid)
+            .iter()
+            .filter(|c| c.fill == FILL_POP)
+            .all(|c| c.radius < 24.0);
+        assert!(small, "раунд {round}: узлы ещё вылетают");
+        let busy = run_until_idle(&rig, &mut f);
+        assert!(
+            busy > 5,
+            "раунд {round}: анимации открытия не было ({busy})"
+        );
+        let open = rig.frame(vec![], &mut f);
+        assert_eq!(
+            circles(&open).iter().filter(|c| c.fill == FILL_POP).count(),
+            5,
+            "раунд {round}: четыре узла и хаб"
+        );
+
+        p.open.set(false);
+        let busy = run_until_idle(&rig, &mut f);
+        assert!(
+            busy > 5,
+            "раунд {round}: анимации закрытия не было ({busy})"
+        );
+        let gone = rig.frame(vec![], &mut f);
+        assert!(
+            circles(&gone).is_empty(),
+            "раунд {round}: popup не рисуется"
+        );
+    }
+}
+
+#[test]
+fn popup_closed_requests_nothing() {
+    let rig = rig();
+    let p = Pop::new();
+    let mut f = p.frame(|o| o);
+    let out = rig.settle(3, &mut f);
+    assert_eq!(out.repaint_delay(), Duration::MAX, "закрытый — ни кадра");
+    assert!(circles(&out).is_empty(), "и ничего не рисует");
+    assert!(p.seen.borrow().layer.is_none(), "слоя нет");
+
+    open_settled(&rig, &p, &mut f);
+    assert_eq!(
+        rig.frame(vec![], &mut f).repaint_delay(),
+        Duration::MAX,
+        "открытый в покое"
+    );
+    p.open.set(false);
+    run_until_idle(&rig, &mut f);
+    for _ in 0..3 {
+        let out = rig.frame(vec![], &mut f);
+        assert_eq!(out.repaint_delay(), Duration::MAX);
+        assert!(circles(&out).is_empty());
+    }
+    // Слой отпущен: над местом popup указатель — у мира.
+    rig.frame(vec![Event::PointerMoved(node(0))], &mut f);
+    rig.frame(vec![Event::PointerMoved(node(0))], &mut f);
+    assert!(!rig.ctx().is_pointer_over_egui());
+    rig.frame(ev::click(node(0), M), &mut f);
+    assert!(p.world.borrow().clicked);
+}
+
+// ---------------------------------------------------------------------------
+// Класс `Hub`, свёрнутый HUD, клавиатура мира.
+
+#[test]
+fn hub_class_emits_hub_clicked() {
+    let rig = rig();
+    let (w, st, seen) = (
+        RefCell::default(),
+        RefCell::<RadialState>::default(),
+        RefCell::default(),
+    );
+    let mut f = scene(&w, &st, &seen, |o| o.size(Size::Fixed(100.0)));
+    rig.settle(2, &mut f);
+    assert_eq!(seen.borrow().class, Some(Class::Hub));
+    rig.frame(ev::click(C, M), &mut f);
+    assert_eq!(seen.borrow().events, [RadialEvent::HubClicked], "HUD");
+    assert!(!st.borrow().collapsed);
+
+    let rig = self::rig();
+    let p = Pop::new();
+    let mut f = p.frame(|o| o.size(Size::Fixed(100.0)));
+    open_settled(&rig, &p, &mut f);
+    assert_eq!(p.seen.borrow().class, Some(Class::Hub));
+    rig.frame(ev::click(C, M), &mut f);
+    assert_eq!(p.seen.borrow().events, [RadialEvent::HubClicked], "popup");
+    assert!(p.open.get(), "решение за приложением");
+}
+
+#[test]
+fn collapsed_hud_keeps_only_hub_interactive() {
+    let rig = rig();
+    let mut s = RadialState::default();
+    s.collapsed = true;
+    let st = RefCell::new(s);
+    let (w, seen) = (RefCell::default(), RefCell::default());
+    let mut f = scene(&w, &st, &seen, |o| o);
+    rig.settle(2, &mut f);
+    let r = seen.borrow().used_rect.unwrap();
+    assert_eq!(
+        r,
+        Rect::from_center_size(C, Vec2::splat(60.0)),
+        "занят только хаб"
+    );
+
+    rig.frame(vec![Event::PointerMoved(node(0))], &mut f);
+    rig.frame(vec![Event::PointerMoved(node(0))], &mut f);
+    assert!(!rig.ctx().is_pointer_over_egui(), "место узла свободно");
+    rig.frame(ev::click(node(0), M), &mut f);
+    assert!(w.borrow().clicked, "клик на месте узла — миру");
+    assert!(seen.borrow().events.is_empty());
+
+    rig.frame(ev::click(C, M), &mut f);
+    assert_eq!(seen.borrow().events, [RadialEvent::Collapsed(false)]);
+}
+
+#[test]
+fn hud_focus_off_keeps_game_keyboard() {
+    let rig = rig();
+    let (w, st, seen) = (
+        RefCell::default(),
+        RefCell::<RadialState>::default(),
+        RefCell::default(),
+    );
+    let mut f = scene(&w, &st, &seen, |o| o);
+    rig.settle(2, &mut f);
+    rig.frame(ev::click(node(0), M), &mut f);
+    assert_eq!(actions(&seen.borrow().events), [1]);
+    rig.settle(2, &mut f);
+    assert!(
+        !rig.ctx().egui_wants_keyboard_input(),
+        "клик по узлу фокус не взял"
+    );
+    assert!(!seen.borrow().focused);
+    rig.frame(ev::key(Key::W, M), &mut f);
+    assert!(w.borrow().key_w, "WASD дошли до мира");
+    rig.frame(ev::key(Key::Tab, M), &mut f);
+    assert!(!seen.borrow().focused, "Tab хаб не фокусирует");
+}

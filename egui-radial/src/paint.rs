@@ -109,6 +109,8 @@ pub(crate) struct PaintInput<'s, 'h> {
     /// Цель фокуса, пока панель держит фокус клавиатуры (roving или хаб):
     /// контур 1 px внутри формы, подпись по `Labels::Auto`, строка состояния.
     pub(crate) focus: Option<TargetKey>,
+    /// Цель анимации раскрытия вместо `!collapsed` (popup: параметр `open`).
+    pub(crate) expand: Option<bool>,
 }
 
 /// Радиус подложки площади (диск под кольцом).
@@ -421,13 +423,14 @@ struct Timing {
 
 /// Нарисовать кадр панели. Зовётся после ввода и команд (кадр движка уже
 /// итоговый); заканчивает анимацию закрытия чипов (`Engine::end_closing`).
+/// Возвращает долю раскрытия `0..=1` (popup по нулю перестаёт рисоваться).
 pub(crate) fn paint<A>(
     ui: &Ui,
     engine: &mut Engine,
     mem: &mut PaintMemory,
     radial: &Radial<'_, A>,
     inp: &PaintInput<'_, '_>,
-) {
+) -> f32 {
     let inp = *inp;
     let painter = ui.painter();
     let sc = Scene {
@@ -449,7 +452,15 @@ pub(crate) fn paint<A>(
         paint_nodes(&sc, t);
     }
     if let Shape::Circle { c, r } = engine.decor().hub {
-        paint_hub(&sc, c, r, if hub_class { 0.0 } else { t.expand });
+        let turn = if hub_class { 0.0 } else { t.expand };
+        if inp.expand.is_some() && !hub_class && t.expand < 1.0 {
+            // Popup появляется и исчезает целиком: хаб — вместе с раскрытием.
+            let mut hp = painter.clone();
+            hp.multiply_opacity(t.expand);
+            paint_hub(&Scene { painter: &hp, ..sc }, c, r, turn);
+        } else {
+            paint_hub(&sc, c, r, turn);
+        }
     }
     if !hub_class {
         paint_chips(&sc, engine, t);
@@ -461,6 +472,13 @@ pub(crate) fn paint<A>(
     if closing_done {
         engine.end_closing();
     }
+    t.expand
+}
+
+/// `Id` анимации раскрытия экземпляра (popup сбрасывает её при открытии).
+#[must_use]
+pub(crate) fn expand_id(instance: Id) -> Id {
+    instance.with("egui-radial.expand")
 }
 
 /// Доли анимаций: раскрытие (одно значение), чипы (фаза на смену раскрытия).
@@ -481,8 +499,8 @@ fn timing<A>(
         0.0
     } else {
         ctx.animate_bool_with_time(
-            inp.instance.with("egui-radial.expand"),
-            !frame.collapsed,
+            expand_id(inp.instance),
+            inp.expand.unwrap_or(!frame.collapsed),
             secs(total),
         )
     };
