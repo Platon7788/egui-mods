@@ -55,6 +55,22 @@ fn consume_clipboard(ctx: &Context, sc: &KeyboardShortcut) -> bool {
     })
 }
 
+/// Есть ли в кадре ввод, на который может сработать хоть одно сочетание:
+/// нажатая клавиша (`Event::Key`) или `Event::Copy/Cut/Paste`. Без него
+/// [`consume_first`] сразу возвращает `None`; вызывающий может проверить это
+/// раньше и не собирать кандидатов (`egui-menu`, `egui-nav`).
+#[must_use]
+pub fn has_shortcut_input(ctx: &Context) -> bool {
+    ctx.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::Key { pressed: true, .. } | Event::Copy | Event::Cut | Event::Paste(_)
+            )
+        })
+    })
+}
+
 /// Съедает первое сработавшее в этом кадре сочетание из `candidates` и
 /// возвращает его значение.
 ///
@@ -74,7 +90,8 @@ fn consume_clipboard(ctx: &Context, sc: &KeyboardShortcut) -> bool {
 /// его уже не увидит. Отбор кандидатов (выключенные, невидимые пункты) —
 /// забота вызывающего; `T: Copy` — обычно индекс в его списке.
 pub fn consume_first<T: Copy>(ctx: &Context, candidates: &[(KeyboardShortcut, T)]) -> Option<T> {
-    if candidates.is_empty() {
+    // Кадр без клавиш (почти каждый) — без сортировки и выделений.
+    if candidates.is_empty() || !has_shortcut_input(ctx) {
         return None;
     }
     let mut order: Vec<&(KeyboardShortcut, T)> = candidates.iter().collect();
@@ -96,7 +113,7 @@ mod tests {
     use egui::{Event, Key, KeyboardShortcut, Modifiers};
     use egui_test_rig::{Rig, ev};
 
-    use super::consume_first;
+    use super::{consume_first, has_shortcut_input};
 
     /// `Ctrl`, как его отдаёт настоящий бэкенд на Windows/Linux.
     const CTRL: Modifiers = Modifiers {
@@ -231,5 +248,22 @@ mod tests {
         // Пустой кадр и пустой список — ничего.
         assert_eq!(run(&rig, vec![], &cands), None);
         assert_eq!(run(&rig, ev::key(Key::N, CTRL), &[]), None);
+    }
+
+    #[test]
+    fn shortcut_input_is_key_press_or_clipboard() {
+        let rig = Rig::new([200.0, 100.0]).warmed_up();
+        let probe = |events: Vec<Event>| {
+            let mut r = false;
+            rig.frame(events, |ui| r = has_shortcut_input(ui.ctx()));
+            r
+        };
+        assert!(!probe(vec![]));
+        assert!(!probe(ev::text("a")));
+        assert!(probe(ev::key(Key::A, Modifiers::NONE)));
+        assert!(probe(vec![Event::Copy]));
+        assert!(probe(vec![Event::Paste("x".to_owned())]));
+        // Только отпускание — не ввод для сочетания.
+        assert!(!probe(vec![ev::key_event(Key::A, false, Modifiers::NONE)]));
     }
 }

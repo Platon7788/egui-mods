@@ -1,7 +1,7 @@
 //! Глобальные сочетания клавиш пунктов меню.
 
 use egui::{Context, KeyboardShortcut};
-use egui_mods_core::shortcut::consume_first;
+use egui_mods_core::shortcut::{consume_first, has_shortcut_input};
 
 use crate::model::{Entry, Menu};
 
@@ -40,6 +40,10 @@ fn collect<'m, A>(menus: &'m [Menu<A>], out: &mut Vec<(KeyboardShortcut, &'m A)>
 /// `MenuBar::show` вызывает это сам; отдельно нужно, если полосы на экране
 /// нет, а сочетания должны работать.
 pub fn consume_shortcuts<A: Clone>(ctx: &Context, menus: &[Menu<A>]) -> Option<A> {
+    // Кадр без клавиш — дерево меню не собирается.
+    if !has_shortcut_input(ctx) {
+        return None;
+    }
     let mut all = Vec::new();
     collect(menus, &mut all);
     // Политика разбора общая (`egui_mods_core::shortcut::consume_first`);
