@@ -1,17 +1,16 @@
 //! Бюджет выделений памяти при построении модели (спека §5.3, К17).
 //!
-//! Отдельный бинарник со счётчиком в глобальном аллокаторе; тест помечен
-//! `#[ignore]` (глобальный аллокатор считает выделения всех потоков, поэтому
-//! тест должен идти один):
-//!
-//! ```text
-//! cargo test -p egui-radial --test alloc_model -- --ignored
-//! ```
+//! Отдельный бинарник без тестового каркаса (`harness = false`): глобальный
+//! аллокатор считает выделения всех потоков, а каркас libtest сам выделяет
+//! память в своих потоках. `main` проверяет бюджет и паникует (ненулевой код
+//! выхода) при нарушении; идёт в обычном `cargo test -p egui-radial`.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
-use egui_radial::model::{Badge, Child, Glyph, Node, Radial, RadialBuffer, RadialId};
+use egui_radial::model::{
+    Badge, Child, Glyph, INLINE_CHILDREN, Node, Radial, RadialBuffer, RadialId,
+};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static CALLS: AtomicU64 = AtomicU64::new(0);
@@ -29,15 +28,19 @@ unsafe impl GlobalAlloc for Counter {
         if ENABLED.load(Relaxed) {
             CALLS.fetch_add(1, Relaxed);
         }
+        // SAFETY: `layout` от вызывающего, контракт `GlobalAlloc::alloc` тот же.
         unsafe { System.alloc(layout) }
     }
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: `ptr` выделен этим же аллокатором (то есть System) с `layout`.
         unsafe { System.dealloc(ptr, layout) }
     }
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
         if ENABLED.load(Relaxed) {
             CALLS.fetch_add(1, Relaxed);
         }
+        // SAFETY: `ptr`/`layout` — от System через этот аллокатор, `new_size`
+        // проверен вызывающим по контракту `GlobalAlloc::realloc`.
         unsafe { System.realloc(ptr, layout, new_size) }
     }
 }
@@ -66,7 +69,7 @@ const NODES: usize = 64;
 #[derive(Clone, Copy, Debug)]
 struct Act(usize);
 
-/// Кадр приложения: 64 узла, у каждого 0..=4 ребёнка разных видов, значки со
+/// Кадр приложения: 64 узла, у каждого 0..=INLINE_CHILDREN детей разных видов, значки со
 /// шрифтом, подсказки, бейджи; явные id у каждого третьего.
 fn build<'a>(mut r: Radial<'a, Act>, hp: f32) -> Radial<'a, Act> {
     for i in 0..NODES {
@@ -83,7 +86,7 @@ fn build<'a>(mut r: Radial<'a, Act>, hp: f32) -> Radial<'a, Act> {
         if i % 3 == 0 {
             n = n.id(("node", i));
         }
-        for k in 0..(i % 5) {
+        for k in 0..(i % (INLINE_CHILDREN + 1)) {
             n = n.child(match k % 3 {
                 0 => Child::new("Пункт", Act(i * 10 + k)),
                 1 => Child::toggle("Флаг", k == 1),
@@ -106,8 +109,11 @@ fn walk(r: &Radial<'_, Act>) -> usize {
     seen + r.visible_len()
 }
 
-#[test]
-#[ignore = "счётчик глобального аллокатора: запускать отдельно (--ignored)"]
+fn main() {
+    building_model_twice_reuses_buffers_without_per_node_alloc();
+    println!("alloc_model: ok");
+}
+
 fn building_model_twice_reuses_buffers_without_per_node_alloc() {
     // Кадр 1: первый рост буфера (допустим).
     let r = build(Radial::new(), 0.5);
@@ -129,7 +135,7 @@ fn building_model_twice_reuses_buffers_without_per_node_alloc() {
     }
 
     // Без буфера, но с известной вместимостью: ровно одно выделение на кадр,
-    // сколько бы ни было узлов и детей (до 4 на узел).
+    // сколько бы ни было узлов и детей (до INLINE_CHILDREN на узел).
     let (r, allocs) = count(|| build(Radial::with_capacity(NODES), 0.3));
     assert_eq!(allocs, 1, "with_capacity: одно выделение на кадр");
     drop(r);
@@ -140,5 +146,19 @@ fn building_model_twice_reuses_buffers_without_per_node_alloc() {
         allocs <= 8,
         "Radial::new: {allocs} выделений на {NODES} узлов"
     );
+    drop(r);
+
+    // Узел с детьми сверх INLINE_CHILDREN (до 2 * INLINE_CHILDREN) — ровно одно
+    // выделение на такой узел; дальше буфер детей растёт удвоением.
+    let (r, allocs) = count(|| {
+        let mut n = Node::container("Много");
+        for k in 0..2 * INLINE_CHILDREN {
+            n.push_child(Child::new("Пункт", Act(k)));
+        }
+        let mut r = Radial::with_capacity(1);
+        r.push(n);
+        r
+    });
+    assert_eq!(allocs, 2, "буфер Radial + один буфер детей узла");
     drop(r);
 }

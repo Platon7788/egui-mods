@@ -22,8 +22,14 @@ use egui::{FontId, KeyboardShortcut};
 use egui_mods_core::sanitize::finite_or;
 use smallvec::SmallVec;
 
-/// Сколько детей узла хранится без кучи; больше — один выделенный буфер на узел.
-pub const INLINE_CHILDREN: usize = 4;
+/// Сколько детей узла хранится без кучи. Больше — дети такого узла переезжают
+/// в кучу: одно выделение до `2 * INLINE_CHILDREN` детей, дальше буфер растёт
+/// удвоением (выделения на узел, не на ребёнка).
+///
+/// Компромисс размера: `NodeData` — 176 Б, `Node` при 4 детях inline — 896 Б,
+/// при 2 — 544 Б (замер в тесте `node_size_stays_small`; x86_64).
+/// Билдеры двигают узел по значению, поэтому узел держим небольшим.
+pub const INLINE_CHILDREN: usize = 2;
 
 /// Затравка хеша явных id (`.id(..)`).
 const EXPLICIT_SEED: u64 = 0x7261_6469_616c_2e69; // "radial.i"
@@ -47,6 +53,13 @@ pub struct RadialId(pub u64);
 impl RadialId {
     /// Id из явного ключа (то же, что `.id(source)` у узла). Пространство явных
     /// id общее на всю панель: у ребёнка id не смешивается с родительским.
+    ///
+    /// Стабильность между запусками и платформами держится, только если
+    /// стабилен `Hash` самого `source`: `&str`/`String`, целые, `bool`, `char`
+    /// и кортежи из них. Ключи с `#[derive(Hash)]` над перечислениями
+    /// (дискриминант — `isize`) тоже стабильны, а над указателями, `f32`-битами
+    /// или чужими типами с недокументированным `Hash` — нет; для сохраняемого
+    /// состояния берите строку или число.
     #[must_use]
     pub fn new(source: impl Hash) -> Self {
         let mut h = StableHasher::new(EXPLICIT_SEED);
@@ -69,7 +82,9 @@ impl RadialId {
             }
             None => h.write_u8(0),
         }
-        label.hash(&mut h);
+        // Байты подписи напрямую, а не `str::hash` (его формат — деталь std).
+        h.write(label.as_bytes());
+        h.write_u64(label.len() as u64);
         h.write_u64(repeat as u64);
         Self(h.finish())
     }
@@ -272,6 +287,7 @@ impl<'a> Hub<'a> {
 /// Кто ведёт выбор (спека §7.5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum Selection {
     /// Панель ведёт `selected` (комета, метка). По умолчанию: панель-навигация
     /// (`show`) помнит выбранный пункт.
@@ -287,6 +303,7 @@ pub enum Selection {
 /// Когда показывать подписи узлов (спека §7.2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum Labels {
     /// У наведённого, сфокусированного, выбранного и совпавшего с фильтром.
     #[default]
@@ -300,6 +317,7 @@ pub enum Labels {
 /// Фокусируемость панели с клавиатуры (спека §5.5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum Focus {
     /// Хаб в порядке Tab. Умолчание перечисления — для встроенных панелей
     /// (`show`); `show_hud` подставляет `Off`, если вызов не задал иное.
@@ -645,11 +663,17 @@ impl<'a, A> Node<'a, A> {
 
     modifiers!();
 
-    /// Добавить ребёнка. До [`INLINE_CHILDREN`] детей — без кучи.
+    /// Добавить ребёнка (билдер). До [`INLINE_CHILDREN`] детей — без кучи.
     #[must_use]
     pub fn child(mut self, child: Child<'a, A>) -> Self {
-        self.children.push(child);
+        self.push_child(child);
         self
+    }
+
+    /// Добавить ребёнка (в цикле). До [`INLINE_CHILDREN`] детей — без кучи;
+    /// больше — дети переезжают в кучу (см. [`INLINE_CHILDREN`]).
+    pub fn push_child(&mut self, child: Child<'a, A>) {
+        self.children.push(child);
     }
 
     /// Дети.
@@ -1053,6 +1077,44 @@ mod tests {
             RadialId::from_label_path(None, "Режим", 0),
             id_of(&r1, "Режим")
         );
+    }
+
+    /// Значения закреплены: их меняет только осознанная смена формата хеша
+    /// (она ломает сохранённые `RadialState`).
+    #[test]
+    fn radial_id_golden_values_are_pinned() {
+        assert_eq!(RadialId::new("fixed").0, 0x4c71_56ed_2c40_da84);
+        assert_eq!(RadialId::new(("node", 3usize)).0, 0xf522_0a23_ee55_9c90);
+        assert_eq!(
+            RadialId::from_label_path(None, "Режим", 0).0,
+            0x5c1a_4948_9f8c_7412
+        );
+    }
+
+    /// Замер (x86_64): `NodeData` 176 Б, `Child` 176 Б, `Node` 896 Б при
+    /// `INLINE_CHILDREN = 4` и 544 Б при 2. Порог ловит разрастание узла.
+    #[test]
+    fn node_size_stays_small() {
+        let node = std::mem::size_of::<Node<'_, ()>>();
+        assert!(node <= 600, "Node = {node} Б");
+    }
+
+    #[test]
+    fn push_child_matches_builder_child() {
+        let mut n = Node::container("p");
+        for _ in 0..INLINE_CHILDREN + 1 {
+            n.push_child(Child::new("c", Act::A));
+        }
+        let r = Radial::new().node(n);
+        assert_eq!(r.total_len(), INLINE_CHILDREN + 2);
+        let b = Radial::new().node(
+            Node::container("p")
+                .child(Child::new("c", Act::A))
+                .child(Child::new("c", Act::A))
+                .child(Child::new("c", Act::A)),
+        );
+        let ids = |r: &Radial<'_, Act>| r.visit().map(|v| v.id).collect::<Vec<_>>();
+        assert_eq!(ids(&r), ids(&b));
     }
 
     #[test]

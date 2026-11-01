@@ -20,6 +20,12 @@ egui-test-rig = { path = "../egui-test-rig" }
 # Проверка формата состояния (фича `serde`): JSON-roundtrip.
 serde_json    = "1.0.151"
 
+# Счётчик выделений в глобальном аллокаторе: без каркаса libtest (его потоки
+# тоже выделяют память), проверка в `main`.
+[[test]]
+name    = "alloc_model"
+harness = false
+
 [features]
 serde = ["dep:serde", "egui/serde"]
 

@@ -12,7 +12,7 @@
 //!   `y = 1.5*s*r`.
 
 // Движок появится в следующих задачах; до тех пор часть API не используется.
-#![allow(dead_code)]
+#![cfg_attr(not(test), expect(dead_code, reason = "движок — Task 7+"))]
 
 use std::ops::Range;
 
@@ -108,7 +108,8 @@ pub(crate) enum Shape {
     /// (плитка - вся клетка; рисуемый шестигранник меньше, это забота рисования).
     Hex { c: Pos2, s: f32 },
     /// Кольцевой сектор: радиусы `r0..=r1`, углы `a0..=a1` градусов
-    /// (от `a0` до `a1` в сторону возрастания угла).
+    /// (от `a0` до `a1` в сторону возрастания угла; `a1 < a0` — дуга через
+    /// 360, `a1 - a0 >= 360` — полное кольцо).
     Sector {
         c: Pos2,
         r0: f32,
@@ -140,10 +141,12 @@ impl Shape {
                 if len < r0 || len > r1 {
                     return false;
                 }
-                let span = a1 - a0;
-                if len == 0.0 || span >= 360.0 {
+                let raw = a1 - a0;
+                if len == 0.0 || raw >= 360.0 {
                     return true;
                 }
+                // `a1 < a0` — дуга через 360: 300..20 = 80°.
+                let span = raw.rem_euclid(360.0);
                 let ang = d.y.atan2(d.x).to_degrees();
                 (ang - a0).rem_euclid(360.0) <= span
             }
@@ -175,10 +178,18 @@ impl Shape {
 
 /// Прижать чип размера `size` с центром `center` к `bounds`, оставив `margin`
 /// от краёв. Если места не хватает по оси, чип центруется по этой оси.
+///
+/// Мусор не паникует: не конечные координаты `bounds` → `0`, перевёрнутые
+/// границы упорядочиваются (`Rect::NOTHING` → точка в начале координат), не
+/// конечный или отрицательный `size` → `0`, не конечный `center` → центр
+/// очищенных `bounds`.
 #[must_use]
 pub(crate) fn clamp_chip(center: Pos2, size: Vec2, bounds: Rect, margin: f32) -> Pos2 {
     let margin = non_negative_or(margin, 0.0);
-    let axis = |v: f32, lo: f32, hi: f32, half: f32| {
+    let axis = |v: f32, lo: f32, hi: f32, size: f32| {
+        let (lo, hi) = (finite_or(lo, 0.0), finite_or(hi, 0.0));
+        let (lo, hi) = if lo <= hi { (lo, hi) } else { (hi, lo) };
+        let half = non_negative_or(size, 0.0) * 0.5;
         let (lo, hi) = (lo + margin + half, hi - margin - half);
         if lo > hi {
             (lo + hi) * 0.5
@@ -187,8 +198,8 @@ pub(crate) fn clamp_chip(center: Pos2, size: Vec2, bounds: Rect, margin: f32) ->
         }
     };
     pos2(
-        axis(center.x, bounds.min.x, bounds.max.x, size.x * 0.5),
-        axis(center.y, bounds.min.y, bounds.max.y, size.y * 0.5),
+        axis(center.x, bounds.min.x, bounds.max.x, size.x),
+        axis(center.y, bounds.min.y, bounds.max.y, size.y),
     )
 }
 
@@ -243,18 +254,27 @@ pub(crate) fn class(diameter: f32, prev: Option<Class>) -> Class {
     Class::plain(d)
 }
 
+/// Верхняя граница `Size::Fit { max }` по умолчанию (спека §4.1). Общая для
+/// [`fit`] и умолчания `Size`.
+pub(crate) const FIT_MAX_DEFAULT: f32 = 640.0;
+
 /// Диаметр квадрата `Size::Fit { min, max }` для доступной области `avail`.
 ///
 /// Зажим только сверху (`<= max`). Меньше `min` возвращается сам доступный
 /// размер (класс `Hub` определяет [`class`]), поэтому `min` здесь не нужен.
-/// Нефинитный `avail` -> `max`.
+/// Не конечная сторона `avail` (высота внутри вертикального `ScrollArea` —
+/// `∞`, мусор — NaN) не учитывается: берётся меньшая **конечная** сторона,
+/// зажатая в `0..=max`; `max` — только если конечных сторон нет.
 #[must_use]
 pub(crate) fn fit(avail: Vec2, _min: f32, max: f32) -> f32 {
-    let max = positive_or(max, 640.0);
-    if !avail.x.is_finite() || !avail.y.is_finite() {
-        return max;
-    }
-    avail.x.min(avail.y).max(0.0).min(max)
+    let max = positive_or(max, FIT_MAX_DEFAULT);
+    let side = match (avail.x.is_finite(), avail.y.is_finite()) {
+        (true, true) => avail.x.min(avail.y),
+        (true, false) => avail.x,
+        (false, true) => avail.y,
+        (false, false) => return max,
+    };
+    side.clamp(0.0, max)
 }
 
 /// Разбиение `n` узлов на страницы.
@@ -458,35 +478,50 @@ mod tests {
         let c = pos2(1.0, 2.0);
         scan(Shape::Circle { c, r: 15.0 }, &|p| 15.0 - (p - c).length());
 
-        // Сектор, включая переходы через 0/360.
+        // Сектор, включая переходы через 0/360, `a1 < a0` и дугу > 180°.
         for (a0, a1) in [
             (30.0_f32, 100.0),
             (-60.0, 20.0),
             (300.0, 400.0),
             (170.0, 190.0),
+            (300.0, 20.0),
+            (350.0, 10.0),
+            (100.0, 30.0),
         ] {
             let (r0, r1) = (8.0, 24.0);
             let sh = Shape::Sector { c, r0, r1, a0, a1 };
+            // Дуга считается явно, без rem_euclid.
+            let span = if a1 >= a0 { a1 - a0 } else { a1 - a0 + 360.0 };
+            let cross = |u: Vec2, v: Vec2| u.x * v.y - u.y * v.x;
+            let e0 = vec2(a0.to_radians().cos(), a0.to_radians().sin());
+            let e1 = vec2(a1.to_radians().cos(), a1.to_radians().sin());
             let inside = scan(sh, &|p| {
                 let d = p - c;
                 let len = d.length();
-                let ang = d.y.atan2(d.x).to_degrees();
                 let radial = (len - r0).min(r1 - len);
-                // Длина дуги до ближайшего луча-края.
-                let to_edge = |a: f32| {
-                    let x = (ang - a).rem_euclid(360.0);
-                    x.min(360.0 - x).to_radians() * len
-                };
-                let edge = to_edge(a0).min(to_edge(a1));
-                if (ang - a0).rem_euclid(360.0) <= a1 - a0 {
-                    radial.min(edge)
+                // Внутри по углу — по векторным произведениям с лучами-краями:
+                // d «после» e0 и «до» e1 (ось y вниз, угол растёт по часовой).
+                let after0 = cross(e0, d) >= 0.0;
+                let before1 = cross(d, e1) >= 0.0;
+                let in_angle = if span <= 180.0 {
+                    after0 && before1
                 } else {
-                    -edge
-                }
+                    after0 || before1
+                };
+                // Расстояние до ближайшего луча-края (для допуска сетки).
+                let to_ray = |e: Vec2| {
+                    if d.dot(e) > 0.0 {
+                        cross(e, d).abs()
+                    } else {
+                        len
+                    }
+                };
+                let edge = to_ray(e0).min(to_ray(e1));
+                if in_angle { radial.min(edge) } else { -edge }
             });
             // Площадь кольцевого сектора.
             let area = inside as f32 * STEP * STEP;
-            let want = 0.5 * (a1 - a0).to_radians() * (r1 * r1 - r0 * r0);
+            let want = 0.5 * span.to_radians() * (r1 * r1 - r0 * r0);
             assert!(
                 (area - want).abs() / want < 0.02,
                 "{a0}..{a1}: {area} vs {want}"
@@ -539,6 +574,43 @@ mod tests {
     }
 
     #[test]
+    fn clamp_chip_sanitizes_nan_inf_size_and_bounds() {
+        let finite = |p: Pos2| p.x.is_finite() && p.y.is_finite();
+        let bounds = Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, 200.0));
+        let size = vec2(80.0, 24.0);
+        // Не конечный размер — как нулевой: точка просто зажимается в bounds.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let got = clamp_chip(pos2(500.0, 50.0), vec2(bad, bad), bounds, 0.0);
+            assert_eq!(got, pos2(300.0, 50.0));
+        }
+        // Не конечный центр — центр bounds.
+        let got = clamp_chip(pos2(f32::NAN, f32::INFINITY), size, bounds, 4.0);
+        assert_eq!(got, bounds.center());
+        // Rect::NOTHING и NaN/∞-границы: без паники, конечный результат.
+        for b in [
+            Rect::NOTHING,
+            Rect::EVERYTHING,
+            Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(100.0, f32::NAN)),
+            Rect::from_min_max(pos2(100.0, 100.0), pos2(0.0, 0.0)),
+        ] {
+            for c in [pos2(10.0, 10.0), pos2(f32::NAN, f32::NAN)] {
+                let got = clamp_chip(c, size, b, f32::NAN);
+                assert!(finite(got), "{b:?} {c:?} -> {got:?}");
+            }
+        }
+        assert_eq!(
+            clamp_chip(pos2(5.0, 5.0), size, Rect::NOTHING, 0.0),
+            pos2(0.0, 0.0)
+        );
+        // Перевёрнутые границы упорядочиваются.
+        let flipped = Rect::from_min_max(pos2(300.0, 200.0), pos2(0.0, 0.0));
+        assert_eq!(
+            clamp_chip(pos2(150.0, 100.0), size, flipped, 0.0),
+            pos2(150.0, 100.0)
+        );
+    }
+
+    #[test]
     fn class_has_hysteresis_no_flicker_on_boundary_jitter() {
         assert_eq!(class(480.0, None), Class::Full);
         assert_eq!(class(359.9, None), Class::Compact);
@@ -571,10 +643,21 @@ mod tests {
         // Ниже min - сам доступный размер.
         assert_eq!(fit(vec2(100.0, 300.0), 160.0, 640.0), 100.0);
         assert_eq!(fit(vec2(0.0, 300.0), 160.0, 640.0), 0.0);
+        // Одна сторона не конечна — берётся конечная (ScrollArea по вертикали).
+        assert_eq!(fit(vec2(300.0, f32::INFINITY), 160.0, 640.0), 300.0);
         for bad in [f32::INFINITY, f32::NAN, f32::NEG_INFINITY] {
-            assert_eq!(fit(vec2(bad, 300.0), 160.0, 640.0), 640.0);
-            assert_eq!(fit(vec2(300.0, bad), 160.0, 640.0), 640.0);
+            assert_eq!(fit(vec2(bad, 300.0), 160.0, 640.0), 300.0);
+            assert_eq!(fit(vec2(300.0, bad), 160.0, 640.0), 300.0);
+            assert_eq!(fit(vec2(bad, 2000.0), 160.0, 640.0), 640.0);
+            assert_eq!(fit(vec2(-5.0, bad), 160.0, 640.0), 0.0);
         }
+        // Обе стороны не конечны — max.
+        assert_eq!(fit(vec2(f32::INFINITY, f32::INFINITY), 160.0, 640.0), 640.0);
+        assert_eq!(fit(vec2(f32::NAN, f32::INFINITY), 160.0, 500.0), 500.0);
+        assert_eq!(
+            fit(vec2(f32::NAN, f32::NAN), 160.0, f32::NAN),
+            FIT_MAX_DEFAULT
+        );
         // Мусорный max не рушит результат.
         assert_eq!(fit(vec2(300.0, 300.0), 160.0, f32::NAN), 300.0);
     }

@@ -2,8 +2,8 @@
 //! кратчайшая разность углов. Без `Ui` и контекста: время `t` в долях 0..=1
 //! подаёт движок.
 
-// Движок появится в следующих задачах; до тех пор функции не используются.
-#![allow(dead_code)]
+// Движок появится в следующих задачах (Task 7+); до тех пор функции не используются.
+#![cfg_attr(not(test), expect(dead_code, reason = "движок — Task 7+"))]
 
 /// Наименьшая доля времени на один узел: при `per = 0` ступенька вырождалась бы.
 const MIN_PER: f32 = 0.01;
@@ -69,6 +69,20 @@ pub(crate) fn shortest_angle_delta(from_deg: f32, to_deg: f32) -> f32 {
 #[must_use]
 pub(crate) fn accumulate_angle(current: f32, target: f32) -> f32 {
     current + shortest_angle_delta(current, target)
+}
+
+/// Возвращает накопленный угол в `[0, 360)` сдвигом на `k * 360` (видимый угол
+/// тот же). Движок зовёт её, когда анимация кометы стоит, чтобы
+/// [`accumulate_angle`] не терял точность f32 при бесконечном вращении в одну
+/// сторону. Не конечный ввод → `0`.
+#[must_use]
+pub(crate) fn normalize_accumulated(angle: f32) -> f32 {
+    if !angle.is_finite() {
+        return 0.0;
+    }
+    let a = angle.rem_euclid(360.0);
+    // rem_euclid для крошечных отрицательных даёт ровно 360.
+    if a >= 360.0 { 0.0 } else { a }
 }
 
 #[cfg(test)]
@@ -167,5 +181,28 @@ mod tests {
             assert!((next - acc + 5.0).abs() < 1e-3);
             acc = next;
         }
+    }
+
+    #[test]
+    fn normalize_accumulated_keeps_visual_angle_and_bounds_value() {
+        let same_visual = |a: f32, b: f32| {
+            let (ra, rb) = (a.to_radians(), b.to_radians());
+            (ra.cos() - rb.cos()).abs() < 1e-3 && (ra.sin() - rb.sin()).abs() < 1e-3
+        };
+        for a in [
+            0.0_f32, 10.0, 359.0, 360.0, 3610.0, -10.0, -730.0, 1e5, -1e-7,
+        ] {
+            let n = normalize_accumulated(a);
+            assert!((0.0..360.0).contains(&n), "{a} -> {n}");
+            assert!(same_visual(a, n), "{a} -> {n}");
+        }
+        assert_eq!(normalize_accumulated(3610.0), 10.0);
+        assert_eq!(normalize_accumulated(-730.0), 350.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(normalize_accumulated(bad), 0.0);
+        }
+        // После нормализации накопление продолжается по кратчайшей дуге.
+        let acc = normalize_accumulated(1080.0 + 355.0);
+        assert_eq!(accumulate_angle(acc, 5.0), 365.0);
     }
 }

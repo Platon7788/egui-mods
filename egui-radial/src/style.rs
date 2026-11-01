@@ -99,7 +99,10 @@ impl RadialStyle {
     /// Копия с исправленными числами: конечные, положительные, согласованные
     /// (`node_size >= 28`, `icon_size <= 22`, `fill_opacity` в `0..=1`).
     #[must_use]
-    #[allow(dead_code)] // используется движком со следующих задач
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "используется движком — Task 7+")
+    )]
     pub(crate) fn normalized(&self) -> Self {
         let mut s = self.clone();
         let len = |x: f32, d: f32| clamp_or(positive_or(x, d), 1.0e-3, MAX_LEN, d);
@@ -122,7 +125,10 @@ impl RadialStyle {
     /// непрозрачность и цвета не меняются. Границы (`node_size >= 28`) здесь не
     /// применяются — их накладывает `normalized`.
     #[must_use]
-    #[allow(dead_code)] // используется движком со следующих задач
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "используется движком — Task 7+")
+    )]
     pub(crate) fn scaled(&self, k: f32) -> Self {
         let mut s = self.clone();
         s.node_size *= k;
