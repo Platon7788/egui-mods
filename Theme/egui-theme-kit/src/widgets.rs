@@ -530,7 +530,10 @@ pub fn nav_theme(p: &ThemePalette) -> egui_nav::NavStyle {
 /// (подписи узлов и строка состояния лежат на фоне панели); узел и хаб —
 /// `surface`, под курсором — `widget_hover_fill` (нейтральный сдвиг светлоты,
 /// без акцента: состояния — сменой цвета внутри формы); контуры — `outline`
-/// (`hair`, доведённый до 3:1); `warn`, `critical` — `warn`, `danger`.
+/// (`hair`, доведённый до 3:1); внешний трек — `outline`, сдвинутый к
+/// `ground` и к холодному оттенку (`egui_radial::style::track_tone`), с
+/// непрозрачностью стиля по умолчанию (декор, порог контраста не нужен);
+/// `warn`, `critical` — `warn`, `danger`.
 /// Цвета на формах доводятся `readable_on` до порога на **всех** фонах, где
 /// они рисуются (`ground`, узел, узел под курсором — чип в покое залит
 /// цветом наведения): `fg` — `ink` 12 % к `surface`, не ниже 4.5:1 (значок,
@@ -552,6 +555,9 @@ pub fn radial_theme(p: &ThemePalette) -> egui_radial::RadialStyle {
     s.node_bg = p.surface.to_color32();
     s.node_bg_hover = hover;
     s.line = p.outline().to_color32();
+    // Трек — `outline`, сдвинутый к `ground` и к холодному оттенку (как
+    // `from_visuals`); непрозрачность — умолчание стиля.
+    s.track_color = egui_radial::style::track_tone(s.line, s.bg);
     s.fg = on(to_rgba(egui_theme::mix(p.ink, p.surface, 0.12)), 4.5);
     s.fg_hover = on(p.ink, 4.5);
     s.fg_dim = on(p.muted, 4.5);
@@ -1265,6 +1271,13 @@ mod tests {
             assert_ne!(s.node_bg_hover, s.node_bg, "наведение различимо");
             assert_ne!(s.node_bg_hover, s.accent, "наведение — не заливка акцентом");
             assert_eq!(s.line, p.outline().to_color32());
+            assert!(s.track_color.is_opaque(), "track_color непрозрачен");
+            assert_eq!(
+                s.track_color,
+                egui_radial::style::track_tone(s.line, s.bg),
+                "трек — outline к ground"
+            );
+            assert_eq!(s.track_opacity, base.track_opacity);
             assert_eq!(s.warn, p.warn.to_color32());
             assert_eq!(s.critical, p.danger.to_color32());
             assert_eq!(s.focus_ring, s.fg_hover);

@@ -134,10 +134,18 @@ pub(crate) struct PaintInput<'s, 'h> {
     pub(crate) hold: Option<(TargetKey, f32)>,
 }
 
-/// Радиус подложки площади (диск под кольцом).
+/// Радиус подложки площади: вписанный круг квадрата (под ним кольцо, подписи
+/// и строка состояния — popup над пёстрым миром читается целиком), но не
+/// меньше кольца с узлами.
 #[must_use]
 pub(crate) fn backdrop_radius(st: &RadialStyle, diameter: f32) -> f32 {
-    st.ring_radius + st.node_size * 0.5 + BACKDROP_PAD * scale_of(diameter)
+    let ring = st.ring_radius + st.node_size * 0.5 + BACKDROP_PAD * scale_of(diameter);
+    let inscribed = diameter * 0.5 - 1.0;
+    if inscribed.is_finite() {
+        ring.max(inscribed)
+    } else {
+        ring
+    }
 }
 
 fn scale_of(diameter: f32) -> f32 {
@@ -550,7 +558,7 @@ pub(crate) fn paint<A>(
     if !hub_class {
         paint_chips(&sc, engine, t);
         if !sc.frame.collapsed && t.expand > 0.0 {
-            paint_status(&sc, t.expand);
+            paint_status(&sc, engine.chip_shapes(), t.expand);
         }
     }
     let closing_done = t.chips >= 1.0 && !engine.closing_chips().is_empty();
@@ -630,7 +638,11 @@ fn paint_ring<A>(sc: &Scene<'_, '_, '_, '_, A>, t: Timing) {
         let r = backdrop_radius(st, sc.inp.square.width()) * (0.6 + 0.4 * t.ring);
         p.circle_filled(sc.center, r, mul(st.bg, st.fill_opacity * t.ring * sc.fade));
     }
-    let track = Stroke::new(1.0, mul(st.line, t.ring * sc.fade));
+    // Внешний трек — глубина: свой тон и полупрозрачность (`track_*`).
+    let track = Stroke::new(
+        1.0,
+        mul(st.track_color, st.track_opacity * t.ring * sc.fade),
+    );
     p.circle_stroke(sc.center, ring + TRACK_GAP * k, track);
     let draw = Stroke::new(1.2 * k.max(0.85), mul(st.fg_dim, 0.45 * sc.fade));
     arc(p, sc.center, ring, -90.0, 360.0 * t.ring, draw);
@@ -698,6 +710,9 @@ struct NodePaint<'d, 'a, A> {
     scale: f32,
     /// Прозрачность (вылет, приглушение, выключенная панель).
     alpha: f32,
+    /// Прозрачность фона: как `alpha`, но без приглушения фильтром —
+    /// приглушённый узел остаётся сплошным диском (кольца не просвечивают).
+    bg_alpha: f32,
     /// Пружинная доля положения (для якоря подписи).
     q: f32,
     flags: Flags,
@@ -762,6 +777,7 @@ fn paint_nodes<A>(
             shape: placed(slot.shape, sc.center + (c - sc.center) * q, scale),
             scale,
             alpha: (p * 2.2).min(1.0) * sc.fade * if f.dimmed { DIM } else { 1.0 },
+            bg_alpha: (p * 2.2).min(1.0) * sc.fade,
             q,
             flags: f,
             on,
@@ -784,7 +800,7 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
     let bg = if np.hot { st.node_bg_hover } else { st.node_bg };
     let bg = mul(
         bg,
-        st.fill_opacity * a * if np.on { 1.0 } else { NODE_DISABLED_BG },
+        st.fill_opacity * np.bg_alpha * if np.on { 1.0 } else { NODE_DISABLED_BG },
     );
     let marked = f.selected || f.child_selected;
     let matched = f.matched && !f.dimmed;
@@ -1057,11 +1073,13 @@ fn chip<A>(
     let c = geom::clamp_chip(from + (rect.center() - from) * q, size, sc.inp.square, 2.0);
     let rect = Rect::from_center_size(c, size);
     let rad = (r * scale).min(size.y * 0.5);
-    let a = (p * 2.5).min(1.0) * sc.fade * if f.dimmed { DIM } else { 1.0 };
+    let bg_a = (p * 2.5).min(1.0) * sc.fade;
+    let a = bg_a * if f.dimmed { DIM } else { 1.0 };
     let bg = if hot { st.node_bg } else { st.node_bg_hover };
+    // Фон приглушённого чипа сплошной (как у узла): приглушается содержимое.
     let bg = mul(
         bg,
-        st.fill_opacity * a * if f.enabled { 1.0 } else { NODE_DISABLED_BG },
+        st.fill_opacity * bg_a * if f.enabled { 1.0 } else { NODE_DISABLED_BG },
     );
     let matched = f.matched && !f.dimmed;
     let line = if f.selected || matched {
@@ -1171,8 +1189,34 @@ fn chip<A>(
     }
 }
 
-/// Строка состояния внизу квадрата: название и живая часть.
-fn paint_status<A>(sc: &Scene<'_, '_, '_, '_, A>, expand: f32) {
+/// Полуширина полосы строки состояния для проверки столкновения с чипами
+/// (pt при 480; типичная подпись, а не вся ширина квадрата).
+const STATUS_HALF_W: f32 = 80.0;
+
+/// Чипы (итоговые формы) заходят в полосу строки состояния внизу квадрата.
+fn status_hits_chips<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    chips: &[Shape],
+    small: f32,
+    big: f32,
+) -> bool {
+    let (k, sq) = (sc.k, sc.inp.square);
+    if sc.frame.chips.is_empty() || !sq.is_finite() {
+        return false;
+    }
+    let bottom = sq.bottom() - 12.0 * k;
+    let h = big * 1.3 + small * 1.3 + 2.0 * k;
+    let half = STATUS_HALF_W * k;
+    let band = Rect::from_min_max(
+        egui::pos2(sc.center.x - half, bottom - h),
+        egui::pos2(sc.center.x + half, bottom),
+    );
+    chips.iter().any(|s| s.bounds().intersects(band))
+}
+
+/// Строка состояния внизу квадрата (название и живая часть); если её
+/// закрывают чипы нижнего узла — вверху квадрата.
+fn paint_status<A>(sc: &Scene<'_, '_, '_, '_, A>, chips: &[Shape], expand: f32) {
     let (p, st, k, sq) = (sc.painter, sc.st, sc.k, sc.inp.square);
     let focus = sc
         .inp
@@ -1191,10 +1235,45 @@ fn paint_status<A>(sc: &Scene<'_, '_, '_, '_, A>, expand: f32) {
     let max_w = sq.width() - 2.0 * EDGE * k;
     let small = (12.0 * k).max(9.0);
     let big = (14.0 * k).max(10.0);
+    let tiny = sc.inp.class == Class::Tiny;
+    if status_hits_chips(sc, chips, small, big) {
+        // Чипы нижнего узла легли на строку состояния — она уходит наверх
+        // квадрата (сверху в этот момент свободно: чипы — у одного узла).
+        let top = sq.top() + 12.0 * k;
+        let top = if top.is_finite() { top } else { 0.0 };
+        let r = text(
+            p,
+            egui::pos2(sc.center.x, top),
+            Align2::CENTER_TOP,
+            title,
+            big,
+            None,
+            mul(st.fg, a),
+            max_w,
+        );
+        if !tiny {
+            let y = if r.is_positive() {
+                r.bottom() + 2.0 * k
+            } else {
+                top + big * 1.3 + 2.0 * k
+            };
+            text(
+                p,
+                egui::pos2(sc.center.x, y),
+                Align2::CENTER_TOP,
+                &live,
+                small,
+                None,
+                mul(st.fg_dim, a),
+                max_w,
+            );
+        }
+        return;
+    }
     let bottom = sq.bottom() - 12.0 * k;
     let bottom = if bottom.is_finite() { bottom } else { 0.0 };
     let base = egui::pos2(sc.center.x, bottom);
-    let title_bottom = if sc.inp.class == Class::Tiny {
+    let title_bottom = if tiny {
         bottom
     } else {
         let dim = mul(st.fg_dim, a);

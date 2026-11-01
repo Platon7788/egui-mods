@@ -1077,13 +1077,16 @@ dependencies = [
 name = "egui-radial"
 version = "0.1.0"
 dependencies = [
+ "eframe",
  "egui",
+ "egui-icons",
  "egui-mods-core",
  "egui-test-rig",
  "egui-theme-kit",
  "serde",
  "serde_json",
  "smallvec",
+ "wgpu",
 ]
 
 [[package]]

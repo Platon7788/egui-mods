@@ -1,6 +1,7 @@
 //! Метрики и цвета круговых панелей.
 
 use egui::{Color32, Visuals};
+use egui_mods_core::color::mix_toward;
 use egui_mods_core::sanitize::{clamp_or, positive_or};
 
 /// Метрики и цвета круговой панели. Движок читает числа только через
@@ -52,6 +53,13 @@ pub struct RadialStyle {
     pub node_bg_hover: Color32,
     /// Цвет контуров и разделителей.
     pub line: Color32,
+    /// Цвет внешнего декоративного кольца-трека (орбита — `R + 18`): тон
+    /// `line`, сдвинутый к фону и чуть холоднее — глубина, а не второе
+    /// равное кольцо. Внутреннее кольцо через центры узлов — по-прежнему
+    /// `fg_dim`.
+    pub track_color: Color32,
+    /// Непрозрачность трека, `0..=1` (по умолчанию 0,5).
+    pub track_opacity: f32,
     /// Акцентный цвет (выбор).
     pub accent: Color32,
     /// Контур фокуса клавиатуры: 1 px внутри формы узла, чипа или хаба (по
@@ -67,6 +75,23 @@ pub struct RadialStyle {
 
 /// Верхняя граница любой длины: защита от враждебных чисел.
 const MAX_LEN: f32 = 4096.0;
+
+/// Непрозрачность трека по умолчанию.
+pub(crate) const TRACK_OPACITY: f32 = 0.5;
+/// Доля сдвига тона трека к фону.
+const TRACK_TO_BG: f32 = 0.3;
+/// Доля холодного оттенка в тоне трека.
+const TRACK_COOL: f32 = 0.12;
+/// Холодный оттенок трека (сине-серый).
+const TRACK_COOL_TINT: Color32 = Color32::from_rgb(96, 116, 156);
+
+/// Тон трека: `line`, сдвинутый к фону `bg` и чуть к холодному оттенку
+/// (непрозрачный; прозрачность — отдельно, `track_opacity`).
+#[must_use]
+pub fn track_tone(line: Color32, bg: Color32) -> Color32 {
+    let c = mix_toward(line.to_opaque(), bg.to_opaque(), TRACK_TO_BG);
+    mix_toward(c, TRACK_COOL_TINT, TRACK_COOL)
+}
 
 impl RadialStyle {
     /// Стиль по умолчанию (спека §5.2, «Орбита»), цвета берутся из `Visuals`.
@@ -92,6 +117,8 @@ impl RadialStyle {
             node_bg: v.widgets.inactive.weak_bg_fill,
             node_bg_hover: v.widgets.hovered.weak_bg_fill,
             line: v.widgets.noninteractive.bg_stroke.color,
+            track_color: track_tone(v.widgets.noninteractive.bg_stroke.color, v.panel_fill),
+            track_opacity: TRACK_OPACITY,
             accent: v.selection.bg_fill,
             focus_ring: v.widgets.hovered.fg_stroke.color,
             warn: v.warn_fg_color,
@@ -118,6 +145,7 @@ impl RadialStyle {
         s.anim_secs = clamp_or(positive_or(s.anim_secs, 0.55), 0.01, 10.0, 0.55);
         s.stagger_ms = clamp_or(positive_or(s.stagger_ms, 40.0), 1.0, 1000.0, 40.0);
         s.fill_opacity = clamp_or(s.fill_opacity, 0.0, 1.0, 1.0);
+        s.track_opacity = clamp_or(s.track_opacity, 0.0, 1.0, TRACK_OPACITY);
         s
     }
 
@@ -157,6 +185,7 @@ mod tests {
         s.anim_secs = v;
         s.stagger_ms = v;
         s.fill_opacity = v;
+        s.track_opacity = v;
         s
     }
 
@@ -180,6 +209,7 @@ mod tests {
                 assert!(x.is_finite() && x > 0.0, "v={v}: {n:?}");
             }
             assert!((0.0..=1.0).contains(&n.fill_opacity), "v={v}: {n:?}");
+            assert!((0.0..=1.0).contains(&n.track_opacity), "v={v}: {n:?}");
             assert!(n.icon_size <= 22.0, "v={v}: {n:?}");
             assert!(n.node_size >= 28.0, "v={v}: {n:?}");
         }
@@ -217,5 +247,22 @@ mod tests {
         assert_eq!(dark.focus_ring, dark.fg_hover);
         assert_eq!(light.focus_ring, light.fg_hover);
         assert_eq!(dark.scaled(0.5).focus_ring, dark.focus_ring);
+    }
+
+    /// Трек — не второе равное кольцо: тон между `line` и фоном,
+    /// непрозрачный цвет, прозрачность — отдельным полем.
+    #[test]
+    fn track_is_line_toward_background_and_translucent() {
+        for v in [Visuals::dark(), Visuals::light()] {
+            let s = RadialStyle::from_visuals(&v);
+            assert!(s.track_color.is_opaque());
+            assert_ne!(s.track_color, s.line);
+            assert_eq!(s.track_opacity, TRACK_OPACITY);
+            assert!((0.4..=0.55).contains(&s.track_opacity));
+            // Ближе к фону, чем `line`: яркость сдвинута в сторону `bg`.
+            let lum = |c: Color32| f32::from(c.r()) + f32::from(c.g()) + f32::from(c.b());
+            let (l, t, b) = (lum(s.line), lum(s.track_color), lum(s.bg));
+            assert!((t - b).abs() < (l - b).abs(), "line {l}, track {t}, bg {b}");
+        }
     }
 }

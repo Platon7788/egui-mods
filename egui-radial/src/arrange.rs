@@ -29,6 +29,9 @@ const CHIP_MARGIN: f32 = 2.0;
 const LABEL_GAP: f32 = 0.16;
 /// Доля «полухорды», до которой ужимается узел, если мест больше, чем влезает.
 const SHRINK: f32 = 0.96;
+/// Наименьший значок, pt (половина наименьшего узла [`MIN_TARGET`]); стиль с
+/// меньшим `icon_size` сохраняет свой.
+const MIN_ICON: f32 = 14.0;
 /// Наименьшая высота чипа, pt.
 const MIN_CHIP_H: f32 = 20.0;
 /// Наименьшее отношение ширины чипа к высоте.
@@ -40,9 +43,13 @@ const MIN_CHIP_ASPECT: f32 = 2.5;
 #[must_use]
 pub(crate) fn scaled_style(style: &RadialStyle, diameter: f32) -> RadialStyle {
     let d = positive_or(diameter, BASE_DIAMETER).min(MAX_DIAMETER);
-    let mut s = style.normalized().scaled(d / BASE_DIAMETER);
+    let base = style.normalized();
+    let mut s = base.scaled(d / BASE_DIAMETER);
     s.node_size = s.node_size.max(MIN_TARGET);
     s.hub_size = s.hub_size.max(MIN_TARGET);
+    // Значок не мельчит вместе с диаметром: узел-то зажат снизу 28 pt
+    // (без этого в `Tiny`/`Hub` значок 5–8 pt в круге 28 pt — точка).
+    s.icon_size = s.icon_size.max(base.icon_size.min(MIN_ICON));
     s.chip_h = s.chip_h.max(MIN_CHIP_H);
     s.chip_w = s.chip_w.max(MIN_CHIP_ASPECT * s.chip_h);
     s
@@ -437,6 +444,12 @@ mod tests {
             let s = style(d);
             assert!(s.node_size >= MIN_TARGET, "d={d}: {}", s.node_size);
             assert!(s.hub_size >= MIN_TARGET, "d={d}: {}", s.hub_size);
+            assert!(s.icon_size >= MIN_ICON, "d={d}: {}", s.icon_size);
+            assert!(
+                s.icon_size <= s.node_size * 0.5 + 1e-3,
+                "d={d}: {}",
+                s.icon_size
+            );
             assert!(s.chip_h >= MIN_CHIP_H, "d={d}: {}", s.chip_h);
             assert!(
                 s.chip_w >= MIN_CHIP_ASPECT * s.chip_h,
@@ -447,6 +460,11 @@ mod tests {
         // На макетном диаметре границы ничего не меняют.
         let s = style(480.0);
         assert_eq!((s.hub_size, s.chip_w, s.chip_h), (60.0, 78.0, 26.0));
+        assert_eq!(s.icon_size, 20.0);
+        // Свой мелкий значок стиля граница не раздувает.
+        let mut small = RadialStyle::from_visuals(&egui::Visuals::dark());
+        small.icon_size = 10.0;
+        assert_eq!(scaled_style(&small, 120.0).icon_size, 10.0);
     }
 
     #[test]

@@ -1,0 +1,899 @@
+//! Приложение демо: вкладки-сцены, пульт и журнал событий.
+//!
+//! Демо само кадров не просит (ни `request_repaint`, ни таймеров): кадр
+//! рисуется только по вводу или по запросу панели (анимация, удержание).
+//! Счётчик «кадров за секунду» на пульте это доказывает: в покое он стоит.
+
+use std::collections::VecDeque;
+
+use egui::{
+    Align2, Context, CornerRadius, FontId, Frame, Id, Key, KeyboardShortcut, Margin, Modifiers,
+    Panel, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
+};
+use egui_radial::{
+    Class, Labels, Orbit, Radial, RadialEvent, RadialId, RadialState, RadialStyle, Selection, Size,
+};
+
+use crate::model::{Act, Camera, Mode, Model};
+
+/// Сколько строк журнала показывать.
+const LOG_LEN: usize = 12;
+/// Ширина пульта, pt.
+const PANEL_W: f32 = 340.0;
+
+/// Вкладка-сцена.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tab {
+    Orbit,
+    Hud,
+    Popup,
+    Dock,
+}
+
+impl Tab {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Orbit => "Орбита во вкладке",
+            Self::Hud => "HUD над радаром",
+            Self::Popup => "Попап по Ctrl+Space",
+            Self::Dock => "Узкая док-панель",
+        }
+    }
+}
+
+/// Строка журнала.
+struct LogLine {
+    src: &'static str,
+    text: String,
+    /// Удержание одного узла пишется в одну строку (иначе 20 строк на жест).
+    hold: Option<RadialId>,
+}
+
+pub struct App {
+    model: Model,
+    tab: Tab,
+    query: String,
+    focus_query: bool,
+    pack: &'static egui_theme_kit::ThemePack,
+    style: RadialStyle,
+    fill_opacity: f32,
+    labels: Labels,
+    capacity: usize,
+    size_pt: f32,
+    dock_pt: f32,
+    backdrop: bool,
+    animate: bool,
+    shortcuts: bool,
+    nav_state: RadialState,
+    battle_state: RadialState,
+    quick_state: RadialState,
+    palette_state: RadialState,
+    dock_state: RadialState,
+    popup_open: bool,
+    popup_anchor: Pos2,
+    battle_id: Id,
+    quick_id: Id,
+    camera: Camera,
+    /// Прямоугольник радара прошлого прохода (якоря HUD).
+    radar_rect: Rect,
+    world: WorldStats,
+    log: VecDeque<LogLine>,
+    last_action: Option<Act>,
+    nav_class: Class,
+    dock_class: Class,
+    /// Время кадров за последнюю секунду (счётчик простоя).
+    frames: VecDeque<f64>,
+    frame_total: u64,
+}
+
+/// Что получил мир (радар): доказательство сквозного ввода.
+#[derive(Default)]
+struct WorldStats {
+    clicks: u32,
+    drags: u32,
+    wheels: u32,
+    keys: u32,
+}
+
+impl App {
+    pub fn new(ctx: &Context) -> Self {
+        egui_icons::install(ctx);
+        let env = |name: &str| std::env::var(name).ok();
+        let flag = |name: &str| env(name).is_some_and(|v| v == "1");
+        let pack = if flag("RADIAL_DEMO_LIGHT") {
+            egui_theme_kit::first_light().unwrap_or_else(egui_theme_kit::default_pack)
+        } else {
+            egui_theme_kit::by_id_or_default(env("RADIAL_DEMO_PACK").as_deref())
+        };
+        pack.apply(ctx);
+        let num = |name: &str, d: f32| {
+            env(name)
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|v| v.is_finite())
+                .unwrap_or(d)
+        };
+
+        let mut nav_state = RadialState::default();
+        nav_state.collapsed = flag("RADIAL_DEMO_COLLAPSED");
+        if let Some(open) = env("RADIAL_DEMO_OPEN") {
+            nav_state.set_open(Some(RadialId::new(open.as_str())));
+        }
+        nav_state.select(RadialId::new(
+            env("RADIAL_DEMO_SELECT").as_deref().unwrap_or("profiler"),
+        ));
+        let mut battle_state = RadialState::default();
+        battle_state.collapsed = flag("RADIAL_DEMO_HUD_COLLAPSED");
+        if let Some(open) = env("RADIAL_DEMO_HUD_OPEN") {
+            battle_state.set_open(Some(RadialId::new(open.as_str())));
+        }
+        let mut model = Model::new();
+        if flag("RADIAL_DEMO_BATTLE") {
+            model.battle_on = true;
+            model.kills = 3;
+        }
+
+        Self {
+            model,
+            tab: match env("RADIAL_DEMO_TAB").as_deref() {
+                Some("hud") => Tab::Hud,
+                Some("popup") => Tab::Popup,
+                Some("dock") => Tab::Dock,
+                _ => Tab::Orbit,
+            },
+            query: env("RADIAL_DEMO_FILTER").unwrap_or_default(),
+            focus_query: false,
+            pack,
+            style: egui_theme_kit::widgets::radial_theme(&pack.palette),
+            fill_opacity: num("RADIAL_DEMO_OPACITY", 1.0),
+            labels: match env("RADIAL_DEMO_LABELS").as_deref() {
+                Some("always") => Labels::Always,
+                Some("none") => Labels::None,
+                _ => Labels::Auto,
+            },
+            capacity: num("RADIAL_DEMO_CAPACITY", 8.0) as usize,
+            size_pt: num("RADIAL_DEMO_SIZE", 480.0),
+            dock_pt: num("RADIAL_DEMO_DOCK", 200.0),
+            backdrop: flag("RADIAL_DEMO_BACKDROP"),
+            animate: !flag("RADIAL_DEMO_NOANIM"),
+            shortcuts: true,
+            nav_state,
+            battle_state,
+            quick_state: RadialState::default(),
+            palette_state: RadialState::default(),
+            dock_state: RadialState::default(),
+            popup_open: flag("RADIAL_DEMO_POPUP"),
+            popup_anchor: pos2(f32::NAN, f32::NAN),
+            battle_id: Id::unique(("radial-demo.battle", 1)),
+            quick_id: Id::unique(("radial-demo.quick", 1)),
+            camera: Camera::default(),
+            radar_rect: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)),
+            world: WorldStats::default(),
+            log: VecDeque::with_capacity(LOG_LEN + 1),
+            last_action: None,
+            nav_class: Class::Full,
+            dock_class: Class::Full,
+            frames: VecDeque::new(),
+            frame_total: 0,
+        }
+    }
+
+    fn set_pack(&mut self, ctx: &Context, pack: &'static egui_theme_kit::ThemePack) {
+        self.pack = pack;
+        pack.apply(ctx);
+        let track = self.style.track_opacity;
+        self.style = egui_theme_kit::widgets::radial_theme(&pack.palette);
+        self.style.track_opacity = track;
+    }
+
+    /// Стиль панелей кадра: мост темы + ползунок `fill_opacity`.
+    fn style(&self) -> RadialStyle {
+        let mut s = self.style.clone();
+        s.fill_opacity = self.fill_opacity;
+        s
+    }
+
+    /// Один кадр.
+    pub fn frame(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.count_frame(&ctx);
+        self.app_shortcuts(&ctx);
+
+        Panel::left("radial-demo.controls")
+            .resizable(false)
+            .exact_size(PANEL_W)
+            .show(ui, |ui| self.controls(ui, &ctx));
+        Panel::top("radial-demo.tabs")
+            .resizable(false)
+            .show(ui, |ui| self.tabs(ui));
+        egui::CentralPanel::default().show(ui, |ui| match self.tab {
+            Tab::Orbit => self.orbit_tab(ui),
+            Tab::Hud => self.radar(ui),
+            Tab::Popup => popup_help(ui),
+            Tab::Dock => self.dock_tab(ui),
+        });
+        if self.tab == Tab::Hud {
+            self.huds(&ctx);
+        }
+        self.popup(&ctx);
+    }
+
+    /// Счётчик кадров за последнюю секунду.
+    fn count_frame(&mut self, ctx: &Context) {
+        let now = ctx.input(|i| i.time);
+        self.frames.push_back(now);
+        while self.frames.front().is_some_and(|&t| t < now - 1.0) {
+            self.frames.pop_front();
+        }
+        self.frame_total += 1;
+    }
+
+    /// Ctrl+K — фильтр, Ctrl+Space — палитра у указателя.
+    fn app_shortcuts(&mut self, ctx: &Context) {
+        let ctrl = |k| KeyboardShortcut::new(Modifiers::CTRL, k);
+        if ctx.input_mut(|i| i.consume_shortcut(&ctrl(Key::K))) {
+            self.focus_query = true;
+            if self.tab != Tab::Orbit {
+                self.tab = Tab::Orbit;
+            }
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&ctrl(Key::Space))) {
+            if self.popup_open {
+                self.popup_open = false;
+            } else {
+                self.popup_open = true;
+                self.popup_anchor = ctx
+                    .input(|i| i.pointer.hover_pos())
+                    .unwrap_or_else(|| ctx.content_rect().center());
+            }
+        }
+    }
+
+    fn push_log(&mut self, src: &'static str, text: String, hold: Option<RadialId>) {
+        if hold.is_some()
+            && let Some(last) = self.log.front_mut()
+            && last.src == src
+            && last.hold == hold
+        {
+            last.text = text;
+            return;
+        }
+        self.log.push_front(LogLine { src, text, hold });
+        self.log.truncate(LOG_LEN);
+    }
+
+    /// Записать события панели в журнал.
+    fn log_events(
+        &mut self,
+        src: &'static str,
+        radial: &Radial<'_, Act>,
+        events: &[RadialEvent<Act>],
+    ) {
+        for e in events {
+            let hold = match e {
+                RadialEvent::HoldProgress { id, .. } => Some(*id),
+                _ => None,
+            };
+            self.push_log(src, describe(radial, e), hold);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Применение событий: данные меняет приложение
+    // -----------------------------------------------------------------------
+
+    fn apply_nav(&mut self, events: &[RadialEvent<Act>]) {
+        for e in events {
+            match e {
+                RadialEvent::Action(a) => {
+                    self.last_action = Some(*a);
+                    if *a == Act::Downloads {
+                        self.model.downloads = 0;
+                    }
+                    if *a == Act::Leaks {
+                        self.model.leaks_warn = false;
+                    }
+                }
+                RadialEvent::Toggled { id, on } => {
+                    if *id == RadialId::new("settings.dark") {
+                        self.model.dark_mode = *on;
+                    } else if *id == RadialId::new("settings.sound") {
+                        self.model.sound = *on;
+                    }
+                }
+                RadialEvent::Stepped { id, value } if *id == RadialId::new("settings.zoom") => {
+                    self.model.zoom_step = *value;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn apply_battle(&mut self, events: &[RadialEvent<Act>]) {
+        for e in events {
+            match e {
+                RadialEvent::Action(Act::Battle(on)) => self.model.battle_on = *on,
+                RadialEvent::Toggled { id, on } => {
+                    let modes = [
+                        ("b.mode.atk", Mode::Attack),
+                        ("b.mode.def", Mode::Defend),
+                        ("b.mode.gat", Mode::Gather),
+                    ];
+                    if let Some((_, m)) = modes.iter().find(|(k, _)| *id == RadialId::new(*k)) {
+                        // Радио: выключить текущий режим нельзя, выбор другого
+                        // выключает прежний.
+                        if *on {
+                            self.model.mode = *m;
+                        }
+                    } else if *id == RadialId::new("b.heal") {
+                        self.model.auto_heal = *on;
+                    }
+                }
+                RadialEvent::Stepped { id, value } if *id == RadialId::new("b.thr") => {
+                    self.model.hp_threshold = *value;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn apply_quick(&mut self, events: &[RadialEvent<Act>]) {
+        for e in events {
+            match e {
+                RadialEvent::Action(Act::Potion) => {
+                    self.model.potions = self.model.potions.saturating_sub(1);
+                }
+                RadialEvent::Action(Act::Shield) => self.model.shield_ready = false,
+                RadialEvent::Action(Act::Mark) => self.next_target(),
+                RadialEvent::Action(a) => self.last_action = Some(*a),
+                _ => {}
+            }
+        }
+    }
+
+    /// Следующая враждебная цель (действие «Метка»).
+    fn next_target(&mut self) {
+        let n = self.model.targets.len();
+        let start = self.model.selected_target.map_or(0, |i| i + 1);
+        self.model.selected_target = (0..n)
+            .map(|k| (start + k) % n)
+            .find(|&i| self.model.targets[i].hostile);
+    }
+
+    // -----------------------------------------------------------------------
+    // Пульт
+    // -----------------------------------------------------------------------
+
+    fn controls(&mut self, ui: &mut Ui, ctx: &Context) {
+        ui.add_space(6.0);
+        ui.heading("egui-radial");
+        ui.label(RichText::new("Круговые панели: орбита, HUD, палитра, док").weak());
+        ui.add_space(6.0);
+        ui.separator();
+
+        egui::Grid::new("radial-demo.grid")
+            .num_columns(2)
+            .spacing([10.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Тема");
+                let mut choice = self.pack.id;
+                egui::ComboBox::from_id_salt("radial-demo.pack")
+                    .selected_text(self.pack.name)
+                    .show_ui(ui, |ui| {
+                        for p in egui_theme_kit::packs() {
+                            ui.selectable_value(&mut choice, p.id, p.name);
+                        }
+                    });
+                if choice != self.pack.id
+                    && let Some(p) = egui_theme_kit::by_id(choice)
+                {
+                    self.set_pack(ctx, p);
+                }
+                ui.end_row();
+
+                ui.label("Заливка");
+                ui.add(egui::Slider::new(&mut self.fill_opacity, 0.2..=1.0).text("fill_opacity"));
+                ui.end_row();
+
+                ui.label("Трек");
+                ui.add(
+                    egui::Slider::new(&mut self.style.track_opacity, 0.0..=1.0)
+                        .text("track_opacity"),
+                );
+                ui.end_row();
+
+                ui.label("Подписи");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.labels, Labels::Auto, "Auto");
+                    ui.radio_value(&mut self.labels, Labels::Always, "Всегда");
+                    ui.radio_value(&mut self.labels, Labels::None, "Нет");
+                });
+                ui.end_row();
+
+                ui.label("Ёмкость");
+                ui.add(egui::Slider::new(&mut self.capacity, 3..=12).text("мест"));
+                ui.end_row();
+
+                ui.label("Размер");
+                ui.add(
+                    egui::Slider::new(&mut self.size_pt, 120.0..=640.0)
+                        .step_by(4.0)
+                        .text(format!("pt · {:?}", self.nav_class)),
+                );
+                ui.end_row();
+            });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.backdrop, "подложка");
+            ui.checkbox(&mut self.animate, "анимация");
+            ui.checkbox(&mut self.shortcuts, "сочетания F2/F3");
+        });
+        ui.add_space(4.0);
+        if ui
+            .add_sized(
+                [ui.available_width(), 26.0],
+                egui::Button::new("Событие: +1 загрузка, профайлер +17 %"),
+            )
+            .clicked()
+        {
+            self.model.downloads += 1;
+            self.model.profiler = (self.model.profiler + 0.17).rem_euclid(1.0);
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Удар по цели −15 %").clicked() {
+                self.model.hit_target();
+            }
+            if ui.button("Щит готов").clicked() {
+                self.model.shield_ready = true;
+            }
+            if ui.button("Сброс").clicked() {
+                self.nav_state = RadialState::default();
+                self.battle_state = RadialState::default();
+                self.quick_state = RadialState::default();
+                self.dock_state = RadialState::default();
+                self.model = Model::new();
+                self.log.clear();
+            }
+        });
+        ui.add_space(4.0);
+        ui.separator();
+
+        ui.horizontal(|ui| {
+            ui.label("Кадров за секунду:");
+            ui.label(
+                RichText::new(self.frames.len().to_string())
+                    .strong()
+                    .monospace(),
+            );
+            ui.label(
+                RichText::new(format!("всего {}", self.frame_total))
+                    .weak()
+                    .monospace(),
+            );
+        });
+        ui.label(
+            RichText::new(
+                "Демо само кадров не просит: в покое счётчик стоит (CPU ≈ 0 %). Кадры идут \
+                 только от ввода, анимации раскрытия и удержания.",
+            )
+            .weak()
+            .small(),
+        );
+        // Кто просил этот кадр (`request_repaint` прошлого прохода): пусто —
+        // кадр от ввода.
+        let causes = ctx.repaint_causes();
+        let causes = if causes.is_empty() {
+            "ввод".to_owned()
+        } else {
+            causes
+                .iter()
+                .map(|c| {
+                    let file = c.file.rsplit(['/', '\\']).next().unwrap_or(c.file);
+                    format!("{file}:{}", c.line)
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        ui.label(
+            RichText::new(format!("Причина кадра: {causes}"))
+                .weak()
+                .small(),
+        );
+        ui.separator();
+
+        ui.label(RichText::new("Журнал RadialEvent").strong());
+        ui.add_space(2.0);
+        if self.log.is_empty() {
+            ui.label(RichText::new("событий ещё не было").weak());
+        }
+        let accent = self.style.accent;
+        for (i, line) in self.log.iter().enumerate() {
+            ui.horizontal(|ui| {
+                let src = RichText::new(line.src).small().color(accent);
+                ui.label(src);
+                let text = RichText::new(&line.text).monospace().small();
+                ui.label(if i == 0 { text.strong() } else { text.weak() });
+            });
+        }
+    }
+
+    fn tabs(&mut self, ui: &mut Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for tab in [Tab::Orbit, Tab::Hud, Tab::Popup, Tab::Dock] {
+                ui.selectable_value(&mut self.tab, tab, tab.title());
+            }
+            ui.separator();
+            let edit = TextEdit::singleline(&mut self.query)
+                .hint_text("Фильтр орбиты (Ctrl+K)")
+                .desired_width(ui.available_width().min(240.0));
+            let r = ui.add(edit);
+            if std::mem::take(&mut self.focus_query) {
+                r.request_focus();
+            }
+        });
+        ui.add_space(2.0);
+    }
+
+    // -----------------------------------------------------------------------
+    // Сцены
+    // -----------------------------------------------------------------------
+
+    /// U1/U2: орбита в потоке вкладки, `Size::Fit`.
+    fn orbit_tab(&mut self, ui: &mut Ui) {
+        let radial = self.model.nav();
+        let selected = self
+            .nav_state
+            .selected_id()
+            .and_then(|id| radial.find(id))
+            .map_or("—", |v| v.data.label());
+        let action = self.last_action.map_or("—", Act::name);
+        ui.label(format!(
+            "Выбрано: {selected} · последнее действие: {action} · класс: {:?}",
+            self.nav_class
+        ));
+        let hub = egui_radial::Hub::new()
+            .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
+            .badge(egui_radial::Badge::count(self.model.downloads.max(1)))
+            .progress(self.model.profiler);
+        let out = Orbit::new("nav")
+            .style(self.style())
+            .size(Size::Fit {
+                min: 160.0,
+                max: self.size_pt,
+            })
+            .labels(self.labels)
+            .capacity(self.capacity)
+            .filter(&self.query)
+            .animate(self.animate)
+            .backdrop(self.backdrop)
+            .shortcuts(self.shortcuts)
+            .hub(hub)
+            .show(ui, &radial, &mut self.nav_state);
+        self.nav_class = out.class;
+        self.log_events("орбита", &radial, &out.events);
+        self.apply_nav(&out.events);
+    }
+
+    /// Радар-мир: точки целей, клик — выбор цели, колесо — масштаб, тяга —
+    /// сдвиг, WASD — сдвиг с клавиатуры. Над ним — два HUD (`huds`).
+    fn radar(&mut self, ui: &mut Ui) {
+        let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        let center = rect.center();
+        let cam = &mut self.camera;
+        if resp.dragged() {
+            cam.pan += resp.drag_delta();
+            if resp.drag_started() {
+                self.world.drags += 1;
+            }
+        }
+        if resp.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                let wheel = ui.input(|i| {
+                    i.events
+                        .iter()
+                        .any(|e| matches!(e, egui::Event::MouseWheel { .. }))
+                });
+                if wheel {
+                    self.world.wheels += 1;
+                }
+                let p = resp.hover_pos().unwrap_or(center);
+                let world = (p - center - cam.pan) / cam.zoom;
+                cam.zoom = (cam.zoom * (scroll * 0.0025).exp()).clamp(0.35, 4.0);
+                cam.pan = p - center - world * cam.zoom;
+            }
+        }
+        if !ui.ctx().egui_wants_keyboard_input() {
+            let step = 24.0;
+            let moved = ui.input(|i| {
+                let mut d = vec2(0.0, 0.0);
+                for (k, v) in [
+                    (Key::W, vec2(0.0, step)),
+                    (Key::S, vec2(0.0, -step)),
+                    (Key::A, vec2(step, 0.0)),
+                    (Key::D, vec2(-step, 0.0)),
+                ] {
+                    if i.key_pressed(k) {
+                        d += v;
+                    }
+                }
+                d
+            });
+            if moved != vec2(0.0, 0.0) {
+                cam.pan += moved;
+                self.world.keys += 1;
+            }
+        }
+        let cam = *cam;
+        let to_screen = |w: Pos2| center + cam.pan + w.to_vec2() * cam.zoom;
+        if resp.clicked()
+            && let Some(p) = resp.interact_pointer_pos()
+        {
+            self.world.clicks += 1;
+            let hit = self
+                .model
+                .targets
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (i, to_screen(t.pos).distance(p)))
+                .filter(|&(_, d)| d < 18.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((i, _)) = hit {
+                self.model.selected_target = Some(i);
+                let name = self.model.targets[i].name;
+                self.push_log("мир", format!("цель: {name}"), None);
+            }
+        }
+
+        // Рисование мира.
+        let v = ui.visuals();
+        let painter = ui.painter_at(rect);
+        let st = &self.style;
+        let stage = v.extreme_bg_color;
+        painter.rect_filled(rect, CornerRadius::same(10), stage);
+        let grid = 34.0 * cam.zoom;
+        let line = Stroke::new(1.0, st.line.gamma_multiply(0.45));
+        if grid > 6.0 {
+            let o = center + cam.pan;
+            let mut x = o.x - ((o.x - rect.left()) / grid).floor() * grid;
+            while x < rect.right() {
+                painter.vline(x, rect.y_range(), line);
+                x += grid;
+            }
+            let mut y = o.y - ((o.y - rect.top()) / grid).floor() * grid;
+            while y < rect.bottom() {
+                painter.hline(rect.x_range(), y, line);
+                y += grid;
+            }
+        }
+        let me = to_screen(Pos2::ZERO);
+        for r in [80.0, 160.0, 240.0, 320.0] {
+            // Кольца дальности бледнее колец панелей: мир — фон.
+            painter.circle_stroke(
+                me,
+                r * cam.zoom,
+                Stroke::new(1.0, st.line.gamma_multiply(0.55)),
+            );
+        }
+        painter.add(Shape::convex_polygon(
+            vec![
+                me + vec2(0.0, -9.0),
+                me + vec2(7.0, 7.0),
+                me + vec2(-7.0, 7.0),
+            ],
+            st.accent,
+            Stroke::NONE,
+        ));
+        for (i, t) in self.model.targets.iter().enumerate() {
+            let p = to_screen(t.pos);
+            if !rect.expand(20.0).contains(p) {
+                continue;
+            }
+            let col = if t.hostile { st.critical } else { st.fg_dim };
+            painter.circle_filled(p, 5.5, col);
+            if self.model.selected_target == Some(i) {
+                painter.circle_stroke(p, 11.0, Stroke::new(1.5, st.accent));
+                painter.text(
+                    p + vec2(14.0, -8.0),
+                    Align2::LEFT_BOTTOM,
+                    t.name,
+                    FontId::proportional(12.0),
+                    st.fg,
+                );
+                let bar = Rect::from_min_size(p + vec2(14.0, -5.0), vec2(48.0, 4.0));
+                painter.rect_filled(bar, 2.0, st.line);
+                let mut fill = bar;
+                fill.set_width(48.0 * t.hp.clamp(0.0, 1.0));
+                painter.rect_filled(fill, 2.0, st.critical);
+            }
+        }
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(1.0, st.line),
+            StrokeKind::Inside,
+        );
+        let w = &self.world;
+        painter.text(
+            rect.left_bottom() + vec2(12.0, -10.0),
+            Align2::LEFT_BOTTOM,
+            format!(
+                "Мир получил: клики {} · тяги {} · колесо {} · WASD {} · масштаб ×{:.2}",
+                w.clicks, w.drags, w.wheels, w.keys, cam.zoom
+            ),
+            FontId::proportional(12.0),
+            st.fg_dim,
+        );
+        painter.text(
+            rect.left_top() + vec2(12.0, 10.0),
+            Align2::LEFT_TOP,
+            "Пустое место панелей пропускает клик, тягу и колесо к радару. Хаб автобоя \
+             переносится тягой.",
+            FontId::proportional(12.0),
+            st.fg_dim,
+        );
+        self.radar_rect = rect;
+    }
+
+    /// U8: две независимые панели над радаром, у каждой свой `Id` и
+    /// `RadialState`.
+    fn huds(&mut self, ctx: &Context) {
+        let r = self.radar_rect;
+        let battle_d = 360.0_f32.min(r.height() - 40.0).max(160.0);
+        let radial = self.model.battle();
+        let out = Orbit::new("battle")
+            .style(self.style())
+            .size(Size::Fixed(battle_d))
+            .selection(Selection::None)
+            .labels(self.labels)
+            .animate(self.animate)
+            .backdrop(self.backdrop)
+            .movable(true)
+            .wheel_step(true)
+            .hub(self.model.battle_hub())
+            .anchor(pos2(r.left() + battle_d * 0.5 + 24.0, r.center().y))
+            .show_hud(ctx, self.battle_id, &radial, &mut self.battle_state);
+        self.log_events("автобой", &radial, &out.events);
+        self.apply_battle(&out.events);
+
+        let quick_d = 300.0_f32.min(r.height() * 0.5).max(160.0);
+        let radial = self.model.quick();
+        let out = Orbit::new("quick")
+            .style(self.style())
+            .size(Size::Fixed(quick_d))
+            .selection(Selection::Momentary)
+            .labels(self.labels)
+            .animate(self.animate)
+            .backdrop(self.backdrop)
+            .hub(egui_radial::Hub::new().glyph(crate::model::glyph(egui_icons::icons::ICON_BOLT)))
+            .anchor(r.right_bottom() - vec2(quick_d * 0.5 + 24.0, quick_d * 0.5 + 34.0))
+            .show_hud(ctx, self.quick_id, &radial, &mut self.quick_state);
+        self.log_events("быстрые", &radial, &out.events);
+        self.apply_quick(&out.events);
+    }
+
+    /// U3: палитра у указателя. Вызывается каждый кадр: закрытая и
+    /// доигравшая анимацию ничего не делает.
+    fn popup(&mut self, ctx: &Context) {
+        let radial = self.model.palette();
+        let anchor = if self.popup_anchor.x.is_finite() {
+            self.popup_anchor
+        } else {
+            ctx.content_rect().center()
+        };
+        let out = Orbit::new("palette")
+            .style(self.style())
+            .size(Size::Fixed(380.0))
+            .selection(Selection::Momentary)
+            .labels(Labels::Always)
+            .backdrop(true)
+            .animate(self.animate)
+            .show_popup(
+                ctx,
+                anchor,
+                self.popup_open,
+                &radial,
+                &mut self.palette_state,
+            );
+        self.log_events("палитра", &radial, &out.events);
+        for e in &out.events {
+            match e {
+                RadialEvent::Closed => self.popup_open = false,
+                RadialEvent::Action(a) => self.last_action = Some(*a),
+                _ => {}
+            }
+        }
+    }
+
+    /// U7: «Действия» в узкой док-панели; размер панели — ползунок.
+    fn dock_tab(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Ширина док-панели");
+            ui.add(
+                egui::Slider::new(&mut self.dock_pt, 80.0..=520.0)
+                    .step_by(4.0)
+                    .text("pt"),
+            );
+            ui.label(format!("класс: {:?}", self.dock_class));
+        });
+        ui.label(
+            RichText::new(
+                "Full ≥ 360 · Compact 220..360 · Tiny 160..220 · Hub < 160 (нажатие хаба \
+                 открывает палитру).",
+            )
+            .weak(),
+        );
+        ui.add_space(8.0);
+        let w = self.dock_pt;
+        let h = (w * 1.25 + 28.0).min(ui.available_height());
+        let style = self.style();
+        let frame = Frame::new()
+            .fill(ui.visuals().panel_fill)
+            .stroke(Stroke::new(1.0, style.line))
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::same(6));
+        let radial = self.model.quick();
+        let out = frame
+            .show(ui, |ui| {
+                ui.set_width(w - 12.0);
+                ui.set_height(h - 12.0);
+                ui.label(RichText::new("Действия").strong());
+                Orbit::new("dock")
+                    .style(style)
+                    .selection(Selection::Momentary)
+                    .labels(self.labels)
+                    .animate(self.animate)
+                    .hub(
+                        egui_radial::Hub::new()
+                            .glyph(crate::model::glyph(egui_icons::icons::ICON_BOLT)),
+                    )
+                    .show(ui, &radial, &mut self.dock_state)
+            })
+            .inner;
+        self.dock_class = out.class;
+        self.log_events("док", &radial, &out.events);
+        for e in &out.events {
+            if *e == RadialEvent::HubClicked {
+                self.popup_open = true;
+                self.popup_anchor = out.used_rect.center();
+            }
+        }
+        self.apply_quick(&out.events);
+    }
+}
+
+fn popup_help(ui: &mut Ui) {
+    ui.add_space(12.0);
+    ui.heading("Палитра у указателя");
+    ui.label(
+        "Ctrl+Space — открыть/закрыть палитру у указателя (на любой вкладке). Закрывается \
+         выбором действия, Esc (первый закрывает чипы, второй — палитру), кликом вне или \
+         хабом «×». Фокус возвращается тому, у кого был до открытия.",
+    );
+    ui.add_space(8.0);
+    ui.label(RichText::new("Стрелки — по кругу, Enter — выбрать, Home/End — края.").weak());
+}
+
+/// Строка журнала для события (id узлов — подписями).
+fn describe(radial: &Radial<'_, Act>, e: &RadialEvent<Act>) -> String {
+    let name = |id: &RadialId| {
+        radial.find(*id).map_or_else(
+            || format!("#{:x}", id.value()),
+            |v| v.data.label().to_owned(),
+        )
+    };
+    match e {
+        RadialEvent::Action(a) => format!("Action({})", a.name()),
+        RadialEvent::Toggled { id, on } => format!("Toggled({}, {on})", name(id)),
+        RadialEvent::Stepped { id, value } => format!("Stepped({}, {value})", name(id)),
+        RadialEvent::Selected(id) => format!("Selected({})", name(id)),
+        RadialEvent::Opened(id) => format!("Opened({})", name(id)),
+        RadialEvent::PageChanged(p) => format!("PageChanged({p})"),
+        RadialEvent::Collapsed(c) => format!("Collapsed({c})"),
+        RadialEvent::Moved(p) => format!("Moved({:.0}, {:.0})", p.x, p.y),
+        RadialEvent::HubClicked => "HubClicked".to_owned(),
+        RadialEvent::Closed => "Closed".to_owned(),
+        RadialEvent::HoldProgress { id, t } => format!("HoldProgress({}, {t:.2})", name(id)),
+        RadialEvent::HoldCancelled { id } => format!("HoldCancelled({})", name(id)),
+        other => format!("{other:?}"),
+    }
+}

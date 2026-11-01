@@ -354,6 +354,65 @@ fn status_line_always_shows_title_and_live_text() {
     assert_eq!(status(&out), ["Выберите пункт", "Ничего не найдено"]);
 }
 
+/// Чипы нижнего узла закрыли бы строку состояния — она уходит наверх
+/// квадрата; чипы верхнего узла её не трогают (скриншот демо, Task 15).
+#[test]
+fn status_moves_to_top_when_bottom_chips_cover_it() {
+    // 4 узла: 0 — верх, 2 — низ; у обоих по три ребёнка.
+    let make = || {
+        let kids = |n: Node<'static, u32>| {
+            n.child(Child::new("Раз", 10))
+                .child(Child::new("Два", 11))
+                .child(Child::new("Три", 12))
+        };
+        Radial::new()
+            .node(kids(Node::new("Верх", 0).id("top")))
+            .node(Node::new("Право", 1))
+            .node(kids(Node::new("Низ", 2).id("bottom")))
+            .node(Node::new("Лево", 3))
+    };
+    let rig = rig();
+    let state = RefCell::new(RadialState::default());
+    let cfg = Cfg {
+        animate: false,
+        ..Cfg::default()
+    };
+    let mut f = |ui: &mut Ui| {
+        let _ = show(ui, &cfg, &make(), &mut state.borrow_mut());
+    };
+    // Заголовок строки: без выбора — раскрытый узел (у него подписи нет).
+    let title_y = |out: &FrameOutput| {
+        out.text_hits()
+            .into_iter()
+            .find(|t| ["Выберите пункт", "Верх", "Низ"].contains(&t.text.as_str()))
+            .map(|t| t.pos.y)
+    };
+    let out = rig.frame(vec![], &mut f);
+    assert!(
+        title_y(&out).is_some_and(|y| y >= STATUS_Y),
+        "в покое — внизу"
+    );
+
+    state
+        .borrow_mut()
+        .set_open(Some(egui_radial::RadialId::new("top")));
+    let out = rig.frame(vec![Event::PointerMoved(AWAY)], &mut f);
+    assert!(
+        title_y(&out).is_some_and(|y| y >= STATUS_Y),
+        "чипы сверху — внизу"
+    );
+
+    state
+        .borrow_mut()
+        .set_open(Some(egui_radial::RadialId::new("bottom")));
+    let out = rig.frame(vec![Event::PointerMoved(AWAY)], &mut f);
+    let y = title_y(&out).expect("строка состояния есть");
+    assert!(
+        y < square().top() + 40.0,
+        "чипы снизу — строка наверху: y = {y}"
+    );
+}
+
 #[test]
 fn collapsed_draws_only_hub_and_keeps_square() {
     let rig = rig();
@@ -571,6 +630,21 @@ fn fill_opacity_scales_background_only() {
     };
     assert_eq!(backdrop(&full), st.bg);
     assert_eq!(backdrop(&half), st.bg.gamma_multiply(0.5));
+    // Диск подложки — вписанный круг квадрата: подписи (`Always`) и строка
+    // состояния лежат на нём.
+    let disc = circles(&full)
+        .into_iter()
+        .filter(|c| c.center == C && c.fill.a() > 0)
+        .map(|c| c.radius)
+        .fold(0.0_f32, f32::max);
+    assert!((disc - 239.0).abs() < 0.5, "радиус подложки {disc}");
+    for t in full.text_hits() {
+        assert!(
+            (t.pos - C).length() < disc,
+            "текст «{}» вне подложки",
+            t.text
+        );
+    }
 
     // Значки, текст, контуры и бейджи не меняются.
     let texts = |out: &FrameOutput| -> Vec<(String, Color32)> {

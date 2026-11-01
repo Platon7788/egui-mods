@@ -1,0 +1,439 @@
+//! Модель демо: данные приложения и сборка `Radial` каждый кадр.
+//!
+//! Панель ничего не хранит о данных: подписи, бейджи, прогресс, отметки и
+//! значения шагов — поля этой модели; события `RadialEvent` применяет
+//! приложение (`App::apply_*`). Id узлов явные (`.id(..)`): выбор, раскрытие
+//! и анимации живых значений переживают смену подписей.
+
+use std::time::Duration;
+
+use egui::{FontId, Key, KeyboardShortcut, Modifiers, Pos2, Vec2, pos2, vec2};
+use egui_icons::Icon;
+use egui_icons::icons::{
+    ICON_ANALYTICS, ICON_AUTORENEW, ICON_BACKPACK, ICON_BOLT, ICON_BOOKMARK, ICON_BUG_REPORT,
+    ICON_CHAT, ICON_DASHBOARD, ICON_DIRECTIONS_RUN, ICON_DOWNLOAD, ICON_FAVORITE, ICON_GPS_FIXED,
+    ICON_GROUP, ICON_HEALING, ICON_LAYERS, ICON_MAP, ICON_MEMORY, ICON_MY_LOCATION, ICON_PERSON,
+    ICON_PLAY_ARROW, ICON_SEARCH, ICON_SETTINGS, ICON_SHIELD, ICON_SPEED, ICON_STACKS, ICON_STOP,
+    ICON_SWORDS, ICON_TUNE,
+};
+use egui_radial::{Badge, Child, Glyph, Hub, Node, Radial};
+
+/// Действия узлов всех панелей демо.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Overview,
+    Summary,
+    Journal,
+    Map,
+    Downloads,
+    Profiler,
+    Heaps,
+    Leaks,
+    Snapshots,
+    Bookmarks,
+    Search,
+    Debug,
+    Layers,
+    Stacks,
+    Battle(bool),
+    Potion,
+    Shield,
+    Dash,
+    Mark,
+    Loot,
+    Chat,
+    Party,
+    Character,
+}
+
+impl Act {
+    /// Подпись действия для журнала.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Overview => "Обзор",
+            Self::Summary => "Сводка",
+            Self::Journal => "Журнал",
+            Self::Map => "Карта",
+            Self::Downloads => "Загрузки",
+            Self::Profiler => "Профайлер",
+            Self::Heaps => "Кучи",
+            Self::Leaks => "Утечки",
+            Self::Snapshots => "Снимки",
+            Self::Bookmarks => "Закладки",
+            Self::Search => "Поиск",
+            Self::Debug => "Отладка",
+            Self::Layers => "Слои",
+            Self::Stacks => "Стеки",
+            Self::Battle(true) => "Автобой: старт",
+            Self::Battle(false) => "Автобой: стоп",
+            Self::Potion => "Зелье",
+            Self::Shield => "Щит",
+            Self::Dash => "Рывок",
+            Self::Mark => "Метка цели",
+            Self::Loot => "Сбор",
+            Self::Chat => "Чат",
+            Self::Party => "Группа",
+            Self::Character => "Персонаж",
+        }
+    }
+}
+
+/// Значок узла: глиф шрифта `egui-icons` (размер — до `icon_size` стиля).
+pub fn glyph(icon: Icon) -> Glyph<'static> {
+    Glyph::new(icon.codepoint).font(FontId::new(20.0, Icon::family()))
+}
+
+fn key(k: Key) -> KeyboardShortcut {
+    KeyboardShortcut::new(Modifiers::NONE, k)
+}
+
+/// Режим автобоя (дети «Режима» — переключатели, взаимоисключение ведёт
+/// приложение).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Attack,
+    Defend,
+    Gather,
+}
+
+/// Цель на радаре.
+#[derive(Clone, Copy, Debug)]
+pub struct Target {
+    pub name: &'static str,
+    /// Позиция в мире, м.
+    pub pos: Pos2,
+    /// Здоровье, `0..=1`.
+    pub hp: f32,
+    pub hostile: bool,
+}
+
+/// Данные приложения.
+pub struct Model {
+    // Навигация (вкладка «Орбита», палитра, док).
+    pub downloads: u32,
+    pub profiler: f32,
+    pub leaks_warn: bool,
+    pub dark_mode: bool,
+    pub sound: bool,
+    pub zoom_step: f32,
+    // Автобой.
+    pub battle_on: bool,
+    pub mode: Mode,
+    pub auto_heal: bool,
+    pub hp_threshold: f32,
+    pub kills: u32,
+    // Быстрые действия.
+    pub potions: u32,
+    pub shield_ready: bool,
+    // Радар.
+    pub targets: Vec<Target>,
+    pub selected_target: Option<usize>,
+}
+
+impl Model {
+    pub fn new() -> Self {
+        let t = |name, x, y, hp, hostile| Target {
+            name,
+            pos: pos2(x, y),
+            hp,
+            hostile,
+        };
+        Self {
+            downloads: 3,
+            profiler: 0.42,
+            leaks_warn: true,
+            dark_mode: true,
+            sound: false,
+            zoom_step: 1.0,
+            battle_on: false,
+            mode: Mode::Attack,
+            auto_heal: true,
+            hp_threshold: 40.0,
+            kills: 0,
+            potions: 5,
+            shield_ready: true,
+            targets: vec![
+                t("Волк", -120.0, -60.0, 0.82, true),
+                t("Разбойник", 140.0, -110.0, 0.64, true),
+                t("Кабан", 60.0, 130.0, 1.0, true),
+                t("Торговец", -170.0, 120.0, 1.0, false),
+                t("Страж", 220.0, 40.0, 0.9, false),
+                t("Паук", -40.0, -190.0, 0.35, true),
+                t("Голем", 280.0, -210.0, 0.75, true),
+                t("Лис", -260.0, -20.0, 0.5, true),
+            ],
+            selected_target: Some(1),
+        }
+    }
+
+    /// Здоровье выбранной цели (NaN — цели нет: индикатор без значения).
+    pub fn target_hp(&self) -> f32 {
+        self.selected_target
+            .and_then(|i| self.targets.get(i))
+            .map_or(f32::NAN, |t| t.hp)
+    }
+
+    pub fn target_name(&self) -> &'static str {
+        self.selected_target
+            .and_then(|i| self.targets.get(i))
+            .map_or("нет цели", |t| t.name)
+    }
+
+    /// Удар по цели: −15 %; на нуле — победа и новая цель с полным здоровьем.
+    pub fn hit_target(&mut self) {
+        if let Some(t) = self.selected_target.and_then(|i| self.targets.get_mut(i)) {
+            t.hp -= 0.15;
+            if t.hp <= 0.0 {
+                t.hp = 1.0;
+                self.kills += 1;
+            }
+        }
+    }
+
+    /// Навигация: 13 узлов при ёмкости 8 — две страницы; «Память» на второй
+    /// (фильтр «пам» переходит к ней сам).
+    pub fn nav(&self) -> Radial<'static, Act> {
+        let leaks = Child::new("Утечки", Act::Leaks).id("mem.leaks");
+        let leaks = if self.leaks_warn {
+            leaks.badge(Badge::warning())
+        } else {
+            leaks
+        };
+        let downloads = Node::new("Загрузки", Act::Downloads)
+            .id("downloads")
+            .glyph(glyph(ICON_DOWNLOAD))
+            .hint("Файлы в очереди");
+        let downloads = if self.downloads > 0 {
+            downloads.badge(Badge::count(self.downloads))
+        } else {
+            downloads
+        };
+        Radial::new()
+            .node(
+                Node::new("Обзор", Act::Overview)
+                    .id("overview")
+                    .glyph(glyph(ICON_DASHBOARD))
+                    .hint("Сводка сессии")
+                    .shortcut(key(Key::F2))
+                    .child(Child::new("Сводка", Act::Summary).id("overview.sum"))
+                    .child(Child::new("Журнал", Act::Journal).id("overview.log")),
+            )
+            .node(
+                Node::new("Карта", Act::Map)
+                    .id("map")
+                    .glyph(glyph(ICON_MAP))
+                    .shortcut(key(Key::F3)),
+            )
+            .node(downloads)
+            .node(
+                Node::new("Профайлер", Act::Profiler)
+                    .id("profiler")
+                    .glyph(glyph(ICON_SPEED))
+                    .progress(self.profiler)
+                    .hint("Захват идёт"),
+            )
+            .node(
+                Node::container("Настройки")
+                    .id("settings")
+                    .glyph(glyph(ICON_SETTINGS))
+                    .child(Child::toggle("Тёмная", self.dark_mode).id("settings.dark"))
+                    .child(Child::toggle("Звук", self.sound).id("settings.sound"))
+                    .child(
+                        Child::stepper("Масштаб", self.zoom_step, 0.5..=2.0, 0.25)
+                            .id("settings.zoom"),
+                    ),
+            )
+            .node(
+                Node::new("Закладки", Act::Bookmarks)
+                    .id("bookmarks")
+                    .glyph(glyph(ICON_BOOKMARK)),
+            )
+            .node(
+                Node::new("Поиск", Act::Search)
+                    .id("search")
+                    .glyph(glyph(ICON_SEARCH)),
+            )
+            .node(
+                Node::new("Отладка", Act::Debug)
+                    .id("debug")
+                    .glyph(glyph(ICON_BUG_REPORT))
+                    .enabled(false)
+                    .hint("Нет процесса"),
+            )
+            .node(
+                Node::new("Слои", Act::Layers)
+                    .id("layers")
+                    .glyph(glyph(ICON_LAYERS)),
+            )
+            .node(
+                Node::new("Стеки", Act::Stacks)
+                    .id("stacks")
+                    .glyph(glyph(ICON_STACKS)),
+            )
+            .node(
+                Node::new("Память", Act::Heaps)
+                    .id("memory")
+                    .glyph(glyph(ICON_MEMORY))
+                    .badge(Badge::dot())
+                    .child(Child::new("Кучи", Act::Heaps).id("mem.heaps"))
+                    .child(leaks)
+                    .child(Child::new("Снимки", Act::Snapshots).id("mem.snap")),
+            )
+            .node(
+                Node::new("Аналитика", Act::Overview)
+                    .id("analytics")
+                    .glyph(glyph(ICON_ANALYTICS)),
+            )
+    }
+
+    /// Панель автобоя (U8): Старт/Стоп с удержанием, режимы-переключатели,
+    /// шаг порога HP, индикатор цели, автолечение.
+    pub fn battle(&self) -> Radial<'static, Act> {
+        let hold = Duration::from_millis(700);
+        let mode = |label, m: Mode, id| Child::toggle(label, self.mode == m).id(id);
+        Radial::new()
+            .node(
+                Node::new("Старт", Act::Battle(true))
+                    .id("b.start")
+                    .glyph(glyph(ICON_PLAY_ARROW))
+                    .enabled(!self.battle_on)
+                    .hold_to_confirm(hold)
+                    .hint("Удерживайте"),
+            )
+            .node(
+                Node::new("Стоп", Act::Battle(false))
+                    .id("b.stop")
+                    .glyph(glyph(ICON_STOP))
+                    .enabled(self.battle_on)
+                    .hold_to_confirm(hold)
+                    .hint("Удерживайте"),
+            )
+            .node(
+                Node::container("Режим")
+                    .id("b.mode")
+                    .glyph(glyph(ICON_TUNE))
+                    .child(mode("Атака", Mode::Attack, "b.mode.atk"))
+                    .child(mode("Защита", Mode::Defend, "b.mode.def"))
+                    .child(mode("Сбор", Mode::Gather, "b.mode.gat")),
+            )
+            .node(
+                Node::stepper("Порог HP", self.hp_threshold, 0.0..=100.0, 5.0)
+                    .id("b.thr")
+                    .wheel_step(true)
+                    .hint("Лечиться ниже"),
+            )
+            .node(
+                Node::gauge(self.target_name(), self.target_hp())
+                    .id("b.target")
+                    .glyph(glyph(ICON_GPS_FIXED)),
+            )
+            .node(
+                Node::toggle("Автолечение", self.auto_heal)
+                    .id("b.heal")
+                    .glyph(glyph(ICON_FAVORITE)),
+            )
+    }
+
+    /// Хаб автобоя: статус в свёрнутом виде — значок, победы, здоровье цели.
+    pub fn battle_hub(&self) -> Hub<'static> {
+        let hub = Hub::new()
+            .glyph(glyph(if self.battle_on {
+                ICON_SWORDS
+            } else {
+                ICON_AUTORENEW
+            }))
+            .progress(self.target_hp());
+        if self.kills > 0 {
+            hub.badge(Badge::count(self.kills))
+        } else if self.battle_on {
+            hub.badge(Badge::dot())
+        } else {
+            hub
+        }
+    }
+
+    /// Вторая панель: быстрые действия.
+    pub fn quick(&self) -> Radial<'static, Act> {
+        Radial::new()
+            .node(
+                Node::new("Зелье", Act::Potion)
+                    .id("q.potion")
+                    .glyph(glyph(ICON_HEALING))
+                    .badge(Badge::count(self.potions))
+                    .enabled(self.potions > 0),
+            )
+            .node(
+                Node::new("Щит", Act::Shield)
+                    .id("q.shield")
+                    .glyph(glyph(ICON_SHIELD))
+                    .enabled(self.shield_ready),
+            )
+            .node(
+                Node::new("Рывок", Act::Dash)
+                    .id("q.dash")
+                    .glyph(glyph(ICON_DIRECTIONS_RUN)),
+            )
+            .node(
+                Node::new("Метка", Act::Mark)
+                    .id("q.mark")
+                    .glyph(glyph(ICON_MY_LOCATION)),
+            )
+            .node(
+                Node::new("Сбор", Act::Loot)
+                    .id("q.loot")
+                    .glyph(glyph(ICON_BACKPACK)),
+            )
+    }
+
+    /// Палитра по Ctrl+Space (U3): панели док-макета Vailcore.
+    pub fn palette(&self) -> Radial<'static, Act> {
+        Radial::new()
+            .node(
+                Node::new("Персонаж", Act::Character)
+                    .id("p.char")
+                    .glyph(glyph(ICON_PERSON)),
+            )
+            .node(
+                Node::new("Группа", Act::Party)
+                    .id("p.party")
+                    .glyph(glyph(ICON_GROUP)),
+            )
+            .node(
+                Node::new("Цель", Act::Mark)
+                    .id("p.target")
+                    .glyph(glyph(ICON_GPS_FIXED)),
+            )
+            .node(
+                Node::new("Действия", Act::Dash)
+                    .id("p.actions")
+                    .glyph(glyph(ICON_BOLT)),
+            )
+            .node(
+                Node::new("Чат", Act::Chat)
+                    .id("p.chat")
+                    .glyph(glyph(ICON_CHAT))
+                    .badge(Badge::count(2)),
+            )
+            .node(
+                Node::new("Карта", Act::Map)
+                    .id("p.map")
+                    .glyph(glyph(ICON_MAP)),
+            )
+    }
+}
+
+/// Камера радара: центр мира в экранной точке + масштаб.
+#[derive(Clone, Copy, Debug)]
+pub struct Camera {
+    pub pan: Vec2,
+    pub zoom: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            pan: vec2(0.0, 0.0),
+            zoom: 1.0,
+        }
+    }
+}

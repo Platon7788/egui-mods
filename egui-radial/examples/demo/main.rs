@@ -1,0 +1,44 @@
+//! Демо egui-radial: орбита во вкладке (U1/U2), два независимых HUD над
+//! «радаром» (U8), палитра по Ctrl+Space (U3) и узкая док-панель с классами
+//! размера (U7). Слева — пульт (тема, подписи, ёмкость, размер,
+//! `fill_opacity`, подложка, анимация), живое событие «+1 загрузка, профайлер
+//! +17 %», счётчик кадров (демо само кадров не просит — в покое он стоит) и
+//! журнал `RadialEvent`.
+//!
+//! ```text
+//! cargo run --release -p egui-radial --example radial-demo
+//! ```
+//!
+//! Переменные окружения (для воспроизводимых скриншотов):
+//! `RADIAL_DEMO_TAB=hud|popup|dock`, `RADIAL_DEMO_PACK=<id пака>`,
+//! `RADIAL_DEMO_LIGHT=1` (первый светлый пак), `RADIAL_DEMO_FILTER=<строка>`,
+//! `RADIAL_DEMO_COLLAPSED=1`, `RADIAL_DEMO_OPEN=<id узла>` (раскрытые чипы,
+//! например `memory`), `RADIAL_DEMO_SELECT=<id узла>`, `RADIAL_DEMO_SIZE=<pt>`,
+//! `RADIAL_DEMO_DOCK=<pt>`, `RADIAL_DEMO_LABELS=always|none`,
+//! `RADIAL_DEMO_CAPACITY=<n>`, `RADIAL_DEMO_OPACITY=<0..1>`,
+//! `RADIAL_DEMO_BACKDROP=1`, `RADIAL_DEMO_NOANIM=1`, `RADIAL_DEMO_POPUP=1`
+//! (палитра открыта), `RADIAL_DEMO_HUD_COLLAPSED=1`,
+//! `RADIAL_DEMO_HUD_OPEN=b.mode`, `RADIAL_DEMO_BATTLE=1` (автобой идёт).
+
+mod app;
+mod model;
+
+use egui::Ui;
+
+impl eframe::App for app::App {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.frame(ui);
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "egui-radial demo",
+        opts,
+        Box::new(|cc| Ok(Box::new(app::App::new(&cc.egui_ctx)))),
+    )
+}
