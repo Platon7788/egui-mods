@@ -1175,6 +1175,14 @@ where
                     self.on_shown(now);
                 }
                 Command::Focus => window.focus_window(),
+                Command::RequestPaste => {
+                    if let Some(state) = self.egui_state.as_mut() {
+                        let text = state.clipboard_text();
+                        if queue_clipboard_paste(state.egui_input_mut(), text) {
+                            self.driver.request_frame(FrameCause::Input, now);
+                        }
+                    }
+                }
                 Command::Minimize => {
                     self.minimized_by_app = true;
                     window.set_minimized(true);
@@ -1844,9 +1852,35 @@ fn window_icon(icon: &Icon) -> Option<winit::window::Icon> {
     winit::window::Icon::from_rgba(icon.rgba.clone(), icon.width, icon.height).ok()
 }
 
+/// Тот же текстовый путь, что у Ctrl+V в egui-winit; пустой буфер не будит UI.
+fn queue_clipboard_paste(input: &mut egui::RawInput, text: Option<String>) -> bool {
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return false;
+    };
+    input
+        .events
+        .push(egui::Event::Paste(text.replace("\r\n", "\n")));
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_request_delivers_one_normalized_event_and_empty_is_idle() {
+        let mut input = egui::RawInput::default();
+        assert!(!queue_clipboard_paste(&mut input, None));
+        assert!(!queue_clipboard_paste(&mut input, Some(String::new())));
+        assert!(input.events.is_empty());
+        assert!(queue_clipboard_paste(
+            &mut input,
+            Some("s: 01\r\nc: ё🙂".into())
+        ));
+        assert!(
+            matches!(input.events.as_slice(), [egui::Event::Paste(text)] if text == "s: 01\nc: ё🙂")
+        );
+    }
 
     #[test]
     fn main_size_keeps_want_on_a_huge_monitor() {

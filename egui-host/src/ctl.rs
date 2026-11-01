@@ -78,6 +78,8 @@ pub enum Command {
     BeginDrag,
     /// [`Frame::begin_resize`].
     BeginResize(ResizeDir),
+    /// Читает текст системного буфера и передаёт `Event::Paste` следующему кадру.
+    RequestPaste,
 }
 
 /// Снимок состояния окна, доступный UI на время кадра.
@@ -328,6 +330,7 @@ pub(crate) fn map_viewport_command(cmd: &egui::ViewportCommand) -> Option<Comman
         V::Minimized(false) => Command::Restore,
         V::Maximized(v) => Command::SetMaximized(*v),
         V::Focus => Command::Focus,
+        V::RequestPaste => Command::RequestPaste,
         V::Title(t) => Command::SetTitle(t.clone()),
         V::RequestUserAttention(egui::UserAttentionType::Reset) => return None,
         V::RequestUserAttention(_) => Command::RequestAttention,
@@ -417,6 +420,10 @@ mod tests {
 
     #[test]
     fn viewport_commands_map_to_window_commands() {
+        assert_eq!(
+            map_viewport_command(&ViewportCommand::RequestPaste),
+            Some(Command::RequestPaste)
+        );
         assert_eq!(
             map_viewport_command(&ViewportCommand::Close),
             Some(Command::Close)

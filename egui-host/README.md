@@ -1,5 +1,12 @@
 # egui-host
 
+`ViewportCommand::RequestPaste` reads text through the existing egui-winit
+clipboard backend and queues `Event::Paste` for the next input frame. It uses
+the same CRLF normalization as Ctrl+V; empty or unavailable text is a no-op.
+Native clipboard smoke test (reads the current nonempty text clipboard without
+changing it or logging its contents):
+`cargo test -p egui-host --test clipboard -- --ignored`.
+
 Общий **Windows-хост для egui 0.37**: событийный цикл winit, темп кадров,
 отрисовка на wgpu (DX12 → WARP), окно без системных декораций с рамкой
 (`chrome`), трей и пробуждение UI из любых потоков. Крейт заменяет у
