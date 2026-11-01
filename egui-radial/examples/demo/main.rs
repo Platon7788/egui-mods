@@ -18,7 +18,8 @@
 //! `RADIAL_DEMO_CAPACITY=<n>`, `RADIAL_DEMO_OPACITY=<0..1>`,
 //! `RADIAL_DEMO_BACKDROP=1`, `RADIAL_DEMO_NOANIM=1`, `RADIAL_DEMO_POPUP=1`
 //! (палитра открыта), `RADIAL_DEMO_HUD_COLLAPSED=1`,
-//! `RADIAL_DEMO_HUD_OPEN=b.mode`, `RADIAL_DEMO_BATTLE=1` (автобой идёт).
+//! `RADIAL_DEMO_HUD_OPEN=b.mode`, `RADIAL_DEMO_BATTLE=1` (автобой идёт),
+//! `RADIAL_DEMO_SPEED=<0.25..4>` (скорость анимаций), `RADIAL_DEMO_SLOW=1` (×0.25).
 
 mod app;
 mod model;

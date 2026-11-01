@@ -63,6 +63,9 @@ pub struct App {
     dock_pt: f32,
     backdrop: bool,
     animate: bool,
+    /// Скорость анимаций (ползунок) и быстрый «замедлить ×0.25».
+    anim_speed: f32,
+    slow: bool,
     shortcuts: bool,
     nav_state: RadialState,
     battle_state: RadialState,
@@ -155,6 +158,8 @@ impl App {
             dock_pt: num("RADIAL_DEMO_DOCK", 200.0),
             backdrop: flag("RADIAL_DEMO_BACKDROP"),
             animate: !flag("RADIAL_DEMO_NOANIM"),
+            anim_speed: num("RADIAL_DEMO_SPEED", 1.0),
+            slow: flag("RADIAL_DEMO_SLOW"),
             shortcuts: true,
             nav_state,
             battle_state,
@@ -190,6 +195,11 @@ impl App {
         let mut s = self.style.clone();
         s.fill_opacity = self.fill_opacity;
         s
+    }
+
+    /// Скорость анимаций панелей: «замедлить» главнее ползунка.
+    fn speed(&self) -> f32 {
+        if self.slow { 0.25 } else { self.anim_speed }
     }
 
     /// Один кадр.
@@ -401,6 +411,21 @@ impl App {
                 );
                 ui.end_row();
 
+                ui.label("Скорость анимации");
+                ui.horizontal(|ui| {
+                    ui.add_enabled(
+                        !self.slow,
+                        egui::Slider::new(&mut self.anim_speed, 0.25..=4.0)
+                            .logarithmic(true)
+                            .fixed_decimals(2)
+                            .suffix("×"),
+                    );
+                });
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(&mut self.slow, "Замедлить ×0.25");
+                ui.end_row();
+
                 ui.label("Подписи");
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut self.labels, Labels::Auto, "Auto");
@@ -564,6 +589,7 @@ impl App {
             .capacity(self.capacity)
             .filter(&self.query)
             .animate(self.animate)
+            .animation_speed(self.speed())
             .backdrop(self.backdrop)
             .shortcuts(self.shortcuts)
             .hub(hub)
@@ -746,6 +772,7 @@ impl App {
             .selection(Selection::None)
             .labels(self.labels)
             .animate(self.animate)
+            .animation_speed(self.speed())
             .backdrop(self.backdrop)
             .movable(true)
             .wheel_step(true)
@@ -763,6 +790,7 @@ impl App {
             .selection(Selection::Momentary)
             .labels(self.labels)
             .animate(self.animate)
+            .animation_speed(self.speed())
             .backdrop(self.backdrop)
             .hub(egui_radial::Hub::new().glyph(crate::model::glyph(egui_icons::icons::ICON_BOLT)))
             .anchor(r.right_bottom() - vec2(quick_d * 0.5 + 24.0, quick_d * 0.5 + 34.0))
@@ -787,6 +815,7 @@ impl App {
             .labels(Labels::Always)
             .backdrop(true)
             .animate(self.animate)
+            .animation_speed(self.speed())
             .show_popup(
                 ctx,
                 anchor,
@@ -842,6 +871,7 @@ impl App {
                     .selection(Selection::Momentary)
                     .labels(self.labels)
                     .animate(self.animate)
+                    .animation_speed(self.speed())
                     .hub(
                         egui_radial::Hub::new()
                             .glyph(crate::model::glyph(egui_icons::icons::ICON_BOLT)),

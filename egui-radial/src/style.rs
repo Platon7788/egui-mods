@@ -37,6 +37,12 @@ pub struct RadialStyle {
     pub anim_secs: f32,
     /// Задержка между соседними узлами при появлении, миллисекунды.
     pub stagger_ms: f32,
+    /// Множитель скорости всех анимаций (по умолчанию 1; `0.1..=5`, мусор и
+    /// `<= 0` → 1): длительности и задержки делятся на него — раскрытие и
+    /// сворачивание, ступенька узлов, комета, чипы, живые значения, открытие
+    /// popup. Смысловые длительности не меняет (`hold_to_confirm`, окно
+    /// подтверждения AccessKit). Переопределяется `Orbit::animation_speed`.
+    pub anim_speed: f32,
     /// Непрозрачность заливки узлов, `0..=1`.
     pub fill_opacity: f32,
     /// Основной цвет текста и значков.
@@ -76,6 +82,17 @@ pub struct RadialStyle {
 /// Верхняя граница любой длины: защита от враждебных чисел.
 const MAX_LEN: f32 = 4096.0;
 
+/// Границы множителя скорости анимаций.
+const SPEED_MIN: f32 = 0.1;
+const SPEED_MAX: f32 = 5.0;
+
+/// Множитель скорости: конечный положительный, зажатый в `0.1..=5`; `NaN`,
+/// `±∞`, `0` и отрицательный → 1.
+#[must_use]
+pub(crate) fn sanitize_speed(v: f32) -> f32 {
+    clamp_or(positive_or(v, 1.0), SPEED_MIN, SPEED_MAX, 1.0)
+}
+
 /// Непрозрачность трека по умолчанию.
 pub(crate) const TRACK_OPACITY: f32 = 0.5;
 /// Доля сдвига тона трека к фону.
@@ -109,6 +126,7 @@ impl RadialStyle {
             icon_size: 20.0,
             anim_secs: 0.55,
             stagger_ms: 40.0,
+            anim_speed: 1.0,
             fill_opacity: 1.0,
             fg: v.widgets.inactive.fg_stroke.color,
             fg_hover: v.widgets.hovered.fg_stroke.color,
@@ -144,6 +162,7 @@ impl RadialStyle {
         s.icon_size = clamp_or(s.icon_size, 1.0, 22.0, 20.0);
         s.anim_secs = clamp_or(positive_or(s.anim_secs, 0.55), 0.01, 10.0, 0.55);
         s.stagger_ms = clamp_or(positive_or(s.stagger_ms, 40.0), 1.0, 1000.0, 40.0);
+        s.anim_speed = sanitize_speed(s.anim_speed);
         s.fill_opacity = clamp_or(s.fill_opacity, 0.0, 1.0, 1.0);
         s.track_opacity = clamp_or(s.track_opacity, 0.0, 1.0, TRACK_OPACITY);
         s
@@ -184,6 +203,7 @@ mod tests {
         s.icon_size = v;
         s.anim_secs = v;
         s.stagger_ms = v;
+        s.anim_speed = v;
         s.fill_opacity = v;
         s.track_opacity = v;
         s
@@ -210,6 +230,10 @@ mod tests {
             }
             assert!((0.0..=1.0).contains(&n.fill_opacity), "v={v}: {n:?}");
             assert!((0.0..=1.0).contains(&n.track_opacity), "v={v}: {n:?}");
+            assert!(
+                (SPEED_MIN..=SPEED_MAX).contains(&n.anim_speed),
+                "v={v}: {n:?}"
+            );
             assert!(n.icon_size <= 22.0, "v={v}: {n:?}");
             assert!(n.node_size >= 28.0, "v={v}: {n:?}");
         }
@@ -247,6 +271,17 @@ mod tests {
         assert_eq!(dark.focus_ring, dark.fg_hover);
         assert_eq!(light.focus_ring, light.fg_hover);
         assert_eq!(dark.scaled(0.5).focus_ring, dark.focus_ring);
+    }
+
+    #[test]
+    fn speed_garbage_falls_back_to_one_and_clamps() {
+        for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -2.0, 0.0] {
+            assert_eq!(sanitize_speed(v), 1.0, "{v}");
+        }
+        assert_eq!(sanitize_speed(0.01), SPEED_MIN);
+        assert_eq!(sanitize_speed(100.0), SPEED_MAX);
+        assert_eq!(sanitize_speed(2.0), 2.0);
+        assert_eq!(RadialStyle::from_visuals(&Visuals::dark()).anim_speed, 1.0);
     }
 
     /// Трек — не второе равное кольцо: тон между `line` и фоном,

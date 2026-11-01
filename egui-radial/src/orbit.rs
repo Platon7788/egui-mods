@@ -64,6 +64,8 @@ pub struct Orbit<'a> {
     pub(crate) close_on_click_outside: bool,
     pub(crate) close_on_action: bool,
     pub(crate) wheel_step: bool,
+    /// Скорость анимаций экземпляра (`None` — `RadialStyle::anim_speed`).
+    pub(crate) animation_speed: Option<f32>,
 }
 
 impl<'a> Orbit<'a> {
@@ -94,6 +96,7 @@ impl<'a> Orbit<'a> {
             close_on_click_outside: true,
             close_on_action: true,
             wheel_step: false,
+            animation_speed: None,
         }
     }
 
@@ -186,6 +189,18 @@ impl<'a> Orbit<'a> {
     /// «пониженная анимация» egui не сообщает — выключатель на приложении.
     pub fn animate(mut self, on: bool) -> Self {
         self.animate = on;
+        self
+    }
+
+    /// Скорость всех анимаций этого экземпляра — множитель поверх
+    /// `RadialStyle::anim_speed` (заменяет его): `2.0` — вдвое быстрее,
+    /// `0.25` — вчетверо медленнее. Зажимается в `0.1..=5`; `NaN`, `±∞`,
+    /// `0` и отрицательное → 1. Делит длительности раскрытия и сворачивания,
+    /// ступеньки узлов, кометы, чипов, живых значений и открытия popup;
+    /// `hold_to_confirm` и окно подтверждения AccessKit (3 с) не меняет.
+    /// `animate(false)` и нулевой `anim_secs` по-прежнему мгновенны.
+    pub fn animation_speed(mut self, speed: f32) -> Self {
+        self.animation_speed = Some(speed);
         self
     }
 

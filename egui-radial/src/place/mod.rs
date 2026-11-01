@@ -364,7 +364,14 @@ pub(crate) fn panel<A: Clone>(
         .style
         .clone()
         .unwrap_or_else(|| RadialStyle::from_visuals(ui.visuals()));
-    let style = arrange::scaled_style(&base, d);
+    let mut style = arrange::scaled_style(&base, d);
+    // Скорость анимаций: делим времена (смысловые длительности — удержание,
+    // окно AccessKit — живут не в стиле и не меняются).
+    let speed = orbit
+        .animation_speed
+        .map_or(style.anim_speed, crate::style::sanitize_speed);
+    style.anim_secs /= speed;
+    style.stagger_ms /= speed;
     let params = Params {
         center: square.center(),
         diameter: d,
