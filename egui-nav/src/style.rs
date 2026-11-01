@@ -58,6 +58,9 @@ pub struct NavStyle {
     pub fg_disabled: Color32,
     /// Фон панели.
     pub bg: Color32,
+    /// Непрозрачность фона панели, `0..=1`: `1` — как раньше, меньше —
+    /// панель просвечивает. Значки, текст, строки и метка выбора не меняются.
+    pub bg_opacity: f32,
     /// Фон выбранного пункта.
     pub selected_bg: Color32,
     /// Цвет разделителей.
@@ -92,12 +95,20 @@ impl NavStyle {
             fg_dim: v.weak_text_color(),
             fg_disabled: v.widgets.noninteractive.fg_stroke.color.gamma_multiply(0.5),
             bg: v.panel_fill,
+            bg_opacity: 1.0,
             selected_bg: v.widgets.active.weak_bg_fill,
             line: v.widgets.noninteractive.bg_stroke.color,
             accent: v.selection.bg_fill,
             warn: v.warn_fg_color,
             critical: v.error_fg_color,
         }
+    }
+
+    /// Заливка фона панели с учётом `bg_opacity`.
+    #[must_use]
+    pub(crate) fn panel_fill(&self) -> Color32 {
+        self.bg
+            .gamma_multiply(clamp_or(self.bg_opacity, 0.0, 1.0, 1.0))
     }
 
     /// Копия с исправленными числами: конечные, неотрицательные, согласованные
@@ -112,6 +123,7 @@ impl NavStyle {
         s.fade = non_negative_or(s.fade, 16.0);
         s.anim_secs = non_negative_or(s.anim_secs, 0.12);
         s.marker_width = clamp_or(s.marker_width, 0.0, 8.0, 2.0);
+        s.bg_opacity = clamp_or(s.bg_opacity, 0.0, 1.0, 1.0);
 
         let a = positive_or(s.min_width, 160.0);
         let b = positive_or(s.max_width, 360.0);
@@ -141,6 +153,7 @@ mod tests {
         s.fade = v;
         s.anim_secs = v;
         s.marker_width = v;
+        s.bg_opacity = v;
         s
     }
 
@@ -160,6 +173,7 @@ mod tests {
                 n.fade,
                 n.anim_secs,
                 n.marker_width,
+                n.bg_opacity,
             ] {
                 assert!(x.is_finite(), "v={v}: {n:?}");
             }
@@ -170,6 +184,7 @@ mod tests {
             assert!((1.0..=16.0).contains(&n.icon_size), "v={v}: {n:?}");
             assert!(n.mini_width >= n.icon_size + 8.0, "v={v}: {n:?}");
             assert!((0.0..=8.0).contains(&n.marker_width), "v={v}: {n:?}");
+            assert!((0.0..=1.0).contains(&n.bg_opacity), "v={v}: {n:?}");
         }
         let mut s = NavStyle::from_visuals(&Visuals::dark());
         s.min_width = 400.0;

@@ -94,7 +94,7 @@ edge, which a framed panel would swallow.
 | `NavId` | Item identity: explicit `with_id`, or the label path (`Analysis/Frames`, repeats get `#1`, `#2`; see "Ids") |
 | `NavState` | Selection, expanded items and groups, mode, width and active `Rail` section per view, `Switcher` recent items; `selected / select / select_none / is_open / set_open / is_group_open / set_group_open / mode / set_mode / width / set_width / section / set_section / clear_section / recent / push_recent / clear_recent`. `set_width` ignores `NaN`, infinities and negatives |
 | `NavMode` | `Expanded` (default), `Mini`, `Hidden` |
-| `NavStyle`, `Side` | Metrics and colours (`from_visuals`; every number is sanitised; `corner_radius` of rows/buttons/field/tooltip, `marker_width` of the selection mark — `0` hides it), `Left` / `Right`. `NavStyle` is `#[non_exhaustive]`: start from `from_visuals` (or `nav_theme`) and assign fields |
+| `NavStyle`, `Side` | Metrics and colours (`from_visuals`; every number is sanitised; `corner_radius` of rows/buttons/field/tooltip, `marker_width` of the selection mark — `0` hides it; `bg_opacity` — panel background opacity `0..=1`, icons/text/rows stay opaque, default `1`), `Left` / `Right`. `NavStyle` is `#[non_exhaustive]`: start from `from_visuals` (or `nav_theme`) and assign fields |
 | `Sidebar` | The view: `Sidebar::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` |
 | `Rail` | Section rail: `Rail::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` (see "`Rail`") |
 | `Switcher` | Flat filterable list: `Switcher::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` (see "`Switcher`") |

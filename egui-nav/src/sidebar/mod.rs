@@ -460,7 +460,7 @@ impl Sidebar {
         };
         ui.painter()
             .with_clip_rect(clip)
-            .rect_filled(rect, 0.0, style.bg);
+            .rect_filled(rect, 0.0, style.panel_fill());
 
         let toggle = if header_h > 0.0 {
             let mut header_ui = ui.new_child(

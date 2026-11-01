@@ -104,7 +104,9 @@ impl App {
     fn set_pack(&mut self, ctx: &Context, pack: &'static egui_theme_kit::ThemePack) {
         self.pack = pack;
         pack.apply(ctx);
+        let opacity = self.style.bg_opacity;
         self.style = egui_theme_kit::widgets::nav_theme(&pack.palette);
+        self.style.bg_opacity = opacity;
     }
 
     /// Один кадр: панель вида и рабочая область.
@@ -128,7 +130,7 @@ impl App {
             _ => self.panel_width,
         })
         .show_separator_line(false)
-        .frame(Frame::NONE.fill(self.style.bg));
+        .frame(Frame::NONE.fill(self.style.bg.gamma_multiply(self.style.bg_opacity)));
         let out = match self.view {
             View::Sidebar => {
                 let view = self.sidebar();
@@ -267,6 +269,7 @@ impl App {
             ui.checkbox(&mut self.snap, "snap 16");
             ui.checkbox(&mut self.auto_hide, "auto_hide");
             ui.checkbox(&mut self.shortcuts, "shortcuts");
+            ui.add(egui::Slider::new(&mut self.style.bg_opacity, 0.3..=1.0).text("bg_opacity"));
         });
         ui.horizontal_wrapped(|ui| match self.view {
             View::Sidebar => {

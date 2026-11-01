@@ -316,7 +316,7 @@ impl Switcher {
         let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         let clip = rect.intersect(ui.clip_rect());
         let painter = ui.painter().with_clip_rect(clip);
-        painter.rect_filled(rect, 0.0, st.bg);
+        painter.rect_filled(rect, 0.0, st.panel_fill());
         let field_rect = Rect::from_min_size(rect.min, vec2(w, row_h.min(h)));
         let hint_h = if self.hint_bar {
             row_h.min(h - field_rect.height())

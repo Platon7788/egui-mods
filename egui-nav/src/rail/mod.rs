@@ -447,7 +447,7 @@ impl Rail {
             }
         };
         let painter = ui.painter().with_clip_rect(clip);
-        painter.rect_filled(rect, 0.0, style.bg);
+        painter.rect_filled(rect, 0.0, style.panel_fill());
 
         // Перетаскивание порядка — только при `reorder(true)`; одно на рейку
         // и панель (пункт панели можно бросить на раздел рейки).
