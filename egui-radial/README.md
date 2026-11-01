@@ -504,20 +504,39 @@ checks for panics, non-finite shapes and growth of live memory.
   open as chips on an arc (the specification calls for a `Popup`-style list).
 - **No debug warning for a changed id.** Duplicate explicit ids panic in debug,
   but a changed id of the selected/open node is silently dropped by `clamp_to`.
-- **Page change is instant.** The ring swaps the node contents without an
-  animation and the comet appears/disappears at once (smoothing is planned with
-  the profiling pass).
+- **Instance memory is egui temp data.** The engine, text cache and live values
+  of a panel live in `Memory` under the panel's `Id` and are never collected.
+  Reuse ids (`Orbit::new(..)`, the `hud_id` of `show_hud`); a fresh id per frame
+  or per session accumulates memory.
 - Stages 2-4 views (`HexOrbit`, `HexField`, `Fan`, `Wheel`) and `SlotRequested`
   are not implemented yet.
 - `Orbit::movable`, `host`, `placement`, `pinning` and `dock_request_key` apply to `show_hud` only.
 
 ## Performance budget
 
-Not measured yet - the figures (idle CPU in % of all cores, frame time p95/p99,
-memory growth, a 64-node build and frame) will be filled in after the profiling
-task (Task 18). Target from the specification: a 64-node model build and an
-engine frame each within 0.3 ms in release, with zero per-node allocations in
-steady state.
+Measured in release (median of three runs, Windows 11, 16 logical cores,
+120 Hz); method and full tables in
+[`docs/RADIAL-PERF.md`](../docs/RADIAL-PERF.md) (Russian). Benchmarks:
+`cargo test --release -p egui-radial --test budget -- --ignored --nocapture --test-threads=1`
+and `cargo test --release -p egui-radial --lib engine_frame_budget -- --ignored --nocapture`.
+
+| What (64 nodes) | Budget | Measured |
+|---|---|---|
+| Model build on the previous frame's buffer, explicit ids / no `.id` (p50) | ≤ 0.3 ms | 4.1 µs / 5.2 µs |
+| Allocations while building the model | 0 per node | 0 |
+| Engine frame `Engine::run` (p50 / p99) | ≤ 0.3 ms | 5.1 µs / 15 µs |
+| Panel frame `show_in`, expand animation (p50 / p95) | — | 9.6 µs / 11.8 µs |
+| Allocations per panel frame, steady state | 0 per node | 4–5 per frame, independent of node count ¹ |
+| Whole egui frame with the panel, animating (`run_ui` + `tessellate`, p50) | ≤ 1 ms | 75 µs |
+| Frames requested while idle | 0 | 0 |
+| Idle CPU of the real window, % of all cores | ≈ 0 | 0.000 |
+| Panel time in the real window at 120 fps (p50) | — | 22–30 µs per frame (≈ 0.02 % of all cores) |
+| Live memory growth over 36 000 frames of open/close/filter/page cycles | 0 | 0 |
+
+¹ Progress and gauge arcs: egui's `PathShape` owns its point vector, one
+allocation per drawn arc. Texts are cached per instance (`Arc<Galley>` keyed by
+text, font and truncation width, reset together with egui's own galley cache),
+numbers are formatted into a reused buffer.
 
 ## Demo
 
