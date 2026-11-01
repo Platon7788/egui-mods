@@ -244,6 +244,84 @@ fn header(ui: &mut egui::Ui, frame: &mut egui_host::Frame) {
 без трея хост сворачивает окно обычным способом). Так E-NxT, у которого
 «свернуть» прячет в трей, не нуждается в перехвате кнопки.
 
+### Слоты заголовка: меню, значки справа, набор кнопок (`title_bar_with`)
+
+`chrome::title_bar_with(ui, frame, &bar, TitleLayout, |slots| { .. })` — тот же
+заголовок, но приложение само решает, что в нём есть. Без слотов и с
+`TitleLayout::default()` он ведёт себя как `title_bar`.
+
+| Что | Как | По умолчанию |
+|---|---|---|
+| Меню правее названия | `slots.menu(\|ui\| { .. })` — дочерний `Ui` слева направо, шириной в остаток; обычно полоса [`egui-menu`](../egui-menu/), сама прячущая пункты в «…» / гамбургер | нет |
+| Значки и кнопки справа, перед кнопками системы | `slots.trailing(\|ui\| { .. })` — `Ui` **справа налево** встык (первый — крайний правый); готовая кнопка — `IconButton` | нет |
+| Набор кнопок системы | `TitleLayout::buttons: WindowButtons { minimize, maximize, close }` (`ALL`, `CLOSE_ONLY`, `NONE`); выключенная не рисуется и места не занимает | все три |
+| Двойной клик по пустому месту | `TitleLayout::double_click_maximize`: `None` — как кнопка «развернуть» (у диалога без неё не разворачивает) | `None` |
+| Доля места под название при меню | `TitleLayout::title_share` (0.4); `gap` (6) — зазор | — |
+
+Порядок вызовов `menu` / `trailing` в замыкании не важен. Слот справа главнее
+меню: при нехватке места сжимается меню (оно в «…» умеет), а у названия и
+меню всегда остаётся минимум — квадрат высоты полосы.
+
+Занятое слотами не переносит окно и не разворачивает его двойным кликом —
+клики достаются слотам; название слева, промежуток между меню и значками
+переносят окно как раньше. Слот должен занять своё место (`ui.allocate_*`,
+`ui.add`): виджеты, поставленные через `interact` / `put` без выделения места,
+зона переноса перекрыла бы.
+
+`IconButton::new(glyph, label).font(..).enabled(..).show(ui, &style)` — кнопка
+в стиле кнопок системы: на всю высоту полосы, наведение и фокус сменой цвета
+внутри формы (без заливки), фокус — подчёркивание, `label` — доступное имя
+(AccessKit) и подсказка. Глиф — 16 pt по умолчанию и **не больше 16**
+(`IconButton::MAX_GLYPH_SIZE`; больший размер зажимается). Значки `egui-icons`:
+`.font(FontId::new(16.0, Icon::family()))` и `ICON_*.codepoint`. Простой — 0
+кадров.
+
+- `egui-host` от `egui-menu` и `egui-icons` не зависит (они — dev-зависимости
+  демо): слот принимает любой `Ui`-код.
+
+```rust,no_run
+use egui_host::chrome::{self, ChromeStyle, IconButton, TitleBar, TitleLayout, WindowButtons};
+use egui_menu::{Item, Menu, MenuBar, MenuStyle};
+
+#[derive(Clone)]
+enum Act { Quit, Settings }
+
+fn header(ui: &mut egui::Ui, frame: &mut egui_host::Frame, menus: &[Menu<Act>]) {
+    let style = ChromeStyle::from_visuals(ui.visuals());
+    // Слоты — два замыкания: у каждого своя переменная результата.
+    let (mut from_menu, mut from_icon) = (None, None);
+    chrome::title_bar_with(
+        ui,
+        frame,
+        &TitleBar::new("Моё приложение", &style),
+        TitleLayout {
+            // Без «развернуть»: окно фиксированного вида.
+            buttons: WindowButtons { maximize: false, ..WindowButtons::ALL },
+            ..TitleLayout::default()
+        },
+        |slots| {
+            slots.menu(|ui| {
+                let menu_style = MenuStyle { fg_hover: style.hover, ..MenuStyle::from_visuals(ui.visuals()) };
+                from_menu = MenuBar::new("main").style(menu_style).show(ui, menus).action;
+            });
+            slots.trailing(|ui| {
+                if IconButton::new("?", "Справка").show(ui, &style).clicked() {
+                    from_icon = Some(Act::Settings);
+                }
+            });
+        },
+    );
+    if let Some(Act::Quit) = from_menu.or(from_icon) {
+        frame.close();
+    }
+}
+```
+
+Клавиатура меню (Alt / F10 — по `.alt_activation(true)`, Left/Right, Esc) и
+сочетания клавиш — в `egui-menu`; на реальном окне Windows касание Alt и F10 не
+уводят в системное меню окна (проверено: `GUI_INMENUMODE` не выставляется,
+цикл хоста не блокируется).
+
 `ChromeConfig` (`shadow`, `dark_mode`, `round_corners`) настраивает тень,
 тёмный режим и скругление рамки средствами DWM.
 
