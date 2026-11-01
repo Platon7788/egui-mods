@@ -35,6 +35,10 @@ use super::Engine;
 use super::command::Command;
 use super::frame::{Target, TargetKey};
 
+/// Строк списка, до которого регистрируются все строки (и за краем видимой
+/// части — для AccessKit); длиннее — только видимые.
+pub(crate) const LIST_A11Y_ALL: usize = 64;
+
 /// Чувство узла, чипа, хаба без Tab и всего поглощающего (П1).
 #[must_use]
 pub(crate) fn node_sense() -> Sense {
@@ -132,6 +136,8 @@ pub(crate) struct Interactions {
     pub(crate) pressing: bool,
     /// Указатель над нарисованной подложкой.
     pub(crate) over_backdrop: bool,
+    /// Указатель над подложкой списка детей класса `Tiny` (свой слой).
+    pub(crate) over_list: bool,
     /// Нажатие этого кадра (любой кнопкой) досталось виджету панели — цели,
     /// подложке или закреплённому: панель его поглотила, миру оно не ушло.
     pub(crate) press_hit: bool,
@@ -154,7 +160,7 @@ impl Interactions {
     /// (`RadialOutput::pointer_over`).
     #[must_use]
     pub(crate) fn pointer_over(&self) -> bool {
-        self.hovered.is_some() || self.pressing || self.over_backdrop
+        self.hovered.is_some() || self.pressing || self.over_backdrop || self.over_list
     }
 
     /// Ключ цели под указателем.
@@ -179,8 +185,13 @@ pub(crate) type Describe<'d> = dyn FnMut(&Ui, Id, TargetKey, Rect) + 'd;
 
 /// Зарегистрировать цели последнего `Engine::run` и перевести ввод egui в
 /// команды. Прямоугольники — ограничивающие формы раскладки этого кадра.
+///
+/// `list` — корневой `Ui` слоя списка детей класса `Tiny` (`place::list`),
+/// когда список показан: его подложка и строки регистрируются в нём (тем же
+/// проходом, цели те же `TargetKey::Chip`), иначе чипы — в `ui`.
 pub(crate) fn register(
     ui: &mut Ui,
+    list: Option<&Ui>,
     engine: &Engine,
     mem: &mut InputMemory,
     instance: Id,
@@ -230,7 +241,28 @@ pub(crate) fn register(
         let parent = frame
             .open
             .map(|id| widget_id(instance, TargetKey::Node(id)));
+        if let (Some(lui), Some(l)) = (list, engine.list()) {
+            // Подложка списка — первой в его слое: поглощает нажатие между
+            // строками и под ними; строки выше неё.
+            let r = lui.interact(l.card, instance.with("egui-radial.list.card"), node_sense());
+            pass.out.over_list = r.hovered() || r.contains_pointer();
+            pass.out.press_hit |= got_press(&r);
+            for (j, &shape) in engine.chip_shapes().iter().enumerate() {
+                // Строки за краем видимой части не регистрируются (кроме
+                // небольших списков: AccessKit видит все строки, egui сам
+                // обрезает их попадание по видимой части).
+                if !shape.bounds().intersects(l.viewport)
+                    && engine.chip_shapes().len() > LIST_A11Y_ALL
+                {
+                    continue;
+                }
+                if let Some(key) = Target::Chip(j).key(frame) {
+                    target(lui, engine, mem, opts, &mut pass, key, shape, describe);
+                }
+            }
+        }
         let group = parent
+            .filter(|_| list.is_none() || engine.list().is_none())
             .filter(|_| !engine.chip_shapes().is_empty())
             .filter(|&p| ui.ctx().accesskit_node_builder(p, |_| ()).is_some())
             .map(|p| {
@@ -246,7 +278,11 @@ pub(crate) fn register(
             Some(g) => g,
             None => ui,
         };
+        let in_list = list.is_some() && engine.list().is_some();
         for (j, &shape) in engine.chip_shapes().iter().enumerate() {
+            if in_list {
+                break;
+            }
             if let Some(key) = Target::Chip(j).key(frame) {
                 target(cui, engine, mem, opts, &mut pass, key, shape, describe);
             }
@@ -311,6 +347,9 @@ fn target(
             target: resolve_at(engine, opts, origin),
             origin,
         });
+        // Закреплённый этим кадром виджет уже зарегистрирован: повторно (в
+        // корне панели) его не регистрировать — у строки списка другой слой.
+        pass.pinned_seen = true;
     }
 
     let fired = if r.clicked_by(PointerButton::Primary) {
@@ -396,6 +435,7 @@ mod tests {
             style: &style,
             collapsed: false,
             chip_bounds: square,
+            list_bounds: square,
             pan: Vec2::ZERO,
         };
         let (r, mut st, mut events) = (radial(), RadialState::default(), Vec::new());
@@ -416,7 +456,7 @@ mod tests {
             roving,
             backdrop: None,
         };
-        register(ui, engine, mem, inst(), &opts, &mut |_, _, _, _| {})
+        register(ui, None, engine, mem, inst(), &opts, &mut |_, _, _, _| {})
     }
 
     fn inst() -> Id {

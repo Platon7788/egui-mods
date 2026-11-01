@@ -575,3 +575,98 @@ fn open_close_filter_cycles_do_not_leak() {
         avg[3] / 1024
     );
 }
+
+// ---------------------------------------------------------------------------
+// Список детей класса `Tiny` (Task 21 B)
+
+/// Кадр `show_in` класса `Tiny` (док-полоса 170 pt) с открытым списком
+/// `children` детей: покой, наведение по строкам, прокрутка колесом. Кадр
+/// целиком (`run_ui` + `tessellate`) — отдельной строкой.
+fn run_tiny(children: usize, scenario: &str) -> Stats {
+    let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+    let names = labels(children);
+    let mut state = RadialState::default();
+    state.set_open(Some(egui_radial::RadialId::new("list")));
+    let mut st = Stats::default();
+    let dock = Rect::from_min_size(Pos2::ZERO, vec2(170.0, 640.0));
+    for f in 0..(WARMUP + FRAMES) {
+        let mut events = Vec::new();
+        match scenario {
+            "hover" => {
+                let y = 100.0 + (f % 300) as f32;
+                events.push(Event::PointerMoved(Pos2::new(250.0, y)));
+            }
+            "wheel" => {
+                if f == 0 {
+                    events.push(Event::PointerMoved(Pos2::new(250.0, 300.0)));
+                }
+                let d = if (f / 60) % 2 == 0 { -40.0 } else { 40.0 };
+                events.push(ev::wheel(vec2(0.0, d), M));
+            }
+            _ => {}
+        }
+        let whole = scenario == "frame";
+        let input = rig.input_at(Some(f as f64 / 60.0), events);
+        let (dt, a) = if whole {
+            let (_, dt, a) = measure(|| {
+                let out = rig.ctx().run_ui(input, |ui| {
+                    let mut list = Node::container("Список").id("list");
+                    for (j, n) in names.iter().enumerate() {
+                        list.push_child(Child::new(n.as_str(), Act(j)).id(("c", j)));
+                    }
+                    let r = Radial::new().node(list).node(Node::new("А", Act(1)));
+                    let _ = Orbit::new("tiny").show_in(ui, dock, &r, &mut state);
+                });
+                let ppp = out.pixels_per_point;
+                rig.ctx().tessellate(out.shapes, ppp)
+            });
+            (dt, a)
+        } else {
+            let mut res = (Duration::ZERO, 0);
+            let out = rig.ctx().run_ui(input, |ui| {
+                let mut list = Node::container("Список").id("list");
+                for (j, n) in names.iter().enumerate() {
+                    list.push_child(Child::new(n.as_str(), Act(j)).id(("c", j)));
+                }
+                let r = Radial::new().node(list).node(Node::new("А", Act(1)));
+                let (_, dt, a) = measure(|| Orbit::new("tiny").show_in(ui, dock, &r, &mut state));
+                res = (dt, a);
+            });
+            drop(out);
+            res
+        };
+        if f >= WARMUP {
+            st.push(dt, a);
+        }
+    }
+    st
+}
+
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn tiny_list_budget() {
+    header("Список детей класса Tiny (show_in 170 pt, список открыт)");
+    for &n in &[8usize, 32, 1000] {
+        for sc in ["покой", "hover", "wheel", "frame"] {
+            let s = run_tiny(n, sc);
+            let name = match sc {
+                "hover" => format!("{n:>4} детей: наведение по строкам"),
+                "wheel" => format!("{n:>4} детей: прокрутка колесом"),
+                "frame" => format!("{n:>4} детей: кадр egui целиком"),
+                _ => format!("{n:>4} детей: покой"),
+            };
+            s.row(&name);
+            if !cfg!(debug_assertions) && n == 32 && sc == "frame" {
+                assert!(s.p50() <= 1000.0, "кадр со списком 32: {} мкс", s.p50());
+            }
+        }
+    }
+    // Выделения на строку: покой со списком 8 и 32 строк — одинаково.
+    let small = run_tiny(8, "покой").allocs_median();
+    let big = run_tiny(32, "покой").allocs_median();
+    println!("выделений в покое: 8 строк — {small}, 32 строки — {big}");
+    assert!(
+        big <= small,
+        "выделения растут со строками: 8 → {small}, 32 → {big}"
+    );
+}

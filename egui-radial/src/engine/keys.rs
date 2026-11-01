@@ -73,6 +73,11 @@ impl KeyMemory {
         self.last_focus = focused;
     }
 
+    /// Виджет в фокусе в конце прошлого кадра панели.
+    pub(crate) fn last_focus(&self) -> Option<Id> {
+        self.last_focus
+    }
+
     /// Второй Esc в этом кадре (сбрасывает признак).
     pub(crate) fn take_escaped(&mut self) -> bool {
         std::mem::take(&mut self.escaped)

@@ -127,10 +127,6 @@ pub(crate) struct Params<'s> {
     /// Центр панели.
     pub(crate) center: Pos2,
     /// Диаметр квадрата панели.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "раскладки этапов 2–4 (HexField, Fan, Wheel)")
-    )]
     pub(crate) diameter: f32,
     /// Стиль, уже приведённый [`scaled_style`] к `diameter`.
     pub(crate) style: &'s RadialStyle,
@@ -142,6 +138,10 @@ pub(crate) struct Params<'s> {
     /// Площадь, к которой прижимаются чипы (обычно квадрат панели; у HUD —
     /// `content_rect`).
     pub(crate) chip_bounds: Rect,
+    /// Рамка списка детей класса `Tiny` (свой слой поверх панели): окно у
+    /// `show`/`show_in`/popup, `Host` у HUD — список не обрезается узкой
+    /// панелью и не выходит за рамку.
+    pub(crate) list_bounds: Rect,
     /// Сдвиг поля (`HexField`; `Orbit` и `HexRing` не используют).
     #[expect(dead_code, reason = "HexField — этап 2")]
     pub(crate) pan: Vec2,
@@ -228,6 +228,176 @@ pub(crate) fn layout_chips(
             r: style.chip_h * 0.5,
         });
     }
+}
+
+/// Высота строки списка детей класса `Tiny`, pt (не масштабируется: список
+/// читается как меню при любом диаметре панели).
+pub(crate) const LIST_ROW_H: f32 = 26.0;
+/// Зазор между строками списка, pt (внутри подложки — поглощается ею).
+pub(crate) const LIST_ROW_GAP: f32 = 2.0;
+/// Внутренний отступ подложки списка, pt.
+pub(crate) const LIST_PAD: f32 = 4.0;
+/// Ширина подложки списка, pt (уже — только если не помещается в рамку).
+pub(crate) const LIST_W: f32 = 176.0;
+/// Зазор между узлом и подложкой списка, pt.
+pub(crate) const LIST_GAP: f32 = 6.0;
+/// Отступ подложки от края рамки, pt.
+pub(crate) const LIST_MARGIN: f32 = 4.0;
+/// Видимых строк не больше (длиннее — прокрутка): список остаётся у узла, а
+/// не на всю высоту окна.
+pub(crate) const LIST_MAX_ROWS: usize = 12;
+
+/// Список детей у узла (класс `Tiny`): подложка, видимая часть и предел
+/// прокрутки. Строки — формы чипов движка (`Shape::Pill`) со сдвигом
+/// прокрутки; строка видна и попадает только внутри `viewport`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ListLayout {
+    /// Подложка списка (непрозрачна, поглощает нажатия).
+    pub(crate) card: Rect,
+    /// Видимая часть строк (подложка без внутреннего отступа).
+    pub(crate) viewport: Rect,
+    /// Наибольшая прокрутка, pt (0 — всё помещается).
+    pub(crate) max_scroll: f32,
+    /// Прокрутка этого кадра (уже зажатая), pt.
+    pub(crate) scroll: f32,
+    /// Список справа от узла (иначе слева).
+    pub(crate) right: bool,
+}
+
+/// Вход раскладки списка: узел-родитель, центр панели и рамка.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ListAnchor {
+    /// Ограничивающий прямоугольник раскрытого узла.
+    pub(crate) node: Rect,
+    /// Центр панели (список уходит от него в сторону узла).
+    pub(crate) center: Pos2,
+    /// Квадрат панели: список встаёт за его краем (кольцо не закрывается),
+    /// а если там нет места — у самого узла.
+    pub(crate) panel: Rect,
+    /// Рамка: окно (`show`, `show_in`, popup) или `Host` (HUD).
+    pub(crate) bounds: Rect,
+}
+
+/// Разложить список `count` строк у узла: сторона — от центра панели к узлу
+/// (справа или слева), за краем квадрата панели (кольцо остаётся видно);
+/// не помещается — другая сторона, затем вплотную к узлу; высота — по рамке
+/// (не больше [`LIST_MAX_ROWS`] строк),
+/// остальное — прокрутка `scroll` (зажимается в `0..=max_scroll`). Первая
+/// строка — на уровне узла, подложка прижата к рамке. Мусор в рамке и узле
+/// не паникует (не конечное → окно `0..1e6`). `out` очищается.
+pub(crate) fn layout_list(
+    a: ListAnchor,
+    count: usize,
+    scroll: f32,
+    out: &mut Vec<Shape>,
+) -> ListLayout {
+    out.clear();
+    let fin = |v: f32, d: f32| egui_mods_core::sanitize::finite_or(v, d).clamp(-1e6, 1e6);
+    let b = Rect::from_min_max(
+        egui::pos2(fin(a.bounds.min.x, 0.0), fin(a.bounds.min.y, 0.0)),
+        egui::pos2(fin(a.bounds.max.x, 1e6), fin(a.bounds.max.y, 1e6)),
+    );
+    let b = if b.width() >= 0.0 && b.height() >= 0.0 {
+        b
+    } else {
+        Rect::from_min_size(b.min, Vec2::ZERO)
+    };
+    let node = Rect::from_center_size(
+        egui::pos2(
+            fin(a.node.center().x, b.center().x),
+            fin(a.node.center().y, b.center().y),
+        ),
+        egui::vec2(
+            fin(a.node.width(), 0.0).max(0.0),
+            fin(a.node.height(), 0.0).max(0.0),
+        ),
+    );
+    let inner = b.shrink(LIST_MARGIN);
+    let inner = if inner.is_positive() {
+        inner
+    } else {
+        Rect::from_center_size(b.center(), Vec2::ZERO)
+    };
+    let w = LIST_W.min(inner.width());
+    let n = count as f32;
+    let content = 2.0 * LIST_PAD + n * LIST_ROW_H + (n - 1.0).max(0.0) * LIST_ROW_GAP;
+    let cap = 2.0 * LIST_PAD
+        + LIST_MAX_ROWS as f32 * LIST_ROW_H
+        + (LIST_MAX_ROWS - 1) as f32 * LIST_ROW_GAP;
+    let h = content.min(cap).min(inner.height());
+
+    // Сторона: от центра панели к узлу, за краем квадрата панели; не
+    // помещается — другая сторона; затем то же у самого узла; нигде — где
+    // больше места (прижим к рамке).
+    let panel = if a.panel.is_finite() && a.panel.is_positive() {
+        a.panel.union(node)
+    } else {
+        node
+    };
+    let prefer_right = node.center().x >= fin(a.center.x, node.center().x);
+    let x_of = |right: bool, r: Rect| {
+        if right {
+            r.right() + LIST_GAP
+        } else {
+            r.left() - LIST_GAP - w
+        }
+    };
+    let fits = |x: f32| x >= inner.left() - 1e-3 && x + w <= inner.right() + 1e-3;
+    let candidates = [
+        (prefer_right, panel),
+        (!prefer_right, panel),
+        (prefer_right, node),
+        (!prefer_right, node),
+    ];
+    let (right, x0) = match candidates.iter().find(|&&(r, at)| fits(x_of(r, at))) {
+        Some(&(r, at)) => (r, x_of(r, at)),
+        None => {
+            let room_r = inner.right() - (node.right() + LIST_GAP);
+            let room_l = (node.left() - LIST_GAP) - inner.left();
+            let r = room_r >= room_l;
+            (r, x_of(r, node))
+        }
+    };
+    let x0 = x0.clamp(inner.left(), (inner.right() - w).max(inner.left()));
+    let y0 = node.center().y - LIST_PAD - LIST_ROW_H * 0.5;
+    let y0 = y0.clamp(inner.top(), (inner.bottom() - h).max(inner.top()));
+    let card = Rect::from_min_size(egui::pos2(x0, y0), egui::vec2(w, h));
+    let viewport = card.shrink(LIST_PAD);
+    let max_scroll = (content - h).max(0.0);
+    let scroll = egui_mods_core::sanitize::finite_or(scroll, 0.0).clamp(0.0, max_scroll);
+    let row_w = (w - 2.0 * LIST_PAD).max(0.0);
+    for j in 0..count {
+        let top = card.top() + LIST_PAD + j as f32 * (LIST_ROW_H + LIST_ROW_GAP) - scroll;
+        out.push(Shape::Pill {
+            rect: Rect::from_min_size(
+                egui::pos2(card.left() + LIST_PAD, top),
+                egui::vec2(row_w, LIST_ROW_H),
+            ),
+            r: LIST_ROW_H * 0.5,
+        });
+    }
+    ListLayout {
+        card,
+        viewport,
+        max_scroll,
+        scroll,
+        right,
+    }
+}
+
+/// Прокрутка, при которой строка `j` видна целиком (ближайшая к `scroll`).
+#[must_use]
+pub(crate) fn list_scroll_to(l: &ListLayout, j: usize, scroll: f32) -> f32 {
+    let top = j as f32 * (LIST_ROW_H + LIST_ROW_GAP);
+    let view = l.viewport.height().max(0.0);
+    let s = if top < scroll {
+        top
+    } else if top + LIST_ROW_H > scroll + view {
+        top + LIST_ROW_H - view
+    } else {
+        scroll
+    };
+    s.clamp(0.0, l.max_scroll)
 }
 
 /// Орбита (спека §9.1): кольцо радиуса `ring_radius`, узлы — круги
@@ -374,6 +544,7 @@ mod tests {
             style: st,
             collapsed: false,
             chip_bounds: Rect::from_center_size(pos2(300.0, 200.0), Vec2::splat(d)),
+            list_bounds: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)),
             pan: Vec2::ZERO,
         }
     }
@@ -585,5 +756,136 @@ mod tests {
         );
         let c = out[0].bounds().center();
         assert!((c.x - p.center.x).abs() < 1e-3 && c.y < p.center.y);
+    }
+
+    /// Список детей класса `Tiny`: при любых рамках, положениях узла и числе
+    /// строк подложка внутри рамки (с отступом), строки — по ширине подложки
+    /// и подряд, прокрутка зажата, переворот сторон у краёв; мусор не
+    /// паникует.
+    #[test]
+    fn list_layout_stays_in_bounds_flips_and_scrolls() {
+        let mut out = Vec::new();
+        let screens = [
+            Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0)),
+            Rect::from_min_size(pos2(300.0, 200.0), vec2(240.0, 180.0)),
+            Rect::from_min_size(pos2(10.0, 10.0), vec2(120.0, 60.0)),
+            Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.0)),
+        ];
+        for b in screens {
+            for (fx, fy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (0.5, 0.5)] {
+                let c = pos2(b.left() + b.width() * fx, b.top() + b.height() * fy);
+                let node = Rect::from_center_size(c, Vec2::splat(28.0));
+                for n in [0usize, 1, 32, 1000] {
+                    for scroll in [0.0, 50.0, 1e9, f32::NAN, -5.0] {
+                        let a = ListAnchor {
+                            node,
+                            center: b.center(),
+                            panel: node.expand(40.0),
+                            bounds: b,
+                        };
+                        let l = layout_list(a, n, scroll, &mut out);
+                        assert_eq!(out.len(), n);
+                        let inner = b.shrink(LIST_MARGIN);
+                        if inner.is_positive() {
+                            assert!(
+                                inner.expand(1e-3).contains_rect(l.card),
+                                "{b:?} {c:?} n={n}: {l:?}"
+                            );
+                        }
+                        assert!(l.scroll.is_finite() && (0.0..=l.max_scroll).contains(&l.scroll));
+                        assert!(l.card.is_finite() && l.viewport.is_finite());
+                        for (j, s) in out.iter().enumerate() {
+                            let r = s.bounds();
+                            assert!(r.is_finite());
+                            assert!((r.left() - (l.card.left() + LIST_PAD)).abs() < 1e-3);
+                            if j > 0 {
+                                let prev = out[j - 1].bounds();
+                                assert!(
+                                    (r.top() - prev.top() - (LIST_ROW_H + LIST_ROW_GAP)).abs()
+                                        < 1e-2
+                                );
+                            }
+                        }
+                        if let (Some(first), Some(last)) = (out.first(), out.last()) {
+                            // Прокрутка до края показывает крайнюю строку целиком.
+                            if l.scroll == 0.0 {
+                                assert!((first.bounds().top() - l.viewport.top()).abs() < 1e-2);
+                            }
+                            if l.scroll == l.max_scroll && l.max_scroll > 0.0 {
+                                assert!(
+                                    (last.bounds().bottom() - l.viewport.bottom()).abs() < 1e-2
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Стороны: узел справа от центра — список справа; у правого края —
+        // переворот налево.
+        let b = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 700.0));
+        let at = |x: f32| ListAnchor {
+            node: Rect::from_center_size(pos2(x, 300.0), Vec2::splat(28.0)),
+            center: pos2(x - 40.0, 300.0),
+            panel: Rect::from_center_size(pos2(x, 300.0), Vec2::splat(28.0)),
+            bounds: b,
+        };
+        let l = layout_list(at(400.0), 3, 0.0, &mut out);
+        assert!(l.right && l.card.left() >= 414.0);
+        let l = layout_list(at(960.0), 3, 0.0, &mut out);
+        assert!(!l.right && l.card.right() <= 946.0 + 1e-3, "{l:?}");
+        // Узел слева от центра — список слева, у левого края — направо.
+        let at = |x: f32| ListAnchor {
+            node: Rect::from_center_size(pos2(x, 300.0), Vec2::splat(28.0)),
+            center: pos2(x + 40.0, 300.0),
+            panel: Rect::from_center_size(pos2(x, 300.0), Vec2::splat(28.0)),
+            bounds: b,
+        };
+        assert!(!layout_list(at(600.0), 3, 0.0, &mut out).right);
+        assert!(layout_list(at(30.0), 3, 0.0, &mut out).right);
+        // За краем квадрата панели, если там есть место: кольцо не закрыто.
+        let a = ListAnchor {
+            node: Rect::from_center_size(pos2(300.0, 300.0), Vec2::splat(28.0)),
+            center: pos2(340.0, 340.0),
+            panel: Rect::from_center_size(pos2(340.0, 340.0), Vec2::splat(180.0)),
+            bounds: b,
+        };
+        let l = layout_list(a, 3, 0.0, &mut out);
+        assert!(
+            !l.right && l.card.right() <= 250.0 - LIST_GAP + 1e-3,
+            "{l:?}"
+        );
+        // У левого края рамки — за правым краем панели.
+        let a = ListAnchor {
+            node: Rect::from_center_size(pos2(30.0, 300.0), Vec2::splat(28.0)),
+            center: pos2(80.0, 300.0),
+            panel: Rect::from_center_size(pos2(80.0, 300.0), Vec2::splat(180.0)),
+            bounds: b,
+        };
+        let l = layout_list(a, 3, 0.0, &mut out);
+        assert!(l.right && l.card.left() >= 170.0 + LIST_GAP - 1e-3, "{l:?}");
+
+        // 32 строки в окне 700: прокрутка есть, первая строка — у узла.
+        let l = layout_list(at(30.0), 32, 0.0, &mut out);
+        assert!(l.max_scroll > 0.0 && l.card.height() <= 700.0 - 2.0 * LIST_MARGIN);
+        // Прокрутка к строке за краем делает её видимой целиком.
+        let s = list_scroll_to(&l, 31, 0.0);
+        let l2 = layout_list(at(30.0), 32, s, &mut out);
+        assert!(
+            l2.viewport.expand(1e-2).contains_rect(out[31].bounds()),
+            "{l2:?}"
+        );
+        assert_eq!(list_scroll_to(&l2, 0, s), 0.0);
+
+        // Мусор: NaN в рамке и узле.
+        let junk = ListAnchor {
+            node: Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(f32::INFINITY, 5.0)),
+            center: pos2(f32::NAN, f32::NAN),
+            panel: Rect::NOTHING,
+            bounds: Rect::from_min_max(pos2(f32::NAN, f32::NEG_INFINITY), pos2(5.0, f32::NAN)),
+        };
+        let l = layout_list(junk, 5, f32::INFINITY, &mut out);
+        assert!(l.card.is_finite() && out.iter().all(|s| s.bounds().is_finite()));
     }
 }

@@ -24,7 +24,11 @@
 //! `RADIAL_DEMO_HOST_W=<0.3..1>` / `RADIAL_DEMO_HOST_H=<0.3..1>` (размер рамки
 //! вкладки-родителя), `RADIAL_DEMO_INNER=2` (вторая внутренняя вкладка),
 //! `RADIAL_DEMO_PINMODE=off|corners|grid` (по умолчанию магнит к 9 якорям),
-//! `RADIAL_DEMO_LIVE=1` (живой радар: мир HUD перерисовывается каждый кадр).
+//! `RADIAL_DEMO_LIVE=1` (живой радар: мир HUD перерисовывается каждый кадр),
+//! `RADIAL_DEMO_DOCK_OPEN=q.bag` / `RADIAL_DEMO_TAB_OPEN=q.bag` (раскрыть «Сумку» —
+//! 14 детей, в классе `Tiny` список), `RADIAL_DEMO_TAB_D=<pt>` и
+//! `RADIAL_DEMO_TAB_PIN=tl|tr|bl|br` (размер и угол HUD вкладки-родителя),
+//! `RADIAL_DEMO_HUD_D=<pt>` (размер HUD автобоя).
 //!
 //! Приёмка (Task 19): `RADIAL_DEMO_TRACE=<файл>` — покадровый журнал
 //! (`pointer_over`, `is_pointer_over_egui`, фокус, счётчики мира, события),

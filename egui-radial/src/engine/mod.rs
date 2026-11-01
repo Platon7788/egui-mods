@@ -36,10 +36,10 @@ pub(crate) mod live;
 #[cfg(test)]
 mod tests;
 
-use egui::Pos2;
+use egui::{Pos2, Rect, Vec2};
 
-use crate::arrange::{self, Arrangement, Decor, Params, Slot};
-use crate::geom::Shape;
+use crate::arrange::{self, Arrangement, Decor, ListAnchor, ListLayout, Params, Slot};
+use crate::geom::{Class, Shape};
 use crate::model::{Radial, RadialId};
 use crate::state::RadialState;
 
@@ -68,6 +68,15 @@ pub(crate) struct Engine {
     closing: Vec<ClosingChip>,
     closing_parent: Option<RadialId>,
     scratch: Vec<ClosingChip>,
+    /// Список детей класса `Tiny` (вместо чипов по дуге): подложка, видимая
+    /// часть, прокрутка; `None` — чипы по дуге или ничего не раскрыто.
+    list: Option<ListLayout>,
+    /// Вход последней раскладки списка (перекладка при прокрутке).
+    list_anchor: Option<ListAnchor>,
+    /// Прокрутка списка, pt (с нуля при смене раскрытого узла).
+    list_scroll: f32,
+    /// Узел, для которого ведётся прокрутка.
+    list_parent: Option<RadialId>,
 }
 
 impl Default for Engine {
@@ -85,6 +94,10 @@ impl Default for Engine {
             closing: Vec::new(),
             closing_parent: None,
             scratch: Vec::new(),
+            list: None,
+            list_anchor: None,
+            list_scroll: 0.0,
+            list_parent: None,
         }
     }
 }
@@ -178,11 +191,19 @@ impl Engine {
         }
 
         let open = self.frame.open;
-        if old_open.is_some() && open != old_open {
+        let was_list = self.list.is_some();
+        if old_open.is_some() && open != old_open && !was_list {
             std::mem::swap(&mut self.closing, &mut self.scratch);
             self.closing_parent = old_open;
         } else if open.is_some() && open == self.closing_parent {
             self.end_closing();
+        } else if was_list && open != old_open {
+            // Список закрывается сразу, как меню (без анимации закрытия).
+            self.end_closing();
+        }
+        if open != self.list_parent {
+            self.list_parent = open;
+            self.list_scroll = 0.0;
         }
 
         // Раскладка по итоговому состоянию (свёрнутость — из кадра).
@@ -192,7 +213,19 @@ impl Engine {
         };
         arr.layout(self.frame.items.len(), params, &mut self.slots);
         self.decor = arr.decor(params);
+        self.list = None;
+        self.list_anchor = None;
         match self.frame.open_slot.and_then(|i| self.slots.get(i)) {
+            Some(s) if input.class == Class::Tiny && !self.frame.chips.is_empty() => {
+                let a = ListAnchor {
+                    node: s.shape.bounds(),
+                    center: params.center,
+                    panel: Rect::from_center_size(params.center, Vec2::splat(params.diameter)),
+                    bounds: params.list_bounds,
+                };
+                self.list_anchor = Some(a);
+                self.relayout_list();
+            }
             Some(s) => arrange::layout_chips(
                 s.chip,
                 self.frame.chips.len(),
@@ -232,6 +265,53 @@ impl Engine {
         &self.closing
     }
 
+    /// Список детей класса `Tiny` последнего кадра (`None` — чипы по дуге).
+    pub(crate) fn list(&self) -> Option<&ListLayout> {
+        self.list.as_ref()
+    }
+
+    /// Разложить строки списка по текущей прокрутке.
+    fn relayout_list(&mut self) {
+        let Some(a) = self.list_anchor else {
+            return;
+        };
+        let l = arrange::layout_list(
+            a,
+            self.frame.chips.len(),
+            self.list_scroll,
+            &mut self.chip_shapes,
+        );
+        self.list_scroll = l.scroll;
+        self.list = Some(l);
+    }
+
+    /// Прокрутить список на `delta` pt (вниз — больше). `true` — сдвинулся.
+    /// Прокрутка до раскладки кадра (`Engine::run`) раскладывается им же;
+    /// после — строки перекладываются сразу.
+    pub(crate) fn scroll_list(&mut self, delta: f32) -> bool {
+        let Some(l) = self.list else {
+            return false;
+        };
+        let s = (self.list_scroll + egui_mods_core::sanitize::finite_or(delta, 0.0))
+            .clamp(0.0, l.max_scroll);
+        if (s - self.list_scroll).abs() < 1e-3 {
+            return false;
+        }
+        self.list_scroll = s;
+        self.relayout_list();
+        true
+    }
+
+    /// Прокрутить список так, чтобы строка цели `key` была видна. `true` —
+    /// сдвинулся.
+    pub(crate) fn scroll_list_to(&mut self, key: TargetKey) -> bool {
+        let (Some(l), Some(Target::Chip(j))) = (self.list, self.frame.resolve_key(key)) else {
+            return false;
+        };
+        let s = arrange::list_scroll_to(&l, j, self.list_scroll);
+        self.scroll_list(s - self.list_scroll)
+    }
+
     /// Анимация закрытия чипов кончилась.
     pub(crate) fn end_closing(&mut self) {
         self.closing.clear();
@@ -244,7 +324,17 @@ impl Engine {
     #[must_use]
     pub(crate) fn resolve(&self, p: Pos2) -> Option<TargetKey> {
         let collapsed = self.frame.collapsed;
-        if !collapsed && let Some(j) = self.chip_shapes.iter().position(|s| s.contains(p)) {
+        if !collapsed && let Some(l) = &self.list {
+            // Список — свой слой поверх панели: подложка закрывает то, что
+            // под ней; строка попадает только в видимой части.
+            if l.card.contains(p) {
+                if !l.viewport.contains(p) {
+                    return None;
+                }
+                let j = self.chip_shapes.iter().position(|s| s.contains(p))?;
+                return Target::Chip(j).key(&self.frame);
+            }
+        } else if !collapsed && let Some(j) = self.chip_shapes.iter().position(|s| s.contains(p)) {
             return Target::Chip(j).key(&self.frame);
         }
         if self.decor.hub.contains(p) {

@@ -11,6 +11,7 @@
 pub(crate) mod hud;
 pub(crate) mod inline;
 pub(crate) mod layer;
+pub(crate) mod list;
 pub mod pin;
 pub(crate) mod popup;
 pub(crate) mod registry;
@@ -124,6 +125,8 @@ pub(crate) struct Place {
     pub(crate) role: PanelRole,
     /// Границы прижима чипов (квадрат; у HUD/popup — `content_rect`).
     pub(crate) chip_bounds: Rect,
+    /// Рамка списка детей класса `Tiny` (окно; у HUD — `Host`).
+    pub(crate) list_bounds: Rect,
     /// Режим фокуса (умолчание размещения уже подставлено).
     pub(crate) focus: Focus,
     /// Запрос фокуса хабу в этом кадре (`Orbit::request_focus`, захват popup).
@@ -143,12 +146,14 @@ pub(crate) struct Place {
 }
 
 impl Place {
-    /// Встроенное размещение в квадрате `square`.
-    pub(crate) fn inline(orbit: &Orbit<'_>, square: Rect) -> Self {
+    /// Встроенное размещение в квадрате `square`; список детей класса
+    /// `Tiny` — в окне `screen` (`ctx.content_rect()`).
+    pub(crate) fn inline(orbit: &Orbit<'_>, square: Rect, screen: Rect) -> Self {
         Self {
             square,
             role: PanelRole::Navigation,
             chip_bounds: square,
+            list_bounds: screen,
             focus: orbit.focus.unwrap_or(Focus::Tab),
             request_focus: orbit.request_focus,
             escape_unfocused: false,
@@ -171,8 +176,9 @@ impl Place {
         Self {
             role,
             chip_bounds: content,
+            list_bounds: content,
             focus,
-            ..Self::inline(orbit, square)
+            ..Self::inline(orbit, square, content)
         }
     }
 }
@@ -286,6 +292,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
     fn pointer(
         &self,
         pui: &mut Ui,
+        lui: Option<&Ui>,
         inst: &mut Instance,
         kin: &KeyInput,
         backdrop: Option<Rect>,
@@ -313,9 +320,11 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
             armed: inst.controls.armed(ctx.input(|i| i.time)),
             hub_badge: self.orbit.hub.badge,
             hub_progress: self.orbit.hub.progress,
+            list: inst.engine.list().is_some(),
         };
         let io = input::register(
             pui,
+            lui,
             &inst.engine,
             &mut inst.input,
             self.instance,
@@ -395,6 +404,7 @@ pub(crate) fn panel<A: Clone>(
         style: &style,
         collapsed: state.collapsed,
         chip_bounds: place.chip_bounds,
+        list_bounds: place.list_bounds,
         pan: state.pan,
     };
     let fin = FrameInput::new(orbit.capacity, orbit.filter)
@@ -413,6 +423,10 @@ pub(crate) fn panel<A: Clone>(
 
     let mut out = RadialOutput::default();
     let mut extra = Extra::default();
+    if place.interactive {
+        // Колесо над списком прошлого кадра — прокрутка до раскладки этого.
+        list::wheel(&ctx, &mut inst.engine, instance, radial, orbit.wheel_step);
+    }
     let mut changed = inst.engine.run(
         &OrbitArrangement,
         &params,
@@ -436,11 +450,17 @@ pub(crate) fn panel<A: Clone>(
         enabled,
         hub_only: p.hub_only(&inst.engine),
         shortcuts: orbit.shortcuts,
-        escape_unfocused: place.escape_unfocused,
+        // Открытый список закрывается Esc и без фокуса панели, если фокуса
+        // нет ни у кого (как меню).
+        escape_unfocused: place.escape_unfocused || inst.engine.list().is_some(),
     };
 
+    let roving_before = inst.keys.roving();
     if place.interactive {
         let mut cmds = Vec::new();
+        if inst.engine.list().is_some() && list::lost_focus(&ctx, kin.hub, inst.keys.last_focus()) {
+            cmds.push(Command::CloseChips);
+        }
         // Esc во время удержания — только отмена (до клавиш панели).
         controls::escape(&ctx, &mut inst.controls, &mut out.events);
         extra.escaped = p.keyboard(&mut inst, &kin, &mut cmds);
@@ -448,6 +468,10 @@ pub(crate) fn panel<A: Clone>(
     }
     kin.hub_only = p.hub_only(&inst.engine);
     keys::fix_roving(&mut inst.keys, inst.engine.frame(), radial, kin.hub_only);
+    if let Some(k) = inst.keys.roving().filter(|&k| Some(k) != roving_before) {
+        // Клавиатура увела фокус на строку за краем списка — прокрутить к ней.
+        let _ = inst.engine.scroll_list_to(k);
+    }
 
     let mut pui = ui.new_child(
         UiBuilder::new()
@@ -464,7 +488,17 @@ pub(crate) fn panel<A: Clone>(
                 Vec2::splat(2.0 * paint::backdrop_radius(&style, d)),
             )
         });
-        (io, focused) = p.pointer(&mut pui, &mut inst, &kin, backdrop);
+        let parent = inst
+            .engine
+            .frame()
+            .open
+            .map(|id| input::widget_id(instance, TargetKey::Node(id)));
+        let lui = inst
+            .engine
+            .list()
+            .filter(|_| !kin.hub_only)
+            .map(|l| list::ui(&ctx, instance, l, parent));
+        (io, focused) = p.pointer(&mut pui, lui.as_ref(), &mut inst, &kin, backdrop);
         // Нажатие «вне» — только то, что не досталось ни одному виджету панели
         // (поглощённое панелью миру не ушло и popup не закрывает).
         let (pressed, primary) = ctx.input(|i| {
@@ -521,8 +555,10 @@ pub(crate) fn panel<A: Clone>(
             ctx.request_repaint();
         }
         changed |= p.run(&mut inst, state, &io.cmds, &mut out);
+        // Строка списка — в своём слое (его состояние — подложка списка).
         extra.hot_rect = io
             .hovered
+            .filter(|&(k, _)| !list::is_row(&inst.engine, k))
             .map(|(_, r)| r)
             .or(backdrop.filter(|_| io.over_backdrop));
         extra.pressing_hub = inst.input.pressing_hub();
@@ -533,15 +569,33 @@ pub(crate) fn panel<A: Clone>(
         inst.controls.cancel(&mut out.events);
     }
     kin.hub_only = p.hub_only(&inst.engine);
+    let roving_before = inst.keys.roving();
     keys::finish(&mut inst.keys, inst.engine.frame(), radial, kin.hub_only);
+    if let Some(k) = inst.keys.roving().filter(|&k| Some(k) != roving_before) {
+        let _ = inst.engine.scroll_list_to(k);
+    }
     if changed {
         // Ровно один кадр: приложение до панели видело старое состояние.
         ctx.request_repaint();
     }
 
+    // Список детей класса `Tiny` — в масштабе 1 (читается как меню при любом
+    // диаметре панели), со временами анимаций панели.
+    let list_style = inst.engine.list().map(|_| {
+        let mut s = arrange::scaled_style(&base, arrange::BASE_DIAMETER);
+        s.anim_secs = style.anim_secs;
+        s.stagger_ms = style.stagger_ms;
+        s
+    });
+    let list_painter = inst
+        .engine
+        .list()
+        .filter(|_| !kin.hub_only)
+        .map(|l| egui::Painter::new(ctx.clone(), list::layer(instance), l.card));
     let pin = PaintInput {
         instance,
         style: &style,
+        list_style: list_style.as_ref(),
         square,
         class,
         labels: orbit.labels,
@@ -555,7 +609,17 @@ pub(crate) fn panel<A: Clone>(
         expand: place.expand,
         hold: inst.controls.hold_progress(),
     };
-    extra.expand = paint::paint(&pui, &mut inst.engine, &mut inst.paint, radial, &pin);
+    extra.expand = paint::paint(
+        &pui,
+        list_painter.as_ref(),
+        &mut inst.engine,
+        &mut inst.paint,
+        radial,
+        &pin,
+    );
+    if let Some(l) = inst.engine.list().filter(|_| list_painter.is_some()) {
+        list::raise(&ctx, instance, l.card);
+    }
     extra.hub_rect = inst.engine.decor().hub.bounds();
 
     out.first_match = inst.engine.frame().first_match;

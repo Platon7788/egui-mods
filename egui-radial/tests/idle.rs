@@ -22,8 +22,10 @@
 //! проверяется простой после его конца (отмена отпусканием, уходом с формы,
 //! завершение).
 //!
-//! `Tiny`-popup детей (§7.5) и уход лупы (`HexField`) ещё не реализованы
-//! (этапы 2+): строк для них нет.
+//! Список детей класса `Tiny` (§7.5, Task 21) — своя таблица на своей сцене
+//! (узкая док-полоса): открытие, закрытие, колесо, Esc, смена страницы при
+//! открытом списке, ввод в шаг строки, ↓ с прокруткой. Уход лупы
+//! (`HexField`) — этап 2.
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -770,4 +772,270 @@ fn idle_after_every_trigger() {
     run_table(false);
     // С анимацией — плюс длительность анимации строки.
     run_table(true);
+}
+
+// ---------------------------------------------------------------------------
+// Список детей класса `Tiny` (Task 21 B): своя сцена — узкая док-полоса.
+
+/// Сцена списка: экран 1000 × 600, мир — холст, панель `show_in` в полосе
+/// 170 pt слева (`Tiny`); «Список» — 32 ребёнка (первый — шаг), ещё восемь
+/// узлов (страниц больше одной).
+struct TinyScene {
+    rig: Rig,
+    animate: bool,
+    state: RefCell<RadialState>,
+    thr: Cell<f32>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    focused: Cell<bool>,
+}
+
+fn tiny_radial(thr: f32) -> Radial<'static, u32> {
+    let mut list = Node::container("Список").id("list").child(
+        Child::stepper("Порог", thr, 0.0..=1.0, 0.1)
+            .id("thr")
+            .wheel_step(true),
+    );
+    for j in 1..32u32 {
+        list.push_child(Child::new(format!("Пункт {j}"), 100 + j).id(("c", j)));
+    }
+    let mut r = Radial::new().node(list);
+    for i in 0..8u32 {
+        r.push(Node::new(format!("Н{i}"), 10 + i).id(("n", i)));
+    }
+    r
+}
+
+impl TinyScene {
+    fn new(animate: bool) -> Self {
+        Self {
+            rig: Rig::new(WIDE).with_accesskit().warmed_up(),
+            animate,
+            state: RefCell::default(),
+            thr: Cell::new(0.5),
+            events: RefCell::default(),
+            focused: Cell::new(false),
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let _ = ui.interact(
+            ui.max_rect(),
+            Id::unique("idle-tiny-world"),
+            Sense::CLICK | Sense::DRAG,
+        );
+        let dock = Rect::from_min_size(Pos2::ZERO, vec2(170.0, 600.0));
+        let out = Orbit::new("idle-tiny").animate(self.animate).show_in(
+            ui,
+            dock,
+            &tiny_radial(self.thr.get()),
+            &mut self.state.borrow_mut(),
+        );
+        self.focused.set(out.focused);
+        for e in &out.events {
+            if let RadialEvent::Stepped { value, .. } = *e {
+                self.thr.set(value);
+            }
+        }
+        self.events.borrow_mut().extend(out.events);
+    }
+
+    fn frame(&self, events: Vec<Event>) -> FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    fn calm(&self) -> bool {
+        (0..=ANIM_BUDGET).any(|_| self.frame(vec![]).repaint_delay() == Duration::MAX)
+    }
+
+    /// Центр узла AccessKit с подписью `label`.
+    fn at(&self, label: &str) -> Pos2 {
+        let out = self.frame(vec![]);
+        let (_, n) = out
+            .accesskit_update()
+            .expect("AccessKit включён")
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .unwrap_or_else(|| panic!("узел «{label}»"));
+        let b = n.bounds().expect("границы");
+        pos2(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32)
+    }
+
+    fn click(&self, p: Pos2) {
+        let _ = self.frame(vec![Event::PointerMoved(p)]);
+        let _ = self.frame(ev::click(p, M));
+    }
+
+    fn open(&self) -> bool {
+        self.state.borrow().open == Some(RadialId::new("list").0)
+    }
+
+    fn open_list(&self) {
+        let p = self.at("Список");
+        self.click(p);
+    }
+}
+
+struct TinyRow {
+    name: &'static str,
+    anim: f32,
+    /// Секунды кадров, которые просит сам egui (и без анимации панели).
+    egui: f32,
+    setup: fn(&TinyScene),
+    trigger: fn(&TinyScene),
+    done: fn(&TinyScene) -> bool,
+}
+
+/// Открытие списка: видимые строки ступенькой — 0,45 + 0,045 · 12 с.
+const A_LIST: f32 = 1.0;
+/// Колесо: кадры сглаживания прокрутки **самого egui** (`WheelState`: 90 %
+/// за 0,1 с, пока остаток ≥ 1 pt; 200 pt — ≈ 0,25 с) — их egui просит при
+/// любом колесе, панель своих не добавляет (`wheel_frames_are_eguis_own`).
+const A_WHEEL: f32 = 0.3;
+
+fn tiny_rows() -> Vec<TinyRow> {
+    vec![
+        TinyRow {
+            name: "список: открытие",
+            anim: A_LIST,
+            egui: 0.0,
+            setup: |_| {},
+            trigger: TinyScene::open_list,
+            done: TinyScene::open,
+        },
+        TinyRow {
+            name: "список: закрытие нажатием вне",
+            anim: A_NONE,
+            egui: 0.0,
+            setup: TinyScene::open_list,
+            trigger: |s| s.click(pos2(700.0, 500.0)),
+            done: |s| !s.open(),
+        },
+        TinyRow {
+            name: "список: прокрутка колесом",
+            anim: A_NONE,
+            egui: A_WHEEL,
+            setup: |s| {
+                s.open_list();
+                let p = s.at("Пункт 3");
+                let _ = s.frame(vec![Event::PointerMoved(p)]);
+            },
+            trigger: |s| {
+                let _ = s.frame(vec![ev::wheel(vec2(0.0, -200.0), M)]);
+            },
+            done: |s| s.open() && s.at("Пункт 3").y < 200.0,
+        },
+        TinyRow {
+            name: "список: Esc",
+            anim: A_NONE,
+            egui: 0.0,
+            setup: TinyScene::open_list,
+            trigger: |s| {
+                let _ = s.frame(ev::key(Key::Escape, M));
+            },
+            done: |s| !s.open(),
+        },
+        TinyRow {
+            name: "список: смена страницы при открытом",
+            anim: A_EXPAND,
+            egui: 0.0,
+            setup: TinyScene::open_list,
+            trigger: |s| {
+                s.state.borrow_mut().set_page(1);
+                let _ = s.frame(vec![]);
+            },
+            done: |s| !s.open() && s.state.borrow().page == 1,
+        },
+        TinyRow {
+            name: "список: ввод в шаг строки",
+            anim: A_NONE,
+            egui: 0.0,
+            setup: TinyScene::open_list,
+            trigger: |s| {
+                let p = s.at("Порог");
+                s.click(p + vec2(70.0, 0.0));
+            },
+            done: |s| (s.thr.get() - 0.6).abs() < 1e-4,
+        },
+        TinyRow {
+            name: "список: ↓ прокручивает к строке",
+            anim: A_NONE,
+            egui: 0.0,
+            setup: |s| {
+                let _ = s.frame(ev::key(Key::Tab, M));
+                let _ = s.frame(vec![]);
+                let _ = s.frame(ev::key(Key::ArrowRight, M));
+                let _ = s.frame(ev::key(Key::Enter, M));
+            },
+            trigger: |s| {
+                for _ in 0..20 {
+                    let _ = s.frame(ev::key(Key::ArrowDown, M));
+                }
+            },
+            done: |s| s.open() && s.focused.get(),
+        },
+    ]
+}
+
+#[test]
+fn idle_after_tiny_list_triggers() {
+    let mut fails = Vec::new();
+    for animate in [false, true] {
+        for row in tiny_rows() {
+            let anim = if animate {
+                (row.anim * 60.0).ceil() as usize
+            } else {
+                0
+            } + (row.egui * 60.0).ceil() as usize;
+            let limit = anim + EGUI_SLACK;
+            let s = TinyScene::new(animate);
+            assert!(s.calm(), "«{}»: сцена не успокоилась", row.name);
+            (row.setup)(&s);
+            if !s.calm() {
+                fails.push(format!("«{}»: подготовка не успокоилась", row.name));
+                continue;
+            }
+            (row.trigger)(&s);
+            let idle_after = (1..=limit).find(|_| s.frame(vec![]).repaint_delay() == Duration::MAX);
+            assert!((row.done)(&s), "«{}»: триггер не сработал", row.name);
+            match idle_after {
+                None => fails.push(format!(
+                    "«{}» (анимация {animate}): кадры идут дольше {limit}",
+                    row.name
+                )),
+                Some(_) => {
+                    if (0..3).any(|_| s.frame(vec![]).repaint_delay() != Duration::MAX) {
+                        fails.push(format!("«{}»: снова кадр", row.name));
+                    }
+                }
+            }
+            let _ = s.events.take();
+        }
+    }
+    assert!(fails.is_empty(), "простой нарушен:\n{}", fails.join("\n"));
+}
+
+/// Кадры после колеса над списком — те же, что после колеса над пустым
+/// миром (сглаживание egui): панель своих не просит.
+#[test]
+fn wheel_frames_are_eguis_own() {
+    let frames_after = |over_list: bool| {
+        let s = TinyScene::new(false);
+        assert!(s.calm());
+        s.open_list();
+        assert!(s.calm());
+        let p = if over_list {
+            s.at("Пункт 3")
+        } else {
+            pos2(700.0, 500.0)
+        };
+        let _ = s.frame(vec![Event::PointerMoved(p)]);
+        assert!(s.calm());
+        let _ = s.frame(vec![ev::wheel(vec2(0.0, -200.0), M)]);
+        (1..=120)
+            .find(|_| s.frame(vec![]).repaint_delay() == Duration::MAX)
+            .expect("простой")
+    };
+    let (list, world) = (frames_after(true), frames_after(false));
+    assert!(list <= world, "над списком {list}, над миром {world}");
 }

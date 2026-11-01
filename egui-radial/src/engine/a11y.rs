@@ -98,6 +98,9 @@ pub(crate) struct Describer<'r, 'a, A> {
     /// свёрнутой панели это всё, что видно, U5/U8).
     pub(crate) hub_badge: Option<Badge>,
     pub(crate) hub_progress: Option<f32>,
+    /// Дети раскрытого узла — списком класса `Tiny` (роль `Menu`, пункты
+    /// меню).
+    pub(crate) list: bool,
 }
 
 /// Описание статуса хаба: «Счётчик: 3, Прогресс: 45 %»; `None` — статуса нет.
@@ -139,7 +142,9 @@ impl<A> Describer<'_, '_, A> {
     }
 
     fn fill(&self, n: &mut Node, key: TargetKey) {
-        let menu = self.panel == PanelRole::Menu;
+        // Строки списка класса `Tiny` — пункты меню в любом размещении.
+        let menu =
+            self.panel == PanelRole::Menu || (self.list && matches!(key, TargetKey::Chip(_)));
         let frame = self.frame;
         let item_role = if menu { Role::MenuItem } else { Role::Button };
         if key == TargetKey::Hub {

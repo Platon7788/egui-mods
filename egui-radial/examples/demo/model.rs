@@ -44,6 +44,8 @@ pub enum Act {
     Chat,
     Party,
     Character,
+    /// Предмет сумки (список детей класса `Tiny`).
+    Item(u8),
 }
 
 impl Act {
@@ -74,6 +76,7 @@ impl Act {
             Self::Chat => "Чат",
             Self::Party => "Группа",
             Self::Character => "Персонаж",
+            Self::Item(_) => "Предмет сумки",
         }
     }
 }
@@ -383,6 +386,60 @@ impl Model {
                     .id("q.loot")
                     .glyph(glyph(ICON_BACKPACK)),
             )
+    }
+
+    /// Быстрые действия с «Сумкой» — 14 детей всех видов (в классе `Tiny`
+    /// — список в своём слое, Task 21): док-панель и вкладка с рамкой.
+    pub fn quick_bag(&self) -> Radial<'static, Act> {
+        let mut bag = Node::container("Сумка")
+            .id("q.bag")
+            .glyph(glyph(ICON_BACKPACK))
+            .badge(Badge::count(14))
+            .child(
+                Child::new("Зелье лечения", Act::Potion)
+                    .id("bag.potion")
+                    .glyph(glyph(ICON_HEALING))
+                    .badge(Badge::count(self.potions)),
+            )
+            .child(Child::toggle("Автосбор", self.sound).id("bag.auto"))
+            .child(
+                Child::stepper("Порог HP", self.hp_threshold, 0.0..=100.0, 5.0)
+                    .id("bag.thr")
+                    .wheel_step(true),
+            )
+            .child(Child::gauge("Вес", 0.62).id("bag.weight"))
+            .child(
+                Child::new("Свиток", Act::Item(0))
+                    .id("bag.scroll")
+                    .progress(0.35),
+            )
+            .child(
+                Child::new("Бомба", Act::Item(1))
+                    .id("bag.bomb")
+                    .hold_to_confirm(Duration::from_millis(600)),
+            )
+            .child(
+                Child::new("Ключ", Act::Item(2))
+                    .id("bag.key")
+                    .enabled(false),
+            );
+        for (i, name) in [
+            "Верёвка",
+            "Факел",
+            "Карта",
+            "Компас",
+            "Хлеб",
+            "Вода",
+            "Стрелы",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            bag.push_child(Child::new(name, Act::Item(3 + i as u8)).id(("bag", i)));
+        }
+        let mut r = self.quick();
+        r.push(bag);
+        r
     }
 
     /// Палитра по Ctrl+Space (U3): панели док-макета Vailcore.

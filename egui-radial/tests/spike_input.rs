@@ -1195,3 +1195,205 @@ fn interact_radius_attributes_near_miss_to_nearest_widget() {
     let corner = node_rect(1).max - Vec2::splat(2.0);
     assert_eq!(resolve(corner), None);
 }
+
+// ---------------------------------------------------------------------------
+// T21: спайк списка детей класса `Tiny` (кандидат 3 — свой слой `Tooltip`).
+//
+// Один прогон «движка»: узел панели — в слое HUD (`Foreground`), строки
+// списка и его подложка — в своём слое `Tooltip` (корневой `Ui` без `Area`,
+// `set_state` с прямоугольником подложки и `move_to_top` каждый кадр).
+// Цель нажатия решает один оракул по объединению форм обоих слоёв
+// (`resolve` — строки поверх узлов, подложка списка закрывает узлы под
+// собой). Проверяется: строка над узлом получает клик, узел — нет; подложка
+// поглощает; мимо подложки — миру; HUD, впервые показанный при открытом
+// списке, рисуется и кликается ниже списка; список виден с первого кадра.
+
+const LIST_FILL: Color32 = Color32::from_rgb(41, 42, 43);
+const ROW_FILL: Color32 = Color32::from_rgb(51, 52, 53);
+/// Подложка списка заходит на правую часть узла 0 (180..220 × 110..150).
+const CARD: Rect = Rect {
+    min: Pos2::new(195.0, 105.0),
+    max: Pos2::new(335.0, 255.0),
+};
+
+fn list_layer() -> LayerId {
+    LayerId::new(Order::Tooltip, Id::unique("spike_list"))
+}
+
+fn row_rect(j: usize) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(CARD.min.x + 4.0, CARD.min.y + 4.0 + 28.0 * j as f32),
+        Vec2::new(CARD.width() - 8.0, 26.0),
+    )
+}
+
+/// Оракул по объединению: строки (поверх), подложка закрывает узлы.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hit {
+    Row(usize),
+    Card,
+    Node(usize),
+}
+
+fn resolve_union(p: Pos2, rows: usize) -> Option<Hit> {
+    if let Some(j) = (0..rows).find(|&j| row_rect(j).contains(p)) {
+        return Some(Hit::Row(j));
+    }
+    if CARD.contains(p) {
+        return Some(Hit::Card);
+    }
+    resolve(p).map(Hit::Node)
+}
+
+#[derive(Default, Debug)]
+struct ListSeen {
+    canvas: bool,
+    clicked: Vec<Hit>,
+}
+
+/// Кадр: холст, HUD с узлами, список (если открыт), второй HUD (если
+/// показан) — он регистрируется **после** списка, как HUD, впервые
+/// показанный при открытом списке.
+fn list_scene<'a>(
+    open: &'a Cell<bool>,
+    hud_b: &'a Cell<bool>,
+    seen: &'a RefCell<ListSeen>,
+) -> impl FnMut(&mut Ui) + 'a {
+    move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let r = ui.interact(
+            ui.max_rect(),
+            Id::unique("list_canvas"),
+            Sense::click_and_drag(),
+        );
+        seen.borrow_mut().canvas |= r.clicked();
+        let rows = if open.get() { 5 } else { 0 };
+        let press = |r: &egui::Response| r.clicked();
+        let target = |seen: &RefCell<ListSeen>, r: &egui::Response| {
+            if press(r)
+                && let Some(p) = r.interact_pointer_pos()
+                && let Some(h) = resolve_union(p, rows)
+            {
+                seen.borrow_mut().clicked.push(h);
+            }
+        };
+        let _ = show_hud(&ctx, hud_layer(), |hud| {
+            for (i, &c) in NODES.iter().enumerate() {
+                hud.painter().circle_filled(c, NODE_SIZE * 0.5, HUD_FILL);
+                let r = hud.interact(node_rect(i), node_id(i), node_sense());
+                target(seen, &r);
+            }
+        });
+        set_hud_state(
+            &ctx,
+            hud_layer(),
+            hover_pos(&ctx).and_then(resolve).map(node_rect),
+        );
+        if open.get() {
+            let lui = Ui::new(
+                ctx.clone(),
+                list_layer().id,
+                UiBuilder::new()
+                    .layer_id(list_layer())
+                    .max_rect(ctx.content_rect()),
+            );
+            lui.painter().rect_filled(CARD, 6.0, LIST_FILL);
+            let r = lui.interact(CARD, Id::unique("spike_card"), node_sense());
+            target(seen, &r);
+            for j in 0..rows {
+                lui.painter().rect_filled(row_rect(j), 13.0, ROW_FILL);
+                let r = lui.interact(row_rect(j), Id::unique(("spike_row", j)), node_sense());
+                target(seen, &r);
+            }
+            ctx.memory_mut(|m| {
+                m.areas_mut().set_state(
+                    list_layer(),
+                    AreaState {
+                        pivot_pos: Some(CARD.min),
+                        pivot: Align2::LEFT_TOP,
+                        size: Some(CARD.size()),
+                        interactable: true,
+                        last_became_visible_at: None,
+                    },
+                );
+            });
+            ctx.move_to_top(list_layer());
+        }
+        if hud_b.get() {
+            let layer = LayerId::new(Order::Foreground, Id::unique("spike_hud_b"));
+            let _ = show_hud(&ctx, layer, |hud| {
+                hud.painter()
+                    .rect_filled(CARD.shrink(20.0), 0.0, HUD_B_FILL);
+                let _ = hud.interact(CARD.shrink(20.0), Id::unique("spike_hud_b_w"), node_sense());
+            });
+            set_hud_state(&ctx, layer, Some(CARD.shrink(20.0)));
+            ctx.move_to_top(layer);
+        }
+    }
+}
+
+fn click_at(rig: &Rig, f: &mut impl FnMut(&mut Ui), p: Pos2) -> FrameOutput {
+    let _ = rig.frame(vec![Event::PointerMoved(p)], &mut *f);
+    let out = rig.frame(ev::click(p, M), &mut *f);
+    let _ = rig.frame(vec![], &mut *f);
+    out
+}
+
+#[test]
+fn t21_list_layer_over_hud_routes_clicks_by_union_resolve() {
+    let rig = rig();
+    let (open, hud_b, seen) = (
+        Cell::new(true),
+        Cell::new(false),
+        RefCell::new(ListSeen::default()),
+    );
+    let mut f = list_scene(&open, &hud_b, &seen);
+    // Первый кадр списка: нарисован поверх HUD (без мигания).
+    let first = rig.frame(vec![], &mut f);
+    let (hud_i, list_i) = (
+        first
+            .flat()
+            .iter()
+            .position(|s| matches!(s, Shape::Circle(c) if c.fill == HUD_FILL)),
+        paint_index(&first, LIST_FILL),
+    );
+    assert!(
+        list_i > hud_i,
+        "список выше HUD с первого кадра: {hud_i:?} / {list_i:?}"
+    );
+
+    // Строка над узлом 0 (перекрытие): клик — строке.
+    let over_node = Pos2::new(205.0, 120.0);
+    assert_eq!(resolve(over_node), Some(0), "точка над узлом 0");
+    let _ = click_at(&rig, &mut f, over_node);
+    assert_eq!(seen.borrow().clicked, [Hit::Row(0)]);
+    assert!(!seen.borrow().canvas);
+
+    // Подложка между строками и под ними поглощает (без действия).
+    seen.borrow_mut().clicked.clear();
+    let _ = click_at(&rig, &mut f, Pos2::new(300.0, 250.0));
+    assert_eq!(seen.borrow().clicked, [Hit::Card]);
+    assert!(!seen.borrow().canvas, "подложка не пропускает клик миру");
+
+    // Мимо подложки — миру.
+    seen.borrow_mut().clicked.clear();
+    let _ = click_at(&rig, &mut f, Pos2::new(360.0, 360.0));
+    assert!(seen.borrow().clicked.is_empty());
+    assert!(seen.borrow().canvas, "пустое место вокруг списка прозрачно");
+
+    // HUD, впервые показанный при открытом списке: ниже списка и в
+    // отрисовке, и в попадании (дефект штатного `Popup` не повторяется).
+    hud_b.set(true);
+    seen.borrow_mut().clicked.clear();
+    let out = rig.frame(vec![], &mut f);
+    assert!(
+        paint_index(&out, LIST_FILL) > paint_index(&out, HUD_B_FILL),
+        "список выше нового HUD"
+    );
+    let _ = click_at(&rig, &mut f, row_rect(2).center());
+    assert_eq!(
+        seen.borrow().clicked,
+        [Hit::Row(2)],
+        "клик — строке, не HUD"
+    );
+}

@@ -100,6 +100,10 @@ pub struct App {
     capacity: usize,
     size_pt: f32,
     dock_pt: f32,
+    /// Диаметр HUD вкладки с рамкой (`RADIAL_DEMO_TAB_D`; иначе по рамке).
+    tab_d: Option<f32>,
+    /// Диаметр HUD автобоя (`RADIAL_DEMO_HUD_D`; иначе по радару).
+    hud_d: Option<f32>,
     backdrop: bool,
     animate: bool,
     /// Скорость анимаций (ползунок) и быстрый «замедлить ×0.25».
@@ -191,11 +195,24 @@ impl App {
             battle_state.set_open(Some(RadialId::new(open.as_str())));
         }
         let mut tab_states = [RadialState::default(), RadialState::default()];
-        // Первая вкладка начинает закреплённой в правом нижнем углу.
+        // Первая вкладка начинает закреплённой в правом нижнем углу
+        // (`RADIAL_DEMO_TAB_PIN=tl|tr|bl|br` — другой угол).
         tab_states[0].placement = Some(Placement::Pinned {
-            anchor: Anchor::BottomRight,
+            anchor: match env("RADIAL_DEMO_TAB_PIN").as_deref() {
+                Some("tl") => Anchor::TopLeft,
+                Some("tr") => Anchor::TopRight,
+                Some("bl") => Anchor::BottomLeft,
+                _ => Anchor::BottomRight,
+            },
             margin: 12.0,
         });
+        if let Some(open) = env("RADIAL_DEMO_TAB_OPEN") {
+            tab_states[0].set_open(Some(RadialId::new(open.as_str())));
+        }
+        let mut dock_state = RadialState::default();
+        if let Some(open) = env("RADIAL_DEMO_DOCK_OPEN") {
+            dock_state.set_open(Some(RadialId::new(open.as_str())));
+        }
         let perf = Perf::from_env();
         let mut model = Model::new();
         if flag("RADIAL_DEMO_BATTLE") {
@@ -226,6 +243,8 @@ impl App {
             capacity: num("RADIAL_DEMO_CAPACITY", 8.0) as usize,
             size_pt: num("RADIAL_DEMO_SIZE", 480.0),
             dock_pt: num("RADIAL_DEMO_DOCK", 200.0),
+            tab_d: env("RADIAL_DEMO_TAB_D").and_then(|v| v.parse().ok()),
+            hud_d: env("RADIAL_DEMO_HUD_D").and_then(|v| v.parse().ok()),
             backdrop: flag("RADIAL_DEMO_BACKDROP"),
             animate: !flag("RADIAL_DEMO_NOANIM"),
             anim_speed: num("RADIAL_DEMO_SPEED", 1.0),
@@ -235,7 +254,7 @@ impl App {
             battle_state,
             quick_state: RadialState::default(),
             palette_state: RadialState::default(),
-            dock_state: RadialState::default(),
+            dock_state,
             inner_tab: usize::from(env("RADIAL_DEMO_INNER").as_deref() == Some("2")),
             tab_states,
             tab_ids: [
@@ -897,7 +916,9 @@ impl App {
             return;
         }
         let r = self.radar_rect;
-        let battle_d = 360.0_f32.min(r.height() - 40.0).max(160.0);
+        let battle_d = self
+            .hud_d
+            .unwrap_or_else(|| 360.0_f32.min(r.height() - 40.0).max(160.0));
         let radial = self.model.battle();
         let orbit = Orbit::new("battle")
             .style(self.style())
@@ -1017,7 +1038,7 @@ impl App {
             .stroke(Stroke::new(1.0, style.line))
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::same(6));
-        let radial = self.model.quick();
+        let radial = self.model.quick_bag();
         let out = frame
             .show(ui, |ui| {
                 ui.set_width(w - 12.0);
@@ -1045,6 +1066,22 @@ impl App {
             }
         }
         self.apply_quick(&out.events);
+        self.apply_bag(&out.events);
+    }
+
+    /// События «Сумки» (переключатель и шаг детей).
+    fn apply_bag(&mut self, events: &[RadialEvent<Act>]) {
+        for e in events {
+            match *e {
+                RadialEvent::Toggled { id, on } if id == RadialId::new("bag.auto") => {
+                    self.model.sound = on;
+                }
+                RadialEvent::Stepped { id, value } if id == RadialId::new("bag.thr") => {
+                    self.model.hp_threshold = value;
+                }
+                _ => {}
+            }
+        }
     }
 }
 
@@ -1123,13 +1160,15 @@ impl App {
         );
 
         let i = self.inner_tab;
-        let radial = self.model.quick();
+        let radial = self.model.quick_bag();
         let glyph = if i == 0 {
             egui_icons::icons::ICON_BOLT
         } else {
             egui_icons::icons::ICON_APPS
         };
-        let d = 240.0_f32.min(body.height() - 8.0).max(160.0);
+        let d = self
+            .tab_d
+            .unwrap_or_else(|| 240.0_f32.min(body.height() - 8.0).max(160.0));
         let ctx = ui.ctx().clone();
         let out = Orbit::new("tab-hud")
             .style(style)
@@ -1152,6 +1191,7 @@ impl App {
         };
         self.log_events(src, &radial, &out.events);
         self.apply_quick(&out.events);
+        self.apply_bag(&out.events);
     }
 }
 

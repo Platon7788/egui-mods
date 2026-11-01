@@ -133,6 +133,8 @@ pub(crate) struct PaintInput<'s, 'h> {
     pub(crate) instance: Id,
     /// Стиль, уже приведённый `arrange::scaled_style` к диаметру.
     pub(crate) style: &'s RadialStyle,
+    /// Стиль списка детей класса `Tiny` (масштаб 1); `None` — списка нет.
+    pub(crate) list_style: Option<&'s RadialStyle>,
     pub(crate) square: Rect,
     pub(crate) class: Class,
     pub(crate) labels: Labels,
@@ -369,8 +371,11 @@ struct Timing {
 /// Нарисовать кадр панели. Зовётся после ввода и команд (кадр движка уже
 /// итоговый); заканчивает анимацию закрытия чипов (`Engine::end_closing`).
 /// Возвращает долю раскрытия `0..=1` (popup по нулю перестаёт рисоваться).
+/// `list` — рисовальщик слоя списка детей класса `Tiny` (`place::list`),
+/// когда список показан.
 pub(crate) fn paint<A>(
     ui: &Ui,
+    list: Option<&Painter>,
     engine: &mut Engine,
     mem: &mut PaintMemory,
     radial: &Radial<'_, A>,
@@ -418,9 +423,22 @@ pub(crate) fn paint<A>(
     }
     mem.live.prune(radial);
     if !hub_class {
-        chip::paint_chips(ctx, &sc, engine, &mut mem.live, lt, t);
+        match (engine.list(), list) {
+            (Some(l), Some(lp)) if !sc.frame.collapsed => {
+                chip::paint_list(ctx, &sc, lp, l, engine, &mut mem.live, lt, t);
+            }
+            // Список свёрнутой панели не рисуется.
+            (Some(_), _) => {}
+            (None, _) => chip::paint_chips(ctx, &sc, engine, &mut mem.live, lt, t),
+        }
         if !sc.frame.collapsed && t.expand > 0.0 {
-            status::paint_status(&sc, engine.chip_shapes(), t.expand);
+            // Список — в своём слое, строку состояния он не закрывает.
+            let chips = if engine.list().is_some() {
+                &[][..]
+            } else {
+                engine.chip_shapes()
+            };
+            status::paint_status(&sc, chips, t.expand);
         }
     }
     mem.texts = tc.into_inner();
@@ -483,20 +501,28 @@ fn timing<A>(
     let chip_secs = a * CHIP_K;
     let span =
         |m: usize| chip_secs + st.stagger_ms * 0.001 * CHIP_STAGGER_K * m.saturating_sub(1) as f32;
-    let open_span = span(frame.chips.len());
+    // У списка анимируются только видимые строки (длинный список не тянет
+    // открытие на секунды).
+    let open_span = span(engine.list().map_or(frame.chips.len(), |l| {
+        frame.chips.len().min(chip::visible_rows(l))
+    }));
     let close_span = span(engine.closing_chips().len());
     let open_id = inp.instance.with("egui-radial.chips");
     let close_id = inp.instance.with("egui-radial.chips.close");
     let mut closing = ctx.animate_value_with_time(close_id, 0.0, secs(close_span));
     let chips = if frame.open == mem.chip_parent {
-        ctx.animate_value_with_time(open_id, 1.0, secs(open_span))
+        // Ничего не раскрыто — значение стоит в нуле (кадров не просит).
+        let to = if frame.open.is_some() { 1.0 } else { 0.0 };
+        ctx.animate_value_with_time(open_id, to, secs(open_span))
     } else {
         // Повторное раскрытие закрывающегося узла продолжает с его доли;
         // иначе новые чипы — с нуля (не с «зеркала» прошлых).
         let reopen = frame.open.is_some() && frame.open == mem.closing_parent;
         let start = if reopen { closing } else { 0.0 };
-        // Прошлые чипы закрываются с той доли, что успели показать.
-        let from = if mem.chip_parent.is_some() {
+        // Прошлые чипы закрываются с той доли, что успели показать; список
+        // класса `Tiny` закрывается сразу (закрывающихся нет) — без пустой
+        // анимации и её кадров.
+        let from = if mem.chip_parent.is_some() && !engine.closing_chips().is_empty() {
             mem.chip_shown
         } else {
             0.0
@@ -504,7 +530,12 @@ fn timing<A>(
         closing = restart(ctx, close_id, from, 0.0, secs(close_span));
         mem.closing_parent = mem.chip_parent;
         mem.chip_parent = frame.open;
-        restart(ctx, open_id, start, 1.0, secs(open_span))
+        if frame.open.is_some() {
+            restart(ctx, open_id, start, 1.0, secs(open_span))
+        } else {
+            // Раскрывать нечего — без анимации (и её кадров).
+            restart(ctx, open_id, 0.0, 0.0, 0.0)
+        }
     };
     mem.chip_shown = if frame.open.is_some() { chips } else { 0.0 };
 

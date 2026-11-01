@@ -4,6 +4,8 @@
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
+use crate::arrange::{LIST_ROW_GAP, LIST_ROW_H, ListLayout};
+
 use super::text::{TEXT_MINUS, TEXT_NO_VALUE, TEXT_PLUS, icon, text, text_fmt, value_text};
 use super::{
     CHIP_SCALE0, DIM, NODE_DISABLED_BG, Scene, Timing, badge_of, fill_shape, focus_outline,
@@ -65,7 +67,13 @@ pub(super) fn paint_chips<A>(
             hold: hold_of(sc.inp, key),
             live,
         };
-        chip(sc, *shape, parent_c, p, ch.flags, cs, data, t.chip_spring);
+        let fly = Fly {
+            from: parent_c,
+            spring: t.chip_spring,
+            grow: true,
+            bounds: Some(sc.inp.square),
+        };
+        chip(sc, *shape, fly, p, ch.flags, cs, data);
     }
     let closing = engine.closing_chips();
     let mc = closing.len();
@@ -82,17 +90,140 @@ pub(super) fn paint_chips<A>(
                 bump: 0.0,
             },
         };
-        chip(
-            sc,
-            cc.shape,
-            cc.shape.bounds().center(),
-            p,
-            cc.flags,
-            cs,
-            data,
-            t.chip_spring,
+        let fly = Fly {
+            from: cc.shape.bounds().center(),
+            spring: t.chip_spring,
+            grow: true,
+            bounds: Some(sc.inp.square),
+        };
+        chip(sc, cc.shape, fly, p, cc.flags, cs, data);
+    }
+}
+
+/// Скругление подложки списка, pt.
+const LIST_RADIUS: f32 = 8.0;
+/// Толщина полосы прокрутки списка, pt.
+const LIST_BAR_W: f32 = 2.0;
+
+/// Строк списка, видимых одновременно (с частично видимыми по краям).
+pub(super) fn visible_rows(l: &ListLayout) -> usize {
+    let v = (l.viewport.height().max(0.0) / (LIST_ROW_H + LIST_ROW_GAP)).ceil();
+    (v as usize).saturating_add(1).max(1)
+}
+
+/// Список детей класса `Tiny` в своём слое (`lp`, обрезка по подложке):
+/// подложка, строки-пилюли чипов в масштабе 1 (видимые; проявляются
+/// ступенькой без вылета — список читается как меню), полоса прокрутки при
+/// переполнении.
+#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
+pub(super) fn paint_list<A>(
+    ctx: &egui::Context,
+    sc: &Scene<'_, '_, '_, '_, A>,
+    lp: &Painter,
+    l: &ListLayout,
+    engine: &Engine,
+    lm: &mut LiveMemory,
+    lt: LiveTimes,
+    t: Timing,
+) {
+    let st = sc.inp.list_style.unwrap_or(sc.st);
+    // Подложка — сразу целиком (меню появляется в кадре открытия, без
+    // мигания), строки проявляются ступенькой поверх неё.
+    let a = sc.fade * t.expand.min(1.0);
+    if a <= 0.0 {
+        return;
+    }
+    lp.rect(
+        l.card,
+        LIST_RADIUS,
+        mul(st.bg, st.fill_opacity * a),
+        Stroke::new(1.0, mul(st.line, a)),
+        StrokeKind::Inside,
+    );
+    let rows = lp.with_clip_rect(l.viewport.intersect(lp.clip_rect()));
+    let lsc = Scene {
+        painter: &rows,
+        st,
+        k: 1.0,
+        ..*sc
+    };
+    let frame = sc.frame;
+    let nodes = sc.radial.nodes_slice();
+    let m = visible_rows(l).min(frame.chips.len());
+    let mut shown = 0;
+    for (shape, ch) in engine.chip_shapes().iter().zip(&frame.chips) {
+        if !shape.bounds().intersects(l.viewport) {
+            continue;
+        }
+        let p = anim::stagger(t.chips, shown.min(m.saturating_sub(1)), m, t.chip_per);
+        shown += 1;
+        let data = nodes
+            .get(ch.node_index)
+            .and_then(|nd| nd.children().get(ch.child_index))
+            .map(|c| c.data());
+        let key = TargetKey::Chip(ch.id);
+        let live = data.map_or(
+            Live {
+                ring: None,
+                bump: 0.0,
+            },
+            |d| {
+                lm.see(
+                    ctx,
+                    sc.inp.instance,
+                    LiveKey::Node(d.id()),
+                    ring_of(d),
+                    d.badge(),
+                    lt,
+                )
+            },
+        );
+        let cs = ChipState {
+            hot: sc.inp.enabled && sc.inp.hovered == Some(key),
+            focused: sc.inp.focus == Some(key),
+            hold: hold_of(sc.inp, key),
+            live,
+        };
+        let fly = Fly {
+            from: shape.bounds().center(),
+            spring: 0.0,
+            grow: false,
+            bounds: None,
+        };
+        chip(&lsc, *shape, fly, p.min(a), ch.flags, cs, data);
+    }
+    if l.max_scroll > 0.0 {
+        // Полоса прокрутки — внутри подложки у дальнего от узла края.
+        let v = l.viewport;
+        let content = v.height() + l.max_scroll;
+        let len = (v.height() * v.height() / content)
+            .max(LIST_ROW_H * 0.5)
+            .min(v.height());
+        let y0 = v.top() + (v.height() - len) * (l.scroll / l.max_scroll);
+        let x = if l.right {
+            l.card.right() - LIST_BAR_W
+        } else {
+            l.card.left() + LIST_BAR_W
+        };
+        lp.line_segment(
+            [egui::pos2(x, y0), egui::pos2(x, y0 + len)],
+            Stroke::new(LIST_BAR_W, mul(st.fg_dim, 0.6 * a)),
         );
     }
+}
+
+/// Откуда и как вылетает чип.
+#[derive(Clone, Copy, Debug)]
+struct Fly {
+    /// Точка вылета (центр родителя).
+    from: Pos2,
+    /// Сила пружины вылета.
+    spring: f32,
+    /// Вылет с ростом (иначе строка списка проявляется на месте).
+    grow: bool,
+    /// Прижим к площади на каждом кадре (`None` — без прижима: строку списка
+    /// обрезает видимая часть).
+    bounds: Option<Rect>,
 }
 
 /// Состояние чипа в кадре.
@@ -136,16 +267,14 @@ fn bottom_bar(painter: &Painter, rect: Rect, rad: f32, t: f32, w: f32, color: Co
 /// «+» у краёв, у индикатора — значение «NN %» вместо подписи и полоса доли
 /// по нижнему краю, у прогресса — такая же полоса (удержание её
 /// перекрывает), бейдж — в правом верхнем углу пилюли.
-#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
 fn chip<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     shape: Shape,
-    from: Pos2,
+    fly: Fly,
     p: f32,
     f: Flags,
     cs: ChipState,
     data: Option<&NodeData<'_, A>>,
-    spring: f32,
 ) {
     let (st, k, tc) = (sc.st, sc.k, sc.tc);
     let (hot, focused) = (cs.hot, cs.focused);
@@ -155,10 +284,15 @@ fn chip<A>(
     if p <= 0.0 {
         return;
     }
-    let q = anim::spring_overshoot_with(p, spring);
-    let scale = CHIP_SCALE0 + (1.0 - CHIP_SCALE0) * q;
+    let (q, scale) = if fly.grow {
+        let q = anim::spring_overshoot_with(p, fly.spring);
+        (q, CHIP_SCALE0 + (1.0 - CHIP_SCALE0) * q)
+    } else {
+        (1.0, 1.0)
+    };
     let size: Vec2 = rect.size() * scale;
-    let c = geom::clamp_chip(from + (rect.center() - from) * q, size, sc.inp.square, 2.0);
+    let c = fly.from + (rect.center() - fly.from) * q;
+    let c = fly.bounds.map_or(c, |b| geom::clamp_chip(c, size, b, 2.0));
     let rect = Rect::from_center_size(c, size);
     let rad = (r * scale).min(size.y * 0.5);
     let bg_a = (p * 2.5).min(1.0) * sc.fade;

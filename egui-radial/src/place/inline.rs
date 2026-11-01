@@ -31,7 +31,7 @@ impl Orbit<'_> {
         let d = self.size.diameter(avail.size());
         let square = place_square(avail, d, self.align);
         let _ = ui.allocate_rect(square, Sense::hover());
-        let place = Place::inline(&self, square);
+        let place = Place::inline(&self, square, ui.ctx().content_rect());
         panel(&self, ui, instance, &place, radial, state).0
     }
 
@@ -49,7 +49,7 @@ impl Orbit<'_> {
         let instance = ui.scope_id().with_salt(self.salt);
         let d = self.size.diameter(rect.size());
         let square = place_square(rect, d, self.align);
-        let place = Place::inline(&self, square);
+        let place = Place::inline(&self, square, ui.ctx().content_rect());
         panel(&self, ui, instance, &place, radial, state).0
     }
 }

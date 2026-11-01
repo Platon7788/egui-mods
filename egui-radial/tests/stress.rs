@@ -11,7 +11,9 @@
 //! 1e9), скорость анимации (в том числе мусор), рамку HUD (в том числе
 //! вырожденную), размер окна, сохранённое состояние (мусорное положение,
 //! страница, выбор). Все четыре размещения в каждом кадре: `show`, `show_in`,
-//! `show_hud`, `show_popup`.
+//! `show_hud`, `show_popup`, и пятая панель — `show_in` класса `Tiny` у
+//! угла окна (список детей в своём слое; раскрытие — случайно, детей до 40);
+//! прогон обязан показать список хотя бы в 0,5 % кадров.
 //!
 //! Проверки каждого кадра: нет паники; у каждой нарисованной фигуры все
 //! координаты, радиусы и толщины конечны; границы узлов AccessKit конечны;
@@ -38,8 +40,8 @@ use egui::{
     pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Badge, Child, Focus, Glyph, Host, Hub, Labels, Node, Orbit, Pinning, Placement, Radial,
-    RadialEvent, RadialState, Selection, Size,
+    Anchor, Badge, Child, Class, Focus, Glyph, Host, Hub, Labels, Node, Orbit, Pinning, Placement,
+    Radial, RadialEvent, RadialState, Selection, Size,
 };
 use egui_test_rig::{Rig, ev};
 
@@ -261,7 +263,8 @@ fn membership(r: &Rng) -> Vec<NodeSpec> {
         .map(|_| {
             let k = kind(r);
             let nc = if matches!(k, Kind::Container) || r.chance(0.3) {
-                r.below(6)
+                // Изредка длинный список детей (класс `Tiny` — прокрутка).
+                if r.chance(0.08) { 40 } else { r.below(6) }
             } else {
                 0
             };
@@ -370,7 +373,8 @@ struct Cfg {
 fn cfg(r: &Rng) -> Cfg {
     Cfg {
         size: if r.chance(0.5) {
-            Size::Fixed(r.pick(&[480.0, 240.0, 120.0, f32::NAN, 0.0, 1e9, 64.0]))
+            // 180 и 200 — класс `Tiny` (дети списком в своём слое).
+            Size::Fixed(r.pick(&[480.0, 240.0, 180.0, 200.0, 120.0, f32::NAN, 0.0, 1e9, 64.0]))
         } else {
             Size::Fit {
                 min: r.pick(&[160.0, 0.0, f32::NAN, 1e9]),
@@ -470,6 +474,12 @@ struct App {
     movable: Cell<bool>,
     pinning: Cell<u8>,
     used: RefCell<Vec<Rect>>,
+    /// Кадров, где хоть одно размещение показывало список класса `Tiny`
+    /// (раскрытый узел при классе `Tiny`): режим покрыт генератором.
+    tiny_open: Cell<usize>,
+    /// Пятая панель — `show_in` класса `Tiny` (190 pt): список детей в своём
+    /// слое при любых настройках второй.
+    tiny_state: RefCell<RadialState>,
 }
 
 const SALTS: [&str; 4] = ["stress-show", "stress-in", "stress-hud", "stress-pop"];
@@ -490,6 +500,8 @@ impl App {
             movable: Cell::new(true),
             pinning: Cell::new(0),
             used: RefCell::new(Vec::new()),
+            tiny_open: Cell::new(0),
+            tiny_state: RefCell::default(),
         }
     }
 
@@ -571,6 +583,28 @@ impl App {
             self.movable.set(r.chance(0.7));
             self.pinning.set(r.below(3) as u8);
         }
+        if r.chance(0.05) {
+            // Раскрыть узел с детьми у панели `Tiny` (или закрыть).
+            let specs = self.specs.borrow();
+            let open = specs
+                .iter()
+                .filter(|s| !s.children.is_empty())
+                .nth(r.below(2))
+                .and_then(|s| s.id)
+                .map(|id| egui_radial::RadialId::new(("n", id)));
+            self.tiny_state.borrow_mut().set_open(open);
+        }
+        if r.chance(0.04) {
+            // Раскрыть узел с детьми (у `Tiny` — список) или закрыть.
+            let specs = self.specs.borrow();
+            let open = specs
+                .iter()
+                .filter(|s| !s.children.is_empty())
+                .nth(r.below(3))
+                .and_then(|s| s.id)
+                .map(|id| egui_radial::RadialId::new(("n", id)));
+            self.states[r.below(4)].borrow_mut().set_open(open);
+        }
         if r.chance(0.005) {
             // Мусор в сохранённом состоянии (как из старого файла настроек).
             let mut st = self.states[r.below(4)].borrow_mut();
@@ -599,6 +633,7 @@ impl App {
         let screen = ui.max_rect();
         let mut used = self.used.borrow_mut();
         used.clear();
+        let mut tiny = false;
         let mut handle = |evs: Vec<RadialEvent<u32>>, rect: Rect, pop: bool| {
             used.push(rect);
             if pop && evs.contains(&RadialEvent::Closed) {
@@ -613,12 +648,14 @@ impl App {
                 orbit(SALTS[0], &cfgs[0]).show(ui, &radial, &mut self.states[0].borrow_mut())
             })
             .inner;
+        tiny |= out.class == Class::Tiny && self.states[0].borrow().open.is_some();
         handle(out.events, out.used_rect, false);
 
         // `show_in` — в правой половине.
         let right = Rect::from_min_max(pos2(screen.center().x, screen.min.y), screen.max);
         let out =
             orbit(SALTS[1], &cfgs[1]).show_in(ui, right, &radial, &mut self.states[1].borrow_mut());
+        tiny |= out.class == Class::Tiny && self.states[1].borrow().open.is_some();
         handle(out.events, out.used_rect, false);
 
         let ctx = ui.ctx().clone();
@@ -638,6 +675,7 @@ impl App {
                 &radial,
                 &mut self.states[2].borrow_mut(),
             );
+        tiny |= out.class == Class::Tiny && self.states[2].borrow().open.is_some();
         handle(out.events, out.used_rect, false);
 
         let out = orbit(SALTS[3], &cfgs[3]).show_popup(
@@ -647,7 +685,18 @@ impl App {
             &radial,
             &mut self.states[3].borrow_mut(),
         );
+        tiny |= out.class == Class::Tiny && self.states[3].borrow().open.is_some();
         handle(out.events, out.used_rect, true);
+        // Пятая: `Tiny` у нижнего левого угла (список уходит в окно).
+        let at = Rect::from_min_size(pos2(screen.min.x, screen.max.y - 190.0), vec2(190.0, 190.0));
+        let out = orbit("stress-tiny", &cfgs[1])
+            .size(Size::Fixed(190.0))
+            .show_in(ui, at, &radial, &mut self.tiny_state.borrow_mut());
+        tiny |= out.class == Class::Tiny && self.tiny_state.borrow().open.is_some();
+        handle(out.events, out.used_rect, false);
+        if tiny {
+            self.tiny_open.set(self.tiny_open.get() + 1);
+        }
     }
 }
 
@@ -804,6 +853,13 @@ fn run(seed: u64, frames: usize) {
             .collect();
         v.iter().sum::<i64>() / (v.len().max(1) as i64)
     };
+    if frames >= 2000 {
+        assert!(
+            app.tiny_open.get() >= frames / 200,
+            "список класса Tiny почти не встречался: {} кадров из {frames}",
+            app.tiny_open.get()
+        );
+    }
     let q = frames / 4;
     let (second, last) = (mean(q, 2 * q), mean(3 * q, frames));
     assert!(

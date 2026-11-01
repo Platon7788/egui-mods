@@ -441,7 +441,7 @@ fn wheel<A>(
     inp: &ControlsInput,
     io: &mut Interactions,
 ) {
-    if io.hovered.is_none() && !io.over_backdrop {
+    if io.hovered.is_none() && !io.over_backdrop && !io.over_list {
         mem.wheel = None;
         return;
     }
