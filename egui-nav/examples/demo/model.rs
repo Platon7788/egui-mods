@@ -105,7 +105,7 @@ pub struct Model {
 
 /// Дерево по умолчанию. «Обзор» и «Закладки» закреплены на месте, «Данные» —
 /// раздел, который нельзя тащить; «Архив» — контейнер, принимающий сброс.
-fn default_sections() -> Vec<Section> {
+pub(crate) fn default_sections() -> Vec<Section> {
     let analysis = Section {
         id: "analysis",
         title: "Анализ",

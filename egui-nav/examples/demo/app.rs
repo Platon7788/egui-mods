@@ -6,7 +6,7 @@ use egui_nav::{
     Header, Nav, NavMode, NavOutput, NavState, NavStyle, Rail, Side, Sidebar, Switcher,
 };
 
-use crate::model::{Act, Model, glyph};
+use crate::model::{Act, Model, default_sections, glyph};
 
 /// Ключ вида в `NavState`: общий у `Sidebar`, `Rail` и `Switcher` (режим и ширина панели
 /// остаются при смене вида).
@@ -322,7 +322,11 @@ impl App {
                 self.last_reorder = None;
             }
             if ui.button("Сбросить порядок").clicked() {
-                self.model = Model::new(self.model.long_label);
+                // Только порядок: переключатели (доступность, бейдж, длинная
+                // подпись, вставленный пункт) остаются как есть.
+                let inserted = self.model.inserted();
+                self.model.sections = default_sections();
+                self.model.set_inserted(inserted);
             }
         });
         ui.label(
@@ -330,7 +334,7 @@ impl App {
                 "Id пунктов явные: выбор и раскрытие переживают и вставку, и перестановку, и \
                  смену вида. Перетаскиваются «Кадры», «Горячие стеки», «Память», «Утечки», \
                  файлы и разделы «Анализ»/«Источники»; «Обзор», «Закладки» и раздел «Данные» \
-                 закреплены, «Архив» принимает пункты внутрь.",
+                 закреплены; внутрь принимают пункты с детьми — «Файлы» и контейнер «Архив».",
             )
             .weak(),
         );

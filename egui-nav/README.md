@@ -88,17 +88,17 @@ edge, which a framed panel would swallow.
 |------|------------|
 | `Nav<A>` | Tree: `.group(Group)`, `.pinned_bottom(Group)`, `find(&action) -> Option<NavId>`, `flatten() -> Vec<FlatItem>` (visible items with label paths: feed a command palette) |
 | `Group<A>` | Title + items; `.item .icon .action .badge .collapsible .with_id .draggable`. An empty title (`Group::new("")`) has no header row and is always expanded (meant for `pinned_bottom`) |
-| `Item<A>` | Label + action; `Item::container(label)` only expands. `.icon .badge .shortcut .tooltip .enabled .visible .child .with_id .draggable .accepts_drop` |
+| `Item<A>` | Label + action; `Item::container(label)` only expands. `.icon .badge .shortcut .enabled .visible .child .with_id .draggable .accepts_drop`. A rail tooltip shows the label (there is no separate tooltip text) |
 | `Glyph` | Icon glyph text + optional `FontId` (`Glyph::MAX_SIZE` = 16 pt; larger is clamped) |
 | `Badge`, `BadgeKind` | `Badge::count(n)` / `Badge::dot()` with `.warning()` / `.critical()` |
-| `NavId` | Item identity: explicit `with_id`, or the label path (`Analysis/Frames`, repeats get `#1`, `#2`) |
-| `NavState` | Selection, expanded items and groups, mode, width and active `Rail` section per view; `selected / select / select_none / is_open / set_open / is_group_open / set_group_open / mode / set_mode / width / set_width / section / set_section / clear_section` |
+| `NavId` | Item identity: explicit `with_id`, or the label path (`Analysis/Frames`, repeats get `#1`, `#2`; see "Ids") |
+| `NavState` | Selection, expanded items and groups, mode, width and active `Rail` section per view, `Switcher` recent items; `selected / select / select_none / is_open / set_open / is_group_open / set_group_open / mode / set_mode / width / set_width / section / set_section / clear_section / recent / push_recent / clear_recent`. `set_width` ignores `NaN`, infinities and negatives |
 | `NavMode` | `Expanded` (default), `Mini`, `Hidden` |
-| `NavStyle`, `Side` | Metrics and colours (`from_visuals`; every number is sanitised), `Left` / `Right` |
+| `NavStyle`, `Side` | Metrics and colours (`from_visuals`; every number is sanitised; `corner_radius` of rows/buttons/field/tooltip, `marker_width` of the selection mark — `0` hides it), `Left` / `Right`. `NavStyle` is `#[non_exhaustive]`: start from `from_visuals` (or `nav_theme`) and assign fields |
 | `Sidebar` | The view: `Sidebar::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` |
 | `Rail` | Section rail: `Rail::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` (see "`Rail`") |
 | `Switcher` | Flat filterable list: `Switcher::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` (see "`Switcher`") |
-| `NavOutput<A>` | `action`, `selected_changed`, `mode_changed`, `width`, `used_rect`, `reorder` |
+| `NavOutput<A>` | `action`, `selected_changed`, `mode_changed`, `width`, `used_rect`, `reorder` (`#[non_exhaustive]`: read the fields, only the views build it) |
 | `Reorder`, `DropPosition` | A dropped move: `moved`, `target`, `position` (`Before` / `After` / `Into`); see "Reordering" |
 
 ### `Sidebar` builders
@@ -113,8 +113,8 @@ edge, which a framed panel would swallow.
 | `.side(Side)` | `Left` | Selection mark sits at the outer edge; collapse chevron points to it; resize edge and popups/tooltips swap sides (see "`Side::Right` and the icon axis") |
 | `.resizable(bool)` | off | Drag the inner 4 pt edge in `Expanded`; width clamped to `min_width..=max_width`, stored in `NavState` (mouse only, not a Tab stop) |
 | `.snap(Option<f32>)` | none | Width step while dragging (`None`, `0`, negative, `NaN`: no snapping) |
-| `.auto_hide(bool)` | off | In `Hidden` a 4 pt edge zone brings back the last visible mode on hover |
-| `.tooltips_in_mini(bool)` | off | Item name tooltip to the right of a rail row |
+| `.auto_hide(bool)` | off | In `Hidden` a 4 pt edge zone brings back the last visible mode on hover; it does not hide again — the app sets `Hidden` |
+| `.tooltips_in_mini(bool)` | off | Item name tooltip on the content side of a rail row |
 | `.reorder(bool)` | off | Drag-and-drop reordering of `draggable` items and groups, reported in `NavOutput::reorder` (see "Reordering") |
 
 ### `Rail`
@@ -164,8 +164,11 @@ view is aligned to the right edge of its `Ui`.
   the parent. `Right` on the rail moves into the panel; `Left` on a top-level
   panel row with nothing to collapse, and `Esc` in the panel, return to the
   marked rail row. If the panel disappears with the focus inside, the focus
-  moves to the rail. Clicking while the focus is in the view moves the focus
-  to the clicked row.
+  moves to the rail; if the focused panel row disappears otherwise (hidden,
+  collapsed by the app, another section made active by a shortcut or the
+  app), the focus moves to its nearest visible ancestor, else to the panel's
+  Tab stop. Clicking while the focus is in the view moves the focus to the
+  clicked row.
 - **Shortcuts** work like in `Sidebar`, in every mode; a shortcut of an item
   in another section also makes that section active.
 - **AccessKit**: sections are `Role::Tab` inside one `Role::TabList`
@@ -190,7 +193,7 @@ view is aligned to the right edge of its `Ui`.
 | `.toggle_labels(collapse, expand)` | «Свернуть панель» / «Развернуть панель» | Accessible names of that button |
 | `.resizable(bool)` | off | Drag the 4 pt outer edge of the panel in `Expanded`; the panel width is stored in `NavState` (mouse only, not a Tab stop) |
 | `.snap(Option<f32>)` | none | Panel width step while dragging |
-| `.auto_hide(bool)` | off | In `Hidden` a 4 pt edge zone brings back the last visible mode on hover |
+| `.auto_hide(bool)` | off | In `Hidden` a 4 pt edge zone brings back the last visible mode on hover; it does not hide again — the app sets `Hidden` |
 | `.reorder(bool)` | off | Drag `draggable` sections among sections and `draggable` panel items within the tree or onto a section (see "Reordering") |
 
 ### `Switcher`
@@ -245,13 +248,9 @@ it, filling the given `Ui` (it does not own a `Panel`). Same `Nav`, same
   filter is linear in the total label length and its result is cached in egui
   memory, recomputed only when the query text, the item ids / paths / action
   presence (a hash of them is checked every frame) or the shown recent items
-  change, so a changed `Nav`
-  never shows a stale list. But every frame the switcher draws (hover,
-  typing) it walks the whole `Nav` like the other views: O(items), plus
-  O(k²) for the repeat numbering of auto ids within one list of k siblings.
-  That is fine for realistic navigation — up to a few hundred items per
-  group; 10 000 siblings cost ~150 ms per frame in a debug build. Optimising
-  the walk is planned.
+  change, so a changed `Nav` never shows a stale list. Every frame the
+  switcher draws (hover, typing) walks the `Nav` exactly once, O(items) (see
+  "Cost per frame").
 - **AccessKit**: the field is a `TextInput` named by the placeholder, with
   `active_descendant` on the cursor row; the list is a `ListBox` of
   `ListBoxOption`s (`selected`, disabled); the empty-result message is a
@@ -279,14 +278,14 @@ animation, no repaint requests); `mode_changed` is always `false`.
 
 - **`Side::Right` and the icon axis.** The icon axis is always measured from
   the panel's **left** edge (`row.left() + mini_width / 2`), also on a
-  right-docked panel; `Side::Right` only moves the selection mark, the
-  collapse chevron, the resize edge and the popup/tooltip side to the outer
-  (right) edge. Rows start at the panel's left edge, so on a right-docked
-  panel the icons are at a fixed distance from the *left* edge: while the width
-  animates (mode change, drag) they move on screen with that edge instead of
-  staying next to the window border. At rest, in both `Expanded` and `Mini`,
-  the icons are on the same axis relative to the panel. Known limitation: the
-  axis is not mirrored for `Side::Right`; an optimisation review is planned.
+  right-docked panel; `Side::Right` moves the selection mark, the collapse
+  chevron, the resize edge and the popup/tooltip side to the outer (right)
+  edge. While the `Sidebar` width animates, rows are laid out at the target
+  width anchored to the outer edge and cut at the inner one (like the `Rail`
+  panel), so the selection mark, badges and chevrons stay visible; the icons
+  then move with the inner edge. At rest, in both `Expanded` and `Mini`, the
+  icons are on the same axis relative to the panel. Known limitation: the
+  axis is not mirrored for `Side::Right`.
 
 - **Modes** are stored per view in `NavState` (`set_mode(view, mode)`; the view
   key is the `Sidebar::new` salt, `Sidebar::new("main")` is `"main"`). The width
@@ -296,7 +295,15 @@ animation, no repaint requests); `mode_changed` is always `false`.
   separator, an item without an icon shows the first letter of its label, and a
   selected nested item marks its top-level ancestor. Children of an item open
   in an `egui::Popup` list (click, `Right`, `Enter`; `Esc` returns focus to the
-  rail).
+  rail). `Left`/`Right` never change the panel width: in `Mini` `Right`
+  (or `Enter`) opens the children list and `Left` closes it; an item without
+  children does nothing on `Right`.
+- **Keyboard focus survives vanishing rows.** If the focused row disappears
+  without a key (the app hides the item, collapses its group or branch, or
+  switches to `Mini` while the focus is on a nested row), the focus moves to
+  the nearest visible ancestor row, else to the panel's Tab stop — it is not
+  lost until the next click. A focus elsewhere in the window is never pulled
+  back.
 - **Shortcuts and two views.** `Item::shortcut` works globally, like a click:
   the item is selected and its action comes back in `NavOutput::action`. It
   fires in every mode (also `Mini` and `Hidden`) and for items in collapsed
@@ -305,11 +312,19 @@ animation, no repaint requests); `mode_changed` is always `false`.
   its shortcut is left to other widgets. Parsing is shared with `egui-menu`
   (`egui_mods_core::shortcut::consume_first`): more Alt/Shift first,
   `Ctrl+C/X/V` via `Event::Copy/Cut/Paste`, keys owned by a focused `TextEdit`
-  and modifier-less shortcuts are left to the field. **One view per `Nav` owns
-  the shortcuts:** when two views show the same `Nav`, give the second one
-  `.shortcuts(false)`.
+  and modifier-less shortcuts are left to the field. A shortcut also closes an
+  open `Mini` children list. A shortcut can select an item inside a collapsed
+  group or branch: the selection is stored, but in `Expanded` no row shows the
+  mark until the branch is opened (in `Mini` the top-level ancestor is
+  marked). **One view per `Nav` owns the shortcuts:** when two views show the
+  same `Nav`, give the second one `.shortcuts(false)`; otherwise the view
+  drawn first in the frame takes the shortcut (it fires once, never twice).
 - **Ids.** Without `with_id` the id is the path of labels from the root, so
-  inserting an unrelated sibling keeps selection and expansion. After a
+  inserting an unrelated sibling keeps selection and expansion. Within a
+  label `\`, `/` and `#` are escaped (`\\`, `\/`, `\#`), so a group `A/B` and
+  item `B` of group `A`, or a label `Files#1` and the second `Files`, never
+  share an id; the repeat number of a parent stays in its children's ids
+  (`A#1/Files`). After a
   language change labels differ, so stored selection and expansion are lost:
   give items `with_id(NavId::new("frames"))` when the state is serialised or
   labels are localised. A duplicate id in one `Nav` panics in debug.
@@ -325,7 +340,17 @@ animation, no repaint requests); `mode_changed` is always `false`.
   `panel_collapsible`, `resizable`, `snap`, `auto_hide`, `tooltips` and
   `reorder`.
 - **Idle cost.** No repaint requests while idle; only `animate_*` while a
-  value moves, plus one frame after the wanted width changes.
+  value moves, plus one frame after the wanted width changes. A mouse button
+  held still over a rail row schedules no tooltip wake-ups.
+- **Cost per frame.** Every view walks the `Nav` once per drawn frame
+  (O(items + label length); repeat numbers of long sibling lists use a hash
+  map, the duplicate-id check runs only in debug builds); item shortcuts,
+  keyboard, clicks and drag-and-drop reuse that walk, and a `Sidebar` in
+  `Hidden` walks only on frames with a key press. Frames without a key press
+  do not even collect shortcut candidates. Measured in a debug build, 320×400
+  window: 1000 items (10 groups) — `Sidebar` ≈ 9 ms (draws every row), `Rail`
+  ≈ 3 ms, `Switcher` ≈ 2.5 ms per frame; 10 000 siblings in one group —
+  `Sidebar`/`Rail` ≈ 95 ms, `Switcher` ≈ 23 ms (before: 0.75–1.5 s).
 
 ### Reordering
 
@@ -368,6 +393,9 @@ get no drag sense, no state is kept and nothing extra is drawn.
   are neither dragged nor targets. `Group::draggable(true)` on the pinned
   group lets its items join (sources with `Item::draggable`, targets by
   `accepts_drop`).
+- **Empty `Rail` section.** A section whose last item was moved out has no
+  enabled item, so it is disabled and is not an `Into` target: an item cannot
+  be dragged back into it (the app can still move one in through its model).
 - **Not covered:** items inside the `Mini` children popup are not draggable;
   dragging between different views/panels is not supported; keyboard-only
   reordering is not implemented (possible opt-in future work).
@@ -429,7 +457,8 @@ that clears them), a theme selector over the four packs through
 `nav_theme`, buttons that toggle an item's `enabled`, add a badge and insert an
 item before another (ids stay stable), and the `NavState` as JSON (`serde`).
 With `reorder` on, some items and two sections are `draggable`, others are
-fixed (per-node control), "Архив" is a container that takes items inside; the
+fixed (per-node control), items with children ("Файлы" and the container
+"Архив") take items inside; "Сбросить порядок" restores only the order; the
 app applies each `NavOutput::reorder` to its own model and shows the last
 event. The code is split into `examples/demo/{main,app,model}.rs`.
 Environment variables for reproducible screenshots: `NAV_DEMO_PACK=<pack id>`,
