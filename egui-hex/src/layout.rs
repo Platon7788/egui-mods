@@ -226,7 +226,7 @@ impl Geometry {
         }
         let x = pos.x;
         // Гаттер + адрес: до середины зазора перед данными.
-        if x < self.data_x - self.char_w {
+        if self.addr_digits > 0 && x < self.data_x - self.char_w {
             return Hit::Address(row_off);
         }
         // Текст: от середины зазора перед текстом.
@@ -353,7 +353,8 @@ pub(crate) fn columns(
 
     let left = outer.left() + PAD;
     let right_limit = outer.right() - PAD - bar_w - overview_w;
-    let data_x = left + gutter_w + addr_w + 2.0 * cw;
+    let addr_gap = if addr_digits > 0 { 2.0 * cw } else { 0.0 };
+    let data_x = left + gutter_w + addr_w + addr_gap;
     let bpr = match cfg.bytes_per_row {
         BytesPerRow::Fixed(n) => BytesPerRow::normalize(usize::from(n), cfg.unit),
         BytesPerRow::Auto => {
@@ -729,5 +730,35 @@ mod tests {
         assert_eq!(g.body.top(), 0.0);
         assert_eq!(g.addr_x, PAD);
         assert_eq!(g.addr_digits, 8);
+    }
+
+    #[test]
+    fn hidden_address_reclaims_width_and_preserves_byte_hit_testing() {
+        let mut cfg = HexConfig::default();
+        cfg.gutter = false;
+        cfg.text_column = false;
+        let visible = geo(&cfg, 400.0);
+        cfg.address_width = crate::config::AddressWidth::Hidden;
+        let hidden = geo(&cfg, 400.0);
+        assert_eq!(hidden.addr_w, 0.0);
+        assert_eq!(hidden.addr_digits, 0);
+        assert_eq!(hidden.data_x, hidden.outer.left() + PAD);
+        assert!(hidden.bpr > visible.bpr);
+        for i in 0..hidden.bpr {
+            assert_eq!(
+                hidden.hit(
+                    Pos2::new(hidden.cell_x(i) + 1.0, hidden.body.top() + 5.0),
+                    0,
+                    0.0,
+                    1 << 20,
+                ),
+                Hit::Cell {
+                    offset: i as u64,
+                    column: Column::Data,
+                    nibble_hi: true,
+                    exact: true,
+                }
+            );
+        }
     }
 }

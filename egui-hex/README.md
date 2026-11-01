@@ -11,6 +11,10 @@ history, bookmarks. Sources up to 2⁶⁴ bytes: the scroll position is an exact
 Design: [spec](../docs/superpowers/specs/2026-09-19-egui-hex-design.md). Source of ideas —
 `hex_viewer` from `Dear-imgui-custom-mod` (the model, not the code).
 
+For compact embedded views, set `HexConfig::address_width` to
+`AddressWidth::Hidden` to remove the address column and reclaim its width.
+Byte selection, navigation, and copy retain their original source offsets.
+
 ## Quick start
 
 ```rust

@@ -183,6 +183,8 @@ pub enum AddressWidth {
     Auto,
     /// Фиксированное число hex-цифр (1..=16).
     Digits(u8),
+    /// Скрыть адресную колонку вместе с её зазором и разделителем.
+    Hidden,
 }
 
 impl AddressWidth {
@@ -190,6 +192,7 @@ impl AddressWidth {
     #[must_use]
     pub fn digits(self, base: u64, len: u64) -> usize {
         match self {
+            Self::Hidden => 0,
             Self::Digits(d) => usize::from(d.clamp(1, 16)),
             Self::Auto => {
                 let max = base.saturating_add(len.saturating_sub(1));
@@ -1091,6 +1094,7 @@ mod tests {
 
     #[test]
     fn address_digits() {
+        assert_eq!(AddressWidth::Hidden.digits(u64::MAX, u64::MAX), 0);
         assert_eq!(AddressWidth::Auto.digits(0, 0x1000), 8);
         assert_eq!(AddressWidth::Auto.digits(0, 0), 8);
         assert_eq!(AddressWidth::Auto.digits(0x1_0000_0000, 16), 9);

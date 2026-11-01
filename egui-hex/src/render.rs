@@ -253,7 +253,7 @@ pub(crate) fn paint_rows(ctx: &RenderCtx<'_>, state: &mut HexState) {
         let ty = ctx.text_y(y);
 
         // ── Адрес ────────────────────────────────────────────────────
-        {
+        if g.addr_digits > 0 {
             let addr = ctx.base.wrapping_add(row_off);
             state.fmt.clear();
             if !ctx.view.format_address(addr, &mut state.fmt) {
@@ -699,7 +699,9 @@ pub(crate) fn paint_header(ctx: &RenderCtx<'_>, painter: &Painter, state: &mut H
                 .with_override_text_color(theme.header_fg),
         ));
     };
-    label(painter, state, &ctx.cfg.labels.address, g.addr_x, g.addr_w);
+    if g.addr_digits > 0 {
+        label(painter, state, &ctx.cfg.labels.address, g.addr_x, g.addr_w);
+    }
     for i in 0..g.cells {
         let off = (i * g.unit_bytes) as u8;
         let galley = state
@@ -729,8 +731,10 @@ pub(crate) fn paint_dividers(ctx: &RenderCtx<'_>, painter: &Painter) {
     let bottom = g.body.bottom();
     let stroke = Stroke::new(1.0, ctx.theme.hair);
     if ctx.cfg.dividers {
-        let x = (g.data_x - g.char_w).round() + 0.5;
-        painter.vline(x, top..=bottom, stroke);
+        if g.addr_digits > 0 {
+            let x = (g.data_x - g.char_w).round() + 0.5;
+            painter.vline(x, top..=bottom, stroke);
+        }
         if g.text_x.is_some() {
             // Разделитель привязан к правому краю данных, а не к тексту:
             // при прижатой вправо текстовой колонке зазор между ними большой,
