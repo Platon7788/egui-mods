@@ -9,8 +9,10 @@ use egui::{Context, Event, FocusDirection, Key};
 
 use crate::keys::{KeyResult, NavKey, step};
 use crate::model::NavId;
+use crate::state::NavMode;
 
-use super::Session;
+use super::mini::PopupCmd;
+use super::session::Session;
 
 /// Забрать из ввода кадра клавиши навигации без модификаторов (с
 /// автоповтором), по порядку. Если среди них стрелка — сбросить
@@ -56,6 +58,10 @@ pub(super) fn take_keys(ctx: &Context) -> Vec<NavKey> {
 /// Применить клавиши по очереди. Возвращает строку, на которую надо
 /// перенести фокус, — только если она отличается от `current` (`Home` на
 /// первой строке фокус заново не запрашивает).
+///
+/// В рейке у строки с детьми `Right` открывает список (фокус уходит в его
+/// первый пункт), `Enter`/`Space` ещё и выбирают пункт с действием; `Left` и
+/// переход на другую строку закрывают открытый список.
 pub(super) fn apply<A: Clone>(
     keys: &[NavKey],
     current: NavId,
@@ -64,9 +70,30 @@ pub(super) fn apply<A: Clone>(
     let start = current.clone();
     let mut cur = current;
     for &key in keys {
+        if s.mode == NavMode::Mini {
+            match key {
+                NavKey::Right | NavKey::Enter if s.has_popup(&cur) => {
+                    if key == NavKey::Enter {
+                        s.activate(&cur);
+                    }
+                    s.popup = Some(PopupCmd::Open(cur.clone()));
+                    continue;
+                }
+                NavKey::Left => {
+                    s.popup = Some(PopupCmd::Close);
+                    continue;
+                }
+                _ => {}
+            }
+        }
         match step(&s.rows, Some(&cur), key) {
             KeyResult::None => {}
-            KeyResult::Focus(id) => cur = id,
+            KeyResult::Focus(id) => {
+                if s.mode == NavMode::Mini {
+                    s.popup = Some(PopupCmd::Close);
+                }
+                cur = id;
+            }
             KeyResult::Expand(id) => s.set_expanded(&id, true),
             KeyResult::Collapse(id) => s.set_expanded(&id, false),
             KeyResult::Activate(id) => s.activate(&id),

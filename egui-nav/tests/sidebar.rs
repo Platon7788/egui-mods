@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use egui::accesskit::{Node, NodeId, Role};
-use egui::{Color32, Event, Key, Modifiers, Pos2, Rect, StrokeKind, Visuals};
+use egui::{Color32, CursorIcon, Event, Key, Modifiers, Pos2, Rect, Shape, StrokeKind, Visuals};
 use egui_nav::{
-    Badge, Glyph, Group, Header, Item, Nav, NavId, NavOutput, NavState, NavStyle, Sidebar,
+    Badge, Glyph, Group, Header, Item, Nav, NavId, NavMode, NavOutput, NavState, NavStyle, Sidebar,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -90,6 +90,8 @@ struct Stand {
     actions: Vec<Act>,
     /// Сколько кадров сообщили `selected_changed`.
     changed: usize,
+    /// Сколько кадров сообщили `mode_changed`.
+    mode_changes: usize,
 }
 
 impl Stand {
@@ -113,6 +115,7 @@ impl Stand {
             last: None,
             actions: Vec::new(),
             changed: 0,
+            mode_changes: 0,
         };
         s.frame(vec![]);
         s.frame(vec![]);
@@ -134,8 +137,36 @@ impl Stand {
         let out = out.expect("кадр отработал");
         self.actions.extend(out.action.clone());
         self.changed += usize::from(out.selected_changed);
+        self.mode_changes += usize::from(out.mode_changed);
         self.last = Some(out);
         f
+    }
+
+    /// Полсекунды пустых кадров: анимация ширины (0.12 с) и задержка
+    /// подсказки (0.5 с) успевают закончиться.
+    fn settle_anim(&mut self) -> FrameOutput {
+        let mut out = self.frame(vec![]);
+        for _ in 0..40 {
+            out = self.frame(vec![]);
+        }
+        out
+    }
+
+    /// Режим вида «t» задаёт приложение; анимация доигрывается.
+    fn set_mode(&mut self, mode: NavMode) -> FrameOutput {
+        self.state.set_mode("t", mode);
+        self.settle_anim()
+    }
+
+    /// Перетаскивание основной кнопкой: нажатие, шаги движения, отпускание.
+    fn drag(&mut self, from: Pos2, to: Pos2) -> FrameOutput {
+        self.frame(ev::press(from, Modifiers::NONE));
+        for i in 1..=4 {
+            let p = from + (to - from) * (i as f32 / 4.0);
+            self.frame(vec![Event::PointerMoved(p)]);
+        }
+        self.frame(ev::release(to, Modifiers::NONE));
+        self.settle_anim()
     }
 
     /// Кадр с событиями и ещё три пустых: фокус egui отдаёт с запозданием.
@@ -217,6 +248,63 @@ fn text_color(out: &FrameOutput, text: &str) -> Color32 {
 
 fn inside(outer: Rect, inner: Rect) -> bool {
     outer.expand(0.01).contains_rect(inner)
+}
+
+/// Прямоугольник кнопки (`Role::Button`) с именем `label` по AccessKit.
+fn button_rect(out: &FrameOutput, label: &str) -> Option<Rect> {
+    nodes(out)
+        .into_iter()
+        .map(|(_, n)| n)
+        .find(|n| n.role() == Role::Button && n.label() == Some(label))
+        .and_then(|n| n.bounds())
+        .map(|b| {
+            Rect::from_min_max(
+                Pos2::new(b.x0 as f32, b.y0 as f32),
+                Pos2::new(b.x1 as f32, b.y1 as f32),
+            )
+        })
+}
+
+/// Горизонтальный центр галлеи с текстом `g`.
+fn glyph_center_x(out: &FrameOutput, g: &str) -> f32 {
+    let hit = out.find_text(g).unwrap_or_else(|| panic!("нет значка {g}"));
+    hit.pos.x + hit.galley.size().x / 2.0
+}
+
+/// Круги кадра (точки бейджей).
+fn circles(out: &FrameOutput) -> Vec<egui::epaint::CircleShape> {
+    out.flat()
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Circle(c) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Горизонтальные отрезки цвета `color`: `(y, x0, x1)`.
+fn hlines(out: &FrameOutput, color: Color32) -> Vec<(f32, f32, f32)> {
+    out.flat()
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::LineSegment { points, stroke }
+                if stroke.color == color && (points[0].y - points[1].y).abs() < 1e-3 =>
+            {
+                Some((points[0].y, points[0].x, points[1].x))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Значки верхнего уровня `sample()` и логотип (видны в обоих режимах).
+const TOP_GLYPHS: [&str; 8] = ["H", "O", "L", "X", "B", "P", "J", "S"];
+
+fn collapsible() -> Sidebar {
+    Sidebar::new("t")
+        .style(style())
+        .collapsible(true)
+        .header(Header::new("Проект").logo(Glyph::new("H")))
 }
 
 // ---- Тесты ----
@@ -785,4 +873,502 @@ fn oversized_glyph_font_is_clamped_to_max_size() {
     let hit = out.find_text("W").expect("значок нарисован");
     let font = hit.galley.job.sections[0].format.font_id.size;
     assert!(font <= Glyph::MAX_SIZE, "{font}");
+}
+
+// ---- Режимы Mini / Hidden, анимация, всплывающий список, ширина ----
+
+#[test]
+fn collapse_keeps_icon_centers_on_one_axis() {
+    let st = style();
+    let mut s = Stand::with_sidebar(sample(), [320.0, 420.0], collapsible());
+    let out = s.settle_anim();
+    let expanded: Vec<f32> = TOP_GLYPHS.iter().map(|g| glyph_center_x(&out, g)).collect();
+
+    let button = button_rect(&out, "Свернуть панель").expect("кнопка сворачивания в заголовке");
+    assert!(
+        inside(s.last().used_rect, button),
+        "кнопка внутри панели: {button:?}"
+    );
+    s.settle(ev::click(button.center(), Modifiers::NONE));
+    let out = s.settle_anim();
+    assert_eq!(s.state.mode("t"), NavMode::Mini);
+    assert_eq!(s.mode_changes, 1, "mode_changed — в одном кадре");
+    let used = s.last().used_rect;
+    assert!(
+        (used.width() - st.mini_width).abs() < 0.5,
+        "рейка: {used:?}"
+    );
+    for (g, e) in TOP_GLYPHS.iter().zip(&expanded) {
+        let m = glyph_center_x(&out, g);
+        assert!((m - e).abs() <= 0.5 + 1e-3, "{g}: {e} → {m}");
+        let hit = out.find_text(g).expect("значок");
+        assert!(
+            inside(used, Rect::from_min_size(hit.pos, hit.galley.size())),
+            "{g} внутри рейки"
+        );
+    }
+    assert!(!out.has_text("Проект"), "название заголовка скрыто");
+
+    // Обратно — кнопкой развернуть (в рейке ею служит заголовок).
+    let button = button_rect(&out, "Развернуть панель").expect("кнопка разворачивания");
+    s.settle(ev::click(button.center(), Modifiers::NONE));
+    let out = s.settle_anim();
+    assert_eq!(s.state.mode("t"), NavMode::Expanded);
+    assert_eq!(s.mode_changes, 2);
+    assert!(out.has_text("Проект"));
+    // Без `collapsible` кнопки нет.
+    let mut plain = Stand::with_sidebar(
+        sample(),
+        [320.0, 420.0],
+        Sidebar::new("t")
+            .style(st)
+            .header(Header::new("Проект").logo(Glyph::new("H"))),
+    );
+    let out = plain.frame(vec![]);
+    assert!(button_rect(&out, "Свернуть панель").is_none());
+}
+
+#[test]
+fn mini_hides_labels_and_numeric_badges() {
+    let st = style();
+    let mut s = Stand::new([320.0, 420.0]);
+    let out = s.set_mode(NavMode::Mini);
+    for t in [
+        "Обзор",
+        "Утечки",
+        "Журнал",
+        "Настройки",
+        "Анализ",
+        "Сервис",
+        "3",
+    ] {
+        assert!(!out.has_text(t), "{t} в рейке не рисуется");
+    }
+    assert!(out.has_text("O") && out.has_text("J"), "значки на месте");
+    // Число бейджа стало точкой того же вида, внутри строки.
+    let leaks = row_rect(&out, "Утечки");
+    let dots: Vec<_> = circles(&out)
+        .into_iter()
+        .filter(|c| c.fill == st.critical)
+        .collect();
+    assert_eq!(dots.len(), 1, "точка вместо числа");
+    let dot = Rect::from_center_size(dots[0].center, egui::Vec2::splat(2.0 * dots[0].radius));
+    assert!(inside(leaks, dot), "точка внутри строки: {dot:?}");
+    // Заголовок группы стал тонким разделителем между группами.
+    let (top, bottom) = (
+        row_rect(&out, "Папка").bottom(),
+        row_rect(&out, "Журнал").top(),
+    );
+    let used = s.last().used_rect;
+    let sep: Vec<_> = hlines(&out, st.line)
+        .into_iter()
+        .filter(|(y, _, _)| *y >= top - 0.5 && *y <= bottom + 0.5)
+        .collect();
+    assert_eq!(sep.len(), 1, "один разделитель между группами: {sep:?}");
+    let (_, x0, x1) = sep[0];
+    assert!(
+        x0 >= used.left() - 0.01 && x1 <= used.right() + 0.01,
+        "внутри рейки"
+    );
+    // Имена строк остаются в AccessKit.
+    assert!(row_rect(&out, "Журнал").is_finite());
+}
+
+#[test]
+fn mini_item_without_icon_shows_first_letter() {
+    let nav = Nav::new().group(
+        Group::new("Г")
+            .item(Item::new("Обзор", Act::Overview).icon(Glyph::new("O")))
+            .item(Item::new("журнал", Act::Log)),
+    );
+    let st = style();
+    let mut s = Stand::with(nav, [320.0, 420.0]);
+    let out = s.set_mode(NavMode::Mini);
+    assert!(!out.has_text("журнал"));
+    let x = glyph_center_x(&out, "Ж");
+    let axis = s.last().used_rect.left() + st.mini_width / 2.0;
+    assert!((x - axis).abs() <= 0.5 + 1e-3, "буква на оси: {x} / {axis}");
+    assert!((glyph_center_x(&out, "O") - axis).abs() <= 0.5 + 1e-3);
+}
+
+#[test]
+fn mini_children_open_in_popup_and_select() {
+    let mut s = Stand::new([320.0, 420.0]);
+    s.set_mode(NavMode::Mini);
+    assert!(!s.frame(vec![]).has_text("Лист"), "дети не строками");
+
+    // Клик по пункту с действием и детьми: выбор и всплывающий список.
+    let out = s.click("B");
+    assert_eq!(s.actions, [Act::Branch]);
+    assert!(out.has_text("Лист"), "всплывающий список детей");
+    let row = row_rect(&out, "Ветка");
+    let leaf = out.find_text("Лист").expect("пункт списка");
+    assert!(leaf.pos.x >= row.right() - 0.5, "список справа от рейки");
+    let out = s.settle_anim();
+    assert!(out.has_text("Лист"), "список открыт и в простое");
+    assert_eq!(
+        out.repaint_delay(),
+        Duration::MAX,
+        "открытый список не просит кадров"
+    );
+
+    // Выбор ребёнка: `selected`, действие, список закрыт.
+    let out = s.click("Лист");
+    assert_eq!(s.actions, [Act::Branch, Act::Leaf]);
+    assert_eq!(s.state.selected(), Some(&id("Анализ/Ветка/Лист")));
+    assert!(!out.has_text("Лист"), "список закрылся");
+
+    // Клавиатура: Tab — на предка выбранного, Down — к контейнеру,
+    // Right открывает список и уводит фокус в первый пункт.
+    let out = s.key(Key::Tab);
+    assert_eq!(focused_label(&out).as_deref(), Some("Ветка"));
+    s.key(Key::ArrowDown);
+    let out = s.key(Key::ArrowRight);
+    assert!(out.has_text("Вложенный"), "Right открыл список");
+    assert_eq!(focused_label(&out).as_deref(), Some("Вложенный"));
+    assert_eq!(s.actions.len(), 2, "контейнер без действия");
+
+    // Esc закрывает список и возвращает фокус на строку рейки.
+    let out = s.key(Key::Escape);
+    assert!(!out.has_text("Вложенный"));
+    assert_eq!(focused_label(&out).as_deref(), Some("Папка"));
+
+    // Enter тоже открывает; Enter в списке выбирает.
+    let out = s.key(Key::Enter);
+    assert!(out.has_text("Вложенный"), "Enter открыл список");
+    assert_eq!(focused_label(&out).as_deref(), Some("Вложенный"));
+    let out = s.key(Key::Enter);
+    assert_eq!(s.actions, [Act::Branch, Act::Leaf, Act::Nested]);
+    assert_eq!(s.state.selected(), Some(&id("Анализ/Папка/Вложенный")));
+    assert!(!out.has_text("Вложенный"), "список закрылся");
+    assert_eq!(focused_label(&out).as_deref(), Some("Папка"));
+
+    // Клик по контейнеру только открывает и закрывает список.
+    let out = s.click("P");
+    assert!(out.has_text("Вложенный"));
+    let out = s.click("P");
+    assert!(!out.has_text("Вложенный"));
+    assert_eq!(s.actions.len(), 3);
+}
+
+#[test]
+fn selected_deep_item_marks_top_level_ancestor_in_mini() {
+    let st = style();
+    let mut s = Stand::new([320.0, 420.0]);
+    s.state.select(&id("Анализ/Папка/Вложенный"));
+    let out = s.set_mode(NavMode::Mini);
+    let row = row_rect(&out, "Папка");
+    let sel = out.rects_with_fill(st.selected_bg);
+    assert_eq!(sel.len(), 1, "одна подложка");
+    assert!(inside(row, sel[0].rect), "на предке верхнего уровня");
+    let accent = out.rects_with_fill(st.accent);
+    assert_eq!(accent.len(), 1, "единственная акцентная заливка — метка");
+    assert!(accent[0].rect.width() <= 2.0 + 1e-3, "метка 2 px");
+    assert!(inside(row, accent[0].rect));
+    assert_eq!(s.state.selected(), Some(&id("Анализ/Папка/Вложенный")));
+}
+
+#[test]
+fn hidden_draws_nothing_and_reports_zero_width() {
+    let mut s = Stand::new([320.0, 420.0]);
+    let out = s.set_mode(NavMode::Hidden);
+    assert!(out.texts().is_empty(), "{:?}", out.texts());
+    assert!(out.rects().is_empty());
+    assert!(
+        nodes(&out)
+            .iter()
+            .all(|(_, n)| n.role() != Role::TreeItem && n.role() != Role::Tree),
+        "строк нет и в AccessKit"
+    );
+    let last = s.last();
+    assert_eq!(last.used_rect.width(), 0.0);
+    assert_eq!(last.width, 0.0);
+    for k in [Key::Tab, Key::ArrowDown, Key::Enter] {
+        s.key(k);
+    }
+    assert!(s.actions.is_empty());
+    assert_eq!(s.state.mode("t"), NavMode::Hidden, "сама не возвращается");
+    assert_eq!(s.mode_changes, 0);
+    // Наведение на край без `auto_hide` ничего не делает.
+    s.settle(vec![Event::PointerMoved(Pos2::new(1.0, 100.0))]);
+    assert_eq!(s.state.mode("t"), NavMode::Hidden);
+    assert_eq!(out.repaint_delay(), Duration::MAX);
+}
+
+#[test]
+fn auto_hide_reveals_on_edge_hover() {
+    let st = style();
+    // Без флага зоны нет.
+    let mut s = Stand::new([320.0, 420.0]);
+    let out = s.set_mode(NavMode::Hidden);
+    assert!(out.rects().is_empty());
+
+    let sidebar = Sidebar::new("t").style(st).auto_hide(true);
+    let mut s = Stand::with_sidebar(sample(), [320.0, 420.0], sidebar);
+    s.set_mode(NavMode::Mini);
+    let out = s.set_mode(NavMode::Hidden);
+    let zone = s.last().used_rect;
+    assert!((zone.width() - 4.0).abs() < 1e-3, "зона 4 pt: {zone:?}");
+    assert_eq!(zone.left(), 0.0, "у края");
+    let fills = out.rects_with_fill(st.line);
+    assert_eq!(fills.len(), 1, "зона нарисована");
+    assert!(inside(zone, fills[0].rect));
+    assert!(out.texts().is_empty());
+    assert_eq!(s.mode_changes, 0);
+
+    // Наведение возвращает прежний видимый режим.
+    s.settle(vec![Event::PointerMoved(Pos2::new(2.0, 100.0))]);
+    assert_eq!(s.state.mode("t"), NavMode::Mini);
+    assert_eq!(s.mode_changes, 1);
+    let out = s.settle_anim();
+    assert!(out.has_text("O"));
+    assert!((s.last().width - st.mini_width).abs() < 0.5);
+}
+
+#[test]
+fn width_animation_settles_and_requests_no_more_frames() {
+    let st = style();
+    let mut s = Stand::with_sidebar(sample(), [320.0, 420.0], collapsible());
+    let out = s.settle_anim();
+    assert_eq!(out.repaint_delay(), Duration::MAX);
+    assert_eq!(s.last().width, st.width);
+
+    for (mode, target) in [
+        (NavMode::Mini, st.mini_width),
+        (NavMode::Expanded, st.width),
+    ] {
+        s.state.set_mode("t", mode);
+        // Кадр смены ещё рисует прежнюю ширину (так считает egui), дальше —
+        // промежуточные значения.
+        let out = s.frame(vec![]);
+        assert!(out.repaint_delay() < Duration::MAX, "пока движется — кадры");
+        let out = s.frame(vec![]);
+        let w = s.last().width;
+        assert!(
+            w > st.mini_width + 0.5 && w < st.width - 0.5,
+            "{mode:?}: ширина анимируется, {w}"
+        );
+        assert!(out.repaint_delay() < Duration::MAX, "пока движется — кадры");
+        let out = s.settle_anim();
+        assert_eq!(s.last().width, target, "{mode:?}");
+        assert!((s.last().used_rect.width() - target).abs() < 0.5);
+        assert_eq!(
+            out.repaint_delay(),
+            Duration::MAX,
+            "{mode:?}: после анимации кадров нет"
+        );
+    }
+}
+
+#[test]
+fn resize_respects_min_max_snap() {
+    let st = style();
+    // Без `resizable` кромки нет.
+    let mut s = Stand::new([600.0, 420.0]);
+    let edge = s.last().used_rect.right() - 2.0;
+    s.drag(Pos2::new(edge, 200.0), Pos2::new(edge + 40.0, 200.0));
+    assert_eq!(s.state.width("t"), None);
+
+    let sidebar = Sidebar::new("t").style(st).resizable(true).snap(Some(10.0));
+    let mut s = Stand::with_sidebar(sample(), [600.0, 420.0], sidebar);
+    let y = 200.0;
+    let edge = |s: &Stand| s.last().used_rect.right() - 2.0;
+    let out = s.settle(vec![Event::PointerMoved(Pos2::new(edge(&s), y))]);
+    assert_eq!(out.cursor_icon(), CursorIcon::ResizeHorizontal);
+
+    let e = edge(&s);
+    s.drag(Pos2::new(e, y), Pos2::new(e + 37.0, y));
+    assert_eq!(s.state.width("t"), Some(260.0), "224 + 37 → шаг 10");
+    assert_eq!(s.last().width, 260.0);
+    assert!((s.last().used_rect.width() - 260.0).abs() < 0.5);
+
+    let e = edge(&s);
+    s.drag(Pos2::new(e, y), Pos2::new(e + 1000.0, y));
+    assert_eq!(s.state.width("t"), Some(st.max_width));
+    let e = edge(&s);
+    s.drag(Pos2::new(e, y), Pos2::new(e - 1000.0, y));
+    assert_eq!(s.state.width("t"), Some(st.min_width));
+    assert!(
+        s.actions.is_empty(),
+        "перетаскивание кромки не выбирает строку"
+    );
+
+    // В рейке ширина не тянется.
+    s.set_mode(NavMode::Mini);
+    let e = edge(&s);
+    s.drag(Pos2::new(e, y), Pos2::new(e + 100.0, y));
+    assert_eq!(s.state.width("t"), Some(st.min_width));
+
+    // Справа кромка — у левого края, тянуть надо влево.
+    let sidebar = Sidebar::new("t")
+        .style(st)
+        .side(egui_nav::Side::Right)
+        .resizable(true);
+    let mut s = Stand::with_sidebar(sample(), [600.0, 420.0], sidebar);
+    let e = s.last().used_rect.left() + 2.0;
+    s.drag(Pos2::new(e, y), Pos2::new(e - 40.0, y));
+    assert_eq!(s.state.width("t"), Some(264.0));
+}
+
+#[test]
+fn min_greater_than_max_and_nan_width_are_safe() {
+    for snap in [
+        None,
+        Some(f32::NAN),
+        Some(-5.0),
+        Some(0.0),
+        Some(f32::INFINITY),
+    ] {
+        let mut st = style();
+        st.min_width = 400.0;
+        st.max_width = 100.0;
+        st.width = f32::NAN;
+        st.mini_width = f32::NAN;
+        let sidebar = Sidebar::new("t").style(st).resizable(true).snap(snap);
+        let mut s = Stand::with_sidebar(sample(), [600.0, 420.0], sidebar);
+        s.state.set_width("t", f32::NAN);
+        s.settle_anim();
+        let ok = |w: f32| w.is_finite() && (100.0..=400.0).contains(&w);
+        assert!(ok(s.last().width), "{snap:?}: {}", s.last().width);
+        let e = s.last().used_rect.right() - 2.0;
+        s.drag(Pos2::new(e, 200.0), Pos2::new(e + 50.0, 200.0));
+        let stored = s.state.width("t").expect("кромка записала ширину");
+        assert!(ok(stored), "{snap:?}: {stored}");
+        assert!(s.last().used_rect.is_finite());
+        let out = s.set_mode(NavMode::Mini);
+        let w = s.last().width;
+        assert!(w.is_finite() && w > 0.0, "{snap:?}: рейка {w}");
+        for r in out.rects() {
+            assert!(r.rect.is_finite());
+        }
+    }
+}
+
+#[test]
+fn tooltips_only_when_enabled() {
+    for on in [false, true] {
+        let sidebar = Sidebar::new("t").style(style()).tooltips_in_mini(on);
+        let mut s = Stand::with_sidebar(sample(), [320.0, 420.0], sidebar);
+        // В развёрнутой панели подсказок нет ни с флагом, ни без.
+        let p = s.center_of("Обзор");
+        s.frame(vec![Event::PointerMoved(p)]);
+        let out = s.settle_anim();
+        let n = out.texts().iter().filter(|t| *t == "Обзор").count();
+        assert_eq!(n, 1, "on={on}: подпись без подсказки");
+
+        s.set_mode(NavMode::Mini);
+        let p = s.center_of("O");
+        s.frame(vec![Event::PointerMoved(p)]);
+        let out = s.settle_anim();
+        assert_eq!(out.has_text("Обзор"), on, "on={on}");
+        if on {
+            assert_eq!(
+                out.repaint_delay(),
+                Duration::MAX,
+                "показанная подсказка не просит кадров"
+            );
+            let tip = out.find_text("Обзор").expect("подсказка");
+            assert!(
+                tip.pos.x >= s.last().used_rect.right() - 0.5,
+                "подсказка справа от рейки: {:?}",
+                tip.pos
+            );
+        }
+    }
+}
+
+#[test]
+fn mode_and_width_are_per_view() {
+    let rig = Rig::new([800.0, 420.0]).warmed_up().with_accesskit();
+    let nav = sample();
+    let mut state = NavState::default();
+    let a = Sidebar::new("a")
+        .style(style())
+        .collapsible(true)
+        .header(Header::new("А"));
+    let b = Sidebar::new("b")
+        .style(style())
+        .collapsible(true)
+        .header(Header::new("Б"));
+    state.set_mode("a", NavMode::Mini);
+    state.set_width("b", 300.0);
+    let run = |events: Vec<Event>, state: &mut NavState| {
+        let mut outs = None;
+        // Два вида рядом, у каждого своя колонка во всю высоту.
+        let column = |x: f32| {
+            egui::UiBuilder::new().max_rect(Rect::from_min_size(
+                Pos2::new(x, 0.0),
+                egui::vec2(400.0, 420.0),
+            ))
+        };
+        let f = rig.frame(events, |ui| {
+            let oa = ui.scope_builder(column(0.0), |ui| a.show(ui, &nav, state));
+            let ob = ui.scope_builder(column(400.0), |ui| b.show(ui, &nav, state));
+            outs = Some((oa.inner, ob.inner));
+        });
+        let (oa, ob) = outs.expect("кадр");
+        (f, oa, ob)
+    };
+    let mut last = run(vec![], &mut state);
+    for _ in 0..40 {
+        last = run(vec![], &mut state);
+    }
+    let (out, oa, ob) = last;
+    assert_eq!(oa.width, style().mini_width);
+    assert_eq!(ob.width, 300.0);
+
+    // Развернуть «a» её кнопкой: «b» не меняется, ширина «a» своя.
+    let button = button_rect(&out, "Развернуть панель").expect("кнопка вида a");
+    run(ev::click(button.center(), Modifiers::NONE), &mut state);
+    let mut last = run(vec![], &mut state);
+    for _ in 0..40 {
+        last = run(vec![], &mut state);
+    }
+    let (_, oa, ob) = last;
+    assert_eq!(state.mode("a"), NavMode::Expanded);
+    assert_eq!(state.mode("b"), NavMode::Expanded);
+    assert_eq!(oa.width, style().width, "не ширина вида b");
+    assert_eq!(ob.width, 300.0);
+    assert_eq!(state.width("a"), None);
+}
+
+#[test]
+fn modified_arrows_keep_focus_in_panel() {
+    // egui сам переводит фокус только по стрелкам без модификаторов, а
+    // панель модифицированные стрелки не берёт (оставляет приложению):
+    // фокус остаётся на строке.
+    let mut s = Stand::new([320.0, 420.0]);
+    s.key(Key::Tab);
+    let out = s.key(Key::ArrowDown);
+    assert_eq!(focused_label(&out).as_deref(), Some("Обзор"));
+    let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+    for key in [
+        Key::ArrowDown,
+        Key::ArrowUp,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+    ] {
+        let out = s.settle(vec![
+            Event::ModifiersChanged(ctrl),
+            ev::key_event(key, true, ctrl),
+            ev::key_event(key, false, ctrl),
+            Event::ModifiersChanged(Modifiers::NONE),
+        ]);
+        assert_eq!(
+            focused_label(&out).as_deref(),
+            Some("Обзор"),
+            "Ctrl+{key:?}"
+        );
+        let out = s.settle(vec![
+            Event::ModifiersChanged(Modifiers::ALT),
+            ev::key_event(Key::AltLeft, true, Modifiers::ALT),
+            ev::key_event(key, true, Modifiers::ALT),
+            ev::key_event(key, false, Modifiers::ALT),
+            ev::key_event(Key::AltLeft, false, Modifiers::NONE),
+            Event::ModifiersChanged(Modifiers::NONE),
+        ]);
+        assert_eq!(focused_label(&out).as_deref(), Some("Обзор"), "Alt+{key:?}");
+    }
+    assert!(s.actions.is_empty());
+    assert!(!s.state.is_open(&id("Анализ/Ветка")));
 }

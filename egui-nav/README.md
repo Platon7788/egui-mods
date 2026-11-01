@@ -3,10 +3,28 @@
 A navigation panel for [egui](https://github.com/emilk/egui) 0.37: `Sidebar`,
 `Rail` and `Switcher` sharing one data model and one icon axis.
 
-Work in progress: `Sidebar` is available in its expanded mode (rows, groups,
-selection, keyboard with a single Tab stop, AccessKit, scrolling with a pinned
-bottom group). Collapsing to a rail, shortcuts, `Rail` and `Switcher` land in
-the following stages.
+Work in progress: `Sidebar` is available (rows, groups, selection, keyboard
+with a single Tab stop, AccessKit, scrolling with a pinned bottom group) in
+three modes: `Expanded`, `Mini` (an icon rail) and `Hidden`. Shortcuts, the
+theme bridge, `Rail` and `Switcher` land in the following stages.
+
+- Modes are stored per view in `NavState` (`set_mode(view, mode)`); the width
+  change between modes is animated with `animate_value_with_time` and stops
+  by itself. `NavOutput::width` is the width to give your panel this frame.
+- In `Mini` icons stay on the same axis as in `Expanded`; labels and numeric
+  badges are hidden (a count becomes a dot), group headers become a thin
+  separator, an item without an icon shows the first letter of its label, and
+  a selected nested item marks its top-level ancestor. Children of an item
+  open in an `egui::Popup` list (click, `Right`, `Enter`; `Esc` returns focus
+  to the rail).
+- `Hidden` draws nothing and reports zero width.
+- Opt-in builders (all off by default): `.collapsible(true)` — a header button
+  toggles `Expanded`/`Mini` and sets `NavOutput::mode_changed`;
+  `.tooltips_in_mini(true)` — item names next to rail rows;
+  `.resizable(true)` with `.snap(Some(step))` — drag the inner 4 pt edge; the
+  width is clamped to `min_width..=max_width` and stored in `NavState`;
+  `.auto_hide(true)` — in `Hidden` a 4 pt zone at the edge brings back the
+  last visible mode on hover.
 
 - Icon centres sit on one vertical axis in every mode and at every depth.
 - All numeric style fields are sanitised: `NaN`, infinities and negatives do
