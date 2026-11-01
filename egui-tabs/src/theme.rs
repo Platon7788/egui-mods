@@ -9,6 +9,10 @@ use crate::Badge;
 pub struct TabTheme {
     /// Фон полосы вкладок (пространство под неактивными).
     pub strip_bg: Color32,
+    /// Непрозрачность полосы вкладок, `0..=1` (`1` — как раньше). Множитель
+    /// к альфе `strip_bg`: полоса просвечивает, вкладки, подписи и крестики
+    /// остаются непрозрачными.
+    pub strip_opacity: f32,
     /// Заливка кнопок в strip (`+`, `▾`).
     /// Заливка вкладки не отсюда: берётся из `TabItem::tab_color()`
     /// или из [`Self::accent`] (базовый цвет активной), для неактивных —
@@ -117,12 +121,26 @@ pub struct TabTheme {
     pub active_accent_alpha: f32,
 }
 
+impl TabTheme {
+    /// Заливка полосы вкладок с учётом `strip_opacity` (нечисло — как `1`).
+    #[must_use]
+    pub fn strip_fill(&self) -> Color32 {
+        let o = if self.strip_opacity.is_finite() {
+            self.strip_opacity.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self.strip_bg.gamma_multiply(o)
+    }
+}
+
 impl Default for TabTheme {
     fn default() -> Self {
         Self {
             // Лента заметно темнее активной вкладки (`active_bg`): силуэт
             // трапеции читается и «перетекает» в контент.
             strip_bg: Color32::from_gray(18),
+            strip_opacity: 1.0,
             tab_bg: Color32::from_gray(36),
             tab_bg_hover: Color32::from_gray(48),
             separator: Color32::from_black_alpha(80),

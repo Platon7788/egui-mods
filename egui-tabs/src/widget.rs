@@ -1912,7 +1912,7 @@ impl<T: TabItem> TabControl<T> {
         let base_id = self.base_id;
         let painter = ui.painter_at(strip_rect);
         let region_painter = painter.with_clip_rect(self.region);
-        painter.rect_filled(strip_rect, CornerRadius::ZERO, theme.strip_bg);
+        painter.rect_filled(strip_rect, CornerRadius::ZERO, theme.strip_fill());
         let pc = TabPaint {
             g,
             theme,
@@ -2047,7 +2047,7 @@ impl<T: TabItem> TabControl<T> {
         // Область обычных вкладок + кромка AA: для целиком видимых вкладок.
         let ppp = ui.pixels_per_point();
         let region_fp = painter.with_clip_rect(clip_with_feather(self.region, g.feather, ppp));
-        painter.rect_filled(strip_rect, CornerRadius::ZERO, theme.strip_bg);
+        painter.rect_filled(strip_rect, CornerRadius::ZERO, theme.strip_fill());
         // Горизонталь активной вкладки (привязана к пикселям) — для разрыва
         // разделителя под ней.
         let mut active_x: Option<(f32, f32)> = None;

@@ -463,3 +463,23 @@ fn icon_color_is_independent_from_caption_and_updates_for_regular_and_pinned_tab
         }
     }
 }
+
+#[test]
+fn strip_opacity_scales_only_the_strip_fill() {
+    let mut t = TabTheme::default();
+    assert_eq!(
+        t.strip_fill(),
+        t.strip_bg,
+        "по умолчанию полоса непрозрачна"
+    );
+    t.strip_opacity = 0.5;
+    let f = t.strip_fill();
+    assert!(
+        f.a() > 0 && f.a() < t.strip_bg.a(),
+        "альфа уменьшена: {f:?}"
+    );
+    t.strip_opacity = f32::NAN;
+    assert_eq!(t.strip_fill(), t.strip_bg, "нечисло — как 1");
+    t.strip_opacity = -3.0;
+    assert_eq!(t.strip_fill().a(), 0, "меньше нуля — полностью прозрачна");
+}
