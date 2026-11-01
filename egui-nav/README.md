@@ -101,13 +101,24 @@ edge, which a framed panel would swallow.
 | `.collapsible(bool)` | off | A header button toggles `Expanded` / `Mini` and sets `mode_changed` |
 | `.toggle_labels(collapse, expand)` | «Свернуть панель» / «Развернуть панель» | Accessible names of that button |
 | `.shortcuts(bool)` | **on** | Handle `Item::shortcut` (see notes) |
-| `.side(Side)` | `Left` | Selection mark sits at the outer edge; collapse chevron points to it |
+| `.side(Side)` | `Left` | Selection mark sits at the outer edge; collapse chevron points to it; resize edge and popups/tooltips swap sides (see "`Side::Right` and the icon axis") |
 | `.resizable(bool)` | off | Drag the inner 4 pt edge in `Expanded`; width clamped to `min_width..=max_width`, stored in `NavState` (mouse only, not a Tab stop) |
 | `.snap(Option<f32>)` | none | Width step while dragging (`None`, `0`, negative, `NaN`: no snapping) |
 | `.auto_hide(bool)` | off | In `Hidden` a 4 pt edge zone brings back the last visible mode on hover |
 | `.tooltips_in_mini(bool)` | off | Item name tooltip to the right of a rail row |
 
 ## Behaviour
+
+- **`Side::Right` and the icon axis.** The icon axis is always measured from
+  the panel's **left** edge (`row.left() + mini_width / 2`), also on a
+  right-docked panel; `Side::Right` only moves the selection mark, the
+  collapse chevron, the resize edge and the popup/tooltip side to the outer
+  (right) edge. Rows start at the panel's left edge, so on a right-docked
+  panel the icons are at a fixed distance from the *left* edge: while the width
+  animates (mode change, drag) they move on screen with that edge instead of
+  staying next to the window border. At rest, in both `Expanded` and `Mini`,
+  the icons are on the same axis relative to the panel. Known limitation: the
+  axis is not mirrored for `Side::Right`; an optimisation review is planned.
 
 - **Modes** are stored per view in `NavState` (`set_mode(view, mode)`; the view
   key is the `Sidebar::new` salt, `Sidebar::new("main")` is `"main"`). The width
