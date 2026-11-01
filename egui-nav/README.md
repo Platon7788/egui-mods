@@ -82,8 +82,8 @@ edge, which a framed panel would swallow.
 | Item | What it is |
 |------|------------|
 | `Nav<A>` | Tree: `.group(Group)`, `.pinned_bottom(Group)`, `find(&action) -> Option<NavId>`, `flatten() -> Vec<FlatItem>` (visible items with label paths: feed a command palette) |
-| `Group<A>` | Title + items; `.item .icon .action .badge .collapsible .with_id`. An empty title (`Group::new("")`) has no header row and is always expanded (meant for `pinned_bottom`) |
-| `Item<A>` | Label + action; `Item::container(label)` only expands. `.icon .badge .shortcut .tooltip .enabled .visible .child .with_id` |
+| `Group<A>` | Title + items; `.item .icon .action .badge .collapsible .with_id .draggable`. An empty title (`Group::new("")`) has no header row and is always expanded (meant for `pinned_bottom`) |
+| `Item<A>` | Label + action; `Item::container(label)` only expands. `.icon .badge .shortcut .tooltip .enabled .visible .child .with_id .draggable .accepts_drop` |
 | `Glyph` | Icon glyph text + optional `FontId` (`Glyph::MAX_SIZE` = 16 pt; larger is clamped) |
 | `Badge`, `BadgeKind` | `Badge::count(n)` / `Badge::dot()` with `.warning()` / `.critical()` |
 | `NavId` | Item identity: explicit `with_id`, or the label path (`Analysis/Frames`, repeats get `#1`, `#2`) |
@@ -92,7 +92,8 @@ edge, which a framed panel would swallow.
 | `NavStyle`, `Side` | Metrics and colours (`from_visuals`; every number is sanitised), `Left` / `Right` |
 | `Sidebar` | The view: `Sidebar::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` |
 | `Rail` | Section rail: `Rail::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` (see "`Rail`") |
-| `NavOutput<A>` | `action`, `selected_changed`, `mode_changed`, `width`, `used_rect` |
+| `NavOutput<A>` | `action`, `selected_changed`, `mode_changed`, `width`, `used_rect`, `reorder` |
+| `Reorder`, `DropPosition` | A dropped move: `moved`, `target`, `position` (`Before` / `After` / `Into`); see "Reordering" |
 
 ### `Sidebar` builders
 
@@ -108,6 +109,7 @@ edge, which a framed panel would swallow.
 | `.snap(Option<f32>)` | none | Width step while dragging (`None`, `0`, negative, `NaN`: no snapping) |
 | `.auto_hide(bool)` | off | In `Hidden` a 4 pt edge zone brings back the last visible mode on hover |
 | `.tooltips_in_mini(bool)` | off | Item name tooltip to the right of a rail row |
+| `.reorder(bool)` | off | Drag-and-drop reordering of `draggable` items and groups, reported in `NavOutput::reorder` (see "Reordering") |
 
 ### `Rail`
 
@@ -183,6 +185,7 @@ view is aligned to the right edge of its `Ui`.
 | `.resizable(bool)` | off | Drag the 4 pt outer edge of the panel in `Expanded`; the panel width is stored in `NavState` (mouse only, not a Tab stop) |
 | `.snap(Option<f32>)` | none | Panel width step while dragging |
 | `.auto_hide(bool)` | off | In `Hidden` a 4 pt edge zone brings back the last visible mode on hover |
+| `.reorder(bool)` | off | Drag `draggable` sections among sections and `draggable` panel items within the tree or onto a section (see "Reordering") |
 
 ## Behaviour
 
@@ -229,11 +232,56 @@ view is aligned to the right edge of its `Ui`.
   rest scrolls. Hostile numbers (`NaN`, infinities, negatives, `min > max`) in
   `NavStyle` do not break the geometry.
 - **Opt-in capabilities.** `collapsible`, `resizable`, `snap`, `auto_hide`,
-  `tooltips_in_mini` are off by default; with them off the panel behaves as if
-  they did not exist. The same holds for `Rail`'s `panel_collapsible`,
-  `resizable`, `snap`, `auto_hide` and `tooltips`.
+  `tooltips_in_mini`, `reorder` are off by default; with them off the panel
+  behaves as if they did not exist. The same holds for `Rail`'s
+  `panel_collapsible`, `resizable`, `snap`, `auto_hide`, `tooltips` and
+  `reorder`.
 - **Idle cost.** No repaint requests while idle; only `animate_*` while a
   value moves, plus one frame after the wanted width changes.
+
+### Reordering
+
+Off by default, and opt-in twice: the view needs `.reorder(true)` **and**
+each node its own flag — `Item::draggable(true)` / `Group::draggable(true)`
+(both default `false`). Without `.reorder(true)` the flags do nothing: rows
+get no drag sense, no state is kept and nothing extra is drawn.
+
+- **The crate never changes your `Nav`.** A drop is reported once, in
+  `NavOutput::reorder` of the release frame, as
+  `Reorder { moved, target, position }`; apply it to your model yourself.
+  Selection, expansion and the active `Rail` section are not touched. Ids
+  without `with_id` are label paths, so moving an item to another group
+  changes its id (and the selected/expanded state stored under the old one):
+  give draggable items `with_id` if that matters.
+- **Gesture.** Press on a draggable row and move past egui's drag threshold;
+  below it the press is an ordinary click (selects, expands). While dragging
+  the dragged row is dimmed, the cursor is `Grabbing`, and the drop place is
+  marked in `NavStyle::accent` without any fill: a 2 px line inside the target
+  row band (`Before` at its top, `After` at its bottom) or a 1 px outline
+  inside the row (`Into`). `Esc` cancels; releasing over no valid target, a
+  secondary-button release or the window losing focus report nothing; if the
+  dragged node disappears from `Nav` mid-drag the drag is cancelled silently.
+  Near the top/bottom edge of a scrolling list the list scrolls (faster
+  closer to the edge; no repaint requests at the scroll limit).
+- **Items** move within their group, across groups and into containers. On an
+  item row: a container (`Item::container` or an item with children) splits
+  into top quarter `Before`, middle `Into`, bottom quarter `After`; other
+  items split into halves `Before` / `After`. On a group row (a `Sidebar`
+  group header, a `Rail` section) the whole row is `Into` that group (where
+  among its items is your choice — typically the end). Not targets: the item
+  itself and its subtree, disabled rows, items with `accepts_drop(false)` (no
+  `Before`/`After` either). `Before`/`After` that would not change the order
+  (e.g. right after the previous sibling) are still reported.
+- **Groups** (`Group::draggable`) move among groups: over any row of another
+  group (in `Rail` only over the section rail), `Before` in the upper half of
+  that group's band, `After` in the lower half; never `Into`.
+- **Pinned bottom group** never moves and by default takes no part: its items
+  are neither dragged nor targets. `Group::draggable(true)` on the pinned
+  group lets its items join (sources with `Item::draggable`, targets by
+  `accepts_drop`).
+- **Not covered:** items inside the `Mini` children popup are not draggable;
+  dragging between different views/panels is not supported; keyboard-only
+  reordering is not implemented (possible opt-in future work).
 
 ## What it looks like
 

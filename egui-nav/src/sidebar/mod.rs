@@ -39,6 +39,7 @@ use crate::common::{
     NavOutput, PINNED_GAP, keyboard, label_of, resize, shortcut, take_keys, width,
 };
 use crate::model::{Nav, NavId};
+use crate::reorder;
 use crate::rows::Row;
 use crate::state::{NavMode, NavState};
 use crate::style::{NavStyle, Side};
@@ -87,6 +88,7 @@ pub struct Sidebar {
     snap: Option<f32>,
     auto_hide: bool,
     tooltips_in_mini: bool,
+    reorder: bool,
     toggle_labels: [String; 2],
 }
 
@@ -110,8 +112,22 @@ impl Sidebar {
             snap: None,
             auto_hide: false,
             tooltips_in_mini: false,
+            reorder: false,
             toggle_labels: header::default_toggle_labels(),
         }
+    }
+
+    /// Перетаскивание порядка мышью (по умолчанию выключено; без него у
+    /// строк нет чувствительности к перетаскиванию, нет состояния и
+    /// рисования). Перетаскиваются только пункты с `Item::draggable(true)`
+    /// (в своей группе и между группами) и группы с `Group::draggable(true)`
+    /// (среди групп); брошенная перестановка приходит один раз в
+    /// `NavOutput::reorder`, а `Nav`, выбор и раскрытие вид не меняет —
+    /// порядок применяет приложение. Правила целей — в README («Reordering»).
+    #[must_use]
+    pub fn reorder(mut self, on: bool) -> Self {
+        self.reorder = on;
+        self
     }
 
     /// Доступные имена (AccessKit) кнопки сворачивания: «свернуть» в
@@ -261,6 +277,7 @@ impl Sidebar {
                 mode_changed: h.revealed,
                 width: h.wanted,
                 used_rect: h.rect,
+                reorder: None,
             };
         }
         let mini = mode == NavMode::Mini;
@@ -368,6 +385,10 @@ impl Sidebar {
             pos2(lay.right(), pinned_rect.top()),
         );
 
+        // Перетаскивание порядка — только при `reorder(true)`.
+        let dnd = self
+            .reorder
+            .then(|| reorder::Frame::begin(&ctx, self.id, nav, &s.lookup));
         let body = TextStyle::Body.resolve(ui.style());
         let look = Look {
             style: &style,
@@ -383,6 +404,7 @@ impl Sidebar {
             mini,
             role: Role::TreeItem,
             indent_base: 1,
+            dnd: dnd.as_ref(),
         };
         ui.painter()
             .with_clip_rect(clip)
@@ -486,6 +508,9 @@ impl Sidebar {
                 .show(&mut scroll_ui, |ui| {
                     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                     draw(ui, &main);
+                    if let Some(d) = &dnd {
+                        d.autoscroll(ui);
+                    }
                 });
         }
         if pinned_h > 0.0 {
@@ -504,6 +529,8 @@ impl Sidebar {
             pinned_ui.add_space(PINNED_GAP);
             draw(&mut pinned_ui, &pinned);
         }
+        // Итог перетаскивания — после всех строк: отметка или перестановка.
+        let reorder = dnd.as_ref().and_then(|d| d.finish(ui, &s.lookup, &style));
 
         // 5. Клик, выбор в списке, кнопка, кромка: состояние меняется после
         // рисования — один кадр, чтобы показать результат.
@@ -559,6 +586,7 @@ impl Sidebar {
             mode_changed,
             width: anim_w,
             used_rect: rect,
+            reorder,
         }
     }
 }

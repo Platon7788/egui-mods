@@ -151,6 +151,13 @@ pub struct Item<A> {
     pub children: Vec<Item<A>>,
     /// Явный идентификатор; `None` — по пути подписей.
     pub id: Option<NavId>,
+    /// Пункт можно перетаскивать (по умолчанию нет). Действует только у
+    /// вида с `reorder(true)`; см. [`crate::Reorder`].
+    pub draggable: bool,
+    /// Пункт — цель сброса при перетаскивании (по умолчанию да). Читается
+    /// только у вида с `reorder(true)`; `false` — ни `Before`/`After`, ни
+    /// `Into`.
+    pub accepts_drop: bool,
 }
 
 impl<A> Item<A> {
@@ -178,6 +185,8 @@ impl<A> Item<A> {
             visible: true,
             children: Vec::new(),
             id: None,
+            draggable: false,
+            accepts_drop: true,
         }
     }
 
@@ -192,6 +201,23 @@ impl<A> Item<A> {
     #[must_use]
     pub fn badge(mut self, badge: Badge) -> Self {
         self.badge = Some(badge);
+        self
+    }
+
+    /// Можно ли перетаскивать пункт (по умолчанию нет). Без `reorder(true)`
+    /// у вида не действует. Выключенный пункт не перетаскивается.
+    #[must_use]
+    pub fn draggable(mut self, on: bool) -> Self {
+        self.draggable = on;
+        self
+    }
+
+    /// Принимает ли пункт сброс (по умолчанию да): `false` — пункт не цель
+    /// ни для `Before`/`After`, ни для `Into`. Читается только у вида с
+    /// `reorder(true)`.
+    #[must_use]
+    pub fn accepts_drop(mut self, on: bool) -> Self {
+        self.accepts_drop = on;
         self
     }
 
@@ -261,6 +287,10 @@ pub struct Group<A> {
     pub collapsible: bool,
     /// Явный идентификатор; `None` — по заголовку.
     pub id: Option<NavId>,
+    /// Группу (раздел `Rail`) можно перетаскивать среди групп (по умолчанию
+    /// нет); у закреплённой группы — разрешение её пунктам участвовать в
+    /// перетаскивании. Действует только у вида с `reorder(true)`.
+    pub draggable: bool,
 }
 
 impl<A> Group<A> {
@@ -279,7 +309,21 @@ impl<A> Group<A> {
             badge: None,
             collapsible: true,
             id: None,
+            draggable: false,
         }
+    }
+
+    /// Можно ли перетаскивать группу (по умолчанию нет). Обычная группа
+    /// (раздел `Rail`, группа `Sidebar`) тогда перемещается среди групп
+    /// (`Before`/`After`, без `Into`). Закреплённая группа
+    /// ([`Nav::pinned_bottom`]) сама не перемещается никогда; `true` у неё
+    /// лишь пускает её пункты в перетаскивание (источники — с
+    /// `Item::draggable`, цели — по `Item::accepts_drop`). Без `reorder(true)`
+    /// у вида не действует.
+    #[must_use]
+    pub fn draggable(mut self, on: bool) -> Self {
+        self.draggable = on;
+        self
     }
 
     /// Добавляет пункт.

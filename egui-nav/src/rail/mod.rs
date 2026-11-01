@@ -34,6 +34,7 @@ use crate::common::session::Session;
 use crate::common::width::{self, WidthMem};
 use crate::common::{NavOutput, PINNED_GAP, resize, shortcut, take_keys, view_key};
 use crate::model::{Nav, NavId, NodeRef};
+use crate::reorder;
 use crate::state::{NavMode, NavState};
 use crate::style::{NavStyle, Side};
 
@@ -102,6 +103,7 @@ pub struct Rail {
     resizable: bool,
     snap: Option<f32>,
     auto_hide: bool,
+    reorder: bool,
     toggle_labels: [String; 2],
 }
 
@@ -126,8 +128,21 @@ impl Rail {
             resizable: false,
             snap: None,
             auto_hide: false,
+            reorder: false,
             toggle_labels: header::default_toggle_labels(),
         }
+    }
+
+    /// Перетаскивание порядка мышью (по умолчанию выключено) — как
+    /// `Sidebar::reorder`: разделы рейки с `Group::draggable(true)` — среди
+    /// разделов, пункты панели с `Item::draggable(true)` — внутри дерева и на
+    /// раздел рейки (`Into` — в другой раздел). Результат —
+    /// `NavOutput::reorder`; `Nav`, выбор, раскрытие и активный раздел вид не
+    /// меняет.
+    #[must_use]
+    pub fn reorder(mut self, on: bool) -> Self {
+        self.reorder = on;
+        self
     }
 
     /// Метрики и цвета; без вызова — `NavStyle::from_visuals` текущего `Ui`.
@@ -293,6 +308,7 @@ impl Rail {
                 mode_changed: h.revealed,
                 width: h.wanted,
                 used_rect: h.rect,
+                reorder: None,
             };
         }
         let show_panel = self.panel && mode == NavMode::Expanded;
@@ -397,6 +413,11 @@ impl Rail {
         let painter = ui.painter().with_clip_rect(clip);
         painter.rect_filled(rect, 0.0, style.bg);
 
+        // Перетаскивание порядка — только при `reorder(true)`; одно на рейку
+        // и панель (пункт панели можно бросить на раздел рейки).
+        let dnd = self
+            .reorder
+            .then(|| reorder::Frame::begin(&ctx, self.id, nav, &s.lookup));
         let body = TextStyle::Body.resolve(ui.style());
         let toggle = |id| Toggle {
             id,
@@ -419,6 +440,7 @@ impl Rail {
             mini: true,
             role: Role::Tab,
             indent_base: 1,
+            dnd: dnd.as_ref(),
         };
         let rail_out = draw::paint(
             ui,
@@ -464,6 +486,7 @@ impl Rail {
                 mini: false,
                 role: Role::TreeItem,
                 indent_base: 0,
+                dnd: dnd.as_ref(),
             };
             panel_out = Some(panel::paint(
                 ui,
@@ -476,6 +499,9 @@ impl Rail {
                 self.panel_collapsible.then(|| toggle(toggle_id)),
             ));
         }
+
+        // Итог перетаскивания — после рейки и панели.
+        let reorder = dnd.as_ref().and_then(|d| d.finish(ui, &s.lookup, &style));
 
         // 4. Клик, кнопка, кромка: состояние меняется после рисования —
         // один кадр, чтобы показать результат.
@@ -542,6 +568,7 @@ impl Rail {
             mode_changed,
             width: anim_w,
             used_rect: rect,
+            reorder,
         }
     }
 }

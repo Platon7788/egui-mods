@@ -19,6 +19,7 @@ use egui::{Context, Event, FocusDirection, Key, Rect};
 
 use crate::keys::NavKey;
 use crate::model::{NavId, NavNode, NodeRef};
+use crate::reorder::Reorder;
 use crate::state::NavState;
 
 use lookup::Lookup;
@@ -50,6 +51,10 @@ pub struct NavOutput<A> {
     pub width: f32,
     /// Занятый видом прямоугольник (не шире `Ui`).
     pub used_rect: Rect,
+    /// Перестановка, брошенная в этом кадре (только при `reorder(true)`,
+    /// один раз — в кадре отпускания кнопки над допустимой целью). Вид
+    /// `Nav` и `NavState` не меняет: порядок применяет приложение.
+    pub reorder: Option<Reorder>,
 }
 
 /// Подпись узла: название группы или подпись пункта.

@@ -113,6 +113,9 @@ pub(super) fn paint<A>(
             .show(&mut list_ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 draw(ui, &s.sections, look);
+                if let Some(d) = look.dnd {
+                    d.autoscroll(ui);
+                }
             });
     }
     if pinned_h > 0.0 {

@@ -79,6 +79,9 @@ pub(super) fn paint<A>(
                     clicked = Some(r.id.clone());
                 }
             }
+            if let Some(d) = look.dnd {
+                d.autoscroll(ui);
+            }
         });
     Painted { clicked, toggle }
 }

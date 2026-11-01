@@ -15,15 +15,16 @@ use egui_mods_core::text::{elided_job, ink_centered, line_centered};
 
 use crate::axis::row_geom;
 use crate::model::{Badge, BadgeKind, Glyph, NavId, NavNode, NodeRef};
+use crate::reorder::Frame;
 use crate::rows::{Row, RowKind};
 use crate::style::{NavStyle, Side};
 
 /// Отступ формы строки от краёв панели по горизонтали.
-const INSET_X: f32 = 4.0;
+pub(crate) const INSET_X: f32 = 4.0;
 /// Отступ формы строки сверху и снизу.
-const INSET_Y: f32 = 1.0;
+pub(crate) const INSET_Y: f32 = 1.0;
 /// Скругление формы строки.
-const RADIUS: u8 = 4;
+pub(crate) const RADIUS: u8 = 4;
 /// Ширина метки выбора.
 const MARKER_W: f32 = 2.0;
 /// Ширина места под стрелку раскрытия.
@@ -61,6 +62,9 @@ pub(crate) struct Look<'a> {
     /// Глубина строки без отступа подписи: 1 у `Sidebar` (0 — заголовок
     /// группы), 0 у панели `Rail` (её строки — с нуля, без заголовка).
     pub indent_base: u8,
+    /// Перетаскивание порядка кадра; `None` — `reorder(false)`: строка
+    /// рисуется и чувствует ввод как без этой возможности.
+    pub dnd: Option<&'a Frame>,
 }
 
 /// Строка `row` в прямоугольнике `rect`: отклик, рисунок, узел AccessKit.
@@ -74,14 +78,24 @@ pub(crate) fn paint<A>(
     let st = look.style;
     let id = look.base.with(("row", row.id.as_str()));
     // Roving focus: фокусируется (и попадает в обход Tab) только одна строка.
-    let sense = if !row.enabled {
+    let mut sense = if !row.enabled {
         Sense::hover()
     } else if look.tab_stop.as_ref() == Some(&row.id) {
         Sense::click()
     } else {
         Sense::CLICK
     };
+    // Чувствительность к перетаскиванию — только у перетаскиваемой строки
+    // вида с `reorder(true)`; без фокусируемости сверх той, что уже есть.
+    let draggable = look.dnd.is_some_and(|d| d.draggable(row, node));
+    if draggable {
+        sense |= Sense::DRAG;
+    }
     let resp = ui.interact(rect, id, sense);
+    if let Some(d) = look.dnd {
+        d.track(ui, &resp, row, node, draggable);
+    }
+    let dragged = look.dnd.and_then(Frame::dragged) == Some(&row.id);
     // egui 0.37 сам к фокусу не прокручивает. Фокус приходит стрелками,
     // Tab/Shift+Tab и запросом AccessKit — во всех случаях строка в кадре
     // получения фокуса прокручивается в видимую часть.
@@ -121,6 +135,9 @@ pub(crate) fn paint<A>(
     let hovered = row.enabled && resp.hovered();
     let (text, glyph) = if !row.enabled {
         (st.fg_disabled, st.fg_disabled)
+    } else if dragged {
+        // Перетаскиваемая строка приглушена (цветом внутри формы).
+        (st.fg_dim, st.fg_dim)
     } else if hovered {
         (st.fg_hover, st.accent)
     } else if selected {
