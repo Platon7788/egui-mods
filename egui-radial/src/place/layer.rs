@@ -10,19 +10,16 @@
 //!   `set_state` (иначе он рисуется поверх всего, а попадание получает под
 //!   всем, К3): порядки отрисовки и попадания совпадают.
 //! - Прямоугольник состояния — нарисованное **под указателем** (узел, хаб,
-//!   чип, подложка) либо прямоугольник **за экраном**, когда под указателем
-//!   ничего нет: так `ctx.is_pointer_over_egui()` и
-//!   `egui_wants_pointer_input()` истинны над узлами и ложны над пустым местом
-//!   (К1). `interactable: false` для «пустого» состояния нельзя: такой слой
-//!   выпадает из хит-теста целиком.
+//!   чип, подложка) либо, когда под указателем ничего нет, прямоугольник
+//!   **нулевого размера в центре квадрата** (под хабом): так
+//!   `ctx.is_pointer_over_egui()` и `egui_wants_pointer_input()` истинны над
+//!   узлами и ложны над пустым местом (К1). Заглушка лежит внутри панели, а
+//!   не за экраном: иначе она раздувала бы `ctx.globally_used_rect()` (у
+//!   `Order::Middle`). `interactable: false` для «пустого» состояния нельзя:
+//!   такой слой выпадает из хит-теста целиком.
 
 use egui::{Align2, AreaState, Context, LayerId, Pos2, Rect, Ui, UiBuilder, Vec2};
 use egui_mods_core::sanitize::finite_or;
-
-/// Прямоугольник, который никогда не содержит указатель.
-fn off_screen() -> Rect {
-    Rect::from_min_size(Pos2::new(-1.0e6, -1.0e6), Vec2::ZERO)
-}
 
 /// Корневой `Ui` слоя `layer` на всю `content_rect` (ничего не выделяет).
 pub(crate) fn layer_ui(ctx: &Context, layer: LayerId) -> Ui {
@@ -36,9 +33,9 @@ pub(crate) fn layer_ui(ctx: &Context, layer: LayerId) -> Ui {
 }
 
 /// Внести слой в порядок `Areas` с прямоугольником `hot` (нарисованное под
-/// указателем) или за экраном.
-pub(crate) fn set_state(ctx: &Context, layer: LayerId, hot: Option<Rect>) {
-    let r = hot.unwrap_or_else(off_screen);
+/// указателем) или точкой в центре квадрата панели `square`.
+pub(crate) fn set_state(ctx: &Context, layer: LayerId, hot: Option<Rect>, square: Rect) {
+    let r = hot.unwrap_or_else(|| Rect::from_min_size(square.center(), Vec2::ZERO));
     ctx.memory_mut(|m| {
         m.areas_mut().set_state(
             layer,

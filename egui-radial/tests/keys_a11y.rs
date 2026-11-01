@@ -40,8 +40,13 @@ fn square() -> Rect {
     Rect::from_center_size(C, Vec2::splat(480.0))
 }
 
+/// Цвет контура фокуса — свой, чтобы тесты видели именно `focus_ring`.
+const FOCUS_RING: egui::Color32 = egui::Color32::from_rgb(1, 200, 3);
+
 fn style() -> RadialStyle {
-    RadialStyle::from_visuals(&Visuals::dark())
+    let mut s = RadialStyle::from_visuals(&Visuals::dark());
+    s.focus_ring = FOCUS_RING;
+    s
 }
 
 fn rig() -> Rig {
@@ -383,7 +388,7 @@ fn focus_ring_is_inside_the_shape() {
         out.flat()
             .into_iter()
             .filter_map(|sh| match sh {
-                Shape::Circle(c) if c.stroke.width == 1.0 && c.stroke.color == style().fg_hover => {
+                Shape::Circle(c) if c.stroke.width == 1.0 && c.stroke.color == FOCUS_RING => {
                     Some((c.center, c.radius))
                 }
                 _ => None,
@@ -415,7 +420,7 @@ fn focus_ring_is_inside_the_shape() {
     let pills: Vec<RectShape> = out
         .rects()
         .into_iter()
-        .filter(|r| r.stroke.color == style().fg_hover && r.stroke.width == 1.0)
+        .filter(|r| r.stroke.color == FOCUS_RING && r.stroke.width == 1.0)
         .collect();
     assert_eq!(pills.len(), 1, "контур у одного чипа");
     assert_eq!(pills[0].stroke_kind, StrokeKind::Inside);

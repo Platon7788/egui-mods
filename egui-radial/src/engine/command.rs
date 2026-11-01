@@ -27,17 +27,29 @@ pub(crate) enum Command {
     /// не трогается.
     Expand(TargetKey),
     /// Сочетание клавиш узла или ребёнка `id`: цель в кадре (на странице, панель
-    /// не свёрнута) — как [`Command::Activate`]; иначе — прямое действие по
+    /// не свёрнута, класс не `Hub`) — как [`Command::Activate`]; иначе — прямое действие по
     /// модели без раскрытия (действие — `Action` и выбор, переключатель —
     /// `Toggled`, прочее — ничего).
     Shortcut(RadialId),
     /// Закрыть чипы (Esc, клик вне, AccessKit `Collapse`).
     CloseChips,
     /// Следующая страница по циклу.
-    #[cfg_attr(not(test), expect(dead_code, reason = "клавиатура — Task 10"))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "клавиатурной команды страниц пока нет (только тесты движка)"
+        )
+    )]
     NextPage,
     /// Свернуть/развернуть панель.
-    #[cfg_attr(not(test), expect(dead_code, reason = "сочетания клавиш — Task 10"))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "сворачивание идёт через HubPress (только тесты движка)"
+        )
+    )]
     ToggleCollapse,
     /// Нажатие хаба: в классе `Hub` — `HubClicked` (что показать, решает
     /// приложение), иначе — свернуть/развернуть.
@@ -101,7 +113,10 @@ pub(crate) fn apply<A: Clone>(
                 events.push(RadialEvent::Opened(r.id));
             }
         }
-        Command::Shortcut(id) => shortcut(id, radial, frame, state, input.selection, events),
+        Command::Shortcut(id) => {
+            let hub_only = frame.collapsed || input.class == Class::Hub;
+            shortcut(id, radial, frame, hub_only, state, input.selection, events);
+        }
         Command::CloseChips => state.open = None,
         Command::NextPage => {
             if frame.pages.has_nav() {
@@ -182,11 +197,14 @@ fn shortcut<A: Clone>(
     id: RadialId,
     radial: &Radial<'_, A>,
     frame: &Frame,
+    hub_only: bool,
     state: &mut RadialState,
     selection: Selection,
     events: &mut Vec<RadialEvent<A>>,
 ) {
-    if !frame.collapsed {
+    // Свёрнутая панель и класс `Hub` рисуют только хаб: раскрывать чипы
+    // нельзя — действие напрямую по модели.
+    if !hub_only {
         let in_frame = frame
             .resolve_key(TargetKey::Node(id))
             .or_else(|| frame.resolve_key(TargetKey::Chip(id)));

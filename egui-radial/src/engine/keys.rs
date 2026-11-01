@@ -60,9 +60,18 @@ pub(crate) struct KeyMemory {
     shortcuts: Vec<(KeyboardShortcut, RadialId)>,
     /// В этом кадре был второй Esc (чипов нет): popup закрывается.
     escaped: bool,
+    /// Виджет в фокусе на момент панели в прошлом кадре (`None` — никто).
+    /// egui снимает фокус по Esc ещё в `begin_pass`, поэтому «фокуса нет ни у
+    /// кого» в кадре Esc ещё не значит, что Esc ничей.
+    last_focus: Option<Id>,
 }
 
 impl KeyMemory {
+    /// Запомнить фокус на момент панели (зовётся каждый интерактивный кадр).
+    pub(crate) fn note_focus(&mut self, focused: Option<Id>) {
+        self.last_focus = focused;
+    }
+
     /// Второй Esc в этом кадре (сбрасывает признак).
     pub(crate) fn take_escaped(&mut self) -> bool {
         std::mem::take(&mut self.escaped)
@@ -102,6 +111,10 @@ pub(crate) struct KeyInput {
 /// Хаб фокусируемый в этом кадре (чувство с `FOCUSABLE`).
 #[must_use]
 pub(crate) fn hub_focusable(ctx: &Context, inp: &KeyInput) -> bool {
+    if !inp.enabled {
+        // Выключенная панель — не остановка Tab.
+        return false;
+    }
     match inp.focus {
         Focus::Tab => true,
         // Только пока держит фокус: иначе он — лишняя остановка Tab, а
@@ -114,10 +127,10 @@ pub(crate) fn hub_focusable(ctx: &Context, inp: &KeyInput) -> bool {
 /// Запрос фокуса и `Focus::Off` — до регистрации хаба (тогда `gained_focus`
 /// виден уже в этом кадре).
 pub(crate) fn request(ctx: &Context, inp: &KeyInput) {
-    match inp.focus {
-        Focus::Off => ctx.memory_mut(|m| m.surrender_focus(inp.hub)),
-        _ if inp.request_focus => ctx.memory_mut(|m| m.request_focus(inp.hub)),
-        _ => {}
+    if inp.focus == Focus::Off || !inp.enabled {
+        ctx.memory_mut(|m| m.surrender_focus(inp.hub));
+    } else if inp.request_focus {
+        ctx.memory_mut(|m| m.request_focus(inp.hub));
     }
 }
 
@@ -185,8 +198,11 @@ pub(crate) fn before(
 
     // Esc. Без фильтра (первый кадр фокуса) egui уже снял фокус в
     // `begin_pass`: «был в фокусе» — по прошлому кадру. Popup слушает Esc и
-    // без фокуса, если фокуса нет ни у кого (`escape_unfocused`).
-    if (has || (had && nobody) || (inp.escape_unfocused && nobody))
+    // без фокуса, если фокуса нет ни у кого (`escape_unfocused`) — и не было
+    // в прошлом кадре: иначе этот Esc снял фокус с текстового поля мира
+    // (egui в `begin_pass`) и закрывать popup им же нельзя.
+    let unowned = nobody && mem.last_focus.is_none_or(|f| f == hub);
+    if (has || (had && nobody) || (inp.escape_unfocused && unowned))
         && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
     {
         match frame.open.filter(|_| !inp.hub_only) {
@@ -240,10 +256,11 @@ pub(crate) fn before(
 
 /// После регистрации хаба: фильтр фокуса каждый кадр, кадр на получение
 /// фокуса (фильтр встаёт только со следующего), отказ от фокуса при
-/// `Focus::Off`. Возвращает «хаб в фокусе».
+/// `Focus::Off` и у выключенной панели (фильтр не ставится: Esc и стрелки
+/// идут миру). Возвращает «хаб в фокусе».
 pub(crate) fn after_register(ctx: &Context, inp: &KeyInput) -> bool {
     let hub = inp.hub;
-    if inp.focus == Focus::Off {
+    if inp.focus == Focus::Off || !inp.enabled {
         // Клик фокус в egui 0.37 не даёт, но программный запрос мог.
         ctx.memory_mut(|m| m.surrender_focus(hub));
         return false;

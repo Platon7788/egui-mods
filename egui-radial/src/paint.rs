@@ -677,7 +677,7 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
     }
     fill_shape(p, np.shape, bg, mul(line, a));
     if np.focused {
-        focus_outline(p, np.shape, mul(st.fg_hover, a));
+        focus_outline(p, np.shape, mul(st.focus_ring, a));
     }
 
     let fg = if !np.on {
@@ -805,7 +805,7 @@ fn paint_hub<A>(sc: &Scene<'_, '_, '_, '_, A>, hc: Pos2, hr: f32, expand: f32) {
     );
     fill_shape(p, Shape::Circle { c: hc, r: hr }, bg, mul(st.line, fade));
     if sc.inp.focus == Some(TargetKey::Hub) {
-        focus_outline(p, Shape::Circle { c: hc, r: hr }, mul(st.fg_hover, fade));
+        focus_outline(p, Shape::Circle { c: hc, r: hr }, mul(st.focus_ring, fade));
     }
     let e = easing::cubic_out(expand);
     let fg = mul(if hot { st.fg_hover } else { st.fg }, fade);
@@ -927,7 +927,7 @@ fn chip<A>(
         focus_outline(
             sc.painter,
             Shape::Pill { rect, r: rad },
-            mul(st.fg_hover, a),
+            mul(st.focus_ring, a),
         );
     }
     let fg = if !f.enabled {

@@ -104,17 +104,8 @@ impl Orbit<'_> {
         }
 
         let square = Rect::from_center_size(center, Vec2::splat(d));
-        let place = Place {
-            square,
-            role: PanelRole::Toolbar,
-            chip_bounds: content,
-            focus: self.focus.unwrap_or(Focus::Off),
-            request_focus: self.request_focus,
-            escape_unfocused: false,
-            hub_closes: false,
-            interactive: true,
-            expand: None,
-        };
+        let focus = self.focus.unwrap_or(Focus::Off);
+        let place = Place::layer(&self, square, content, PanelRole::Toolbar, focus);
         let mut ui = layer::layer_ui(ctx, layer);
         let (mut out, extra) = panel(&self, &mut ui, instance, &place, radial, state);
         drop(ui);
@@ -129,7 +120,7 @@ impl Orbit<'_> {
         let hot = extra
             .hot_rect
             .or_else(|| hm.moving.then_some(extra.hub_rect));
-        layer::set_state(ctx, layer, hot);
+        layer::set_state(ctx, layer, hot, square);
         ctx.data_mut(|m| m.insert_temp(mem_id, hm));
 
         if let Some(p) = moved {

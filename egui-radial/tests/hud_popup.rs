@@ -896,3 +896,243 @@ fn hud_focus_off_keeps_game_keyboard() {
     rig.frame(ev::key(Key::Tab, M), &mut f);
     assert!(!seen.borrow().focused, "Tab хаб не фокусирует");
 }
+
+// ---------------------------------------------------------------------------
+// Правки по ревью задач 10–11.
+
+/// Нажатие, которое панель поглотила (угол квадрата узла вне круга, промах у
+/// края), popup не закрывает; нажатие, ушедшее миру, закрывает.
+#[test]
+fn popup_swallowed_press_does_not_close_world_press_does() {
+    let rig = rig();
+    let p = Pop::new();
+    let mut f = p.frame(|o| o);
+    open_settled(&rig, &p, &mut f);
+    let corner = node(0) + vec2(23.0, -23.0); // в квадрате узла, вне круга
+    rig.frame(ev::click(corner, M), &mut f);
+    assert_eq!(closed(&p.seen.borrow().events), 0, "угол квадрата узла");
+    assert!(!p.world.borrow().clicked, "поглощено панелью");
+    assert!(actions(&p.seen.borrow().events).is_empty());
+    // Промах в 3 pt от квадрата узла над холстом `click_and_drag` egui отдаёт
+    // холсту (замер спайка): он ушёл миру — и popup закрывается.
+    rig.frame(ev::click(node(1) + vec2(28.0, 0.0), M), &mut f);
+    assert_eq!(
+        closed(&p.seen.borrow().events),
+        usize::from(p.world.borrow().clicked),
+        "закрыт тогда и только тогда, когда нажатие досталось миру"
+    );
+    p.seen.borrow_mut().events.clear();
+    p.open.set(true);
+    run_until_idle(&rig, &mut f);
+    p.world.borrow_mut().clicked = false;
+
+    rig.frame(ev::click(AWAY, M), &mut f);
+    assert_eq!(closed(&p.seen.borrow().events), 1, "нажатие миру закрывает");
+    assert!(p.world.borrow().clicked, "и достаётся миру");
+}
+
+#[test]
+fn popup_hub_is_named_close_without_expanded() {
+    let rig = rig().with_accesskit();
+    let p = Pop::new();
+    let mut f = p.frame(|o| o);
+    p.open.set(true);
+    rig.settle(3, &mut f);
+    let out = rig.frame(vec![], &mut f);
+    let update = out.accesskit_update().expect("AccessKit включён");
+    let hub: Vec<_> = update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.label() == Some("Закрыть"))
+        .collect();
+    assert_eq!(hub.len(), 1, "хаб popup — «Закрыть»");
+    assert_eq!(hub[0].1.is_expanded(), None, "без expanded");
+    assert!(
+        !update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Свернуть"))
+    );
+}
+
+#[test]
+fn disabled_panel_hub_is_not_a_tab_stop_and_keys_pass_through() {
+    let rig = Rig::new([800.0, 600.0])
+        .sync_modifiers(egui_test_rig::ModifierSync::FromKeys)
+        .warmed_up();
+    let st = RefCell::new(RadialState::default());
+    let focused = Cell::new(false);
+    let request = Cell::new(true);
+    let (esc, right) = (Cell::new(false), Cell::new(false));
+    let mut f = |ui: &mut Ui| {
+        let out = Orbit::new("off")
+            .style(style(FILL_A))
+            .size(Size::Fixed(480.0))
+            .enabled(false)
+            .request_focus(request.take())
+            .show_in(
+                ui,
+                Rect::from_center_size(C, Vec2::splat(480.0)),
+                &radial(0),
+                &mut st.borrow_mut(),
+            );
+        focused.set(out.focused);
+        esc.set(esc.get() | ui.input(|i| i.key_pressed(Key::Escape)));
+        right.set(right.get() | ui.input(|i| i.key_pressed(Key::ArrowRight)));
+    };
+    rig.settle(3, &mut f);
+    assert!(!focused.get(), "выключенная панель фокус не берёт");
+    assert!(!rig.ctx().egui_wants_keyboard_input());
+    rig.frame(ev::key(Key::Tab, M), &mut f);
+    rig.settle(2, &mut f);
+    assert!(!focused.get(), "и не остановка Tab");
+    assert!(!rig.ctx().egui_wants_keyboard_input());
+    rig.frame(ev::key(Key::Escape, M), &mut f);
+    rig.frame(ev::key(Key::ArrowRight, M), &mut f);
+    assert!(esc.get() && right.get(), "Esc и стрелки дошли до мира");
+}
+
+#[test]
+fn popup_open_resets_chips_and_roving() {
+    let rig = rig();
+    let p = Pop::new();
+    let mut f = p.frame(|o| o);
+    open_settled(&rig, &p, &mut f);
+    rig.frame(ev::click(node(2), M), &mut f);
+    assert!(p.state.borrow().open.is_some(), "чипы раскрыты");
+    // Roving уводим на узел, затем закрываем хабом.
+    rig.frame(ev::key(Key::ArrowRight, M), &mut f);
+    rig.frame(ev::click(C, M), &mut f);
+    assert!(!p.open.get());
+    run_until_idle(&rig, &mut f);
+
+    p.open.set(true);
+    rig.frame(vec![], &mut f);
+    assert_eq!(p.state.borrow().open, None, "открытие — чипы закрыты");
+    run_until_idle(&rig, &mut f);
+    p.seen.borrow_mut().events.clear();
+    // Enter на хабе в фокусе: roving — хаб, значит это нажатие хаба (закрыть).
+    rig.frame(ev::key(Key::Enter, M), &mut f);
+    let seen = p.seen.borrow();
+    assert!(actions(&seen.events).is_empty(), "{:?}", seen.events);
+    assert_eq!(closed(&seen.events), 1, "roving сброшен на хаб");
+}
+
+#[test]
+fn idle_layer_state_stays_inside_panel() {
+    let rig = rig();
+    let (w, st, seen) = (
+        RefCell::default(),
+        RefCell::<RadialState>::default(),
+        RefCell::default(),
+    );
+    let mut f = scene(&w, &st, &seen, |o| o.order(egui::Order::Middle));
+    rig.settle(3, &mut f);
+    rig.frame(vec![Event::PointerMoved(EMPTY)], &mut f);
+    let used = rig.ctx().globally_used_rect();
+    assert!(
+        screen().contains_rect(used),
+        "заглушка не за экраном: {used:?}"
+    );
+    assert!(!rig.ctx().is_pointer_over_egui(), "пустое место — миру");
+    rig.frame(ev::click(EMPTY, M), &mut f);
+    assert!(w.borrow().clicked);
+    rig.frame(vec![Event::PointerMoved(node(0))], &mut f);
+    assert!(rig.ctx().is_pointer_over_egui(), "узел Middle-HUD");
+}
+
+#[test]
+fn shortcut_in_hub_class_fires_action_without_opening_chips() {
+    let rig = Rig::new([800.0, 600.0])
+        .sync_modifiers(egui_test_rig::ModifierSync::FromKeys)
+        .warmed_up();
+    let st = RefCell::new(RadialState::default());
+    let seen = RefCell::new(Seen::default());
+    let ctrl_k = egui::KeyboardShortcut::new(Modifiers::CTRL, Key::K);
+    let mut f = |ui: &mut Ui| {
+        let r = Radial::new().node(
+            Node::new("Три", 3)
+                .shortcut(ctrl_k)
+                .child(Child::new("Альфа", 31)),
+        );
+        let out = hud().size(Size::Fixed(100.0)).shortcuts(true).show_hud(
+            ui.ctx(),
+            hud_id(),
+            &r,
+            &mut st.borrow_mut(),
+        );
+        seen.borrow_mut().take(out);
+    };
+    rig.settle(2, &mut f);
+    assert_eq!(seen.borrow().class, Some(Class::Hub));
+    rig.frame(ev::key(Key::K, Modifiers::CTRL), &mut f);
+    assert_eq!(actions(&seen.borrow().events), [3]);
+    assert_eq!(st.borrow().open, None, "в классе Hub чипы не раскрываются");
+}
+
+/// Esc, снявший фокус с текстового поля мира, popup не закрывает; следующий
+/// Esc (фокуса ни у кого и не было) — закрывает.
+#[test]
+fn escape_that_unfocuses_world_text_field_does_not_close_popup() {
+    let rig = rig();
+    let p = Pop::new();
+    let text = RefCell::new(String::new());
+    let field = Cell::new(None::<Id>);
+    let mut inner = p.frame(|o| o.focus(egui_radial::Focus::Off));
+    let mut f = |ui: &mut Ui| {
+        let r = ui.text_edit_singleline(&mut *text.borrow_mut());
+        field.set(Some(r.id));
+        inner(ui);
+    };
+    open_settled(&rig, &p, &mut f);
+    rig.ctx()
+        .memory_mut(|m| m.request_focus(field.get().unwrap()));
+    rig.settle(2, &mut f);
+    assert!(rig.ctx().egui_wants_keyboard_input(), "поле в фокусе");
+
+    rig.frame(ev::key(Key::Escape, M), &mut f);
+    assert!(
+        !rig.ctx().egui_wants_keyboard_input(),
+        "Esc снял фокус с поля"
+    );
+    assert_eq!(closed(&p.seen.borrow().events), 0, "и popup не закрыл");
+    rig.settle(2, &mut f);
+    rig.frame(ev::key(Key::Escape, M), &mut f);
+    assert_eq!(
+        closed(&p.seen.borrow().events),
+        1,
+        "второй Esc закрыл popup"
+    );
+}
+
+/// Путь Esc «был в фокусе, теперь ни у кого»: Esc сразу в кадре после Tab
+/// (фильтр фокуса ещё не встал, egui снял фокус в `begin_pass`) всё равно
+/// закрывает чипы и возвращает фокус хабу.
+#[test]
+fn escape_in_first_focus_frame_closes_chips_and_keeps_focus() {
+    let rig = rig();
+    let st = RefCell::new(RadialState::default());
+    let focused = Cell::new(false);
+    let mut f = |ui: &mut Ui| {
+        let out = Orbit::new("tab")
+            .style(style(FILL_A))
+            .size(Size::Fixed(480.0))
+            .show_in(
+                ui,
+                Rect::from_center_size(C, Vec2::splat(480.0)),
+                &radial(0),
+                &mut st.borrow_mut(),
+            );
+        focused.set(out.focused);
+    };
+    rig.settle(2, &mut f);
+    rig.frame(ev::click(node(2), M), &mut f);
+    rig.settle(2, &mut f);
+    assert!(st.borrow().open.is_some(), "чипы раскрыты");
+    rig.frame(ev::key(Key::Tab, M), &mut f);
+    assert!(focused.get(), "хаб получил фокус по Tab");
+    rig.frame(ev::key(Key::Escape, M), &mut f);
+    assert_eq!(st.borrow().open, None, "Esc закрыл чипы");
+    rig.settle(1, &mut f);
+    assert!(focused.get(), "фокус вернулся хабу");
+}

@@ -131,7 +131,10 @@ pub(crate) struct Params<'s> {
     /// Центр панели.
     pub(crate) center: Pos2,
     /// Диаметр квадрата панели.
-    #[cfg_attr(not(test), expect(dead_code, reason = "Params::bounds — HUD, Task 11"))]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "раскладки этапов 2–4 (HexField, Fan, Wheel)")
+    )]
     pub(crate) diameter: f32,
     /// Стиль, уже приведённый [`scaled_style`] к `diameter`.
     pub(crate) style: &'s RadialStyle,
@@ -148,9 +151,9 @@ pub(crate) struct Params<'s> {
 }
 
 impl Params<'_> {
-    /// Квадрат панели.
+    /// Квадрат панели (тесты раскладок; размещения знают квадрат сами).
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code, reason = "HUD — Task 11"))]
+    #[cfg(test)]
     pub(crate) fn bounds(&self) -> Rect {
         Rect::from_center_size(self.center, Vec2::splat(self.diameter))
     }

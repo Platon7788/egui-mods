@@ -114,12 +114,24 @@ pub(crate) struct Interactions {
     /// Команды для `Engine::run` (в простое пуст и памяти не выделяет).
     pub(crate) cmds: Vec<Command>,
     /// Цель под указателем (по точной форме и `Response::hovered` egui) и
-    /// прямоугольник её виджета — для `Areas::set_state` у HUD (Task 11).
+    /// прямоугольник её виджета — для `Areas::set_state` у HUD/popup. Task 12:
+    /// колесо (`wheel_step`) забирать только по этому признаку (`hovered`
+    /// своего виджета), а не по прямоугольнику `set_state` — тот запаздывает
+    /// на кадр.
     pub(crate) hovered: Option<(TargetKey, Rect)>,
     /// Идёт нажатие, начатое на нашем виджете (тяга с узла).
     pub(crate) pressing: bool,
     /// Указатель над нарисованной подложкой.
     pub(crate) over_backdrop: bool,
+    /// Нажатие этого кадра (любой кнопкой) досталось виджету панели — цели,
+    /// подложке или закреплённому: панель его поглотила, миру оно не ушло.
+    pub(crate) press_hit: bool,
+}
+
+/// Виджет получил нажатие этого кадра (или клик, если нажатие и отпускание
+/// пришли одним кадром).
+fn got_press(r: &egui::Response) -> bool {
+    r.is_pointer_button_down_on() || r.clicked() || r.secondary_clicked() || r.middle_clicked()
 }
 
 impl Interactions {
@@ -176,6 +188,7 @@ pub(crate) fn register(
     if let Some(rect) = opts.backdrop {
         let r = ui.interact(rect, instance.with("egui-radial.backdrop"), node_sense());
         pass.out.over_backdrop = r.hovered();
+        pass.out.press_hit |= got_press(&r);
     }
 
     let hub = engine.decor().hub;
@@ -232,6 +245,7 @@ pub(crate) fn register(
     {
         let r = ui.interact(p.rect, p.widget, node_sense());
         pass.held |= r.is_pointer_button_down_on() || r.dragged();
+        pass.out.press_hit |= got_press(&r);
     }
     if !pass.held {
         mem.press = None;
@@ -262,6 +276,7 @@ fn target(
     };
     let r = ui.interact(rect, id, sense);
     describe(ui, id, key, rect);
+    pass.out.press_hit |= got_press(&r);
     if mem.press.is_some_and(|p| p.widget == id) {
         pass.pinned_seen = true;
     }

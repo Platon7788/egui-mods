@@ -12,7 +12,7 @@ pub(crate) mod inline;
 pub(crate) mod layer;
 pub(crate) mod popup;
 
-use egui::{Align2, Id, Rect, Ui, UiBuilder, Vec2, vec2};
+use egui::{Align2, Context, Id, Rect, Ui, UiBuilder, Vec2, vec2};
 use egui_mods_core::sanitize::{finite_or, non_negative_or, positive_or};
 
 use crate::RadialOutput;
@@ -130,6 +130,9 @@ pub(crate) struct Place {
     pub(crate) interactive: bool,
     /// Цель анимации раскрытия вместо `!collapsed` (popup: `open`).
     pub(crate) expand: Option<bool>,
+    /// Начать «с чистого листа»: чипы закрыты, roving — хаб, чипы прошлого
+    /// показа не доигрываются (popup в кадре открытия).
+    pub(crate) reset: bool,
 }
 
 impl Place {
@@ -145,6 +148,24 @@ impl Place {
             hub_closes: false,
             interactive: true,
             expand: None,
+            reset: false,
+        }
+    }
+
+    /// Слой над миром (HUD, popup): чипы прижаты к `content`, остальное —
+    /// как у встроенных; особенности popup задаёт он сам поверх.
+    pub(crate) fn layer(
+        orbit: &Orbit<'_>,
+        square: Rect,
+        content: Rect,
+        role: PanelRole,
+        focus: Focus,
+    ) -> Self {
+        Self {
+            role,
+            chip_bounds: content,
+            focus,
+            ..Self::inline(orbit, square)
         }
     }
 }
@@ -163,7 +184,8 @@ pub(crate) struct Extra {
     pub(crate) escaped: bool,
     /// Нажат хаб при `Place::hub_closes`.
     pub(crate) hub_pressed: bool,
-    /// В этом кадре нажатие (любой кнопкой) вне форм панели и подложки.
+    /// В этом кадре было нажатие (любой кнопкой), не доставшееся ни одному
+    /// виджету панели (ушло миру).
     pub(crate) pressed_outside: bool,
     /// Доля раскрытия после рисования.
     pub(crate) expand: f32,
@@ -180,6 +202,116 @@ impl Default for Extra {
             pressed_outside: false,
             expand: 0.0,
         }
+    }
+}
+
+/// Неизменный вход кадра панели (после первого `Engine::run`).
+struct Pass<'p, 'a, 'r, A> {
+    ctx: &'p Context,
+    orbit: &'p Orbit<'a>,
+    place: &'p Place,
+    instance: Id,
+    radial: &'p Radial<'r, A>,
+    params: &'p Params<'p>,
+    fin: &'p FrameInput<'p>,
+    class: Class,
+}
+
+impl<A: Clone> Pass<'_, '_, '_, A> {
+    fn hub_only(&self, e: &Engine) -> bool {
+        e.frame().collapsed || self.class == Class::Hub
+    }
+
+    /// Прогнать команды на движке (если есть); `true` — состояние изменилось.
+    fn run(
+        &self,
+        inst: &mut Instance,
+        state: &mut RadialState,
+        cmds: &[Command],
+        out: &mut RadialOutput<A>,
+    ) -> bool {
+        !cmds.is_empty()
+            && inst.engine.run(
+                &OrbitArrangement,
+                self.params,
+                self.radial,
+                state,
+                self.fin,
+                cmds,
+                &mut out.events,
+            )
+    }
+
+    /// Клавиатура и AccessKit до регистрации (команды к свежему кадру):
+    /// сочетания, запросы AccessKit, запрос/отказ фокуса, клавиши панели.
+    /// Возвращает «второй Esc».
+    fn keyboard(&self, inst: &mut Instance, kin: &KeyInput, cmds: &mut Vec<Command>) -> bool {
+        let ctx = self.ctx;
+        keys::shortcuts(ctx, self.radial, &mut inst.keys, kin, cmds);
+        if kin.enabled {
+            a11y::poll(
+                ctx,
+                &inst.engine,
+                self.instance,
+                kin.hub,
+                self.place.focus,
+                &mut inst.keys,
+                cmds,
+            );
+        }
+        keys::request(ctx, kin);
+        keys::before(
+            ctx,
+            &OrbitArrangement,
+            &inst.engine,
+            &mut inst.keys,
+            kin,
+            cmds,
+        );
+        inst.keys.take_escaped()
+    }
+
+    /// Регистрация целей в корне панели `pui` с описанием для AccessKit,
+    /// фильтр фокуса. Возвращает ввод кадра и «хаб в фокусе».
+    fn pointer(
+        &self,
+        pui: &mut Ui,
+        inst: &mut Instance,
+        kin: &KeyInput,
+        backdrop: Option<Rect>,
+    ) -> (input::Interactions, bool) {
+        let ctx = self.ctx;
+        let hub_focusable = keys::hub_focusable(ctx, kin);
+        let focused_before = ctx.memory(|m| m.has_focus(kin.hub));
+        let roving = inst.keys.roving();
+        let opts = InputOptions {
+            hub_only: kin.hub_only,
+            enabled: kin.enabled,
+            hub_focusable,
+            roving,
+            backdrop,
+        };
+        let describer = a11y::Describer {
+            radial: self.radial,
+            frame: inst.engine.frame(),
+            panel: self.place.role,
+            hub_only: kin.hub_only,
+            hub_focusable,
+            active: roving
+                .filter(|_| focused_before)
+                .map(|k| input::widget_id(self.instance, k)),
+        };
+        let io = input::register(
+            pui,
+            &inst.engine,
+            &mut inst.input,
+            self.instance,
+            &opts,
+            &mut |u, id, key, rect| describer.describe(u, id, key, rect),
+        );
+        let focused = keys::after_register(ctx, kin);
+        inst.keys.note_focus(ctx.memory(|m| m.focused()));
+        (io, focused)
     }
 }
 
@@ -202,19 +334,24 @@ pub(crate) fn panel<A: Clone>(
     radial: &Radial<'_, A>,
     state: &mut RadialState,
 ) -> (RadialOutput<A>, Extra) {
-    let (square, role) = (place.square, place.role);
+    let square = place.square;
     let ctx = ui.ctx().clone();
     let mut inst: Instance = ctx
         .data_mut(|d| d.remove_temp(instance))
         .unwrap_or_default();
-    let pass = ctx.cumulative_pass_nr();
-    if cfg!(debug_assertions) && inst.pass == Some(pass) {
+    let pass_nr = ctx.cumulative_pass_nr();
+    if cfg!(debug_assertions) && inst.pass == Some(pass_nr) {
         panic!(
             "egui-radial: два экземпляра панели на один Id {instance:?} в одном проходе — \
              задайте разные Orbit::new(..)"
         );
     }
-    inst.pass = Some(pass);
+    inst.pass = Some(pass_nr);
+    if place.reset {
+        state.open = None;
+        inst.keys.set_roving(None);
+        inst.keys.note_focus(None);
+    }
 
     let d = square.width();
     let class = geom::class_with_min(d, orbit.size.min(), inst.class);
@@ -235,119 +372,77 @@ pub(crate) fn panel<A: Clone>(
     let fin = FrameInput::new(orbit.capacity, orbit.filter)
         .with_selection(orbit.selection)
         .with_class(class);
-    let arr = OrbitArrangement;
+    let p = Pass {
+        ctx: &ctx,
+        orbit,
+        place,
+        instance,
+        radial,
+        params: &params,
+        fin: &fin,
+        class,
+    };
 
     let mut out = RadialOutput::default();
     let mut extra = Extra::default();
-    let mut changed = inst
-        .engine
-        .run(&arr, &params, radial, state, &fin, &[], &mut out.events);
+    let mut changed = inst.engine.run(
+        &OrbitArrangement,
+        &params,
+        radial,
+        state,
+        &fin,
+        &[],
+        &mut out.events,
+    );
+    if place.reset {
+        // Чипы прошлого показа не доигрываются.
+        inst.engine.end_closing();
+    }
     // В выключенном родительском `Ui` egui кликов виджетам не даёт: панель
     // рисуется приглушённо и команд не исполняет сама.
-    let enabled = orbit.enabled && ui.is_enabled();
-    let interactive = place.interactive;
-    let hub_only = |e: &Engine| e.frame().collapsed || class == Class::Hub;
+    let enabled = p.orbit.enabled && ui.is_enabled();
     let mut kin = KeyInput {
         hub: input::widget_id(instance, TargetKey::Hub),
         focus: place.focus,
         request_focus: place.request_focus,
         enabled,
-        hub_only: hub_only(&inst.engine),
+        hub_only: p.hub_only(&inst.engine),
         shortcuts: orbit.shortcuts,
         escape_unfocused: place.escape_unfocused,
     };
 
-    // Клавиатура и AccessKit — до регистрации: команды к свежему кадру.
-    let mut cmds = Vec::new();
-    if interactive {
-        keys::shortcuts(&ctx, radial, &mut inst.keys, &kin, &mut cmds);
-        if enabled {
-            a11y::poll(
-                &ctx,
-                &inst.engine,
-                instance,
-                kin.hub,
-                place.focus,
-                &mut inst.keys,
-                &mut cmds,
-            );
-        }
-        keys::request(&ctx, &kin);
-        keys::before(&ctx, &arr, &inst.engine, &mut inst.keys, &kin, &mut cmds);
-        extra.escaped = inst.keys.take_escaped();
-        if !cmds.is_empty() {
-            changed |= inst
-                .engine
-                .run(&arr, &params, radial, state, &fin, &cmds, &mut out.events);
-        }
+    if place.interactive {
+        let mut cmds = Vec::new();
+        extra.escaped = p.keyboard(&mut inst, &kin, &mut cmds);
+        changed |= p.run(&mut inst, state, &cmds, &mut out);
     }
-    kin.hub_only = hub_only(&inst.engine);
+    kin.hub_only = p.hub_only(&inst.engine);
     keys::fix_roving(&mut inst.keys, inst.engine.frame(), radial, kin.hub_only);
 
     let mut pui = ui.new_child(
         UiBuilder::new()
             .id_salt(instance)
             .max_rect(square)
-            .accessibility_role(role.role()),
+            .accessibility_role(place.role.role()),
     );
     let mut io = input::Interactions::default();
     let mut focused = false;
-    if interactive {
-        let hub_focusable = keys::hub_focusable(&ctx, &kin);
-        let focused_before = ctx.memory(|m| m.has_focus(kin.hub));
-        let roving = inst.keys.roving();
+    if place.interactive {
         let backdrop = (orbit.backdrop && !kin.hub_only).then(|| {
             Rect::from_center_size(
                 square.center(),
                 Vec2::splat(2.0 * paint::backdrop_radius(&style, d)),
             )
         });
-        let opts = InputOptions {
-            hub_only: kin.hub_only,
-            enabled,
-            hub_focusable,
-            roving,
-            backdrop,
-        };
-        let describer = a11y::Describer {
-            radial,
-            frame: inst.engine.frame(),
-            panel: role,
-            hub_only: kin.hub_only,
-            hub_focusable,
-            active: roving
-                .filter(|_| focused_before)
-                .map(|k| input::widget_id(instance, k)),
-        };
-        io = input::register(
-            &mut pui,
-            &inst.engine,
-            &mut inst.input,
-            instance,
-            &opts,
-            &mut |u, id, key, rect| describer.describe(u, id, key, rect),
-        );
-        focused = keys::after_register(&ctx, &kin);
-        // Нажатие вне нарисованного (кадр регистрации, до команд). Точка — из
-        // события: при нажатии и отпускании в одном кадре `press_origin` уже
-        // сброшен.
-        let only_hub = kin.hub_only;
-        extra.pressed_outside = ctx
-            .input(|i| {
-                i.events.iter().find_map(|e| match e {
-                    egui::Event::PointerButton {
-                        pos, pressed: true, ..
-                    } => Some(*pos),
-                    _ => None,
-                })
-            })
-            .is_some_and(|p| {
-                let on_target = inst
-                    .engine
-                    .resolve(p)
-                    .is_some_and(|k| !only_hub || k == TargetKey::Hub);
-                !on_target && !backdrop.is_some_and(|b| b.contains(p))
-            });
+        (io, focused) = p.pointer(&mut pui, &mut inst, &kin, backdrop);
+        // Нажатие «вне» — только то, что не досталось ни одному виджету панели
+        // (поглощённое панелью миру не ушло и popup не закрывает).
+        let pressed = ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::PointerButton { pressed: true, .. }))
+        });
+        extra.pressed_outside = pressed && !io.press_hit;
         if place.hub_closes && class != Class::Hub {
             // Хаб popup — «×»: закрыть, а не свернуть.
             let before = io.cmds.len();
@@ -355,17 +450,7 @@ pub(crate) fn panel<A: Clone>(
                 .retain(|c| !matches!(c, Command::HubPress | Command::Activate(TargetKey::Hub)));
             extra.hub_pressed = io.cmds.len() != before;
         }
-        if !io.cmds.is_empty() {
-            changed |= inst.engine.run(
-                &arr,
-                &params,
-                radial,
-                state,
-                &fin,
-                &io.cmds,
-                &mut out.events,
-            );
-        }
+        changed |= p.run(&mut inst, state, &io.cmds, &mut out);
         extra.hot_rect = io
             .hovered
             .map(|(_, r)| r)
@@ -373,9 +458,10 @@ pub(crate) fn panel<A: Clone>(
         extra.pressing_hub = inst.input.pressing_hub();
     } else {
         // Не интерактивна (закрывается): незавершённое нажатие забывается.
+        // Task 12: здесь же — `HoldCancelled` для идущего удержания.
         inst.input = InputMemory::default();
     }
-    kin.hub_only = hub_only(&inst.engine);
+    kin.hub_only = p.hub_only(&inst.engine);
     keys::finish(&mut inst.keys, inst.engine.frame(), radial, kin.hub_only);
     if changed {
         // Ровно один кадр: приложение до панели видело старое состояние.

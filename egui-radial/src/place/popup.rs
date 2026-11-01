@@ -18,6 +18,8 @@
 //!   `Areas::order` (`set_state`) и наверх своего `Order` (`move_to_top`):
 //!   popup выше HUD того же `Order`. Роль AccessKit корня — `Menu`.
 //! - `RadialState::collapsed` в popup не используется (сбрасывается).
+//!   Каждое открытие (после полного закрытия) — как у обычного меню: чипы
+//!   закрыты (`RadialState::open = None`), roving-фокус на хабе.
 
 use egui::{Context, Id, LayerId, Pos2, Rect, Vec2};
 
@@ -110,15 +112,13 @@ impl Orbit<'_> {
         let d = self.size.diameter(content.size());
         let square = Rect::from_center_size(clamp_center(anchor, d, content), Vec2::splat(d));
         let place = Place {
-            square,
-            role: PanelRole::Menu,
-            chip_bounds: content,
-            focus,
             request_focus: self.request_focus || (rising && focus != Focus::Off),
             escape_unfocused: true,
             hub_closes: true,
             interactive: open,
             expand: Some(open),
+            reset: rising && !pm.shown,
+            ..Place::layer(&self, square, content, PanelRole::Menu, focus)
         };
         let mut ui = layer::layer_ui(ctx, layer);
         let (mut out, extra) = panel(&self, &mut ui, instance, &place, radial, state);
@@ -142,7 +142,7 @@ impl Orbit<'_> {
 
         pm.shown = open || extra.expand > 0.0;
         if pm.shown {
-            layer::set_state(ctx, layer, extra.hot_rect.filter(|_| open));
+            layer::set_state(ctx, layer, extra.hot_rect.filter(|_| open), square);
             ctx.move_to_top(layer);
         }
         ctx.data_mut(|m| m.insert_temp(mem_id, pm));

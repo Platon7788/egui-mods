@@ -52,8 +52,11 @@ pub struct RadialStyle {
     pub node_bg_hover: Color32,
     /// Цвет контуров и разделителей.
     pub line: Color32,
-    /// Акцентный цвет (выбор, фокус).
+    /// Акцентный цвет (выбор).
     pub accent: Color32,
+    /// Контур фокуса клавиатуры: 1 px внутри формы узла, чипа или хаба (по
+    /// умолчанию — `fg_hover`, без заливки акцентом).
+    pub focus_ring: Color32,
     /// Цвет предупреждающего бейджа.
     pub warn: Color32,
     /// Цвет критического бейджа.
@@ -90,6 +93,7 @@ impl RadialStyle {
             node_bg_hover: v.widgets.hovered.weak_bg_fill,
             line: v.widgets.noninteractive.bg_stroke.color,
             accent: v.selection.bg_fill,
+            focus_ring: v.widgets.hovered.fg_stroke.color,
             warn: v.warn_fg_color,
             critical: v.error_fg_color,
             bg: v.panel_fill,
@@ -209,5 +213,9 @@ mod tests {
         assert_ne!(dark.fg, light.fg);
         assert_ne!(dark.bg, light.bg);
         assert_eq!(dark.node_size, light.node_size);
+        // Контур фокуса по умолчанию — цвет наведения, не акцент.
+        assert_eq!(dark.focus_ring, dark.fg_hover);
+        assert_eq!(light.focus_ring, light.fg_hover);
+        assert_eq!(dark.scaled(0.5).focus_ring, dark.focus_ring);
     }
 }

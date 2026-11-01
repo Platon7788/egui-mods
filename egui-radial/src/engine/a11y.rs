@@ -18,6 +18,7 @@
 //! | с детьми | как вид | `expanded` | + Expand / Collapse |
 //! | циклический | `MenuItem` / `Button` | — | Click, Focus |
 //! | хаб | `Button` | `expanded`, `active_descendant` | Click (+ Focus) |
+//! | хаб popup | `Button` «Закрыть» | `active_descendant` (без `expanded`) | Click (+ Focus) |
 //!
 //! «k из n» — `position_in_set` / `size_of_set` (кольцо — места страницы,
 //! чипы — дети раскрытого). `Focus` к узлу egui игнорирует (узел не
@@ -41,6 +42,7 @@ use super::keys::KeyMemory;
 /// Подписи без модели (локализация — позже, как у текстов рисования).
 const TEXT_EXPAND: &str = "Развернуть";
 const TEXT_COLLAPSE: &str = "Свернуть";
+const TEXT_CLOSE: &str = "Закрыть";
 const TEXT_MORE: &str = "Ещё";
 const TEXT_BACK: &str = "К началу";
 
@@ -105,12 +107,17 @@ impl<A> Describer<'_, '_, A> {
         let item_role = if menu { Role::MenuItem } else { Role::Button };
         if key == TargetKey::Hub {
             n.set_role(Role::Button);
-            n.set_label(if self.hub_only {
-                TEXT_EXPAND
+            if menu && !self.hub_only {
+                // Хаб popup — «×»: закрывает меню, а не сворачивает.
+                n.set_label(TEXT_CLOSE);
             } else {
-                TEXT_COLLAPSE
-            });
-            n.set_expanded(!self.hub_only);
+                n.set_label(if self.hub_only {
+                    TEXT_EXPAND
+                } else {
+                    TEXT_COLLAPSE
+                });
+                n.set_expanded(!self.hub_only);
+            }
             n.add_action(Action::Click);
             if self.hub_focusable {
                 n.add_action(Action::Focus);
