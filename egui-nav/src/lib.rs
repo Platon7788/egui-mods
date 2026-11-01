@@ -12,6 +12,10 @@
 // Геометрия пока не используется видами (они появятся на следующих задачах).
 #[allow(dead_code)]
 mod axis;
+mod model;
+mod state;
 mod style;
 
+pub use model::{Badge, BadgeKind, FlatItem, Glyph, Group, Item, Nav, NavId};
+pub use state::{NavMode, NavState};
 pub use style::{NavStyle, Side};

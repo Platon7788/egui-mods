@@ -1047,6 +1047,7 @@ dependencies = [
  "egui-mods-core",
  "egui-test-rig",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

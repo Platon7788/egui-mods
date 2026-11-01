@@ -1,0 +1,646 @@
+//! Модель навигации: данные, а не колбэки.
+//!
+//! Приложение описывает панель деревом [`Nav`] → [`Group`] → [`Item`] с
+//! действием `A` в каждом пункте. Идентификаторы [`NavId`] нужны состоянию
+//! ([`crate::NavState`]): выбор и раскрытие хранятся по ним. Без явного
+//! `with_id` идентификатор — путь подписей от корня (см. [`Nav::find`]).
+//! При смене языка без `with_id` сохранённые выбор и раскрытие теряются —
+//! это документированное поведение, не ошибка.
+
+use std::collections::HashSet;
+use std::fmt;
+
+use egui::{FontId, KeyboardShortcut};
+
+/// Идентификатор группы или пункта: явный (`with_id`) или вычисленный по пути.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
+pub struct NavId(String);
+
+impl NavId {
+    /// Идентификатор из строки.
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// Строковое представление (так id хранится в состоянии).
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for NavId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Значок-глиф: текст (символ шрифта значков) и необязательный шрифт.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Glyph {
+    /// Текст глифа.
+    pub text: String,
+    /// Шрифт; `None` — шрифт по умолчанию.
+    pub font: Option<FontId>,
+}
+
+impl Glyph {
+    /// Наибольший размер глифа, pt. Больший зажимается при отрисовке, чтобы
+    /// значки лежали на одной оси.
+    pub const MAX_SIZE: f32 = 16.0;
+
+    /// Глиф шрифтом по умолчанию.
+    #[must_use]
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            font: None,
+        }
+    }
+
+    /// Задаёт шрифт глифа.
+    #[must_use]
+    pub fn font(mut self, font: FontId) -> Self {
+        self.font = Some(font);
+        self
+    }
+}
+
+/// Вид бейджа.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BadgeKind {
+    /// Обычный.
+    #[default]
+    Neutral,
+    /// Предупреждение.
+    Warning,
+    /// Ошибка.
+    Critical,
+}
+
+/// Бейдж пункта: число или точка, нейтральный / предупреждение / ошибка.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Badge {
+    /// Вид.
+    pub kind: BadgeKind,
+    /// Число; `None` — точка без числа.
+    pub value: Option<u32>,
+}
+
+impl Badge {
+    /// Нейтральный бейдж с числом.
+    #[must_use]
+    pub fn count(value: u32) -> Self {
+        Self {
+            kind: BadgeKind::Neutral,
+            value: Some(value),
+        }
+    }
+
+    /// Нейтральная точка без числа.
+    #[must_use]
+    pub fn dot() -> Self {
+        Self {
+            kind: BadgeKind::Neutral,
+            value: None,
+        }
+    }
+
+    /// Делает бейдж предупреждением.
+    #[must_use]
+    pub fn warning(mut self) -> Self {
+        self.kind = BadgeKind::Warning;
+        self
+    }
+
+    /// Делает бейдж ошибкой.
+    #[must_use]
+    pub fn critical(mut self) -> Self {
+        self.kind = BadgeKind::Critical;
+        self
+    }
+}
+
+/// Пункт навигации: подпись, действие и необязательные значок, бейдж,
+/// сочетание клавиш, подсказка, дети (дерево любой глубины).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Item<A> {
+    /// Подпись.
+    pub label: String,
+    /// Действие; `None` у контейнера (только раскрытие, без выбора).
+    pub action: Option<A>,
+    /// Значок.
+    pub icon: Option<Glyph>,
+    /// Бейдж.
+    pub badge: Option<Badge>,
+    /// Сочетание клавиш: выбирает пункт и возвращает его действие.
+    pub shortcut: Option<KeyboardShortcut>,
+    /// Подсказка.
+    pub tooltip: Option<String>,
+    /// Выключенный пункт виден, но не выбирается.
+    pub enabled: bool,
+    /// Невидимый пункт (и его дети) не показывается.
+    pub visible: bool,
+    /// Дочерние пункты.
+    pub children: Vec<Item<A>>,
+    /// Явный идентификатор; `None` — по пути подписей.
+    pub id: Option<NavId>,
+}
+
+impl<A> Item<A> {
+    /// Пункт с действием.
+    #[must_use]
+    pub fn new(label: impl Into<String>, action: A) -> Self {
+        Self::with_action(label.into(), Some(action))
+    }
+
+    /// Контейнер: только раскрывает детей, без выбора и действия.
+    #[must_use]
+    pub fn container(label: impl Into<String>) -> Self {
+        Self::with_action(label.into(), None)
+    }
+
+    fn with_action(label: String, action: Option<A>) -> Self {
+        Self {
+            label,
+            action,
+            icon: None,
+            badge: None,
+            shortcut: None,
+            tooltip: None,
+            enabled: true,
+            visible: true,
+            children: Vec::new(),
+            id: None,
+        }
+    }
+
+    /// Значок.
+    #[must_use]
+    pub fn icon(mut self, icon: Glyph) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Бейдж.
+    #[must_use]
+    pub fn badge(mut self, badge: Badge) -> Self {
+        self.badge = Some(badge);
+        self
+    }
+
+    /// Сочетание клавиш.
+    #[must_use]
+    pub fn shortcut(mut self, shortcut: KeyboardShortcut) -> Self {
+        self.shortcut = Some(shortcut);
+        self
+    }
+
+    /// Подсказка.
+    #[must_use]
+    pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    /// Включён ли пункт.
+    #[must_use]
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Виден ли пункт.
+    #[must_use]
+    pub fn visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
+        self
+    }
+
+    /// Добавляет дочерний пункт.
+    #[must_use]
+    pub fn child(mut self, child: Item<A>) -> Self {
+        self.children.push(child);
+        self
+    }
+
+    /// Явный идентификатор (рекомендуется, если состояние сериализуется или
+    /// подписи локализуются).
+    #[must_use]
+    pub fn with_id(mut self, id: NavId) -> Self {
+        self.id = Some(id);
+        self
+    }
+}
+
+/// Группа: заголовок с пунктами. В `Rail` та же группа — раздел рейки.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Group<A> {
+    /// Заголовок.
+    pub title: String,
+    /// Пункты верхнего уровня.
+    pub items: Vec<Item<A>>,
+    /// Значок раздела (для `Rail`).
+    pub icon: Option<Glyph>,
+    /// Действие раздела (для `Rail`).
+    pub action: Option<A>,
+    /// Бейдж раздела.
+    pub badge: Option<Badge>,
+    /// Сворачивается ли группа по клику на заголовок (по умолчанию да).
+    pub collapsible: bool,
+    /// Явный идентификатор; `None` — по заголовку.
+    pub id: Option<NavId>,
+}
+
+impl<A> Group<A> {
+    /// Пустая сворачиваемая группа.
+    #[must_use]
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            items: Vec::new(),
+            icon: None,
+            action: None,
+            badge: None,
+            collapsible: true,
+            id: None,
+        }
+    }
+
+    /// Добавляет пункт.
+    #[must_use]
+    pub fn item(mut self, item: Item<A>) -> Self {
+        self.items.push(item);
+        self
+    }
+
+    /// Значок раздела.
+    #[must_use]
+    pub fn icon(mut self, icon: Glyph) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// Действие раздела.
+    #[must_use]
+    pub fn action(mut self, action: A) -> Self {
+        self.action = Some(action);
+        self
+    }
+
+    /// Бейдж раздела.
+    #[must_use]
+    pub fn badge(mut self, badge: Badge) -> Self {
+        self.badge = Some(badge);
+        self
+    }
+
+    /// Сворачивается ли группа.
+    #[must_use]
+    pub fn collapsible(mut self, collapsible: bool) -> Self {
+        self.collapsible = collapsible;
+        self
+    }
+
+    /// Явный идентификатор.
+    #[must_use]
+    pub fn with_id(mut self, id: NavId) -> Self {
+        self.id = Some(id);
+        self
+    }
+}
+
+/// Дерево навигации: группы и закреплённая нижняя группа.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Nav<A> {
+    /// Группы в порядке показа.
+    pub groups: Vec<Group<A>>,
+    /// Группа, закреплённая внизу (видна всегда).
+    pub pinned_bottom: Option<Group<A>>,
+}
+
+impl<A> Default for Nav<A> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Ссылка на узел дерева: группа или пункт.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum NodeRef<'a, A> {
+    /// Группа.
+    Group(&'a Group<A>),
+    /// Пункт.
+    Item(&'a Item<A>),
+}
+
+/// Узел обхода [`Nav::walk`]: узел дерева с вычисленным идентификатором.
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // Поля `depth`, `pinned`, `node` читает вид (Task 3/4).
+pub(crate) struct NavNode<'a, A> {
+    /// Идентификатор (явный или по пути).
+    pub id: NavId,
+    /// Глубина: 0 — группа, 1 — пункт верхнего уровня и т. д.
+    pub depth: usize,
+    /// Подписи от корня до узла включительно.
+    pub path: Vec<&'a str>,
+    /// Узел из закреплённой нижней группы.
+    pub pinned: bool,
+    /// Сам узел.
+    pub node: NodeRef<'a, A>,
+    /// Узел или кто-то из предков невидим (`Item::visible == false`).
+    pub hidden: bool,
+}
+
+/// Пункт плоского списка [`Nav::flatten`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlatItem<'a, A> {
+    /// Идентификатор.
+    pub id: NavId,
+    /// Подписи от корня (заголовок группы первым) до пункта включительно.
+    pub path: Vec<&'a str>,
+    /// Действие; `None` у контейнера.
+    pub action: Option<&'a A>,
+    /// Включён ли пункт.
+    pub enabled: bool,
+}
+
+impl<A> Nav<A> {
+    /// Пустая панель.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            groups: Vec::new(),
+            pinned_bottom: None,
+        }
+    }
+
+    /// Добавляет группу.
+    #[must_use]
+    pub fn group(mut self, group: Group<A>) -> Self {
+        self.groups.push(group);
+        self
+    }
+
+    /// Закрепляет группу внизу (повторный вызов заменяет прежнюю).
+    #[must_use]
+    pub fn pinned_bottom(mut self, group: Group<A>) -> Self {
+        self.pinned_bottom = Some(group);
+        self
+    }
+
+    /// Обход дерева в прямом порядке (группа, затем её пункты вглубь;
+    /// закреплённая группа последней) с вычисленными идентификаторами.
+    ///
+    /// Правила id: явный `with_id`, иначе путь подписей от корня через `/` и,
+    /// если у одноимённого соседа есть предшественник, суффикс `#N` (`Файлы`,
+    /// `Файлы#1`). Повтор считается среди всех соседей, включая невидимых,
+    /// поэтому id не зависит от видимости. В debug дубликат id во всём `Nav`
+    /// (в том числе явного) — паника.
+    ///
+    /// Невидимые пункты и их потомки тоже входят в обход с `hidden == true`
+    /// (их id нужны, чтобы не терять состояние); вид отбрасывает их сам.
+    pub(crate) fn walk(&self) -> Vec<NavNode<'_, A>> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        let mut sibling_counts: Vec<(&str, usize)> = Vec::new();
+        let roots = self
+            .groups
+            .iter()
+            .map(|g| (g, false))
+            .chain(self.pinned_bottom.iter().map(|g| (g, true)));
+        for (group, pinned) in roots {
+            let n = repeat_number(&mut sibling_counts, &group.title);
+            let path = vec![group.title.as_str()];
+            let id = resolve_id(group.id.as_ref(), &path_key(&path, n));
+            push(
+                &mut out,
+                &mut seen,
+                NavNode {
+                    id,
+                    depth: 0,
+                    path: path.clone(),
+                    pinned,
+                    node: NodeRef::Group(group),
+                    hidden: false,
+                },
+            );
+            walk_items(&group.items, &path, 1, pinned, false, &mut out, &mut seen);
+        }
+        out
+    }
+
+    /// Идентификатор первого пункта (или группы) с равным действием.
+    #[must_use]
+    pub fn find(&self, action: &A) -> Option<NavId>
+    where
+        A: PartialEq,
+    {
+        self.walk().into_iter().find_map(|n| {
+            let a = match n.node {
+                NodeRef::Group(g) => g.action.as_ref(),
+                NodeRef::Item(i) => i.action.as_ref(),
+            };
+            (a == Some(action)).then_some(n.id)
+        })
+    }
+
+    /// Плоский список видимых пунктов (без групп) в порядке показа; невидимый
+    /// пункт скрывает и своих детей. Раскрытие не учитывается.
+    #[must_use]
+    pub fn flatten(&self) -> Vec<FlatItem<'_, A>> {
+        self.walk()
+            .into_iter()
+            .filter(|n| !n.hidden)
+            .filter_map(|n| match n.node {
+                NodeRef::Group(_) => None,
+                NodeRef::Item(i) => Some(FlatItem {
+                    id: n.id,
+                    path: n.path,
+                    action: i.action.as_ref(),
+                    enabled: i.enabled,
+                }),
+            })
+            .collect()
+    }
+}
+
+fn walk_items<'a, A>(
+    items: &'a [Item<A>],
+    parent: &[&'a str],
+    depth: usize,
+    pinned: bool,
+    parent_hidden: bool,
+    out: &mut Vec<NavNode<'a, A>>,
+    seen: &mut HashSet<NavId>,
+) {
+    let mut sibling_counts: Vec<(&str, usize)> = Vec::new();
+    for item in items {
+        let n = repeat_number(&mut sibling_counts, &item.label);
+        let mut path = parent.to_vec();
+        path.push(item.label.as_str());
+        let id = resolve_id(item.id.as_ref(), &path_key(&path, n));
+        let hidden = parent_hidden || !item.visible;
+        push(
+            out,
+            seen,
+            NavNode {
+                id,
+                depth,
+                path: path.clone(),
+                pinned,
+                node: NodeRef::Item(item),
+                hidden,
+            },
+        );
+        walk_items(&item.children, &path, depth + 1, pinned, hidden, out, seen);
+    }
+}
+
+/// Сколько одноимённых соседей уже встречено (номер повтора этого).
+fn repeat_number<'a>(counts: &mut Vec<(&'a str, usize)>, label: &'a str) -> usize {
+    if let Some((_, n)) = counts.iter_mut().find(|(l, _)| *l == label) {
+        let current = *n;
+        *n += 1;
+        current
+    } else {
+        counts.push((label, 1));
+        0
+    }
+}
+
+/// Автоматический ключ: путь через `/`, у повтора добавляется `#N`.
+fn path_key(path: &[&str], repeat: usize) -> String {
+    let mut key = path.join("/");
+    if repeat > 0 {
+        key.push('#');
+        key.push_str(&repeat.to_string());
+    }
+    key
+}
+
+fn resolve_id(explicit: Option<&NavId>, auto: &str) -> NavId {
+    explicit.cloned().unwrap_or_else(|| NavId::new(auto))
+}
+
+fn push<'a, A>(out: &mut Vec<NavNode<'a, A>>, seen: &mut HashSet<NavId>, node: NavNode<'a, A>) {
+    let fresh = seen.insert(node.id.clone());
+    debug_assert!(fresh, "egui-nav: повторяющийся идентификатор `{}`", node.id);
+    out.push(node);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leaf(label: &str, a: u32) -> Item<u32> {
+        Item::new(label, a)
+    }
+
+    fn ids(nav: &Nav<u32>) -> Vec<String> {
+        nav.walk().iter().map(|n| n.id.to_string()).collect()
+    }
+
+    #[test]
+    fn auto_id_is_path_with_repeat_number() {
+        let nav = Nav::new()
+            .group(
+                Group::new("А")
+                    .item(leaf("Файлы", 1))
+                    .item(leaf("Файлы", 2)),
+            )
+            .group(Group::new("Б").item(leaf("Файлы", 3)));
+        assert_eq!(ids(&nav), ["А", "А/Файлы", "А/Файлы#1", "Б", "Б/Файлы"]);
+    }
+
+    #[test]
+    fn auto_id_survives_insertion_of_an_unrelated_sibling() {
+        let before = Nav::new().group(Group::new("А").item(leaf("Файлы", 1)));
+        let after = Nav::new().group(
+            Group::new("А")
+                .item(leaf("Другое", 9))
+                .item(leaf("Файлы", 1)),
+        );
+        assert_eq!(before.find(&1), after.find(&1));
+        assert_eq!(after.find(&1).unwrap().as_str(), "А/Файлы");
+    }
+
+    #[test]
+    fn explicit_id_wins() {
+        let nav = Nav::new().group(
+            Group::new("А").with_id(NavId::new("g")).item(
+                leaf("Файлы", 1)
+                    .with_id(NavId::new("files"))
+                    .child(leaf("Вложенный", 2)),
+            ),
+        );
+        assert_eq!(ids(&nav), ["g", "files", "А/Файлы/Вложенный"]);
+    }
+
+    #[test]
+    fn find_returns_id_of_matching_action() {
+        let nav = Nav::new()
+            .group(Group::new("А").item(Item::container("К").child(leaf("Глубокий", 7))))
+            .pinned_bottom(Group::new("Низ").item(leaf("Настройки", 8)));
+        assert_eq!(nav.find(&7).unwrap().as_str(), "А/К/Глубокий");
+        assert_eq!(nav.find(&8).unwrap().as_str(), "Низ/Настройки");
+        assert_eq!(nav.find(&99), None);
+    }
+
+    #[test]
+    fn flatten_lists_paths_and_skips_invisible() {
+        let nav = Nav::new().group(
+            Group::new("А")
+                .item(Item::container("К").child(leaf("Б", 1)))
+                .item(leaf("Скрытый", 2).visible(false).child(leaf("Потомок", 3)))
+                .item(leaf("Выкл", 4).enabled(false)),
+        );
+        let flat = nav.flatten();
+        let paths: Vec<_> = flat.iter().map(|f| f.path.join(">")).collect();
+        assert_eq!(paths, ["А>К", "А>К>Б", "А>Выкл"]);
+        assert_eq!(flat[0].action, None);
+        assert_eq!(flat[1].action, Some(&1));
+        assert!(!flat[2].enabled);
+    }
+
+    #[test]
+    fn hidden_item_keeps_repeat_numbering_stable() {
+        let nav = Nav::new().group(
+            Group::new("А")
+                .item(leaf("Х", 1).visible(false))
+                .item(leaf("Х", 2)),
+        );
+        assert_eq!(nav.find(&2).unwrap().as_str(), "А/Х#1");
+    }
+
+    #[test]
+    fn glyph_and_badge_builders() {
+        assert_eq!(Glyph::MAX_SIZE, 16.0);
+        let g = Glyph::new("x").font(FontId::proportional(12.0));
+        assert_eq!(g.font, Some(FontId::proportional(12.0)));
+        let b = Badge::count(3).critical();
+        assert_eq!((b.kind, b.value), (BadgeKind::Critical, Some(3)));
+        assert_eq!(Badge::dot().warning().value, None);
+        assert!(Group::<u32>::new("г").collapsible);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "повторяющийся идентификатор")]
+    fn duplicate_explicit_id_panics_in_debug() {
+        let _ = Nav::new()
+            .group(
+                Group::new("А")
+                    .item(leaf("Один", 1).with_id(NavId::new("x")))
+                    .item(leaf("Два", 2).with_id(NavId::new("x"))),
+            )
+            .walk();
+    }
+}
