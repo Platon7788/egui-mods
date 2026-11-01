@@ -7,11 +7,14 @@
 //! (`crate::place::hud`), `show_popup` (`crate::place::popup`); рисование —
 //! `crate::paint`.
 
-use egui::{Align2, AsIdSalt, IdSalt, KeyboardShortcut, Order, Pos2, Vec2};
+use std::time::Duration;
+
+use egui::{Align2, AsIdSalt, Context, Id, IdSalt, KeyboardShortcut, Order, Pos2, Vec2};
 
 use crate::model::{Focus, Hub, Labels, Selection};
 use crate::place::Size;
 use crate::place::pin::{Host, Pinning, Placement};
+use crate::place::registry::Ttl;
 use crate::style::RadialStyle;
 
 /// Круговая панель «Орбита» (спека §9.1): узлы на кольце вокруг хаба.
@@ -74,6 +77,8 @@ pub struct Orbit<'a> {
     pub(crate) wheel_step: bool,
     /// Скорость анимаций экземпляра (`None` — `RadialStyle::anim_speed`).
     pub(crate) animation_speed: Option<f32>,
+    /// Порог уборки памяти экземпляра (`crate::place::registry`).
+    pub(crate) memory_ttl: Ttl,
 }
 
 impl<'a> Orbit<'a> {
@@ -110,7 +115,34 @@ impl<'a> Orbit<'a> {
             close_on_action: true,
             wheel_step: false,
             animation_speed: None,
+            memory_ttl: Ttl::default(),
         }
+    }
+
+    /// Порог уборки памяти экземпляра (движок, ввод, анимации, кэш текстов —
+    /// всё, кроме `RadialState`, которым владеет приложение). Экземпляр, не
+    /// показанный **и** `passes` проходов egui своего окна, **и** `after` по
+    /// часам `input.time`, забывается, когда показывается любая другая
+    /// панель того же окна; по умолчанию 1024 прохода и 30 с. Оба условия
+    /// нужны: простой событийного цикла — ноль проходов (скрытая надолго
+    /// вкладка не теряет память без дела), а частые кадры других панелей не
+    /// стирают скрытую на секунду. Проходов не меньше 2.
+    ///
+    /// Возвращение забытой панели — как первый показ: выбор, раскрытие,
+    /// страница и положение (`RadialState`) на месте, без анимации «из
+    /// ничего»; незавершённые нажатие и удержание забыты без событий. Уборка
+    /// не просит кадров и таймеров не держит. Сразу и явно — [`Self::forget`].
+    pub fn memory_ttl(mut self, passes: u64, after: Duration) -> Self {
+        self.memory_ttl = Ttl::new(passes, after);
+        self
+    }
+
+    /// Забыть память экземпляра `instance` сейчас (закрытая сессия, вкладка,
+    /// удалённая панель): `RadialOutput::instance` прошлого показа, у HUD —
+    /// его `hud_id`. `RadialState` приложения не трогается; следующий показ
+    /// с тем же `Id` — как первый. Неизвестный `Id` — ничего.
+    pub fn forget(ctx: &Context, instance: Id) {
+        crate::place::registry::forget(ctx, instance);
     }
 
     /// Колесо мыши над узлом-шагом меняет значение (по умолчанию

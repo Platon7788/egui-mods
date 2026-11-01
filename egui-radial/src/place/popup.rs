@@ -39,7 +39,7 @@ use super::{Place, panel};
 
 /// Popup между кадрами (в `Memory` рядом с записью экземпляра).
 #[derive(Clone, Copy, Debug, Default)]
-struct PopupMemory {
+pub(super) struct PopupMemory {
     /// `open` прошлого вызова.
     open: bool,
     /// Панель рисовалась в прошлом кадре (открыта или закрывается).
@@ -48,6 +48,11 @@ struct PopupMemory {
     opened_at: Option<f64>,
     /// Виджет в фокусе до открытия (ему фокус вернётся при закрытии).
     prev_focus: Option<Id>,
+}
+
+/// `Id` памяти popup экземпляра `instance`.
+pub(super) fn memory_id(instance: Id) -> Id {
+    instance.with("egui-radial.popup")
 }
 
 impl Orbit<'_> {
@@ -68,10 +73,13 @@ impl Orbit<'_> {
         state: &mut RadialState,
     ) -> RadialOutput<A> {
         let instance = Id::NULL.with_salt(self.salt);
-        let mem_id = instance.with("egui-radial.popup");
+        let mem_id = memory_id(instance);
         let mut pm: PopupMemory = ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default();
         if !open && !pm.open && !pm.shown {
-            return RadialOutput::default();
+            return RadialOutput {
+                instance,
+                ..RadialOutput::default()
+            };
         }
 
         let now = ctx.input(|i| i.time);

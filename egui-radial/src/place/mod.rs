@@ -13,6 +13,7 @@ pub(crate) mod inline;
 pub(crate) mod layer;
 pub mod pin;
 pub(crate) mod popup;
+pub(crate) mod registry;
 
 use egui::{Align2, Context, Id, Rect, Ui, UiBuilder, Vec2, vec2};
 use egui_mods_core::sanitize::{finite_or, non_negative_or, positive_or};
@@ -103,6 +104,8 @@ struct Instance {
     class: Option<Class>,
     /// Проход, в котором экземпляр уже показан (обнаружение двойников).
     pass: Option<u64>,
+    /// Отметки показа для уборки памяти (`registry`).
+    seen: registry::Seen,
 }
 
 /// Анимация разрешена: билдер `animate(true)` и `anim_secs` не нулевой.
@@ -560,6 +563,9 @@ pub(crate) fn panel<A: Clone>(
     out.used_rect = square;
     out.class = class;
     out.focused = focused;
-    ctx.data_mut(|d| *d.get_temp_mut_or_default::<Instance>(instance) = inst);
+    out.instance = instance;
+    let show = registry::Show::of(&ctx, orbit.memory_ttl);
+    // Запись — на место, показ — в реестр окна, попутно уборка ушедших.
+    ctx.data_mut(|d| registry::put_back(d, instance, inst, show));
     (out, extra)
 }

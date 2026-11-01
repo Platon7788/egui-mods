@@ -1,6 +1,6 @@
 //! События и выход панели (спека §5.5).
 
-use egui::{Context, LayerId, Pos2, Rect};
+use egui::{Context, Id, LayerId, Pos2, Rect};
 
 use crate::geom::Class;
 use crate::model::RadialId;
@@ -95,6 +95,10 @@ pub struct RadialOutput<A> {
     pub focused: bool,
     /// Слой панели у `show_hud`/`show_popup` (у встроенных — `None`).
     pub layer: Option<LayerId>,
+    /// `Id` экземпляра (память в `ctx.data`): его принимает
+    /// [`crate::Orbit::forget`]. У встроенных — `ui.scope_id().with_salt(..)`,
+    /// у HUD — `hud_id`, у popup — `Id::NULL.with_salt(..)`.
+    pub instance: Id,
 }
 
 impl<A> Default for RadialOutput<A> {
@@ -107,6 +111,7 @@ impl<A> Default for RadialOutput<A> {
             class: Class::Full,
             focused: false,
             layer: None,
+            instance: Id::NULL,
         }
     }
 }

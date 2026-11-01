@@ -42,13 +42,18 @@ use super::{Place, layer, panel, place_square};
 
 /// Перенос HUD между кадрами (в `Memory` рядом с записью экземпляра).
 #[derive(Clone, Copy, Debug, Default)]
-struct HudMemory {
+pub(super) struct HudMemory {
     /// Смещение точки нажатия от центра (нажатие на хабе при `movable`).
     grab: Option<Vec2>,
     /// Панель сдвинута этой тягой (при отпускании — `Moved`).
     moving: bool,
     /// Тяга решилась (призраки, «указатель над панелью»).
     dragging: bool,
+}
+
+/// `Id` памяти HUD экземпляра `instance`.
+pub(super) fn memory_id(instance: Id) -> Id {
+    instance.with("egui-radial.hud")
 }
 
 /// Итог тяги за кадр.
@@ -129,7 +134,7 @@ impl Orbit<'_> {
                 host,
             ),
         };
-        let mem_id = instance.with("egui-radial.hud");
+        let mem_id = memory_id(instance);
         let mut hm: HudMemory = ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default();
         // Сворачивание и раскрытие меняют занятое (квадрат ↔ хаб), и центр у
         // края рамки или якоря смещается на `(d − хаб)/2` по оси: без

@@ -244,6 +244,34 @@ node cannot leave a dangling selection. With the `serde` feature every field is
 "previous values" of live badges and so on live in egui `Memory` under the
 instance `Id`, not in `RadialState`.
 
+That instance memory is collected automatically. An instance that was not shown
+for **both** `passes` egui passes of its viewport **and** `after` seconds of
+`input.time` (default 1024 passes and 30 s, `Orbit::memory_ttl(passes, after)`)
+is dropped while another panel of the same viewport is being shown: each show
+checks a few registry entries round-robin (O(1) per show, no allocation in the
+steady state, no timers, no repaint requests). Both conditions matter: an idle
+event-driven app makes zero passes, so a tab hidden overnight keeps its memory,
+and busy frames of other panels do not drop a panel hidden for a second. A
+panel that comes back after collection behaves exactly like its first show:
+`RadialState` (selection, open node, page, placement) is intact, no events are
+emitted, an interrupted press or hold is simply forgotten. Call
+`Orbit::forget(ctx, out.instance)` (for a HUD: its `hud_id`) to drop it at once
+when the app knows a session or tab is closed.
+
+```rust
+# fn f(ui: &mut egui::Ui, radial: &egui_radial::Radial<'_, u32>, state: &mut egui_radial::RadialState, closed: bool) {
+use std::time::Duration;
+use egui_radial::Orbit;
+
+let out = Orbit::new("session-7")
+    .memory_ttl(4096, Duration::from_secs(120)) // keep longer than the default
+    .show(ui, radial, state);
+if closed {
+    Orbit::forget(ui.ctx(), out.instance);
+}
+# }
+```
+
 ```rust
 # #[cfg(feature = "serde")]
 # fn f() -> serde_json::Result<()> {
@@ -504,10 +532,12 @@ checks for panics, non-finite shapes and growth of live memory.
   open as chips on an arc (the specification calls for a `Popup`-style list).
 - **No debug warning for a changed id.** Duplicate explicit ids panic in debug,
   but a changed id of the selected/open node is silently dropped by `clamp_to`.
-- **Instance memory is egui temp data.** The engine, text cache and live values
-  of a panel live in `Memory` under the panel's `Id` and are never collected.
-  Reuse ids (`Orbit::new(..)`, the `hud_id` of `show_hud`); a fresh id per frame
-  or per session accumulates memory.
+- **egui's own per-id bookkeeping is not collected.** The panel's instance
+  memory is (see [State](#state)), but egui keeps animation values
+  (`animate_bool`/`animate_value`, a few dozen bytes per animated id) and the
+  `Areas` entry of every HUD/popup/list layer forever, with no API to drop
+  them. A fresh `hud_id` per session therefore still leaks a small fixed amount
+  inside egui; reuse ids where possible.
 - Stages 2-4 views (`HexOrbit`, `HexField`, `Fan`, `Wheel`) and `SlotRequested`
   are not implemented yet.
 - `Orbit::movable`, `host`, `placement`, `pinning` and `dock_request_key` apply to `show_hud` only.
