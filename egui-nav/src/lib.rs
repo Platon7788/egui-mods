@@ -12,7 +12,9 @@
 // Геометрия пока не используется видами (они появятся на следующих задачах).
 #[allow(dead_code)]
 mod axis;
+mod keys;
 mod model;
+mod rows;
 mod state;
 mod style;
 
