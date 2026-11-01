@@ -2,7 +2,9 @@
 
 use super::command::{Command, apply};
 use super::events::RadialEvent;
-use super::frame::{Frame, FrameInput, ItemKind, StatusLive, StatusTitle, Target, status};
+use super::frame::{
+    Frame, FrameInput, ItemKind, StatusLive, StatusTitle, Target, TargetKey, status,
+};
 use crate::model::{Child, Node, Radial, RadialId, Selection};
 use crate::state::RadialState;
 
@@ -50,6 +52,14 @@ fn build(
     ev
 }
 
+fn inp(mode: Selection) -> FrameInput<'static> {
+    FrameInput::new(8, "").with_selection(mode)
+}
+
+fn key(f: &Frame, t: Target) -> TargetKey {
+    t.key(f).expect("цель в кадре")
+}
+
 fn node_ids(f: &Frame) -> Vec<Option<RadialId>> {
     f.items.iter().map(|it| it.id).collect()
 }
@@ -82,11 +92,11 @@ fn pages_cycle_and_last_page_node_is_back_to_start() {
         ev.clear();
         let nav = f.items.len() - 1;
         assert!(apply(
-            Command::Activate(Target::Slot(nav)),
+            Command::Activate(key(&f, Target::Slot(nav))),
             &r,
             &f,
             &mut st,
-            Selection::Persistent,
+            &inp(Selection::Persistent),
             &mut ev
         ));
         assert_eq!(ev, [RadialEvent::PageChanged(want)]);
@@ -109,7 +119,7 @@ fn pages_cycle_and_last_page_node_is_back_to_start() {
         &r,
         &f,
         &mut st,
-        Selection::Persistent,
+        &inp(Selection::Persistent),
         &mut ev,
     );
     assert_eq!(ev, [RadialEvent::PageChanged(0)]);
@@ -127,7 +137,7 @@ fn pages_cycle_and_last_page_node_is_back_to_start() {
         &r,
         &f,
         &mut st,
-        Selection::Persistent,
+        &inp(Selection::Persistent),
         &mut ev
     ));
     assert!(ev.is_empty());
@@ -296,7 +306,7 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     assert_eq!(f.open_slot, Some(2));
     assert!(f.items[2].flags.open && f.items[2].flags.child_selected);
     assert!(f.chips[0].flags.selected);
-    assert!(!f.dropped_open && !f.dropped_selected);
+    assert_eq!(f.take_dropped(), (false, false));
 
     // Состав сменился: узла «Режим» нет — раскрытие и выбор ребёнка сброшены,
     // признаки для отладочного предупреждения подняты, чипов нет.
@@ -307,12 +317,12 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     assert!(build(&mut f, &r2, &mut st, 4, "").is_empty());
     assert_eq!(st.open, None);
     assert_eq!(st.selected, None);
-    assert!(f.dropped_open && f.dropped_selected);
+    assert_eq!(f.take_dropped(), (true, true));
     assert!(f.chips.is_empty());
     assert_eq!(f.open_slot, None);
-    // Следующий кадр — признаки сняты.
+    // Забранные признаки сняты; следующий кадр их не поднимает.
     build(&mut f, &r2, &mut st, 4, "");
-    assert!(!f.dropped_open && !f.dropped_selected);
+    assert_eq!(f.take_dropped(), (false, false));
 
     // Открытый чип + фильтр с совпадением на другой странице: автопереход
     // закрывает чипы (узел не на текущей странице), но это не «пропажа».
@@ -324,7 +334,7 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     let ev = build(&mut f, &r, &mut st, 4, "цель");
     assert_eq!(ev, [RadialEvent::PageChanged(2)]);
     assert_eq!(st.open, None);
-    assert!(!f.dropped_open);
+    assert_eq!(f.take_dropped(), (false, false));
     assert!(f.chips.is_empty());
 
     // Узел скрыт приложением — чипы закрываются (показывать нечего).
@@ -348,7 +358,7 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     };
     build(&mut f, &r3, &mut st, 4, "");
     assert_eq!(st.open, None);
-    assert!(f.dropped_open);
+    assert_eq!(f.take_dropped(), (false, true));
     assert!(f.chips.is_empty());
 
     // Все дети скрыты — раскрывать нечем.
@@ -361,7 +371,8 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     st.set_open(Some(RadialId::new("mode")));
     build(&mut f, &r4, &mut st, 4, "");
     assert_eq!(st.open, None);
-    assert!(f.dropped_open && !f.items[0].flags.has_children);
+    assert_eq!(f.take_dropped(), (false, true));
+    assert!(!f.items[0].flags.has_children);
 
     // Свёрнутая панель закрывает чипы, но это не «пропажа».
     let r = with_mode(false);
@@ -373,7 +384,8 @@ fn membership_change_with_open_chip_drops_open_if_node_gone() {
     st.set_open(Some(RadialId::new("mode")));
     build(&mut f, &r, &mut st, 4, "");
     assert_eq!(st.open, None);
-    assert!(!f.dropped_open && f.chips.is_empty() && f.collapsed);
+    assert_eq!(f.take_dropped(), (false, false));
+    assert!(f.chips.is_empty() && f.collapsed);
 }
 
 #[test]
@@ -404,7 +416,7 @@ fn selection_semantics_per_mode_and_node_kind() {
         let mut ev = Vec::new();
         let act = |st: &mut RadialState, f: &Frame, t: Target, ev: &mut Vec<_>| {
             ev.clear();
-            apply(Command::Activate(t), &r, f, st, mode, ev)
+            apply(Command::Activate(key(f, t)), &r, f, st, &inp(mode), ev)
         };
 
         // Действие: Action всегда; Selected и запись — по режиму.
@@ -446,7 +458,15 @@ fn selection_semantics_per_mode_and_node_kind() {
                 on: true
             }]
         );
-        act(&mut st, &f, Target::Slot(2), &mut ev);
+        // Нажатие на шаг значения не меняет (только ←/→, колесо, AccessKit).
+        assert!(!act(&mut st, &f, Target::Slot(2), &mut ev));
+        assert!(ev.is_empty());
+        let step = |st: &mut RadialState, f: &Frame, t: Target, delta: i32, ev: &mut Vec<_>| {
+            ev.clear();
+            let target = key(f, t);
+            apply(Command::Step { target, delta }, &r, f, st, &inp(mode), ev)
+        };
+        step(&mut st, &f, Target::Slot(2), 1, &mut ev);
         assert_eq!(
             ev,
             [RadialEvent::Stepped {
@@ -454,18 +474,7 @@ fn selection_semantics_per_mode_and_node_kind() {
                 value: 0.75
             }]
         );
-        ev.clear();
-        apply(
-            Command::Step {
-                target: Target::Slot(2),
-                delta: -3,
-            },
-            &r,
-            &f,
-            &mut st,
-            mode,
-            &mut ev,
-        );
+        step(&mut st, &f, Target::Slot(2), -3, &mut ev);
         assert_eq!(
             ev,
             [RadialEvent::Stepped {
@@ -477,7 +486,7 @@ fn selection_semantics_per_mode_and_node_kind() {
         act(&mut st, &f, Target::Slot(3), &mut ev);
         assert!(ev.is_empty());
         // Неизвестное значение шага: первый шаг — от min.
-        act(&mut st, &f, Target::Slot(7), &mut ev);
+        step(&mut st, &f, Target::Slot(7), 1, &mut ev);
         assert_eq!(
             ev,
             [RadialEvent::Stepped {
@@ -540,7 +549,7 @@ fn collapse_and_close_commands() {
         &r,
         &f,
         &mut st,
-        Selection::Persistent,
+        &inp(Selection::Persistent),
         &mut ev
     ));
     assert_eq!(st.open, None);
@@ -549,7 +558,7 @@ fn collapse_and_close_commands() {
         &r,
         &f,
         &mut st,
-        Selection::Persistent,
+        &inp(Selection::Persistent),
         &mut ev
     ));
     st.set_open(Some(RadialId::new("box")));
@@ -558,7 +567,7 @@ fn collapse_and_close_commands() {
         &r,
         &f,
         &mut st,
-        Selection::Persistent,
+        &inp(Selection::Persistent),
         &mut ev,
     );
     assert_eq!(ev, [RadialEvent::Collapsed(true)]);
@@ -572,7 +581,7 @@ fn collapse_and_close_commands() {
         &r,
         &f,
         &mut st,
-        Selection::Persistent,
+        &inp(Selection::Persistent),
         &mut ev,
     );
     assert_eq!(ev, [RadialEvent::Collapsed(false)]);
@@ -604,7 +613,7 @@ fn status_line_title_and_live_text() {
     let s = status(&r, &f, Some(Target::Slot(1)));
     assert_eq!(s.live, StatusLive::Toggle(true));
     let s = status(&r, &f, Some(Target::Slot(2)));
-    assert_eq!(s.live, StatusLive::Value(0.5));
+    assert_eq!(s.live, StatusLive::Value(Some(0.5)));
     let s = status(&r, &f, Some(Target::Slot(3)));
     assert_eq!(s.title, StatusTitle::More { matches: 0 });
 
@@ -660,8 +669,8 @@ fn frame_model_rebuild_reuses_buffers() {
 
 #[test]
 fn lowercase_cache_does_not_allocate_per_frame() {
-    // Смена подписи свёртывает заново в те же буферы (память не растёт, пока
-    // хватает вместимости); смена строки фильтра подписи не трогает.
+    // Смена строки фильтра подписи не трогает; смена подписи свёртывает заново
+    // в те же буферы (подпись той же длины — память не растёт и не переезжает).
     let mut f = Frame::default();
     let mut st = RadialState::default();
     let r = ten();
@@ -674,21 +683,431 @@ fn lowercase_cache_does_not_allocate_per_frame() {
 
     let mut r2 = Radial::new();
     for (i, l) in LABELS.iter().enumerate() {
-        let l = if i == 3 { "Склад!" } else { *l };
+        let l = if i == 3 { "Склон" } else { *l };
         r2.push(Node::new(l, Act::N(i)).id(("n", i)));
     }
     build(&mut f, &r2, &mut st, 4, "лог");
     assert_eq!(f.filter.refolds(), folds + 1);
+    assert_eq!(f.filter.buffers(), b);
+}
+
+// ---------------------------------------------------------------------------
+// Движок целиком: ключи целей, команды, попадание, закрытие чипов.
+// ---------------------------------------------------------------------------
+
+use super::Engine;
+use crate::arrange::{Arrangement, HexRing, OrbitArrangement, Params, scaled_style};
+use crate::geom::{self, Class, Shape};
+use crate::style::RadialStyle;
+use egui::{Pos2, Rect, Vec2, Visuals, pos2, vec2};
+
+fn style480() -> RadialStyle {
+    scaled_style(&RadialStyle::from_visuals(&Visuals::dark()), 480.0)
+}
+
+fn params(st: &RadialStyle) -> Params<'_> {
+    Params {
+        center: pos2(240.0, 240.0),
+        diameter: 480.0,
+        style: st,
+        collapsed: false,
+        chip_bounds: Rect::from_min_size(Pos2::ZERO, Vec2::splat(480.0)),
+        pan: Vec2::ZERO,
+    }
+}
+
+/// Кадр движка: вместимость `cap`, фильтр `q`, команды `cmds`.
+struct Run<'t> {
+    arr: &'t dyn Arrangement,
+    style: &'t RadialStyle,
+    cap: usize,
+}
+
+impl Run<'_> {
+    fn go(
+        &self,
+        e: &mut Engine,
+        r: &Radial<'_, Act>,
+        st: &mut RadialState,
+        q: &str,
+        cmds: &[Command],
+    ) -> (bool, Vec<RadialEvent<Act>>) {
+        let mut ev = Vec::new();
+        let changed = e.run(
+            self.arr,
+            &params(self.style),
+            r,
+            st,
+            &FrameInput::new(self.cap, q),
+            cmds,
+            &mut ev,
+        );
+        (changed, ev)
+    }
+}
+
+/// Пять действий и контейнер «Режим» с тремя детьми.
+fn with_box() -> Radial<'static, Act> {
+    let mut r = Radial::new();
+    for (i, l) in LABELS.iter().enumerate().take(5) {
+        r.push(Node::new(*l, Act::N(i)).id(("n", i)));
+    }
+    r.push(
+        Node::container("Режим")
+            .id("box")
+            .child(Child::new("Атака", Act::Child).id("atk"))
+            .child(Child::toggle("Щит", true).id("shield"))
+            .child(Child::new("Отход", Act::Child).id("back")),
+    );
+    r
 }
 
 #[test]
-fn events_vec_does_not_allocate_when_idle() {
+fn events_vec_does_not_allocate_when_empty() {
+    // Кадры простоя через движок: события не пишутся, память не выделяется,
+    // «состояние изменилось» не возвращается.
+    let (style, r) = (style480(), ten());
+    let run = Run {
+        arr: &OrbitArrangement,
+        style: &style,
+        cap: 4,
+    };
+    let mut st = RadialState::default();
+    let mut e = Engine::default();
+    for q in ["", "", "о", "о"] {
+        let (changed, ev) = run.go(&mut e, &r, &mut st, q, &[]);
+        assert!(!changed, "q={q:?}");
+        assert_eq!(ev.capacity(), 0, "q={q:?}");
+        assert_eq!(e.frame_mut().take_dropped(), (false, false));
+    }
+}
+
+#[test]
+fn pinned_key_survives_page_and_membership_change() {
+    let r = ten();
+    let mut st = RadialState::default();
+    st.set_page(1);
+    let mut f = Frame::default();
+    build(&mut f, &r, &mut st, 4, "");
+    // Нажатие закреплено на n4 (место 1 страницы 1).
+    let k = key(&f, Target::Slot(1));
+    assert_eq!(k, TargetKey::Node(nid(4)));
+    assert_eq!(key(&f, Target::Slot(3)), TargetKey::Nav);
+    assert_eq!(f.resolve_key(TargetKey::Nav), Some(Target::Slot(3)));
+    assert_eq!(f.resolve_key(TargetKey::Hub), Some(Target::Hub));
+    assert_eq!(Target::Slot(9).key(&f), None);
+
+    // Страница сменилась до отпускания — ключ никуда не ведёт, команда пропадает.
+    st.set_page(0);
+    build(&mut f, &r, &mut st, 4, "");
+    assert_eq!(f.resolve_key(k), None);
+    let mut ev = Vec::new();
+    let input = inp(Selection::Persistent);
+    assert!(!apply(
+        Command::Activate(k),
+        &r,
+        &f,
+        &mut st,
+        &input,
+        &mut ev
+    ));
+    assert!(ev.is_empty());
+    assert_eq!(st.selected, None);
+
+    // Узел вставлен перед закреплённым — тот же узел на сдвинутом месте.
+    let mut r2 = Radial::new();
+    for (i, l) in LABELS.iter().enumerate() {
+        if i == 3 {
+            r2.push(Node::new("Новый", Act::N(99)).id("new"));
+        }
+        r2.push(Node::new(*l, Act::N(i)).id(("n", i)));
+    }
+    st.set_page(1);
+    build(&mut f, &r2, &mut st, 4, "");
+    assert_eq!(f.resolve_key(k), Some(Target::Slot(2)));
+    assert!(apply(
+        Command::Activate(k),
+        &r2,
+        &f,
+        &mut st,
+        &input,
+        &mut ev
+    ));
+    assert_eq!(ev[0], RadialEvent::Action(Act::N(4)), "не сдвинутый сосед");
+
+    // Узел удалён — никуда.
+    let mut r3 = Radial::new();
+    for (i, l) in LABELS.iter().enumerate().filter(|&(i, _)| i != 4) {
+        r3.push(Node::new(*l, Act::N(i)).id(("n", i)));
+    }
+    build(&mut f, &r3, &mut st, 4, "");
+    assert_eq!(f.resolve_key(k), None);
+
+    // Чип — по id ребёнка.
+    let rb = with_box();
+    let mut st = RadialState::default();
+    st.set_open(Some(RadialId::new("box")));
+    build(&mut f, &rb, &mut st, 8, "");
+    let kc = key(&f, Target::Chip(1));
+    assert_eq!(kc, TargetKey::Chip(RadialId::new("shield")));
+    assert_eq!(f.resolve_key(kc), Some(Target::Chip(1)));
+}
+
+#[test]
+fn engine_run_applies_commands_on_fresh_frame() {
+    let (style, r) = (style480(), ten());
+    let run = Run {
+        arr: &OrbitArrangement,
+        style: &style,
+        cap: 4,
+    };
+    let mut st = RadialState::default();
+    let mut e = Engine::default();
+    run.go(&mut e, &r, &mut st, "", &[]);
+    assert_eq!(e.slots().len(), e.frame().items.len());
+
+    // Две команды за кадр: «Ещё», затем узел следующей страницы — вторая
+    // разрешается в пересобранном кадре.
+    let cmds = [
+        Command::Activate(TargetKey::Nav),
+        Command::Activate(TargetKey::Node(nid(4))),
+    ];
+    let (changed, ev) = run.go(&mut e, &r, &mut st, "", &cmds);
+    assert!(changed);
+    assert_eq!(
+        ev,
+        [
+            RadialEvent::PageChanged(1),
+            RadialEvent::Action(Act::N(4)),
+            RadialEvent::Selected(nid(4)),
+        ]
+    );
+    assert_eq!(e.frame().page, 1);
+    assert!(e.frame().items[1].flags.selected);
+    // Следующий кадр без команд — простой.
+    let (changed, ev) = run.go(&mut e, &r, &mut st, "", &[]);
+    assert!(!changed && ev.is_empty());
+
+    // Раскрытие видно в кадре того же вызова: чипы и их формы.
+    let rb = with_box();
+    let mut st = RadialState::default();
+    let cmds = [Command::Activate(TargetKey::Node(RadialId::new("box")))];
+    let run8 = Run { cap: 8, ..run };
+    let (changed, ev) = run8.go(&mut e, &rb, &mut st, "", &cmds);
+    assert!(changed);
+    assert_eq!(ev, [RadialEvent::Opened(RadialId::new("box"))]);
+    assert_eq!(e.frame().chips.len(), 3);
+    assert_eq!(e.chip_shapes().len(), 3);
+    assert!(matches!(e.chip_shapes()[0], Shape::Pill { .. }));
+
+    // Вместимость панели больше, чем помещается в раскладку, — берётся fit.
+    let mut big = Radial::new();
+    for i in 0..20 {
+        big.push(Node::new("x", Act::N(i)).id(("b", i)));
+    }
+    let hex = HexRing::new();
+    let run64 = Run {
+        arr: &hex,
+        style: &style,
+        cap: 64,
+    };
+    let mut st = RadialState::default();
+    run64.go(&mut e, &big, &mut st, "", &[]);
+    assert_eq!(e.frame().items.len(), 12);
+    assert_eq!(e.slots().len(), 12);
+}
+
+#[test]
+fn hub_press_toggles_collapse_or_reports_hub_click() {
     let r = ten();
     let mut st = RadialState::default();
     let mut f = Frame::default();
-    for q in ["", "", "о", "о"] {
-        let mut ev: Vec<RadialEvent<Act>> = Vec::new();
-        f.build(&r, &mut st, &FrameInput::new(4, q), &mut ev);
-        assert_eq!(ev.capacity(), 0, "q={q:?}");
+    build(&mut f, &r, &mut st, 4, "");
+    let mut ev = Vec::new();
+    let full = FrameInput::new(4, "");
+    assert!(apply(Command::HubPress, &r, &f, &mut st, &full, &mut ev));
+    assert_eq!(ev, [RadialEvent::Collapsed(true)]);
+    assert!(st.collapsed);
+    ev.clear();
+    let hub_key = Command::Activate(TargetKey::Hub);
+    apply(hub_key, &r, &f, &mut st, &full, &mut ev);
+    assert_eq!(ev, [RadialEvent::Collapsed(false)]);
+
+    // В классе Hub хаб — только сигнал приложению.
+    ev.clear();
+    let hub = FrameInput::new(4, "").with_class(Class::Hub);
+    assert!(apply(Command::HubPress, &r, &f, &mut st, &hub, &mut ev));
+    assert_eq!(ev, [RadialEvent::HubClicked]);
+    assert!(!st.collapsed);
+}
+
+/// Независимый оракул попадания: круг — по расстоянию, сота — по округлению
+/// осевых координат (плитка — вся клетка), чипы — `Shape::Pill` (оракул формы
+/// проверен в `geom`). Порядок: чипы > хаб > места.
+fn oracle(e: &Engine, hex: Option<f32>, center: Pos2, p: Pos2) -> Option<TargetKey> {
+    if let Some(j) = e.chip_shapes().iter().position(|s| s.contains(p)) {
+        return Some(TargetKey::Chip(e.frame().chips[j].id));
     }
+    let in_hub = match (hex, e.decor().hub) {
+        (Some(s), _) => geom::px_to_axial(p - center, 1.75 * s) == (0, 0),
+        (None, Shape::Circle { c, r }) => (p - c).length() <= r,
+        _ => unreachable!(),
+    };
+    if in_hub {
+        return Some(TargetKey::Hub);
+    }
+    let i = e
+        .slots()
+        .iter()
+        .position(|s| match (hex, s.shape, s.cell) {
+            (Some(sz), _, Some(cell)) => geom::px_to_axial(p - center, sz) == cell,
+            (None, Shape::Circle { c, r }, _) => (p - c).length() <= r,
+            _ => unreachable!(),
+        })?;
+    Target::Slot(i).key(e.frame())
+}
+
+/// Точки плотной сетки по площади 480 × 480 (смещение — мимо границ).
+fn grid(step: f32) -> impl Iterator<Item = Pos2> {
+    let n = (480.0 / step) as usize;
+    (0..n).flat_map(move |j| {
+        (0..n).map(move |i| pos2(0.17 + i as f32 * step, 0.31 + j as f32 * step))
+    })
+}
+
+#[test]
+fn resolve_matches_geometry_oracle_for_orbit_and_hexring() {
+    let style = style480();
+    let rb = with_box();
+    let hexring = HexRing::new();
+    let arrs: [(&dyn Arrangement, Option<f32>); 2] =
+        [(&OrbitArrangement, None), (&hexring, Some(style.hex_size))];
+    let jitter = [
+        vec2(0.25, 0.0),
+        vec2(-0.25, 0.0),
+        vec2(0.0, 0.25),
+        vec2(0.0, -0.25),
+    ];
+    for (arr, hex) in arrs {
+        let run = Run {
+            arr,
+            style: &style,
+            cap: 8,
+        };
+        let mut e = Engine::default();
+        let mut st = RadialState::default();
+        st.set_open(Some(RadialId::new("box")));
+        run.go(&mut e, &rb, &mut st, "", &[]);
+        assert_eq!(e.chip_shapes().len(), 3);
+        let center = params(&style).center;
+        let (mut chips, mut hubs, mut slots) = (0, 0, 0);
+        for p in grid(1.7) {
+            let want = oracle(&e, hex, center, p);
+            // Граница форм (±0,25 pt) неоднозначна — пропускаем.
+            if jitter
+                .iter()
+                .any(|&d| oracle(&e, hex, center, p + d) != want)
+            {
+                continue;
+            }
+            assert_eq!(e.resolve(p), want, "hex={hex:?} p={p:?}");
+            match want {
+                Some(TargetKey::Chip(_)) => chips += 1,
+                Some(TargetKey::Hub) => hubs += 1,
+                Some(_) => slots += 1,
+                None => {}
+            }
+        }
+        assert!(
+            chips > 100 && hubs > 100 && slots > 100,
+            "{chips} {hubs} {slots}"
+        );
+
+        // Свёрнутая панель отвечает только хабом.
+        run.go(&mut e, &rb, &mut st, "", &[Command::ToggleCollapse]);
+        for p in grid(3.3) {
+            let got = e.resolve(p);
+            assert!(matches!(got, None | Some(TargetKey::Hub)), "{got:?}");
+        }
+    }
+}
+
+#[test]
+fn collapse_keeps_closing_chips_until_animation_ends() {
+    let style = style480();
+    let rb = with_box();
+    let run = Run {
+        arr: &OrbitArrangement,
+        style: &style,
+        cap: 8,
+    };
+    let mut e = Engine::default();
+    let mut st = RadialState::default();
+    st.set_open(Some(RadialId::new("box")));
+    run.go(&mut e, &rb, &mut st, "", &[]);
+    let shapes: Vec<Shape> = e.chip_shapes().to_vec();
+    assert!(e.closing_chips().is_empty());
+
+    // Свернули — живых чипов нет, закрывающиеся остались для анимации.
+    run.go(&mut e, &rb, &mut st, "", &[Command::ToggleCollapse]);
+    assert!(e.frame().chips.is_empty() && e.chip_shapes().is_empty());
+    let closing = e.closing_chips();
+    assert_eq!(closing.len(), 3);
+    assert_eq!(closing[0].id, RadialId::new("atk"));
+    assert_eq!(closing[1].shape, shapes[1]);
+    // Закрывающиеся не интерактивны.
+    let c = shapes[0].bounds().center();
+    assert!(!matches!(e.resolve(c), Some(TargetKey::Chip(_))));
+    // Кадры анимации — чипы на месте; конец анимации — убраны.
+    run.go(&mut e, &rb, &mut st, "", &[]);
+    assert_eq!(e.closing_chips().len(), 3);
+    e.end_closing();
+    assert!(e.closing_chips().is_empty());
+
+    // Закрыли и снова раскрыли тот же узел — закрывающихся нет.
+    let open_box = Command::Activate(TargetKey::Node(RadialId::new("box")));
+    run.go(
+        &mut e,
+        &rb,
+        &mut st,
+        "",
+        &[Command::ToggleCollapse, open_box],
+    );
+    assert_eq!(e.frame().chips.len(), 3);
+    run.go(&mut e, &rb, &mut st, "", &[Command::CloseChips]);
+    assert_eq!(e.closing_chips().len(), 3);
+    run.go(&mut e, &rb, &mut st, "", &[open_box]);
+    assert!(e.closing_chips().is_empty());
+}
+
+#[test]
+fn filter_autojumps_when_membership_moves_match_off_page() {
+    let r = ten();
+    let mut st = RadialState::default();
+    let mut f = Frame::default();
+    let ev = build(&mut f, &r, &mut st, 4, "цель");
+    assert_eq!(ev, [RadialEvent::PageChanged(2)]);
+
+    // «Цель» переехала на первую страницу: на текущей совпадение было и
+    // пропало — переход вслед за ним.
+    let moved = |first: usize| {
+        let mut r = Radial::new();
+        r.push(Node::new(LABELS[first], Act::N(first)).id(("n", first)));
+        for (i, l) in LABELS.iter().enumerate().filter(|&(i, _)| i != first) {
+            r.push(Node::new(*l, Act::N(i)).id(("n", i)));
+        }
+        r
+    };
+    let r2 = moved(7);
+    let ev = build(&mut f, &r2, &mut st, 4, "цель");
+    assert_eq!(ev, [RadialEvent::PageChanged(0)]);
+    assert!(build(&mut f, &r2, &mut st, 4, "цель").is_empty());
+
+    // Пользователь ушёл на страницу без совпадений: смена состава назад не тянет.
+    st.set_page(1);
+    assert!(build(&mut f, &r2, &mut st, 4, "цель").is_empty());
+    let r3 = moved(8);
+    let ev = build(&mut f, &r3, &mut st, 4, "цель");
+    assert!(ev.is_empty(), "{ev:?}");
+    assert_eq!(st.page, 1);
 }

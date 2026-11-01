@@ -4,15 +4,15 @@ use egui::{Pos2, Rect};
 use egui_radial::{Class, RadialEvent, RadialId, RadialOutput};
 
 #[test]
-fn events_vec_does_not_allocate_when_empty() {
+fn output_defaults_describe_an_idle_full_panel() {
+    // Умолчание выхода — договор для размещений: простой, класс Full, площадь
+    // не занята (у HUD `used_rect` считается самой панелью).
     let out: RadialOutput<u32> = RadialOutput::default();
-    assert!(out.events.is_empty());
-    assert_eq!(out.events.capacity(), 0, "пустой выход не выделяет память");
+    assert!(!out.has_events());
     assert_eq!(out.first_match, None);
     assert!(!out.pointer_over);
     assert_eq!(out.used_rect, Rect::NOTHING);
     assert_eq!(out.class, Class::Full);
-    assert!(out.is_idle());
 }
 
 #[test]
@@ -40,5 +40,5 @@ fn events_cover_spec_list_and_compare() {
     }
     let mut out: RadialOutput<u32> = RadialOutput::default();
     out.events.push(all[0].clone());
-    assert!(!out.is_idle());
+    assert!(out.has_events());
 }

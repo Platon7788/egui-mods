@@ -93,9 +93,10 @@ impl<A> Default for RadialOutput<A> {
 }
 
 impl<A> RadialOutput<A> {
-    /// Событий нет.
+    /// За кадр были события (иначе панель в простое: `events` пуст и памяти
+    /// не выделял).
     #[must_use]
-    pub fn is_idle(&self) -> bool {
-        self.events.is_empty()
+    pub fn has_events(&self) -> bool {
+        !self.events.is_empty()
     }
 }

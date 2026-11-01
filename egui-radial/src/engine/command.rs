@@ -1,61 +1,83 @@
 //! Команды движка: чистое применение к `RadialState` с событиями.
 //!
 //! Слой ввода (мышь, клавиатура, AccessKit, удержание) переводит жест в
-//! [`Command`] и зовёт [`apply`]; сама логика выбора здесь и проверяется без
-//! `Ui`. После команды, меняющей страницу/раскрытие, кадр устарел: его
-//! пересобирают ([`super::frame::Frame::build`]) до рисования либо на
-//! следующем кадре с `request_repaint`.
+//! [`Command`] с **устойчивым ключом** цели ([`TargetKey`]) и передаёт его в
+//! `Engine::run`, который применяет команды по одной и пересобирает кадр после
+//! каждой, изменившей состояние. Напрямую [`apply`] зовут только движок и тесты.
 
 use egui_mods_core::sanitize::finite_or;
 
+use crate::geom::Class;
 use crate::model::{NodeData, NodeKind, Radial, RadialId, Selection};
 use crate::state::RadialState;
 
 use super::events::RadialEvent;
-use super::frame::{Frame, ItemKind, Target};
+use super::frame::{Frame, FrameInput, ItemKind, Target, TargetKey};
 
 /// Команда движка.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Command {
     /// Выбрать цель (клик, Enter/Space, AccessKit `Click`, конец удержания).
-    Activate(Target),
-    /// Шаг значения на `delta` шагов (←/→, колесо, Increment/Decrement).
-    Step { target: Target, delta: i32 },
+    /// `Activate(TargetKey::Hub)` — то же, что [`Command::HubPress`].
+    Activate(TargetKey),
+    /// Шаг значения на `delta` шагов (←/→, колесо при `wheel_step`, AccessKit
+    /// Increment/Decrement).
+    Step { target: TargetKey, delta: i32 },
     /// Закрыть чипы (Esc, клик вне).
     CloseChips,
     /// Следующая страница по циклу.
     NextPage,
-    /// Свернуть/развернуть панель (хаб).
+    /// Свернуть/развернуть панель.
     ToggleCollapse,
+    /// Нажатие хаба: в классе `Hub` — `HubClicked` (что показать, решает
+    /// приложение), иначе — свернуть/развернуть.
+    HubPress,
 }
 
-/// Применить команду. Возвращает `true`, если изменилось состояние или
-/// появились события. Выключенные цели поглощают команду без действия.
+/// Снимок полей состояния, которые меняют команды и приведение кадра.
+pub(crate) type Snapshot = (Option<u64>, Option<u64>, usize, bool);
+
+/// Снимок для сравнения «изменилось ли состояние» без клонирования.
+#[must_use]
+pub(crate) fn snapshot(s: &RadialState) -> Snapshot {
+    (s.selected, s.open, s.page, s.collapsed)
+}
+
+/// Применить команду к кадру `frame` (он должен быть свежим: ключ разрешается
+/// в его индексах; ключа нет — команда пропадает). Возвращает `true`, если
+/// изменилось состояние или появились события. Выключенные цели поглощают
+/// команду без действия.
 ///
 /// Выбор (спека §5.3, §7.5): в `selected` попадают только действия (узлы и
 /// чипы) и только при `Selection::Persistent`; `Selected` — при смене выбора
 /// (`Persistent`) или при каждом выборе (`Momentary`); `Selection::None` не
 /// пишет и не шлёт. Контейнер только раскрывает; действие с детьми шлёт
 /// `Action` и переключает раскрытие; переключатель/шаг/индикатор не выбираются
-/// никогда (у них с детьми нажатие только раскрывает).
+/// никогда (у них с детьми нажатие только раскрывает). Нажатие на шаг ничего
+/// не делает: значение меняют только [`Command::Step`].
 pub(crate) fn apply<A: Clone>(
     cmd: Command,
     radial: &Radial<'_, A>,
     frame: &Frame,
     state: &mut RadialState,
-    selection: Selection,
+    input: &FrameInput<'_>,
     events: &mut Vec<RadialEvent<A>>,
 ) -> bool {
-    let before = state.clone();
+    let before = snapshot(state);
     let n0 = events.len();
     match cmd {
-        Command::Activate(t) => activate(t, radial, frame, state, selection, events),
+        Command::Activate(TargetKey::Hub) | Command::HubPress => hub_press(state, input, events),
+        Command::Activate(key) => {
+            if let Some(t) = frame.resolve_key(key) {
+                activate(t, radial, frame, state, input.selection, events);
+            }
+        }
         Command::Step { target, delta } => {
-            if let Some((d, it)) = frame.target_data(radial, target)
-                && it.flags.enabled
-                && let Some(id) = it.id
+            if let Some(t) = frame.resolve_key(target)
+                && let Some((d, r)) = frame.target_data(radial, t)
+                && r.flags.enabled
             {
-                step(d, id, delta, events);
+                step(d, r.id, delta, events);
             }
         }
         Command::CloseChips => state.open = None,
@@ -64,15 +86,25 @@ pub(crate) fn apply<A: Clone>(
                 go_page(frame.pages.next(state.page), state, events);
             }
         }
-        Command::ToggleCollapse => {
-            state.collapsed = !state.collapsed;
-            if state.collapsed {
-                state.open = None;
-            }
-            events.push(RadialEvent::Collapsed(state.collapsed));
-        }
+        Command::ToggleCollapse => toggle_collapse(state, events),
     }
-    events.len() != n0 || *state != before
+    events.len() != n0 || snapshot(state) != before
+}
+
+fn hub_press<A>(state: &mut RadialState, input: &FrameInput<'_>, events: &mut Vec<RadialEvent<A>>) {
+    if input.class == Class::Hub {
+        events.push(RadialEvent::HubClicked);
+    } else {
+        toggle_collapse(state, events);
+    }
+}
+
+fn toggle_collapse<A>(state: &mut RadialState, events: &mut Vec<RadialEvent<A>>) {
+    state.collapsed = !state.collapsed;
+    if state.collapsed {
+        state.open = None;
+    }
+    events.push(RadialEvent::Collapsed(state.collapsed));
 }
 
 fn go_page<A>(page: usize, state: &mut RadialState, events: &mut Vec<RadialEvent<A>>) {
@@ -95,14 +127,14 @@ fn activate<A: Clone>(
         go_page(target, state, events);
         return;
     }
-    let Some((d, it)) = frame.target_data(radial, t) else {
+    let Some((d, r)) = frame.target_data(radial, t) else {
         return;
     };
-    let Some(id) = it.id else { return };
-    if !it.flags.enabled {
+    if !r.flags.enabled {
         return;
     }
-    let opens = matches!(t, Target::Slot(_)) && it.flags.has_children;
+    let id = r.id;
+    let opens = !r.chip && r.flags.has_children;
     match d.kind() {
         NodeKind::Action(a) => {
             events.push(RadialEvent::Action(a.clone()));
@@ -111,7 +143,6 @@ fn activate<A: Clone>(
         // С детьми управляющий узел ведёт себя как контейнер.
         _ if opens => {}
         NodeKind::Toggle { on } => events.push(RadialEvent::Toggled { id, on: !on }),
-        NodeKind::Stepper { .. } => step(d, id, 1, events),
         _ => {}
     }
     if opens {

@@ -150,7 +150,7 @@ https://claude.ai/artifact/LrumhRgd8eitz1ThqJrdGN; макет Vailcore (док-�
 | `style` | `RadialStyle`, `from_visuals`, `normalized` |
 | `geom` | чистая геометрия: полярные/осевые координаты, шестигранник, кольца, чипы с прижимом, страницы, классы размера |
 | `anim` | чистые функции: ступенчатый прогресс, пружина с перелётом |
-| `engine` | разрешение попаданий, события, клавиатура/фокус, страницы, фильтр, чипы, живые значения, доступность, рисование |
+| `engine` | `Engine` — единственная точка входа размещений (кадр, команды с пересборкой кадра, раскладка мест и чипов, `resolve`, закрывающиеся чипы); подмодули `frame` (кадр: видимые узлы, страницы, признаки, чипы, совпадения, строка состояния), `filter` (кэш свёрнутых подписей), `command` (команды ввода по устойчивым ключам `TargetKey`), `events` (`RadialEvent`, `RadialOutput`); далее — ввод, клавиатура/фокус, живые значения, доступность, рисование |
 | `arrange` | раскладки видов (трейт `Arrangement`, `pub(crate)`): `Orbit`, `HexOrbit`, `HexField`, `Fan`, `Wheel`, тестовая `HexRing` |
 | `place` | размещения: `show`, `show_in`, `show_hud`, `show_popup`; слои, порядок, `Areas::set_state` |
 | виды | `orbit`, `hexorbit`, `hexfield`, `fan`, `wheel` — публичные билдеры над `engine` + `Arrangement` |
@@ -264,11 +264,11 @@ for e in out.events { match e { RadialEvent::Action(a) => ..., RadialEvent::Togg
 - `Id` экземпляра обязателен для `show_hud/show_popup` (К30) и строится от
   `ui.id()` для встроенных; два экземпляра на одном `Id` — debug-паника.
 - `RadialOutput<A>` (`#[non_exhaustive]`): `events: Vec<RadialEvent<A>>`,
-  `first_match: Option<u64>`, `pointer_over: bool` (указатель над узлом/хабом —
+  `first_match: Option<RadialId>`, `pointer_over: bool` (указатель над узлом/хабом —
   надёжный сигнал для хоста, К1), `used_rect`, `class`. `RadialEvent`
-  (`#[non_exhaustive]`): `Action(A)`, `Toggled`, `Stepped`, `Selected(u64)`,
-  `Opened(u64)`, `PageChanged(usize)`, `SlotRequested(usize)`, `Collapsed(bool)`,
-  `Moved(Pos2)`, `HubClicked`, `Closed`, `HoldProgress`/`HoldCancelled`.
+  (`#[non_exhaustive]`): `Action(A)`, `Toggled`, `Stepped`, `Selected(RadialId)`,
+  `Opened(RadialId)`, `PageChanged(usize)`, `SlotRequested(usize)`, `Collapsed(bool)`,
+  `Moved(Pos2)`, `HubClicked`, `Closed`, `HoldProgress { id, t }`/`HoldCancelled { id }`; id узлов в событиях и выходе — `RadialId` (`RadialState` хранит `u64`). Нажатие хаба (`Command::HubPress`) в классе `Hub` шлёт `HubClicked`, иначе сворачивает. `has_events()` — признак не-простоя.
 
 ## 6. Размещения
 

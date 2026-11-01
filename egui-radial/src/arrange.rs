@@ -32,14 +32,22 @@ const CHIP_MARGIN: f32 = 2.0;
 const LABEL_GAP: f32 = 0.16;
 /// Доля «полухорды», до которой ужимается узел, если мест больше, чем влезает.
 const SHRINK: f32 = 0.96;
+/// Наименьшая высота чипа, pt.
+const MIN_CHIP_H: f32 = 20.0;
+/// Наименьшее отношение ширины чипа к высоте.
+const MIN_CHIP_ASPECT: f32 = 2.5;
 
 /// Стиль для диаметра `diameter`: `normalized`, затем `scaled(d / 480)`, затем
-/// узел не меньше [`MIN_TARGET`]. Мусорный диаметр → 480.
+/// нижние границы целей: узел и хаб не меньше [`MIN_TARGET`], чип не ниже
+/// 20 pt и не уже `2,5 · chip_h`. Мусорный диаметр → 480.
 #[must_use]
 pub(crate) fn scaled_style(style: &RadialStyle, diameter: f32) -> RadialStyle {
     let d = positive_or(diameter, BASE_DIAMETER).min(MAX_DIAMETER);
     let mut s = style.normalized().scaled(d / BASE_DIAMETER);
     s.node_size = s.node_size.max(MIN_TARGET);
+    s.hub_size = s.hub_size.max(MIN_TARGET);
+    s.chip_h = s.chip_h.max(MIN_CHIP_H);
+    s.chip_w = s.chip_w.max(MIN_CHIP_ASPECT * s.chip_h);
     s
 }
 
@@ -52,6 +60,21 @@ pub(crate) enum Dir {
     Down,
     Home,
     End,
+}
+
+/// Куда ведёт стрелка.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Nav {
+    /// На место кольца.
+    Slot(usize),
+    /// Внутрь — к чипам раскрытого узла (колесо: ↑/↓ внутрь/наружу).
+    #[cfg_attr(test, expect(dead_code, reason = "колесо — этап 4"))]
+    IntoChips,
+    /// Наружу — из чипов к узлу.
+    #[cfg_attr(test, expect(dead_code, reason = "колесо — этап 4"))]
+    OutOfChips,
+    /// Некуда.
+    None,
 }
 
 /// Якорь подписи: точка и выравнивание текста относительно неё (подпись
@@ -82,6 +105,8 @@ pub(crate) struct Slot {
     pub(crate) chip: ChipAnchor,
     /// Позиция в порядке обхода (перестановка `0..n`).
     pub(crate) order: usize,
+    /// Осевые координаты клетки у сотовых раскладок (`None` у круга).
+    pub(crate) cell: Option<(i32, i32)>,
 }
 
 /// Трек (подложка под узлами).
@@ -115,6 +140,12 @@ pub(crate) struct Params<'s> {
     /// рисуется по ним), но трек пропадает. Регистрировать узлы свёрнутой
     /// панели — не дело раскладки (движок их пропускает).
     pub(crate) collapsed: bool,
+    /// Площадь, к которой прижимаются чипы (обычно квадрат панели; у HUD —
+    /// `content_rect`).
+    pub(crate) chip_bounds: Rect,
+    /// Сдвиг поля (`HexField`; `Orbit` и `HexRing` не используют).
+    #[cfg_attr(test, expect(dead_code, reason = "HexField — этап 2"))]
+    pub(crate) pan: Vec2,
 }
 
 impl Params<'_> {
@@ -139,10 +170,11 @@ pub(crate) trait Arrangement {
     /// Хаб и трек.
     fn decor(&self, p: &Params<'_>) -> Decor;
 
-    /// Соседнее место для стрелки `dir` от места `i`. По умолчанию — кольцо в
-    /// порядке обхода: ←/↑ назад, →/↓ вперёд (по кругу), Home/End — края.
-    fn neighbor(&self, slots: &[Slot], i: usize, dir: Dir) -> Option<usize> {
-        ring_neighbor(slots, i, dir)
+    /// Куда ведёт стрелка `dir` от места `i`. По умолчанию — кольцо в порядке
+    /// обхода: ←/↑ назад, →/↓ вперёд (по кругу), Home/End — края; чипов
+    /// стрелки не касаются (`IntoChips`/`OutOfChips` — у колеса).
+    fn neighbor(&self, slots: &[Slot], i: usize, dir: Dir) -> Nav {
+        ring_neighbor(slots, i, dir).map_or(Nav::None, Nav::Slot)
     }
 }
 
@@ -250,6 +282,7 @@ impl Arrangement for OrbitArrangement {
                     angle: a,
                 },
                 order: i,
+                cell: None,
             });
         }
     }
@@ -315,6 +348,7 @@ impl Arrangement for HexRing {
                     angle,
                 },
                 order: i,
+                cell: Some((q, r)),
             });
         }
     }
@@ -356,6 +390,8 @@ mod tests {
             diameter: d,
             style: st,
             collapsed: false,
+            chip_bounds: Rect::from_center_size(pos2(300.0, 200.0), Vec2::splat(d)),
+            pan: Vec2::ZERO,
         }
     }
 
@@ -378,10 +414,6 @@ mod tests {
                 let d = (center(&a.shape) - center(&b.shape)).length();
                 let need = inner_r(&a.shape) + inner_r(&b.shape);
                 assert!(d + 1e-3 >= need, "{ctx}: {d} < {need}");
-                // Точка посередине между центрами не принадлежит обоим строго.
-                if let (Shape::Circle { .. }, Shape::Circle { .. }) = (a.shape, b.shape) {
-                    assert!(d + 1e-3 >= need);
-                }
             }
         }
     }
@@ -389,12 +421,29 @@ mod tests {
     #[test]
     fn scaled_style_keeps_min_target_and_survives_garbage() {
         let s = style(160.0);
-        assert!(s.node_size >= MIN_TARGET);
         assert!((s.ring_radius - 124.0 / 3.0).abs() < 1e-3);
         for d in [f32::NAN, f32::INFINITY, -1.0, 0.0] {
             let s = style(d);
             assert!(s.ring_radius.is_finite() && s.ring_radius > 0.0, "{d}");
         }
+    }
+
+    #[test]
+    fn scaled_style_floors_hub_chip_and_node_targets() {
+        for d in [120.0, 160.0, 220.0, 480.0] {
+            let s = style(d);
+            assert!(s.node_size >= MIN_TARGET, "d={d}: {}", s.node_size);
+            assert!(s.hub_size >= MIN_TARGET, "d={d}: {}", s.hub_size);
+            assert!(s.chip_h >= MIN_CHIP_H, "d={d}: {}", s.chip_h);
+            assert!(
+                s.chip_w >= MIN_CHIP_ASPECT * s.chip_h,
+                "d={d}: {}",
+                s.chip_w
+            );
+        }
+        // На макетном диаметре границы ничего не меняют.
+        let s = style(480.0);
+        assert_eq!((s.hub_size, s.chip_w, s.chip_h), (60.0, 78.0, 26.0));
     }
 
     #[test]
@@ -495,19 +544,22 @@ mod tests {
                 let mut i = 0;
                 for _ in 0..n {
                     seen[i] = true;
-                    let next = a.neighbor(&out, i, Dir::Right).unwrap();
-                    assert_eq!(a.neighbor(&out, next, Dir::Left), Some(i));
-                    assert_eq!(a.neighbor(&out, i, Dir::Down), Some(next));
+                    let next = match a.neighbor(&out, i, Dir::Right) {
+                        Nav::Slot(s) => s,
+                        other => panic!("{other:?}"),
+                    };
+                    assert_eq!(a.neighbor(&out, next, Dir::Left), Nav::Slot(i));
+                    assert_eq!(a.neighbor(&out, i, Dir::Down), Nav::Slot(next));
                     i = next;
                 }
                 assert_eq!(i, 0, "n={n}: круг замкнулся");
                 assert!(seen.iter().all(|&s| s), "n={n}: обойдены все");
-                assert_eq!(a.neighbor(&out, n / 2, Dir::Home), Some(0));
-                assert_eq!(a.neighbor(&out, 0, Dir::End), Some(n - 1));
-                assert_eq!(a.neighbor(&out, 0, Dir::Up), Some(n - 1));
-                assert_eq!(a.neighbor(&out, n, Dir::Right), None);
+                assert_eq!(a.neighbor(&out, n / 2, Dir::Home), Nav::Slot(0));
+                assert_eq!(a.neighbor(&out, 0, Dir::End), Nav::Slot(n - 1));
+                assert_eq!(a.neighbor(&out, 0, Dir::Up), Nav::Slot(n - 1));
+                assert_eq!(a.neighbor(&out, n, Dir::Right), Nav::None);
             }
-            assert_eq!(a.neighbor(&[], 0, Dir::Home), None);
+            assert_eq!(a.neighbor(&[], 0, Dir::Home), Nav::None);
         }
     }
 

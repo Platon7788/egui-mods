@@ -5,26 +5,49 @@
 //! страницы и, если страниц больше одной, последним — циклический узел).
 //! Буферы кадра живут между кадрами (у движка в `Memory`) и переиспользуются.
 
-use crate::geom::{self, Pages};
-use crate::model::{NodeData, NodeKind, Radial, RadialId};
+use crate::geom::{self, Class, Pages};
+use crate::model::{NodeData, NodeKind, Radial, RadialId, Selection};
 use crate::state::RadialState;
 
 use super::events::RadialEvent;
 use super::filter::FilterCache;
 
-/// Вход построения кадра.
+/// Вход построения кадра и применения команд.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct FrameInput<'q> {
-    /// Мест в кольце: `min(capacity панели, Arrangement::fit_capacity)`.
+    /// Мест в кольце: `min(capacity панели, Arrangement::fit_capacity)`
+    /// (`Engine::run` берёт минимум сам).
     pub(crate) capacity: usize,
     /// Строка фильтра приложения.
     pub(crate) query: &'q str,
+    /// Кто ведёт выбор.
+    pub(crate) selection: Selection,
+    /// Класс размера (хаб в классе `Hub` шлёт `HubClicked`).
+    pub(crate) class: Class,
 }
 
 impl<'q> FrameInput<'q> {
+    /// Вход с `Selection::Persistent` и классом `Full`.
     #[must_use]
     pub(crate) fn new(capacity: usize, query: &'q str) -> Self {
-        Self { capacity, query }
+        Self {
+            capacity,
+            query,
+            selection: Selection::Persistent,
+            class: Class::Full,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn with_selection(mut self, selection: Selection) -> Self {
+        self.selection = selection;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_class(mut self, class: Class) -> Self {
+        self.class = class;
+        self
     }
 }
 
@@ -85,11 +108,53 @@ pub(crate) struct Chip {
     pub(crate) flags: Flags,
 }
 
-/// Цель ввода: место кольца или чип.
+/// Цель ввода в индексах **текущего** кадра: место кольца, чип или хаб.
+/// Между кадрами индексы сдвигаются (страница, состав) — хранить и передавать
+/// в команды нужно [`TargetKey`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Slot(usize),
     Chip(usize),
+    Hub,
+}
+
+/// Устойчивый ключ цели: переживает смену страницы и состава. Нажатие,
+/// закреплённое в кадре N, отпускается в кадре N+1 по ключу — и попадает в
+/// тот же узел или никуда, но не в сдвинутый индекс.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum TargetKey {
+    /// Узел верхнего уровня.
+    Node(RadialId),
+    /// Чип: id ребёнка (id уникальны на всю панель, индекс не нужен).
+    Chip(RadialId),
+    /// Циклический узел страниц.
+    Nav,
+    /// Хаб.
+    Hub,
+}
+
+impl Target {
+    /// Ключ цели в кадре `frame` (`None` — индекс вне кадра).
+    #[must_use]
+    pub(crate) fn key(self, frame: &Frame) -> Option<TargetKey> {
+        match self {
+            Self::Slot(i) => {
+                let it = frame.items.get(i)?;
+                Some(it.id.map_or(TargetKey::Nav, TargetKey::Node))
+            }
+            Self::Chip(j) => frame.chips.get(j).map(|c| TargetKey::Chip(c.id)),
+            Self::Hub => Some(TargetKey::Hub),
+        }
+    }
+}
+
+/// Цель с данными для команд и строки состояния.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TargetRef {
+    pub(crate) id: RadialId,
+    pub(crate) flags: Flags,
+    /// Чип (а не узел кольца).
+    pub(crate) chip: bool,
 }
 
 /// Совпадения узла верхнего уровня.
@@ -130,11 +195,15 @@ pub(crate) struct Frame {
     pub(crate) first_match: Option<RadialId>,
     /// Фильтр задан и ничего не совпало — «Ничего не найдено».
     pub(crate) nothing_found: bool,
-    /// В этом кадре выбранный узел пропал из состава (или сменил id) — выбор
-    /// сброшен. Для отладочного предупреждения (спека §5.3).
-    pub(crate) dropped_selected: bool,
-    /// То же для раскрытого узла (пропал, скрыт или потерял детей).
-    pub(crate) dropped_open: bool,
+    /// Выбранный узел пропал из состава (или сменил id) — выбор сброшен.
+    /// Для отладочного предупреждения (спека §5.3). Признак копится (ИЛИ) до
+    /// [`Frame::take_dropped`].
+    dropped_selected: bool,
+    /// То же для раскрытого узла (пропал, скрыт или потерял видимых детей).
+    dropped_open: bool,
+    /// На странице прошлого кадра было совпадение фильтра (автопереход при
+    /// смене состава).
+    page_had_match: bool,
     pub(crate) filter: FilterCache,
     node_match: Vec<NodeMatch>,
 }
@@ -157,6 +226,7 @@ impl Default for Frame {
             nothing_found: false,
             dropped_selected: false,
             dropped_open: false,
+            page_had_match: false,
             filter: FilterCache::default(),
             node_match: Vec::new(),
         }
@@ -227,8 +297,8 @@ impl Frame {
         {
             state.open = None;
         }
-        self.dropped_selected = sel0.is_some() && state.selected.is_none();
-        self.dropped_open = open0.is_some() && state.open.is_none();
+        self.dropped_selected |= sel0.is_some() && state.selected.is_none();
+        self.dropped_open |= open0.is_some() && state.open.is_none();
         // Свёрнутая панель чипов не показывает (это не «пропажа»).
         if state.collapsed {
             state.open = None;
@@ -258,12 +328,12 @@ impl Frame {
         }
         self.nothing_found = self.filter_active && self.match_count == 0;
 
-        // Автопереход — только при смене строки фильтра (иначе ушедшего
-        // пользователем со страницы тянуло бы назад каждый кадр).
-        if upd.query_changed
-            && self.filter_active
-            && self.match_count > 0
-            && !self.page_has_match(state.page)
+        // Автопереход — при смене строки фильтра или когда смена состава
+        // увела совпадение с текущей страницы (на ней было — стало нет). Иначе
+        // ушедшего пользователем на страницу без совпадений тянуло бы назад.
+        let trigger = upd.query_changed
+            || (upd.labels_changed && self.page_had_match && self.page == state.page);
+        if trigger && self.filter_active && self.match_count > 0 && !self.page_has_match(state.page)
         {
             let target = first_match_pos
                 .or_else(|| self.visible.iter().position(|&i| self.matched_node(i)))
@@ -368,6 +438,7 @@ impl Frame {
                 });
             }
         }
+        self.page_had_match = self.filter_active && self.page_has_match(self.page);
     }
 
     fn matched_node(&self, i: usize) -> bool {
@@ -380,36 +451,66 @@ impl Frame {
             .any(|&i| self.matched_node(i))
     }
 
-    /// Данные цели: (данные, id, включена, есть видимые дети).
+    /// Данные цели (циклический узел и хаб данных не имеют — `None`).
     pub(crate) fn target_data<'r, 'a, A>(
         &self,
         radial: &'r Radial<'a, A>,
         t: Target,
-    ) -> Option<(&'r NodeData<'a, A>, Item)> {
+    ) -> Option<(&'r NodeData<'a, A>, TargetRef)> {
         let nodes = radial.nodes_slice();
         match t {
             Target::Slot(s) => {
                 let it = *self.items.get(s)?;
-                match it.kind {
-                    ItemKind::Node { index } => Some((nodes.get(index)?.data(), it)),
-                    ItemKind::Nav { .. } => None,
-                }
+                let ItemKind::Node { index } = it.kind else {
+                    return None;
+                };
+                let r = TargetRef {
+                    id: it.id?,
+                    flags: it.flags,
+                    chip: false,
+                };
+                Some((nodes.get(index)?.data(), r))
             }
             Target::Chip(c) => {
                 let ch = *self.chips.get(c)?;
                 let d = nodes.get(ch.node_index)?.children().get(ch.child_index)?;
-                Some((
-                    d.data(),
-                    Item {
-                        kind: ItemKind::Node {
-                            index: ch.node_index,
-                        },
-                        id: Some(ch.id),
-                        flags: ch.flags,
-                    },
-                ))
+                let r = TargetRef {
+                    id: ch.id,
+                    flags: ch.flags,
+                    chip: true,
+                };
+                Some((d.data(), r))
             }
+            Target::Hub => None,
         }
+    }
+
+    /// Цель по ключу в текущем кадре; узла нет на странице/в чипах — `None`.
+    #[must_use]
+    pub(crate) fn resolve_key(&self, key: TargetKey) -> Option<Target> {
+        match key {
+            TargetKey::Node(id) => self
+                .items
+                .iter()
+                .position(|it| it.id == Some(id))
+                .map(Target::Slot),
+            TargetKey::Chip(id) => self.chips.iter().position(|c| c.id == id).map(Target::Chip),
+            TargetKey::Nav => self
+                .items
+                .iter()
+                .position(|it| matches!(it.kind, ItemKind::Nav { .. }))
+                .map(Target::Slot),
+            TargetKey::Hub => Some(Target::Hub),
+        }
+    }
+
+    /// Забрать накопленные признаки пропажи `(выбранного, раскрытого)` и
+    /// сбросить их.
+    pub(crate) fn take_dropped(&mut self) -> (bool, bool) {
+        let r = (self.dropped_selected, self.dropped_open);
+        self.dropped_selected = false;
+        self.dropped_open = false;
+        r
     }
 }
 
@@ -437,7 +538,7 @@ pub(crate) enum StatusLive {
     /// Состояние переключателя.
     Toggle(bool),
     /// Значение шага (`None` — неизвестно).
-    Value(f32),
+    Value(Option<f32>),
     /// Значение индикатора, доля.
     Gauge(Option<f32>),
     /// Прогресс узла-действия, доля.
@@ -477,7 +578,7 @@ pub(crate) fn status<'r, A>(
             } => Some((back_to_start, matches_elsewhere)),
             ItemKind::Node { .. } => None,
         },
-        Target::Chip(_) => None,
+        Target::Chip(_) | Target::Hub => None,
     });
     if let Some((back, matches)) = nav {
         s.title = if back {
@@ -501,7 +602,7 @@ pub(crate) fn status<'r, A>(
             s.hint = d.hint();
             s.live = match *d.kind() {
                 NodeKind::Toggle { on } => StatusLive::Toggle(on),
-                NodeKind::Stepper { value, min, .. } => StatusLive::Value(value.unwrap_or(min)),
+                NodeKind::Stepper { value, .. } => StatusLive::Value(value),
                 NodeKind::Gauge { value } => StatusLive::Gauge(value),
                 _ => d.progress().map_or(StatusLive::None, StatusLive::Progress),
             };
