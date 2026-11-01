@@ -2,6 +2,10 @@
 
 ## Не выпущено
 
+### Мост `nav` (egui-nav, 2026-11-01)
+
+- Фича `nav` (входит в `widgets`): `widgets::nav_theme(p)` → `egui_nav::NavStyle` и поле `WidgetThemes::nav`. Фон — `surface`, выбранный пункт — нейтральный сдвиг `surface` к `ink` на 6 % (не акцент), разделители — `hair`, `accent`/`warn`/`critical` — `accent`/`warn`/`danger`; размеры не меняются. Тексты доведены `readable_on` на фоне панели и выбранной строки: `fg` ≥ 4.5:1, `fg_hover` (= `ink`) ≥ 4.5:1, `fg_dim` ≥ 3:1. Тест `nav_theme_has_readable_text_on_all_packs`; `scripts/check.sh` проверяет фичу отдельно.
+
 ### egui 0.37 (2026-10-17)
 
 - Демо: eframe на wgpu (DX12, `wgpu_no_default_features` + wgpu `dx12`/`wgsl`, как у egui-host) вместо glow — OpenGL из графа примеров убран.

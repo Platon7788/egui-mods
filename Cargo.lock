@@ -1134,6 +1134,7 @@ dependencies = [
  "egui-listing",
  "egui-modal",
  "egui-mods-core",
+ "egui-nav",
  "egui-prof",
  "egui-tabs",
  "egui-test-rig",

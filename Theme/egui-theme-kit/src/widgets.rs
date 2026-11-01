@@ -485,6 +485,43 @@ pub fn toast_theme(p: &ThemePalette) -> egui_toast::ToastTheme {
     t
 }
 
+#[cfg(feature = "nav")]
+/// Тема `egui-nav` (боковая панель навигации).
+///
+/// База — [`egui_nav::NavStyle::from_visuals`] от `Visuals` палитры (размеры
+/// остаются по умолчанию). Сверху: фон — `surface`; выбранный пункт —
+/// нейтральный сдвиг `surface` к `ink` на 6 % (не акцент: состояния — сменой
+/// цвета, без заливки акцентом); разделители — `hair`; `accent`, `warn`,
+/// `critical` — `accent`, `warn`, `danger`. Тексты — `ink`, смешанный с
+/// `surface`, и доведённый `readable_on` до порога на **обоих** фонах
+/// (панели и выбранной строки): `fg` — `ink` 12 % к фону, не ниже 4.5:1;
+/// `fg_hover` — сам `ink`, не ниже 4.5:1; `fg_dim` — `ink` 40 % к фону, не
+/// ниже 3:1 (заголовки групп, подсказки); `fg_disabled` — `ink` 60 % к
+/// фону (выключенное, порог не требуется).
+#[must_use]
+pub fn nav_theme(p: &ThemePalette) -> egui_nav::NavStyle {
+    use egui_theme::{Rgba8, readable_on};
+    let to_rgba = |c: egui::Color32| Rgba8::rgb(c.r(), c.g(), c.b());
+    let mut s = egui_nav::NavStyle::from_visuals(&egui_theme::visuals(p));
+    let selected = egui_theme::mix(p.surface, p.ink, 0.06);
+    let bgs = [p.surface, to_rgba(selected)];
+    let toward_bg = |t: f32, min: f32| {
+        let c = to_rgba(egui_theme::mix(p.ink, p.surface, t));
+        readable_on(c, &bgs, min).to_color32()
+    };
+    s.bg = p.surface.to_color32();
+    s.selected_bg = selected;
+    s.line = p.hair.to_color32();
+    s.accent = p.accent.to_color32();
+    s.warn = p.warn.to_color32();
+    s.critical = p.danger.to_color32();
+    s.fg = toward_bg(0.12, 4.5);
+    s.fg_hover = readable_on(p.ink, &bgs, 4.5).to_color32();
+    s.fg_dim = toward_bg(0.40, 3.0);
+    s.fg_disabled = egui_theme::mix(p.ink, p.surface, 0.60);
+    s
+}
+
 #[cfg(feature = "icons")]
 /// Цвета ролей значков `egui-icons`: создание — `ok`, правка — `accent`,
 /// откат — `warn`, удаление — `danger`. [`crate::ActiveTheme`] кладёт тему в
@@ -697,6 +734,8 @@ pub struct WidgetThemes {
     pub modal: egui_modal::ModalTheme,
     #[cfg(feature = "toast")]
     pub toast: egui_toast::ToastTheme,
+    #[cfg(feature = "nav")]
+    pub nav: egui_nav::NavStyle,
     #[cfg(feature = "prof")]
     pub prof: egui_prof::ProfTheme,
     #[cfg(feature = "dock")]
@@ -718,6 +757,7 @@ impl WidgetThemes {
             feature = "window",
             feature = "modal",
             feature = "toast",
+            feature = "nav",
             feature = "dock",
             feature = "code-editor",
             feature = "icons"
@@ -744,6 +784,8 @@ impl WidgetThemes {
             modal: modal_theme(p),
             #[cfg(feature = "toast")]
             toast: toast_theme(p),
+            #[cfg(feature = "nav")]
+            nav: nav_theme(p),
             #[cfg(feature = "prof")]
             prof: prof_theme(p),
             #[cfg(feature = "dock")]
@@ -783,7 +825,8 @@ mod tests {
             feature = "tabs",
             feature = "window",
             feature = "modal",
-            feature = "toast"
+            feature = "toast",
+            feature = "nav"
         )
     ))]
     fn each_palette(mut f: impl FnMut(&egui_theme::ThemePalette)) {
@@ -1069,6 +1112,55 @@ mod tests {
         });
     }
 
+    /// Панель навигации: текст читается на фоне панели и на выбранной строке
+    /// во всех паках, выбор — нейтральный сдвиг, не акцент; метрики не тронуты.
+    #[cfg(all(feature = "nav", feature = "packs"))]
+    #[test]
+    fn nav_theme_has_readable_text_on_all_packs() {
+        use egui_mods_core::color::contrast_ratio;
+        each_palette(|p| {
+            let s = nav_theme(p);
+            let base = egui_nav::NavStyle::from_visuals(&egui_theme::visuals(p));
+            for (who, c, min) in [
+                ("fg", s.fg, 4.5),
+                ("fg_hover", s.fg_hover, 4.5),
+                ("fg_dim", s.fg_dim, 3.0),
+            ] {
+                for (on, bg) in [("bg", s.bg), ("selected_bg", s.selected_bg)] {
+                    let r = contrast_ratio(c, bg);
+                    assert!(r >= min, "{who} на {on}: {r:.2}:1 < {min}");
+                }
+            }
+            assert!(
+                contrast_ratio(s.fg_hover, s.bg) >= contrast_ratio(s.fg, s.bg),
+                "hover не слабее покоя"
+            );
+            assert_eq!(s.bg, p.surface.to_color32());
+            assert_ne!(s.selected_bg, s.accent);
+            assert_ne!(s.selected_bg, s.bg);
+            assert_eq!(s.line, p.hair.to_color32());
+            assert_eq!(s.accent, p.accent.to_color32());
+            assert_eq!(s.warn, p.warn.to_color32());
+            assert_eq!(s.critical, p.danger.to_color32());
+            // Размеры мост не меняет.
+            let metrics = |x: &egui_nav::NavStyle| {
+                [
+                    x.row_height,
+                    x.icon_size,
+                    x.indent,
+                    x.width,
+                    x.mini_width,
+                    x.min_width,
+                    x.max_width,
+                    x.header_height,
+                    x.fade,
+                    x.anim_secs,
+                ]
+            };
+            assert_eq!(metrics(&s), metrics(&base));
+        });
+    }
+
     /// Кнопки модалки (обычная, основная, опасная) читаются в покое и под
     /// курсором: ≥ 4.5:1 во всех паках и в стандартных `Visuals` egui.
     #[cfg(feature = "modal")]
@@ -1278,6 +1370,7 @@ mod tests {
             assert_eq!(w.window, window_theme(p));
             assert_eq!(w.modal, modal_theme(p));
             assert_eq!(w.toast, toast_theme(p));
+            assert_eq!(w.nav, nav_theme(p));
             assert_eq!(dbg(&w.prof), dbg(&prof_theme(p)));
             assert_eq!(dbg(&w.dock), dbg(&dock_theme(p)));
             // Все мосты — из одной палитры: акцент один и тот же.
