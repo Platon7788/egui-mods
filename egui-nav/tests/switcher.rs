@@ -1,0 +1,645 @@
+//! Switcher — плоский список с полем фильтра: фильтр и подсветка, клавиши в
+//! поле, выбор, пустой результат, сохранение выбора, устойчивый порядок,
+//! кэш и смена `Nav`, простой, враждебный ввод, AccessKit.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{bounds, descends, nodes, roles, style};
+use egui::accesskit::{Node, Role};
+use egui::{Color32, Event, Key, KeyboardShortcut, Modifiers, Rect};
+use egui_nav::{Badge, Glyph, Group, Item, Nav, NavId, NavOutput, NavState, Switcher};
+use egui_test_rig::{FrameOutput, Rig, ev};
+
+#[derive(Clone, Debug, PartialEq)]
+enum Act {
+    Overview,
+    Leaks,
+    Off,
+    Hidden,
+    Log,
+    Reports,
+    Settings,
+    N(usize),
+}
+
+/// `Ctrl`, как его отдаёт настоящий бэкенд на Windows/Linux.
+const CTRL: Modifiers = Modifiers {
+    ctrl: true,
+    command: true,
+    ..Modifiers::NONE
+};
+
+/// «Анализ»: Обзор (значок), Утечки (бейдж), Выкл (выключен), Скрытый
+/// (невидим); «Сервис»: контейнер Архив → Журнал, Отчёты (Ctrl+R);
+/// закреплённый низ без заголовка: Настройки.
+fn sample() -> Nav<Act> {
+    Nav::new()
+        .group(
+            Group::new("Анализ")
+                .item(Item::new("Обзор", Act::Overview).icon(Glyph::new("O")))
+                .item(Item::new("Утечки", Act::Leaks).badge(Badge::count(3)))
+                .item(Item::new("Выкл", Act::Off).enabled(false))
+                .item(Item::new("Скрытый", Act::Hidden).visible(false)),
+        )
+        .group(
+            Group::new("Сервис")
+                .item(Item::container("Архив").child(Item::new("Журнал", Act::Log)))
+                .item(
+                    Item::new("Отчёты", Act::Reports)
+                        .shortcut(KeyboardShortcut::new(Modifiers::COMMAND, Key::R)),
+                ),
+        )
+        .pinned_bottom(Group::new("").item(Item::new("Настройки", Act::Settings)))
+}
+
+/// Пункты `sample` без фильтра, в исходном порядке.
+const ALL: [&str; 6] = ["Обзор", "Утечки", "Выкл", "Журнал", "Отчёты", "Настройки"];
+
+fn id(s: &str) -> NavId {
+    NavId::new(s)
+}
+
+fn switcher() -> Switcher {
+    Switcher::new("t").style(style())
+}
+
+struct Stand {
+    rig: Rig,
+    nav: Nav<Act>,
+    state: NavState,
+    sw: Switcher,
+    last: Option<NavOutput<Act>>,
+    actions: Vec<Act>,
+}
+
+impl Stand {
+    fn new() -> Self {
+        Self::with(sample(), [320.0, 420.0], switcher())
+    }
+
+    fn with(nav: Nav<Act>, size: [f32; 2], sw: Switcher) -> Self {
+        let rig = Rig::new(size).warmed_up().with_accesskit();
+        let mut s = Self {
+            rig,
+            nav,
+            state: NavState::default(),
+            sw,
+            last: None,
+            actions: Vec::new(),
+        };
+        s.frame(vec![]);
+        s.frame(vec![]);
+        s
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> FrameOutput {
+        let (nav, state, sw) = (&self.nav, &mut self.state, &self.sw);
+        let mut out = None;
+        let f = self.rig.frame(events, |ui| {
+            out = Some(sw.show(ui, nav, state));
+        });
+        let out = out.expect("кадр отработал");
+        self.actions.extend(out.action.clone());
+        self.last = Some(out);
+        f
+    }
+
+    /// Кадр с событиями и ещё три пустых.
+    fn settle(&mut self, events: Vec<Event>) -> FrameOutput {
+        self.frame(events);
+        self.frame(vec![]);
+        self.frame(vec![]);
+        self.frame(vec![])
+    }
+
+    fn key(&mut self, key: Key) -> FrameOutput {
+        self.settle(ev::key(key, Modifiers::NONE))
+    }
+
+    fn typed(&mut self, s: &str) -> FrameOutput {
+        self.settle(ev::text(s))
+    }
+
+    /// Клик по полю фильтра.
+    fn focus_field(&mut self) -> FrameOutput {
+        let out = self.frame(vec![]);
+        let p = field_rect(&out).center();
+        let out = self.settle(ev::click(p, Modifiers::NONE));
+        assert!(self.field_focused(), "поле получило фокус");
+        out
+    }
+
+    fn field_focused(&self) -> bool {
+        self.rig.ctx().text_edit_focused()
+    }
+
+    fn last(&self) -> &NavOutput<Act> {
+        self.last.as_ref().expect("был кадр")
+    }
+}
+
+/// Узел AccessKit с ролью `role` (первый).
+fn node_of(out: &FrameOutput, role: Role) -> Option<Node> {
+    nodes(out)
+        .into_iter()
+        .map(|(_, n)| n)
+        .find(|n| n.role() == role)
+}
+
+fn field_rect(out: &FrameOutput) -> Rect {
+    node_of(out, Role::TextInput)
+        .and_then(|n| bounds(&n))
+        .unwrap_or_else(|| panic!("нет поля: {:?}", roles(out)))
+}
+
+/// Строки списка (`ListBoxOption`) сверху вниз: имя, прямоугольник, узел.
+fn options(out: &FrameOutput) -> Vec<(String, Rect, Node)> {
+    let mut v: Vec<_> = nodes(out)
+        .into_iter()
+        .filter(|(_, n)| n.role() == Role::ListBoxOption)
+        .map(|(_, n)| {
+            (
+                n.label().unwrap_or_default().to_owned(),
+                bounds(&n).expect("границы"),
+                n,
+            )
+        })
+        .collect();
+    v.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+    v
+}
+
+fn option_labels(out: &FrameOutput) -> Vec<String> {
+    options(out).into_iter().map(|o| o.0).collect()
+}
+
+/// Строка с клавиатурным курсором: внутри неё рамка цвета `accent`.
+fn highlighted(out: &FrameOutput) -> Option<String> {
+    let accent = style().accent;
+    let rings: Vec<Rect> = out
+        .rects()
+        .into_iter()
+        .filter(|r| r.stroke.color == accent && r.stroke.width > 0.0)
+        .map(|r| r.rect)
+        .collect();
+    options(out)
+        .into_iter()
+        .find(|(_, rect, _)| rings.iter().any(|r| rect.expand(0.5).contains_rect(*r)))
+        .map(|o| o.0)
+}
+
+// ---- Тесты ----
+
+#[test]
+fn typing_filters_and_highlights_with_accent_text_color_only() {
+    let st = style();
+    let mut s = Stand::new();
+    let out = s.frame(vec![]);
+    assert_eq!(
+        option_labels(&out),
+        ALL,
+        "без фильтра — все пункты с действием"
+    );
+    // Без фильтра группы и контейнер — приглушённые подписи, не строки.
+    for caption in ["Анализ", "Сервис", "Архив"] {
+        assert_eq!(common::text_color(&out, caption), st.fg_dim, "{caption}");
+    }
+    s.focus_field();
+    let out = s.typed("обз");
+    assert_eq!(option_labels(&out), ["Обзор"]);
+    assert_eq!(highlighted(&out).as_deref(), Some("Обзор"));
+    let hit = out.find_text("Обзор").expect("подпись");
+    let accent: Vec<_> = hit
+        .galley
+        .job
+        .sections
+        .iter()
+        .filter(|sec| sec.format.color == st.accent)
+        .map(|sec| &hit.galley.job.text[sec.byte_range.start.0..sec.byte_range.end.0])
+        .collect();
+    assert_eq!(accent, ["Обз"], "совпадение — цветом текста accent");
+    let rest: Vec<_> = hit
+        .galley
+        .job
+        .sections
+        .iter()
+        .filter(|sec| sec.format.color != st.accent)
+        .map(|sec| {
+            (
+                &hit.galley.job.text[sec.byte_range.start.0..sec.byte_range.end.0],
+                sec.format.color,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rest,
+        [("ор", Color32::PLACEHOLDER)],
+        "остальное — цвет строки"
+    );
+    assert_ne!(hit.color, st.accent);
+    // Путь группы — приглушённым цветом.
+    assert_eq!(common::text_color(&out, "Анализ"), st.fg_dim);
+    // Никакой заливки акцентом (выбора нет — нет и метки).
+    assert!(
+        out.rects_with_fill(st.accent).is_empty(),
+        "без заливки accent"
+    );
+    assert!(!out.has_text("Утечки"));
+}
+
+#[test]
+fn enter_selects_highlighted_and_returns_action() {
+    let mut s = Stand::new();
+    s.focus_field();
+    s.typed("журн");
+    s.frame(ev::key(Key::Enter, Modifiers::NONE));
+    assert_eq!(s.last().action, Some(Act::Log));
+    assert!(s.last().selected_changed);
+    assert_eq!(s.state.selected(), Some(&id("Сервис/Архив/Журнал")));
+    s.settle(vec![]);
+    assert!(s.field_focused(), "фокус остаётся в поле после Enter");
+
+    // Без фильтра курсор на выбранном; Down — следующий пункт.
+    let mut s = Stand::new();
+    s.focus_field();
+    s.key(Key::ArrowDown);
+    s.frame(ev::key(Key::Enter, Modifiers::NONE));
+    assert_eq!(s.last().action, Some(Act::Leaks));
+
+    // Клик по строке выбирает её.
+    let mut s = Stand::new();
+    let out = s.frame(vec![]);
+    let row = options(&out)
+        .into_iter()
+        .find(|o| o.0 == "Отчёты")
+        .expect("строка")
+        .1;
+    s.frame(ev::click(row.center(), Modifiers::NONE));
+    s.settle(vec![]);
+    assert_eq!(s.actions, [Act::Reports]);
+    assert_eq!(s.state.selected(), Some(&id("Сервис/Отчёты")));
+    // Клик по выключенной строке ничего не делает.
+    let out = s.frame(vec![]);
+    let off = options(&out)
+        .into_iter()
+        .find(|o| o.0 == "Выкл")
+        .expect("строка")
+        .1;
+    s.settle(ev::click(off.center(), Modifiers::NONE));
+    assert_eq!(s.actions, [Act::Reports]);
+
+    // Сочетание пункта — как клик.
+    s.settle(ev::key(Key::R, CTRL));
+    assert_eq!(s.actions, [Act::Reports, Act::Reports]);
+    let mut s = Stand::new();
+    s.settle(ev::key(Key::R, CTRL));
+    assert_eq!(s.actions, [Act::Reports]);
+    let mut s = Stand::with(sample(), [320.0, 420.0], switcher().shortcuts(false));
+    s.settle(ev::key(Key::R, CTRL));
+    assert!(s.actions.is_empty(), "shortcuts(false)");
+}
+
+#[test]
+fn up_down_skip_disabled() {
+    let mut s = Stand::new();
+    let out = s.focus_field();
+    assert_eq!(highlighted(&out).as_deref(), Some("Обзор"));
+    let out = s.key(Key::ArrowDown);
+    assert_eq!(highlighted(&out).as_deref(), Some("Утечки"));
+    let out = s.key(Key::ArrowDown);
+    assert_eq!(
+        highlighted(&out).as_deref(),
+        Some("Журнал"),
+        "Выкл пропущен"
+    );
+    let out = s.key(Key::ArrowUp);
+    assert_eq!(highlighted(&out).as_deref(), Some("Утечки"));
+    for _ in 0..10 {
+        s.key(Key::ArrowDown);
+    }
+    let out = s.frame(vec![]);
+    assert_eq!(
+        highlighted(&out).as_deref(),
+        Some("Настройки"),
+        "у края стоит"
+    );
+    let out = s.settle(ev::key(Key::Home, CTRL));
+    assert_eq!(highlighted(&out).as_deref(), Some("Обзор"), "Ctrl+Home");
+    let out = s.settle(ev::key(Key::End, CTRL));
+    assert_eq!(highlighted(&out).as_deref(), Some("Настройки"), "Ctrl+End");
+    assert!(s.field_focused(), "стрелки не уводят фокус из поля");
+    assert!(s.actions.is_empty(), "стрелки ничего не выбирают");
+    // Без фокуса в поле курсора не видно и стрелки не действуют.
+    let mut s = Stand::new();
+    let out = s.key(Key::ArrowDown);
+    assert_eq!(highlighted(&out), None);
+}
+
+#[test]
+fn esc_clears_then_blurs() {
+    let mut s = Stand::new();
+    s.focus_field();
+    let out = s.typed("обз");
+    assert_eq!(option_labels(&out), ["Обзор"]);
+    let out = s.key(Key::Escape);
+    assert_eq!(option_labels(&out), ALL, "первый Esc очищает запрос");
+    assert!(s.field_focused(), "и фокус остаётся");
+    let out = s.key(Key::Escape);
+    assert!(!s.field_focused(), "второй Esc снимает фокус");
+    assert_eq!(option_labels(&out), ALL);
+    assert_eq!(highlighted(&out), None);
+}
+
+#[test]
+fn empty_result_shows_message_and_enter_does_nothing() {
+    let mut s = Stand::new();
+    s.focus_field();
+    let out = s.typed("zzz");
+    assert!(option_labels(&out).is_empty());
+    assert!(out.has_text("Нет совпадений «zzz»"), "{:?}", out.texts());
+    s.settle(ev::key(Key::Enter, Modifiers::NONE));
+    assert!(s.actions.is_empty());
+    assert_eq!(s.state.selected(), None);
+    assert!(s.field_focused());
+
+    let sw = switcher().empty_label("No match: {}").placeholder("Go to…");
+    let mut s = Stand::with(sample(), [320.0, 420.0], sw);
+    let out = s.frame(vec![]);
+    assert_eq!(
+        node_of(&out, Role::TextInput).and_then(|n| n.label().map(str::to_owned)),
+        Some("Go to…".to_owned())
+    );
+    s.focus_field();
+    let out = s.typed("  zzz ");
+    assert!(out.has_text("No match: zzz"), "{:?}", out.texts());
+}
+
+#[test]
+fn filter_does_not_lose_selection() {
+    let st = style();
+    let mut s = Stand::new();
+    s.state.select(&id("Анализ/Утечки"));
+    s.focus_field();
+    let out = s.frame(vec![]);
+    assert_eq!(
+        highlighted(&out).as_deref(),
+        Some("Утечки"),
+        "курсор — на выбранном"
+    );
+    let out = s.typed("обз");
+    assert_eq!(option_labels(&out), ["Обзор"]);
+    assert_eq!(
+        s.state.selected(),
+        Some(&id("Анализ/Утечки")),
+        "фильтр выбор не трогает"
+    );
+    assert!(!s.last().selected_changed);
+    let out = s.key(Key::Escape);
+    assert_eq!(option_labels(&out), ALL);
+    let opts = options(&out);
+    let leaks = opts.iter().find(|o| o.0 == "Утечки").expect("строка");
+    assert_eq!(leaks.2.is_selected(), Some(true));
+    let fills = out.rects_with_fill(st.selected_bg);
+    assert!(
+        fills
+            .iter()
+            .any(|r| leaks.1.expand(0.5).contains_rect(r.rect)),
+        "подложка выбора внутри строки"
+    );
+    let marker = out.rects_with_fill(st.accent);
+    assert_eq!(marker.len(), 1, "метка 2 px");
+    assert!(marker[0].rect.width() <= 2.0 + 1e-3);
+    assert!(leaks.1.expand(0.5).contains_rect(marker[0].rect));
+    assert_eq!(highlighted(&out).as_deref(), Some("Утечки"));
+    // Выбранный пункт помечен и в отфильтрованном списке.
+    let out = s.typed("утеч");
+    let opts = options(&out);
+    assert_eq!(opts[0].0, "Утечки");
+    assert_eq!(opts[0].2.is_selected(), Some(true));
+}
+
+/// Пункты для проверки порядка: разные ранги совпадения с «лог».
+fn logs() -> Nav<Act> {
+    Nav::new()
+        .group(
+            Group::new("Г")
+                .item(Item::new("Подлоги", Act::N(0)))
+                .item(Item::new("Логи", Act::N(1)))
+                .item(Item::new("Блоги", Act::N(2)))
+                .item(Item::new("Старые логи", Act::N(3)))
+                .item(Item::new("Логистика", Act::N(4))),
+        )
+        .group(Group::new("Логи").item(Item::new("Обзор", Act::N(5))))
+}
+
+#[test]
+fn result_order_is_stable_between_frames() {
+    let want = [
+        "Логи",
+        "Логистика",
+        "Старые логи",
+        "Блоги",
+        "Подлоги",
+        "Обзор",
+    ];
+    let mut s = Stand::with(logs(), [320.0, 420.0], switcher());
+    s.focus_field();
+    let out = s.typed("лог");
+    assert_eq!(option_labels(&out), want);
+    for _ in 0..5 {
+        let out = s.frame(vec![]);
+        assert_eq!(option_labels(&out), want);
+    }
+    // Та же модель, построенная заново.
+    s.nav = logs();
+    let out = s.settle(vec![]);
+    assert_eq!(option_labels(&out), want);
+}
+
+#[test]
+fn nav_change_invalidates_cached_filter() {
+    let mut s = Stand::new();
+    s.focus_field();
+    let out = s.typed("отч");
+    assert_eq!(option_labels(&out), ["Отчёты"]);
+    // Добавлен пункт.
+    s.nav = sample().group(Group::new("Ещё").item(Item::new("Отчёт за год", Act::N(1))));
+    let out = s.settle(vec![]);
+    assert_eq!(option_labels(&out), ["Отчёты", "Отчёт за год"]);
+    // Переименован пункт при том же их числе.
+    s.nav = sample().group(Group::new("Ещё").item(Item::new("Сводка", Act::N(1))));
+    let out = s.settle(vec![]);
+    assert_eq!(option_labels(&out), ["Отчёты"]);
+    // Выключен пункт: остаётся в списке, но приглушён и не выбирается.
+    let mut nav = sample();
+    nav.groups[1].items[1].enabled = false;
+    s.nav = nav;
+    let out = s.settle(vec![]);
+    let opts = options(&out);
+    assert_eq!(opts.len(), 1);
+    assert!(opts[0].2.is_disabled());
+    s.settle(ev::key(Key::Enter, Modifiers::NONE));
+    assert!(s.actions.is_empty());
+}
+
+#[test]
+fn idle_asks_for_no_repaint() {
+    let mut s = Stand::new();
+    let out = s.settle(vec![]);
+    assert_eq!(out.repaint_delay(), Duration::MAX, "простой без фокуса");
+    s.focus_field();
+    s.typed("обз");
+    s.key(Key::Escape);
+    s.key(Key::Escape);
+    let out = s.settle(vec![]);
+    assert_eq!(
+        out.repaint_delay(),
+        Duration::MAX,
+        "после ввода и снятия фокуса"
+    );
+    // Наведение на строку и уход мыши.
+    let row = options(&out)[1].1;
+    s.settle(vec![Event::PointerMoved(row.center())]);
+    let out = s.settle(vec![Event::PointerGone]);
+    assert_eq!(out.repaint_delay(), Duration::MAX, "после наведения");
+}
+
+#[test]
+fn hostile_inputs() {
+    // NaN и прочие враждебные метрики.
+    let mut st = style();
+    st.row_height = f32::NAN;
+    st.icon_size = f32::INFINITY;
+    st.mini_width = -3.0;
+    st.indent = f32::NAN;
+    let mut s = Stand::with(sample(), [320.0, 420.0], Switcher::new("h").style(st));
+    let out = s.frame(vec![]);
+    for (name, r, _) in options(&out) {
+        assert!(r.is_finite() && r.height() > 0.0, "{name}: {r:?}");
+    }
+    assert!(s.last().width.is_finite());
+
+    // Пустой `Nav`: поле есть, строк нет, клавиши ничего не делают.
+    let mut s = Stand::with(Nav::new(), [320.0, 420.0], switcher());
+    s.focus_field();
+    for k in [Key::ArrowDown, Key::ArrowUp, Key::Enter] {
+        s.key(k);
+    }
+    let out = s.typed("x");
+    assert!(option_labels(&out).is_empty());
+    assert!(s.actions.is_empty());
+
+    // Очень длинный запрос.
+    let mut s = Stand::new();
+    s.focus_field();
+    let out = s.typed(&"щ".repeat(10_000));
+    assert!(option_labels(&out).is_empty());
+    s.key(Key::Enter);
+    assert!(s.actions.is_empty());
+
+    // 10 000 пунктов: находится нужный, Enter выбирает его.
+    let mut g = Group::new("Много");
+    for i in 0..10_000 {
+        g = g.item(Item::new(format!("Пункт {i}"), Act::N(i)));
+    }
+    let mut s = Stand::with(Nav::new().group(g), [320.0, 420.0], switcher());
+    let out = s.frame(vec![]);
+    assert!(!option_labels(&out).is_empty());
+    s.focus_field();
+    let out = s.typed("пункт 9999");
+    assert_eq!(option_labels(&out), ["Пункт 9999"]);
+    s.frame(ev::key(Key::Enter, Modifiers::NONE));
+    assert_eq!(s.actions, [Act::N(9999)]);
+
+    // Узкий и низкий `Ui`.
+    for size in [[0.0, 0.0], [12.0, 8.0], [320.0, 10.0]] {
+        let mut s = Stand::with(sample(), size, switcher());
+        s.frame(vec![]);
+        assert!(s.last().width.is_finite() && s.last().width >= 0.0);
+    }
+}
+
+#[test]
+fn highlight_scrolls_into_view() {
+    let mut g = Group::new("Много");
+    for i in 0..200 {
+        g = g.item(Item::new(format!("Пункт {i}"), Act::N(i)));
+    }
+    let mut s = Stand::with(Nav::new().group(g), [320.0, 200.0], switcher());
+    let out = s.frame(vec![]);
+    assert!(!option_labels(&out).contains(&"Пункт 199".to_owned()));
+    s.focus_field();
+    s.settle(ev::key(Key::End, CTRL));
+    let out = s.settle(vec![]);
+    assert_eq!(
+        highlighted(&out).as_deref(),
+        Some("Пункт 199"),
+        "{:?}",
+        option_labels(&out)
+    );
+    let r = options(&out)
+        .into_iter()
+        .find(|o| o.0 == "Пункт 199")
+        .expect("строка")
+        .1;
+    assert!(
+        r.bottom() <= 200.0 + 0.5,
+        "строка курсора в видимой части: {r:?}"
+    );
+    s.settle(ev::key(Key::Enter, Modifiers::NONE));
+    assert_eq!(s.actions, [Act::N(199)]);
+}
+
+#[test]
+fn accesskit_listbox_roles() {
+    let mut s = Stand::new();
+    s.state.select(&id("Анализ/Обзор"));
+    let out = s.frame(vec![]);
+    let all = nodes(&out);
+    let list = all
+        .iter()
+        .find(|(_, n)| n.role() == Role::ListBox)
+        .map(|(i, _)| *i)
+        .unwrap_or_else(|| panic!("нет ListBox: {:?}", roles(&out)));
+    let opts: Vec<_> = all
+        .iter()
+        .filter(|(_, n)| n.role() == Role::ListBoxOption)
+        .collect();
+    assert_eq!(opts.len(), ALL.len());
+    for (oid, n) in &opts {
+        assert!(descends(&all, *oid, list), "{:?} внутри ListBox", n.label());
+        let name = n.label().unwrap_or_default();
+        assert_eq!(n.is_selected(), Some(name == "Обзор"), "{name}");
+        assert_eq!(n.is_disabled(), name == "Выкл", "{name}");
+    }
+    let field = node_of(&out, Role::TextInput).expect("поле");
+    assert_eq!(field.label(), Some("Перейти…"));
+}
+
+#[test]
+fn hint_bar_is_off_by_default_and_lists_keys() {
+    let mut s = Stand::new();
+    let out = s.frame(vec![]);
+    assert!(!out.texts().iter().any(|t| t.contains("Enter")));
+    let mut s = Stand::with(sample(), [320.0, 420.0], switcher().hint_bar(true));
+    let out = s.frame(vec![]);
+    let hint = out
+        .texts()
+        .into_iter()
+        .find(|t| t.contains("Enter"))
+        .expect("строка подсказок");
+    // Только буквы и ASCII: стрелок и тире может не быть в шрифтах egui.
+    assert!(
+        hint.chars().all(|c| c.is_alphanumeric() || c.is_ascii()),
+        "{hint}"
+    );
+    let mut s = Stand::with(
+        sample(),
+        [320.0, 420.0],
+        switcher().hint_bar(true).hint_label("Up/Down Enter Esc"),
+    );
+    let out = s.frame(vec![]);
+    assert!(out.has_text("Up/Down Enter Esc"));
+}

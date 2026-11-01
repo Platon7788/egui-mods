@@ -10,7 +10,8 @@ section rail with the tree panel of the active section; both views can reorder
 `draggable` items and groups by drag-and-drop (opt-in; the app applies the
 order). Both run on the same `Nav` and `NavState`, so you can switch the view
 without losing selection or expansion. The theme bridge (`egui-theme-kit`,
-feature `nav`) covers both. `Switcher` is planned for stage 3.
+feature `nav`) covers both. `Switcher` (stage 3, in progress) is a flat,
+filterable list of the same items (see "`Switcher`").
 
 Design rules: state changes recolour inside the widget shape (no accent fill,
 no highlight outside the widget); keyboard focus is a 1 px ring inside the row;
@@ -94,6 +95,7 @@ edge, which a framed panel would swallow.
 | `NavStyle`, `Side` | Metrics and colours (`from_visuals`; every number is sanitised), `Left` / `Right` |
 | `Sidebar` | The view: `Sidebar::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` |
 | `Rail` | Section rail: `Rail::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` (see "`Rail`") |
+| `Switcher` | Flat filterable list: `Switcher::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` (see "`Switcher`") |
 | `NavOutput<A>` | `action`, `selected_changed`, `mode_changed`, `width`, `used_rect`, `reorder` |
 | `Reorder`, `DropPosition` | A dropped move: `moved`, `target`, `position` (`Before` / `After` / `Into`); see "Reordering" |
 
@@ -188,6 +190,61 @@ view is aligned to the right edge of its `Ui`.
 | `.snap(Option<f32>)` | none | Panel width step while dragging |
 | `.auto_hide(bool)` | off | In `Hidden` a 4 pt edge zone brings back the last visible mode on hover |
 | `.reorder(bool)` | off | Drag `draggable` sections among sections and `draggable` panel items within the tree or onto a section (see "Reordering") |
+
+### `Switcher`
+
+A search field on top and a flat list of the items **with an action** below
+it, filling the given `Ui` (it does not own a `Panel`). Same `Nav`, same
+`NavState`: the selection is shared with `Sidebar` / `Rail`.
+
+- **Without a query** every visible item with an action is listed in source
+  order; group titles and containers are dim captions (not selectable, not
+  list options).
+- **With a query** only matches are listed, without captions; each row shows
+  the item's ancestor path (group, containers, joined by ` / `) dimmed after
+  the label. Matching is case-insensitive per character (full Unicode
+  lowercase of each `char`, so highlight ranges stay on the original
+  characters), on the label and on the path; every whitespace-separated word
+  must match (AND). Order is deterministic: a label match at the start of the
+  label or of a word first, then by match position, then source order. The
+  matched characters of the label are drawn in the `accent` **text** colour —
+  no fill. An empty or whitespace-only query lists everything.
+- **Disabled items** (and items under a disabled parent) are listed dimmed,
+  are not selectable and are skipped by the cursor.
+- **Selecting**: click a row, or `Enter` in the field, selects the item and
+  returns its action (`NavOutput::action`). The selected item keeps its fill
+  and 2 px mark; filtering never changes the selection.
+- **Keyboard**: the field is the only Tab stop; the list is one cursor (1 px
+  accent ring inside the row, shown while the field has focus). In the field:
+  `Up`/`Down` move the cursor (it stops at the ends), `Ctrl+Home`/`Ctrl+End`
+  jump to the first/last selectable item (plain `Home`/`End` stay with the
+  text), `Enter` selects (focus and query stay), `Esc` clears the query and a
+  second `Esc` leaves the field. When the query changes the cursor goes to the
+  first selectable match; with an empty query it starts on the selected item.
+  The cursor row is scrolled into view.
+- **No result**: a dim message, `Enter` does nothing.
+- **Cost**: only the visible rows are laid out (10 000 items are fine). The
+  filter result is cached in egui memory and recomputed only when the query
+  text or the item paths / action presence change (a hash of them is checked
+  every frame), so a changed `Nav` never shows a stale list.
+- **AccessKit**: the field is a `TextInput` named by the placeholder, with
+  `active_descendant` on the cursor row; the list is a `ListBox` of
+  `ListBoxOption`s (`selected`, disabled); the empty-result message is a
+  `Label`. Rows scrolled out of view are not in the tree.
+- **Idle**: no repaint requests without focus; while the field has focus egui
+  blinks its text cursor.
+
+| Builder | Default | Effect |
+|---------|---------|--------|
+| `.style(NavStyle)` | `from_visuals` of the `Ui` | Metrics and colours (`row_height` for the field and rows, icon axis as everywhere) |
+| `.placeholder(text)` | «Перейти…» | Hint in the empty field, also its accessible name |
+| `.empty_label(text)` | «Нет совпадений «{}»» | No-result message; the first `{}` is replaced by the trimmed query |
+| `.shortcuts(bool)` | **on** | Handle `Item::shortcut` (one view per `Nav`) |
+| `.hint_bar(bool)` | off | A bottom bar with key hints |
+| `.hint_label(text)` | «Up/Down: выбор   Enter: открыть   Esc: сброс» | Text of that bar (keep to glyphs your fonts have) |
+
+`NavOutput::width` is the width of the `Ui` the switcher filled (no
+animation, no repaint requests); `mode_changed` is always `false`.
 
 ## Behaviour
 

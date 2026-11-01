@@ -3,7 +3,8 @@
 //! бейджа); состояния — сменой цвета внутри формы строки.
 //!
 //! Общая для видов: `Sidebar` (строки дерева и рейка `Mini`) и `Rail`
-//! (разделы и кнопки закреплённого низа).
+//! (разделы и кнопки закреплённого низа). `Switcher` рисует строки сам, но
+//! берёт отсюда значок, подпись, бейдж и общие размеры формы.
 
 use egui::text::TextFormat;
 use egui::{
@@ -26,11 +27,11 @@ pub(crate) const INSET_Y: f32 = 1.0;
 /// Скругление формы строки.
 pub(crate) const RADIUS: u8 = 4;
 /// Ширина метки выбора.
-const MARKER_W: f32 = 2.0;
+pub(crate) const MARKER_W: f32 = 2.0;
 /// Ширина места под стрелку раскрытия.
 const CHEVRON_W: f32 = 8.0;
 /// Зазор между элементами справа (стрелка, бейдж, подпись).
-const GAP: f32 = 6.0;
+pub(crate) const GAP: f32 = 6.0;
 /// Правый отступ подписи заголовка панели.
 pub(crate) const RIGHT_PAD: f32 = 8.0;
 /// Радиус точки бейджа.
@@ -305,7 +306,7 @@ fn paint_chevron(painter: &Painter, c: Pos2, open: bool, color: Color32) {
 }
 
 /// Бейдж, прижатый правым краем к `right`; возвращает его левый край.
-fn paint_badge(
+pub(crate) fn paint_badge(
     painter: &Painter,
     b: Badge,
     right: f32,

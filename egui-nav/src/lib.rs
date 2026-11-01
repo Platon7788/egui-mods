@@ -19,6 +19,7 @@ mod rows;
 mod sidebar;
 mod state;
 mod style;
+mod switcher;
 
 pub use common::NavOutput;
 pub use common::header::Header;
@@ -28,3 +29,4 @@ pub use reorder::{DropPosition, Reorder};
 pub use sidebar::Sidebar;
 pub use state::{NavMode, NavState};
 pub use style::{NavStyle, Side};
+pub use switcher::Switcher;
