@@ -1082,6 +1082,7 @@ dependencies = [
  "egui-test-rig",
  "serde",
  "serde_json",
+ "smallvec",
 ]
 
 [[package]]

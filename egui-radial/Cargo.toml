@@ -12,6 +12,7 @@ publish.workspace      = true
 [dependencies]
 egui.workspace = true
 egui-mods-core = { path = "../egui-mods-core" }
+smallvec.workspace = true
 serde          = { version = "1.0.229", features = ["derive"], optional = true }
 
 [dev-dependencies]
