@@ -1,11 +1,17 @@
 //! Ввод указателя (спека §7.9, `docs/RADIAL-SPIKE.md`): узлы-виджеты,
 //! фильтр точных форм, закрепление нажатия, поглощение нарисованного.
 //!
-//! - Каждая видимая цель (места кольца, чипы, хаб, циклический узел)
-//!   регистрируется **каждый кадр** отдельным виджетом
+//! - Каждая цель (места кольца, чипы, хаб, циклический узел) регистрируется
+//!   **каждый кадр** отдельным виджетом
 //!   `ui.interact(ограничивающий прямоугольник, Id, CLICK | DRAG)`: egui решает
 //!   попадание по прямоугольникам прошлого прохода, и регистрация «только под
 //!   курсором» теряет тап и быстрый клик (К4).
+//! - Форма виджета — **показанная** (A1, `crate::present`): поза анимации
+//!   раскрытия, вылета страницы и чипов того же вычислителя, что рисует
+//!   кадр. Ещё не показанная цель (`p = 0`) регистрируется с пустым
+//!   прямоугольником попадания — указатель её не видит и ввод не
+//!   поглощается, а AccessKit и закреплённое нажатие её не теряют;
+//!   полупрозрачная показанная — обычный виджет (поглощает).
 //! - Чувство — `Sense::CLICK | Sense::DRAG` **без** `FOCUSABLE` (поправка П1):
 //!   узлы не Tab-остановки и не включают `wants_keyboard_input`. Хаб при
 //!   `Focus::Tab` — `Sense::click() | Sense::DRAG` (единственная остановка Tab).
@@ -13,9 +19,10 @@
 //!   `Sense::focusable_noninteractive()` с пустым прямоугольником попадания:
 //!   указатель его не видит, Enter/Space в фокусе относятся к roving-цели
 //!   явно (fake-click egui у такого чувства нет).
-//! - Фильтр: клик засчитывается цели `resolve(точка нажатия)` по точным
-//!   формам; угол ограничивающего квадрата круга (`resolve` — ничего)
-//!   поглощает нажатие без действия. Какой из наших виджетов egui назвал
+//! - Фильтр: клик засчитывается цели в точке нажатия по точным формам
+//!   **изображения прошлого прохода** (`Engine::resolve_seen` — то, что
+//!   пользователь видел, нажимая); угол ограничивающего квадрата круга
+//!   (целей нет) поглощает нажатие без действия. Какой из наших виджетов egui назвал
 //!   кликнутым, не важно (квадраты соседей могут перекрываться углами) —
 //!   цель определяет только `resolve`.
 //! - Закрепление: виджет, получивший нажатие, регистрируется до отпускания,
@@ -42,9 +49,8 @@
 //!   прямоугольника в пределах порога (egui тогда выдаёт ещё и клик) — не
 //!   тяга. Решённая тяга снимает цель нажатия (клика egui уже не даст,
 //!   удержание отменяет `engine::controls`) и наведение. Сдвиг — от точки
-//!   нажатия (`total_drag_delta`). Цель нажатия ищется по раскладке,
-//!   которую пользователь видел (прошлый проход): к точке прибавляется
-//!   смещение раскладки с прошлого кадра `InputOptions::shift`.
+//!   нажатия (`total_drag_delta`). Цель нажатия ищется по изображению
+//!   прошлого прохода (снимок показанного, спайк С7).
 
 use egui::accesskit::{Action, Role};
 use egui::emath::TSTransform;
@@ -179,10 +185,9 @@ pub(crate) struct InputOptions {
     /// Квадрат поля при `HexField::pan(true)` (∩ обрезка): площадь тяги —
     /// ниже всего, в том числе подложки.
     pub(crate) pan: Option<Rect>,
-    /// Смещение раскладки этого кадра от прошлого (координаты слоя): цель
-    /// нажатия — `resolve(точка + shift)`, по тому, что видел пользователь
-    /// (спайк С7).
-    pub(crate) shift: Vec2,
+    /// Номер этого прохода (`Context::cumulative_pass_nr`): цели нажатия и
+    /// наведения — по снимку изображения прошлого прохода.
+    pub(crate) pass: u64,
 }
 
 /// Итог ввода кадра.
@@ -278,7 +283,7 @@ pub(crate) type Describe<'d> = dyn FnMut(&Ui, Id, TargetKey, Rect) + 'd;
 /// проходом, цели те же `TargetKey::Chip`), иначе чипы — в `ui`.
 pub(crate) fn register(
     ui: &mut Ui,
-    list: Option<&Ui>,
+    mut list: Option<&mut Ui>,
     engine: &Engine,
     mem: &mut InputMemory,
     instance: Id,
@@ -286,8 +291,9 @@ pub(crate) fn register(
     describe: &mut Describe<'_>,
 ) -> Interactions {
     let hover = layer_pointer(ui)
-        .and_then(|p| engine.resolve(p))
+        .and_then(|p| engine.resolve_seen(opts.pass, p))
         .filter(|&k| !opts.hub_only || k == TargetKey::Hub);
+    let shown = engine.presentation();
     let mut pass = Pass {
         instance,
         hover,
@@ -342,23 +348,25 @@ pub(crate) fn register(
         if decor.kind == HubKind::FocusOnly {
             ui.set_clip_rect(Rect::NOTHING);
         }
+        // Хаб popup в первом кадре открытия ещё не показан (A1).
+        let hidden = !shown.hub;
         target(
             ui,
             engine,
             mem,
             opts,
             &mut pass,
-            TargetKey::Hub,
-            decor.hub,
+            (TargetKey::Hub, decor.hub, hidden),
             describe,
         );
         ui.set_clip_rect(clip);
     }
     if !opts.hub_only {
         let frame = engine.frame();
-        for (i, slot) in engine.slots().iter().enumerate() {
+        for (i, pose) in shown.slots.iter().enumerate() {
             if let Some(key) = Target::Slot(i).key(frame) {
-                target(ui, engine, mem, opts, &mut pass, key, slot.shape, describe);
+                let t = (key, pose.shape, !pose.shown());
+                target(ui, engine, mem, opts, &mut pass, t, describe);
             }
         }
         // Чипы — вложенная группа под раскрытым узлом. Узел уже описан выше,
@@ -367,28 +375,31 @@ pub(crate) fn register(
         let parent = frame
             .open
             .map(|id| widget_id(instance, TargetKey::Node(id)));
-        if let (Some(lui), Some(l)) = (list, engine.list()) {
+        if let (Some(lui), Some(l)) = (list.as_deref_mut(), engine.list()) {
             // Подложка списка — первой в его слое: поглощает нажатие между
-            // строками и под ними; строки выше неё.
-            let r = lui.interact(l.card, instance.with("egui-radial.list.card"), node_sense());
+            // строками и под ними; строки выше неё. Не показанная — без
+            // попадания.
+            let card = instance.with("egui-radial.list.card");
+            let r = interact_shown(lui, l.card, card, node_sense(), shown.list_card);
             pass.out.over_list = r.hovered() || r.contains_pointer();
             pass.out.press_hit |= got_press(&r);
-            for (j, &shape) in engine.chip_shapes().iter().enumerate() {
+            for (j, pose) in shown.chips.iter().enumerate() {
                 // Строки за краем видимой части не регистрируются (кроме
-                // небольших списков: AccessKit видит все строки, egui сам
-                // обрезает их попадание по видимой части).
-                if !shape.bounds().intersects(l.viewport)
-                    && engine.chip_shapes().len() > LIST_A11Y_ALL
+                // небольших списков: AccessKit видит все строки; строка за
+                // краем не показана — без попадания).
+                if !pose.shape.bounds().intersects(l.viewport) && shown.chips.len() > LIST_A11Y_ALL
                 {
                     continue;
                 }
                 if let Some(key) = Target::Chip(j).key(frame) {
-                    target(lui, engine, mem, opts, &mut pass, key, shape, describe);
+                    let t = (key, pose.shape, !pose.shown());
+                    target(lui, engine, mem, opts, &mut pass, t, describe);
                 }
             }
         }
-        let group = parent
-            .filter(|_| list.is_none() || engine.list().is_none())
+        let in_list = list.is_some() && engine.list().is_some();
+        let mut group = parent
+            .filter(|_| !in_list)
             .filter(|_| !engine.chip_shapes().is_empty())
             .filter(|&p| ui.ctx().accesskit_node_builder(p, |_| ()).is_some())
             .map(|p| {
@@ -400,17 +411,17 @@ pub(crate) fn register(
                         .accessibility_role(Role::Group),
                 )
             });
-        let cui: &Ui = match group.as_ref() {
+        let cui: &mut Ui = match group.as_mut() {
             Some(g) => g,
             None => ui,
         };
-        let in_list = list.is_some() && engine.list().is_some();
-        for (j, &shape) in engine.chip_shapes().iter().enumerate() {
+        for (j, pose) in shown.chips.iter().enumerate() {
             if in_list {
                 break;
             }
             if let Some(key) = Target::Chip(j).key(frame) {
-                target(cui, engine, mem, opts, &mut pass, key, shape, describe);
+                let t = (key, pose.shape, !pose.shown());
+                target(cui, engine, mem, opts, &mut pass, t, describe);
             }
         }
     }
@@ -494,17 +505,30 @@ fn pan(ui: &Ui, mem: &mut InputMemory, pass: &mut Pass) {
     }
 }
 
-/// Одна цель: регистрация, закрепление нажатия, фильтр клика, описание для
-/// AccessKit.
-#[expect(clippy::too_many_arguments, reason = "обход целей — плоские данные")]
+/// Виджет `id` на `rect`; не показанный (`shown = false`) — с пустым
+/// прямоугольником попадания (обрезка `Rect::NOTHING` на время `interact`):
+/// указатель его не видит и не наводит, а фокус, AccessKit и закреплённое
+/// нажатие живут по `Id`.
+fn interact_shown(ui: &mut Ui, rect: Rect, id: Id, sense: Sense, shown: bool) -> egui::Response {
+    if shown {
+        return ui.interact(rect, id, sense);
+    }
+    let clip = ui.clip_rect();
+    ui.set_clip_rect(Rect::NOTHING);
+    let r = ui.interact(rect, id, sense);
+    ui.set_clip_rect(clip);
+    r
+}
+
+/// Одна цель `(ключ, показанная форма, ещё не показана)`: регистрация,
+/// закрепление нажатия, фильтр клика, описание для AccessKit.
 fn target(
-    ui: &Ui,
+    ui: &mut Ui,
     engine: &Engine,
     mem: &mut InputMemory,
     opts: &InputOptions,
     pass: &mut Pass,
-    key: TargetKey,
-    shape: Shape,
+    (key, shape, hidden): (TargetKey, Shape, bool),
     describe: &mut Describe<'_>,
 ) {
     let id = widget_id(pass.instance, key);
@@ -540,7 +564,7 @@ fn target(
     } else {
         node_sense()
     };
-    let r = ui.interact(rect, id, sense);
+    let r = interact_shown(ui, rect, id, sense, !hidden);
     describe(ui, id, key, rect);
     pass.out.press_hit |= got_press(&r);
     if mem.press.is_some_and(|p| p.widget == id) {
@@ -623,9 +647,9 @@ fn target(
 }
 
 /// Цель нажатия по точной форме в точке `p` (координаты слоя) с учётом
-/// «только хаб» — по раскладке, которую видел пользователь (`shift`, С7).
+/// «только хаб» — по изображению прошлого прохода (A1, спайк С7).
 fn resolve_at(engine: &Engine, opts: &InputOptions, p: Option<Pos2>) -> Option<TargetKey> {
-    p.and_then(|p| engine.resolve(p + opts.shift))
+    p.and_then(|p| engine.resolve_seen(opts.pass, p))
         .filter(|&k| !opts.hub_only || k == TargetKey::Hub)
 }
 
@@ -638,6 +662,7 @@ mod tests {
     use crate::arrange::{Arrangement, HexRing, OrbitArrangement, Params, scaled_style};
     use crate::engine::frame::FrameInput;
     use crate::model::{Node, Radial, RadialId};
+    use crate::present::Timing;
     use crate::state::RadialState;
     use crate::style::RadialStyle;
 
@@ -686,6 +711,7 @@ mod tests {
         let (r, mut st, mut events) = (radial(), RadialState::default(), Vec::new());
         let fin = FrameInput::new(8, "");
         let _ = engine.run(arr, &params, &r, &mut st, &fin, &[], &mut events);
+        let pass = ui.ctx().cumulative_pass_nr();
         let opts = InputOptions {
             hub_only: false,
             enabled: true,
@@ -693,9 +719,13 @@ mod tests {
             roving,
             backdrop: None,
             pan: None,
-            shift: Vec2::ZERO,
+            pass,
         };
-        register(ui, None, engine, mem, inst(), &opts, &mut |_, _, _, _| {})
+        // Без рисования: позы у цели, снимок «нарисованного» — после.
+        engine.present(&Timing::settled(), square, false);
+        let io = register(ui, None, engine, mem, inst(), &opts, &mut |_, _, _, _| {});
+        engine.seal(pass);
+        io
     }
 
     /// Невидимый хаб (R9): без фокусируемости не регистрируется; Enter на нём

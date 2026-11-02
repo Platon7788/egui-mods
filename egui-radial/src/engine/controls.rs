@@ -184,6 +184,9 @@ pub(crate) struct ControlsInput {
     /// Идёт тяга поля (`HexField::pan`): удержание мышью отменяется — поле
     /// едет за рукой, и указатель из формы узла не выходит.
     pub(crate) panning: bool,
+    /// Номер прохода: указатель над целью — по показанному в прошлом проходе
+    /// (`Engine::resolve_seen`, A1).
+    pub(crate) pass: u64,
 }
 
 /// После регистрации целей: удержание (старт, ход, отмена, окончание),
@@ -206,7 +209,7 @@ pub(crate) fn after_register<A>(
     let frame = engine.frame();
     let now = ctx.input(|i| i.time);
     let pass = ctx.cumulative_pass_nr();
-    filter_clicks(engine, radial, mem, io, now);
+    filter_clicks(engine, radial, mem, io, now, inp.pass);
     wheel(ctx, frame, radial, mem, inp, io);
 
     let mut done = false;
@@ -281,7 +284,7 @@ fn advance<A>(
     });
     let (hard_cancel, released) = match h.source {
         Source::Pointer => {
-            let inside = inp.pointer.and_then(|p| engine.resolve(p)) == Some(h.key);
+            let inside = inp.pointer.and_then(|p| engine.resolve_seen(inp.pass, p)) == Some(h.key);
             (gone || !inside || inp.panning, !primary_down)
         }
         Source::Key(k) => {
@@ -381,6 +384,7 @@ fn filter_clicks<A>(
     mem: &mut ControlsMemory,
     io: &mut Interactions,
     now: f64,
+    pass: u64,
 ) {
     let frame = engine.frame();
     let mut pointer = io.pointer_click.take();
@@ -401,7 +405,7 @@ fn filter_clicks<A>(
         if let Some((pk, at)) = pointer
             && pk == key
             && is_stepper(frame, radial, key)
-            && let Some(c) = shape_center(engine, key)
+            && let Some(c) = shape_center(engine, key, pass)
         {
             let delta = if at.x < c.x { -1 } else { 1 };
             io.cmds[k] = Command::Step { target: key, delta };
@@ -423,8 +427,12 @@ fn confirm(mem: &mut ControlsMemory, key: TargetKey, now: f64) -> bool {
     }
 }
 
-/// Центр формы цели в раскладке кадра.
-fn shape_center(engine: &Engine, key: TargetKey) -> Option<egui::Pos2> {
+/// Центр формы цели: показанной в прошлом проходе (половина шага — по тому,
+/// что видел пользователь, A1), иначе в раскладке кадра.
+fn shape_center(engine: &Engine, key: TargetKey, pass: u64) -> Option<egui::Pos2> {
+    if let Some(s) = engine.seen_shape(pass, key) {
+        return Some(s.bounds().center());
+    }
     match engine.frame().resolve_key(key)? {
         Target::Slot(i) => engine.slots().get(i).map(|s| s.shape.bounds().center()),
         Target::Chip(j) => engine.chip_shapes().get(j).map(|s| s.bounds().center()),

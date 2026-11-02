@@ -53,21 +53,17 @@ use crate::engine::Engine;
 use crate::engine::frame::{Flags, Frame, Item, ItemKind, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
 use crate::geom::{self, Class, Shape};
-use crate::model::{Badge, Hub, Labels, NodeData, NodeKind, Radial, RadialId, Selection};
+use crate::model::{Badge, Hub, Labels, NodeData, NodeKind, Radial, Selection};
+use crate::present::{self, Pose, Timing, TimingInput, TimingMemory};
 use crate::style::RadialStyle;
 use crate::view::ViewKind;
 
 use text::{TextCache, TextCell, icon, stepper_face};
 
-/// Доли длительностей от `anim_secs` (макет: узлы 0,55 с, кольцо 0,9 с,
-/// комета 0,8 с, чипы 0,45 с; задержка чипов 45 мс при 40 мс у узлов).
-const RING_K: f32 = 0.9 / 0.55;
+/// Комета — доля `anim_secs` (макет: узлы 0,55 с, комета 0,8 с). Остальные
+/// доли (кольцо, чипы, ступеньки) — у вычислителя показанной геометрии
+/// (`crate::present`).
 const COMET_K: f32 = 0.8 / 0.55;
-const CHIP_K: f32 = 0.45 / 0.55;
-const CHIP_STAGGER_K: f32 = 45.0 / 40.0;
-/// Ступенька вылета сот поля — доля ступеньки узлов (макет `V.field`: 14 мс
-/// на клетку при 40 мс у орбиты).
-const FIELD_STAGGER_K: f32 = 14.0 / 40.0;
 /// Живые значения: «подпрыгивание» бейджа 0,35 с при 0,55 с у узлов;
 /// развёртка кольца — по величине изменения (`live::fill_secs`, полный круг
 /// `live::FILL_FULL_K · anim_secs`).
@@ -80,9 +76,6 @@ const DIM: f32 = 0.26;
 const PANEL_DISABLED: f32 = 0.5;
 /// Множитель фона выключенного узла.
 const NODE_DISABLED_BG: f32 = 0.6;
-/// Начальный масштаб вылетающего узла / чипа.
-const NODE_SCALE0: f32 = 0.2;
-const CHIP_SCALE0: f32 = 0.4;
 /// Трек — тонкое кольцо снаружи кольца узлов, pt при 480.
 const TRACK_GAP: f32 = 18.0;
 /// Подложка выступает за узлы на столько, pt при 480.
@@ -117,14 +110,8 @@ impl Comet {
 /// Память рисования экземпляра (внутри записи экземпляра в `Memory`).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct PaintMemory {
-    /// Раскрытый узел, для которого запущено открытие чипов.
-    chip_parent: Option<RadialId>,
-    /// Узел, чьи чипы закрываются (повторное раскрытие продолжает с их доли).
-    closing_parent: Option<RadialId>,
-    /// Доля открытия чипов, показанная в прошлом кадре.
-    chip_shown: f32,
-    /// Страница, для которой запущен вылет узлов.
-    page: Option<usize>,
+    /// Анимации раскрытия, страницы и чипов (`crate::present`).
+    pub(crate) timing: TimingMemory,
     /// Перелёт кометы.
     comet: Option<Comet>,
     /// Комета полностью погасла в прошлом кадре (выбранного нет на странице).
@@ -230,26 +217,6 @@ fn circle_of(shape: Shape) -> (Pos2, f32) {
             let b = other.bounds();
             (b.center(), b.width().min(b.height()) * 0.5)
         }
-    }
-}
-
-/// Форма, перенесённая центром в `pos` и масштабированная на `scale`
-/// (анимация вылета). Сектор не переносится (колесо — этап 4).
-fn placed(shape: Shape, pos: Pos2, scale: f32) -> Shape {
-    match shape {
-        Shape::Circle { r, .. } => Shape::Circle {
-            c: pos,
-            r: r * scale,
-        },
-        Shape::Hex { s, .. } => Shape::Hex {
-            c: pos,
-            s: s * scale,
-        },
-        Shape::Pill { rect, r } => Shape::Pill {
-            rect: Rect::from_center_size(pos, rect.size() * scale),
-            r: r * scale,
-        },
-        sector @ Shape::Sector { .. } => sector,
     }
 }
 
@@ -362,6 +329,8 @@ struct Scene<'p, 'f, 'r, 'a, A> {
     inp: &'p PaintInput<'p, 'p>,
     frame: &'f Frame,
     slots: &'f [Slot],
+    /// Позы мест кадра (`Engine::presentation`): `poses[i]` ↔ `slots[i]`.
+    poses: &'f [Pose],
     radial: &'r Radial<'a, A>,
     /// Кэш галлей кадра.
     tc: &'p TextCell,
@@ -371,30 +340,6 @@ struct Scene<'p, 'f, 'r, 'a, A> {
     fade: f32,
     /// Лупа и параллакс поля сот кадра (у других видов — нет).
     lens: hex::FieldLens,
-}
-
-/// Доли анимаций кадра.
-#[derive(Clone, Copy, Debug)]
-struct Timing {
-    /// Раскрытие 0..=1 (линейно).
-    expand: f32,
-    /// Прорисовка кольца (`cubic_out`).
-    ring: f32,
-    /// Общий прогресс узлов для `stagger`, доля одного узла.
-    nodes: f32,
-    per: f32,
-    /// Вылет узлов после смены страницы (тот же масштаб, что `nodes`).
-    page: f32,
-    /// Сила пружины узлов (`anim::spring_strength`).
-    spring: f32,
-    /// Открытие чипов 0..=1 и доля одного чипа.
-    chips: f32,
-    chip_per: f32,
-    /// Закрытие прошлых чипов (1 → 0) и доля одного чипа.
-    closing: f32,
-    closing_per: f32,
-    /// Сила пружины чипов.
-    chip_spring: f32,
 }
 
 /// Нарисовать кадр панели. Зовётся после ввода и команд (кадр движка уже
@@ -412,6 +357,10 @@ pub(crate) fn paint<A>(
 ) -> f32 {
     let inp = *inp;
     let painter = ui.painter();
+    let ctx = ui.ctx();
+    // Доли анимаций и позы целей — тем же вычислителем, что и регистрация
+    // (A1): нарисованное — ровно то, во что попадёт следующее нажатие.
+    let t = present_frame(ctx, engine, &mut mem.timing, &inp);
     let tc = TextCell::new(std::mem::take(&mut mem.texts));
     tc.borrow_mut().begin(painter);
     let lens = if inp.view == ViewKind::HexField {
@@ -426,14 +375,13 @@ pub(crate) fn paint<A>(
         inp: &inp,
         frame: engine.frame(),
         slots: engine.slots(),
+        poses: &engine.presentation().slots,
         radial,
         tc: &tc,
         center: inp.square.center(),
         k: scale_of(inp.square.width()),
         fade: if inp.enabled { 1.0 } else { PANEL_DISABLED },
     };
-    let ctx = ui.ctx();
-    let t = timing(ctx, &sc, engine, mem);
     let lt = live_times(&sc);
     let hub_class = inp.class == Class::Hub;
     let hexorbit = inp.view == ViewKind::HexOrbit;
@@ -447,7 +395,7 @@ pub(crate) fn paint<A>(
         ViewKind::Orbit if !hub_class && t.expand > 0.0 => {
             paint_ring(&sc, t);
             paint_comet(ctx, &sc, mem, t);
-            paint_nodes(ctx, &sc, &mut mem.live, lt, t);
+            paint_nodes(ctx, &sc, &mut mem.live, lt);
         }
         ViewKind::Orbit => {}
     }
@@ -504,116 +452,34 @@ pub(crate) fn paint<A>(
     t.expand
 }
 
-/// `Id` анимации раскрытия экземпляра (popup сбрасывает её при открытии).
-#[must_use]
-pub(crate) fn expand_id(instance: Id) -> Id {
-    instance.with("egui-radial.expand")
-}
-
-/// Начать значение анимации `id` с `from` (нулевое время — без кадра) и
-/// вести к `to` за `secs`. Возвращает текущее значение (`from`).
-fn restart(ctx: &egui::Context, id: Id, from: f32, to: f32, secs: f32) -> f32 {
-    let _ = ctx.animate_value_with_time(id, from, 0.0);
-    ctx.animate_value_with_time(id, to, secs)
-}
-
-/// Доли анимаций: раскрытие (одно значение), смена страницы, чипы
-/// (открытие и закрытие — свои значения).
-fn timing<A>(
+/// Доли анимаций кадра и позы целей движка (`Engine::present`) по входу
+/// рисования. Размещение зовёт её и до регистрации (`place::panel`).
+pub(crate) fn present_frame(
     ctx: &egui::Context,
-    sc: &Scene<'_, '_, '_, '_, A>,
-    engine: &Engine,
-    mem: &mut PaintMemory,
+    engine: &mut Engine,
+    mem: &mut TimingMemory,
+    inp: &PaintInput<'_, '_>,
 ) -> Timing {
-    let (st, inp, frame) = (sc.st, sc.inp, sc.frame);
-    let secs = |s: f32| if inp.animate { s } else { 0.0 };
-    let n = frame.items.len().min(sc.slots.len());
-    let a = st.anim_secs;
-    // Поле сот — до 37 сот: ступенька короче (макет: 14 мс против 35–40).
-    let stagger = st.stagger_ms
-        * if inp.view == ViewKind::HexField {
-            FIELD_STAGGER_K
-        } else {
-            1.0
-        };
-    let node_span = a + stagger * 0.001 * n.saturating_sub(1) as f32;
-    let ring_secs = a * RING_K;
-    let total = node_span.max(ring_secs);
-    let expand = if inp.class == Class::Hub {
-        0.0
-    } else {
-        ctx.animate_bool_with_time(
-            expand_id(inp.instance),
-            inp.expand.unwrap_or(!frame.collapsed),
-            secs(total),
-        )
+    let tin = TimingInput {
+        instance: inp.instance,
+        style: inp.style,
+        view: inp.view,
+        class: inp.class,
+        animate: inp.animate,
+        expand: inp.expand,
     };
-    let tt = expand * total;
-
-    // Смена страницы: узлы новой страницы вылетают заново той же ступенькой.
-    let page_id = inp.instance.with("egui-radial.page");
-    let page = if mem.page.is_some_and(|p| p != frame.page) {
-        restart(ctx, page_id, 0.0, 1.0, secs(node_span))
-    } else {
-        ctx.animate_value_with_time(page_id, 1.0, secs(node_span))
-    };
-    mem.page = Some(frame.page);
-
-    // Чипы: открытие раскрытого и закрытие прошлого — свои значения.
-    let chip_secs = a * CHIP_K;
-    let span =
-        |m: usize| chip_secs + st.stagger_ms * 0.001 * CHIP_STAGGER_K * m.saturating_sub(1) as f32;
-    // У списка анимируются только видимые строки (длинный список не тянет
-    // открытие на секунды).
-    let open_span = span(engine.list().map_or(frame.chips.len(), |l| {
-        frame.chips.len().min(chip::visible_rows(l))
-    }));
-    let close_span = span(engine.closing_chips().len());
-    let open_id = inp.instance.with("egui-radial.chips");
-    let close_id = inp.instance.with("egui-radial.chips.close");
-    let mut closing = ctx.animate_value_with_time(close_id, 0.0, secs(close_span));
-    let chips = if frame.open == mem.chip_parent {
-        // Ничего не раскрыто — значение стоит в нуле (кадров не просит).
-        let to = if frame.open.is_some() { 1.0 } else { 0.0 };
-        ctx.animate_value_with_time(open_id, to, secs(open_span))
-    } else {
-        // Повторное раскрытие закрывающегося узла продолжает с его доли;
-        // иначе новые чипы — с нуля (не с «зеркала» прошлых).
-        let reopen = frame.open.is_some() && frame.open == mem.closing_parent;
-        let start = if reopen { closing } else { 0.0 };
-        // Прошлые чипы закрываются с той доли, что успели показать; список
-        // класса `Tiny` закрывается сразу (закрывающихся нет) — без пустой
-        // анимации и её кадров.
-        let from = if mem.chip_parent.is_some() && !engine.closing_chips().is_empty() {
-            mem.chip_shown
-        } else {
-            0.0
-        };
-        closing = restart(ctx, close_id, from, 0.0, secs(close_span));
-        mem.closing_parent = mem.chip_parent;
-        mem.chip_parent = frame.open;
-        if frame.open.is_some() {
-            restart(ctx, open_id, start, 1.0, secs(open_span))
-        } else {
-            // Раскрывать нечего — без анимации (и её кадров).
-            restart(ctx, open_id, 0.0, 0.0, 0.0)
-        }
-    };
-    mem.chip_shown = if frame.open.is_some() { chips } else { 0.0 };
-
-    Timing {
-        expand,
-        ring: easing::cubic_out((tt / ring_secs).clamp(0.0, 1.0)),
-        nodes: (tt / node_span).clamp(0.0, 1.0),
-        per: a / node_span,
-        page,
-        spring: anim::spring_strength(a),
-        chips,
-        chip_per: chip_secs / open_span,
-        closing,
-        closing_per: chip_secs / close_span,
-        chip_spring: anim::spring_strength(chip_secs),
-    }
+    let t = present::timing(
+        ctx,
+        &tin,
+        engine.frame(),
+        engine.slots().len(),
+        engine.list(),
+        engine.closing_chips().len(),
+        mem,
+    );
+    let hub_fades = inp.expand.is_some() && inp.class != Class::Hub;
+    engine.present(&t, inp.square, hub_fades);
+    t
 }
 
 /// Длительности живых значений (нулевые без анимации).
@@ -759,20 +625,14 @@ fn paint_nodes<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     lm: &mut LiveMemory,
     lt: LiveTimes,
-    t: Timing,
 ) {
-    let n = sc.frame.items.len().min(sc.slots.len());
     let nodes = sc.radial.nodes_slice();
     for (i, (slot, item)) in sc.slots.iter().zip(&sc.frame.items).enumerate() {
-        // Раскрытие и вылет после смены страницы — одна ступенька; узел
-        // берёт меньшую из двух долей. Смена страницы двигает узел от центра
-        // и проявляет его, но не масштабирует: значок и бейдж своего размера
-        // («подпрыгивание» бейджа остаётся признаком смены данных).
-        let p_open = anim::stagger(t.nodes, i, n, t.per);
-        let p = p_open.min(anim::stagger(t.page, i, n, t.per));
-        if p <= 0.0 {
+        // Поза — общая с регистрацией (A1): раскрытие и вылет после смены
+        // страницы — одна ступенька (`present::slot_pose`).
+        let Some(pose) = sc.poses.get(i).filter(|p| p.shown()) else {
             continue;
-        }
+        };
         // Свободные слоты — заглушки сотовых видов, не узлы кольца.
         if matches!(item.kind, ItemKind::Free { .. }) {
             continue;
@@ -780,10 +640,7 @@ fn paint_nodes<A>(
         let key = item.key();
         let f = item.flags;
         let on = matches!(item.kind, ItemKind::Nav { .. }) || f.enabled;
-        let q = anim::spring_overshoot_with(p, t.spring);
-        let scale =
-            NODE_SCALE0 + (1.0 - NODE_SCALE0) * anim::spring_overshoot_with(p_open, t.spring);
-        let (c, _) = circle_of(slot.shape);
+        let p = pose.p;
         let data = match item.kind {
             ItemKind::Node { index } => nodes.get(index).map(|nd| nd.data()),
             ItemKind::Nav { .. } | ItemKind::Free { .. } => None,
@@ -803,11 +660,11 @@ fn paint_nodes<A>(
             },
         };
         let np = NodePaint {
-            shape: placed(slot.shape, sc.center + (c - sc.center) * q, scale),
-            scale,
+            shape: pose.shape,
+            scale: pose.scale,
             alpha: (p * 2.2).min(1.0) * sc.fade * if f.dimmed { DIM } else { 1.0 },
             bg_alpha: (p * 2.2).min(1.0) * sc.fade,
-            q,
+            q: pose.q,
             flags: f,
             on,
             hot: sc.inp.enabled && on && sc.inp.hovered == Some(key),

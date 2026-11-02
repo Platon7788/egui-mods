@@ -29,7 +29,7 @@ use crate::engine::events::RadialEvent;
 use crate::engine::frame::TargetKey;
 use crate::engine::input::widget_id;
 use crate::model::{Focus, Radial};
-use crate::paint::expand_id;
+use crate::present::expand_id;
 use crate::state::RadialState;
 use crate::view::View;
 

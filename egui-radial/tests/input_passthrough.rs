@@ -875,3 +875,577 @@ fn is_pointer_over_egui_over_cell_true_over_free_false() {
         assert!(!s.over_egui.get(), "над углом: is_pointer_over_egui");
     }
 }
+
+// ---------------------------------------------------------------------------
+// A1: попадание — по показанной форме (раскрытие, вылет страницы, чипы).
+//
+// Оракул: перебор времени шагом 1/240 с и точек — тап в кадре `k + 1`
+// ожидает действие ровно той цели, чью форму показало изображение кадра `k`
+// (верхнюю из накрывающих точку), и ничего — вне всех показанных форм.
+// Формы изображения у кольца берутся из нарисованного (круги узлов, пилюли
+// чипов) — независимо от раскладки; у сот — из формулы спеки (§7.9):
+// `u_i = clamp((τ − iδ)/a)`, `q(u) = 1 + 3(u−1)³ + 2(u−1)²`, центр
+// `c₀ + (c* − c₀)q`, сторона `S·(0,2 + 0,8q)`; формула сверяется с
+// нарисованными кругами кольца. Точки ближе `A1_EPS` к краю любой формы и
+// над хабом/циклическим узлом (их нажатие меняет сцену) не проверяются.
+
+const A1_DT: f64 = 1.0 / 240.0;
+const A1_EPS: f32 = 0.75;
+/// Радиус попадания узла кольца и сторона клетки сот при 480 pt.
+const A1_NODE_R: f32 = 25.0;
+const A1_CELL_S: f32 = 34.0;
+
+/// Показанная форма цели (попадание).
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    Circle(Pos2, f32),
+    /// Шестигранник «острием вверх», радиус описанной окружности.
+    Hex(Pos2, f32),
+    /// Скруглённый прямоугольник (чип).
+    Pill(Rect, f32),
+}
+
+impl Form {
+    /// Ограничивающий прямоугольник (так регистрируется виджет).
+    fn bounds(self) -> Rect {
+        match self {
+            Self::Circle(c, r) => Rect::from_center_size(c, Vec2::splat(2.0 * r)),
+            Self::Hex(c, s) => Rect::from_center_size(c, vec2(1.732_050_8 * s, 2.0 * s)),
+            Self::Pill(rect, _) => rect,
+        }
+    }
+
+    /// Знаковое расстояние до края (внутри — отрицательное; у углов
+    /// шестигранника снаружи — оценка снизу: точка лишь чаще «у края»).
+    fn sd(self, p: Pos2) -> f32 {
+        match self {
+            Self::Circle(c, r) => p.distance(c) - r,
+            Self::Hex(c, s) => {
+                let d = p - c;
+                let (x, y) = (d.x.abs(), d.y.abs());
+                let a = 0.866_025_4 * s;
+                (x - a).max(0.5 * x + 0.866_025_4 * y - a)
+            }
+            Self::Pill(rect, r) => {
+                let r = r.min(rect.width().min(rect.height()) * 0.5);
+                let q = (p - rect.center()).abs() - (rect.size() * 0.5 - Vec2::splat(r));
+                let out = vec2(q.x.max(0.0), q.y.max(0.0)).length();
+                out + q.x.max(q.y).min(0.0) - r
+            }
+        }
+    }
+}
+
+/// Показанные цели изображения (последние — сверху): `Some(действие)` —
+/// проверяемая, `None` — нажатие меняет сцену (хаб, циклический узел,
+/// раскрытый родитель): точку не трогаем.
+type Shown = Vec<(Option<u32>, Form)>;
+
+/// Что должен дать тап в `p` по изображению `shown`: `None` — точка у края
+/// или над целью, меняющей сцену (не проверяется), `Some(None)` — ничего,
+/// `Some(Some(a))` — ровно действие `a`.
+fn a1_expect(shown: &Shown, p: Pos2) -> Option<Option<u32>> {
+    if shown.iter().any(|(_, f)| f.sd(p).abs() < A1_EPS) {
+        return None;
+    }
+    match shown.iter().rev().find(|(_, f)| f.sd(p) < 0.0) {
+        None => Some(None),
+        Some((Some(a), _)) => Some(Some(*a)),
+        Some((None, _)) => None,
+    }
+}
+
+/// Пружина спеки (полная сила при 0,55 с).
+fn a1_q(u: f32) -> f32 {
+    if u <= 0.0 {
+        0.0
+    } else if u >= 1.0 {
+        1.0
+    } else {
+        let v = u - 1.0;
+        1.0 + 3.0 * v * v * v + 2.0 * v * v
+    }
+}
+
+/// Доля узла `i` при времени раскрытия `tau` (с): `a` — 0,55 с, `δ` — 40 мс.
+fn a1_u(tau: f32, i: usize) -> f32 {
+    ((tau - 0.04 * i as f32) / 0.55).clamp(0.0, 1.0)
+}
+
+/// Длительность раскрытия `n` мест (с): узлы `0,55 + 0,04·(n − 1)`, кольцо
+/// 0,9 — что дольше.
+fn a1_total(n: usize) -> f32 {
+    (0.55 + 0.04 * n.saturating_sub(1) as f32).max(0.9)
+}
+
+/// Нарисованные круги узлов кольца (хаб и трек — в самом центре, узел там
+/// не бывает): форма попадания — радиус + 0,5 (контур 1 px внутри).
+fn a1_node_circles(out: &egui_test_rig::FrameOutput) -> Vec<(Pos2, f32)> {
+    out.flat()
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Circle(c) if c.center != C => Some((c.center, c.radius + 0.5)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Место `i` из `n` по направлению центра нарисованного круга.
+fn a1_slot_of(c: Pos2, n: usize) -> usize {
+    let d = c - C;
+    let a = d.y.atan2(d.x).to_degrees() + 90.0;
+    let step = 360.0 / n as f32;
+    ((a.rem_euclid(360.0) / step).round() as usize) % n
+}
+
+/// Точка `k`-го тапа прогонки `run`: конечный центр места (дефект A1), луч
+/// места (доля пути, сдвиг поперёк) или узел сетки квадрата.
+fn a1_pick(run: u32, k: u32, n: usize, end_of: &dyn Fn(usize) -> Pos2) -> Pos2 {
+    let j = ((k * 5 + run * 3) as usize) % n;
+    let end = end_of(j);
+    match (k + run) % 4 {
+        0 => end,
+        3 => {
+            let g = ((k / 4) * 7 + run * 13) % 81;
+            pos2(
+                C.x - 200.0 + 50.0 * (g % 9) as f32,
+                C.y - 200.0 + 50.0 * (g / 9) as f32,
+            )
+        }
+        m => {
+            let f = [0.12, 0.25, 0.4, 0.55, 0.7, 0.85, 1.0, 1.1][((k / 4 + run) % 8) as usize];
+            let off = [-14.0, 0.0, 14.0][((k / 2 + run + m) % 3) as usize];
+            let dir = (end - C).normalized();
+            C + (end - C) * f + vec2(-dir.y, dir.x) * off
+        }
+    }
+}
+
+/// Должен ли тап в `p` дойти до мира под панелью: `Some(true)` — дальше
+/// радиуса попадания egui (`interact_radius`, 5 pt) от прямоугольников всех
+/// показанных форм (ещё не показанная цель не поглощает), `Some(false)` —
+/// внутри показанной формы (поглощает), иначе не проверяется.
+fn a1_world(shown: &Shown, p: Pos2) -> Option<bool> {
+    if shown.iter().any(|(_, f)| f.sd(p) < -A1_EPS) {
+        Some(false)
+    } else if shown
+        .iter()
+        .all(|(_, f)| f.bounds().distance_to_pos(p) > 6.0)
+    {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Итог прогонок оракула.
+#[derive(Debug, Default)]
+struct A1Stats {
+    /// Тапов с ожидаемым действием / без действия.
+    hits: u32,
+    misses: u32,
+    /// Тапов, дошедших до мира (мимо всех показанных форм).
+    world: u32,
+    /// Тапов «без действия» в конечный центр ещё не показанного места.
+    hidden_end: u32,
+}
+
+/// Панель сцены: кадр с моделью и состоянием.
+type A1View = dyn Fn(&mut Ui, &Radial<'static, u32>, &mut RadialState) -> RadialOutput<u32>;
+/// Подготовка сцены: кадры стенда до `k = 0` и запуск анимации.
+type A1Start = dyn Fn(&Rig, &mut dyn FnMut(&mut Ui), &RefCell<RadialState>);
+
+/// Сцена прогонки.
+struct A1Scene<'s> {
+    radial: Radial<'static, u32>,
+    view: &'s A1View,
+    /// Кадры до момента `k = 0` и смена состояния, запускающая анимацию.
+    start: &'s A1Start,
+    /// Показанные цели изображения `k`-го кадра при времени раскрытия `τ`.
+    shown: &'s dyn Fn(&egui_test_rig::FrameOutput, u32, f32) -> Shown,
+    /// Длительность раскрытия (часы `τ`: собственная `animate_bool` egui той
+    /// же длительности и цели — независимо от панели).
+    total: f32,
+    /// Конечные центры мест (по ним считается `hidden_end`).
+    ends: Vec<Pos2>,
+    frames: u32,
+}
+
+/// Прогонка `run`: сцена готовится, затем каждый кадр — тап в
+/// `a1_pick(run, k)` и сверка с изображением прошлого кадра.
+fn a1_run(sc: &A1Scene<'_>, run: u32, stats: &mut A1Stats) {
+    let rig = Rig::new([600.0, 600.0]).dt(A1_DT).warmed_up();
+    rig.set_predicted_dt(A1_DT as f32);
+    let state = RefCell::new(RadialState::default());
+    let events = RefCell::new(Vec::new());
+    let tau = Cell::new(0.0_f32);
+    let world = Cell::new(false);
+    let mut f = |ui: &mut Ui| {
+        // Мир под панелью (тот же слой, зарегистрирован раньше — ниже).
+        let w = ui.interact(ui.max_rect(), Id::unique("a1-world"), Sense::click());
+        world.set(world.get() | w.clicked());
+        let open = !state.borrow().collapsed;
+        let e = ui
+            .ctx()
+            .animate_bool_with_time(Id::unique("a1-probe"), open, sc.total);
+        tau.set(e * sc.total);
+        let out = (sc.view)(ui, &sc.radial, &mut state.borrow_mut());
+        events.borrow_mut().extend(out.events);
+    };
+    (sc.start)(&rig, &mut f, &state);
+    let n = sc.ends.len();
+    let mut out = rig.frame(vec![], &mut f);
+    for k in 1..sc.frames {
+        let img = (sc.shown)(&out, k, tau.get());
+        let p = a1_pick(run, k, n, &|j| sc.ends[j]);
+        let Some(want) = a1_expect(&img, p) else {
+            out = rig.frame(vec![], &mut f);
+            continue;
+        };
+        events.borrow_mut().clear();
+        world.set(false);
+        out = rig.frame(ev::click(p, M), &mut f);
+        let got = actions(&events.borrow());
+        let want_v: Vec<u32> = want.into_iter().collect();
+        assert_eq!(
+            got, want_v,
+            "прогонка {run}, кадр {k}, тап {p:?}, изображение {img:?}"
+        );
+        if let Some(w) = a1_world(&img, p) {
+            assert_eq!(
+                world.get(),
+                w,
+                "мир: прогонка {run}, кадр {k}, тап {p:?}, {img:?}"
+            );
+            stats.world += u32::from(w);
+        }
+        match want {
+            Some(_) => stats.hits += 1,
+            None => {
+                stats.misses += 1;
+                stats.hidden_end += u32::from(sc.ends.contains(&p));
+            }
+        }
+    }
+}
+
+fn a1_orbit(
+    ui: &mut Ui,
+    r: &Radial<'static, u32>,
+    st: &mut RadialState,
+    capacity: usize,
+) -> RadialOutput<u32> {
+    Orbit::new("a1-orbit")
+        .style(style())
+        .size(Size::Fixed(480.0))
+        .selection(egui_radial::Selection::Momentary)
+        .labels(egui_radial::Labels::None)
+        .capacity(capacity)
+        .close_chips_on_click_outside(false)
+        .show_in(ui, square(), r, st)
+}
+
+fn a1_actions(n: usize, from: u32) -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    for i in 0..n {
+        let v = from + i as u32;
+        r.push(Node::new(format!("Узел {v}"), v).id(("a1", v)));
+    }
+    r
+}
+
+/// Цели изображения кольца по нарисованным кругам: место → действие
+/// `payload(i)` (`None` — циклический узел), хаб — сверху.
+fn a1_orbit_shown(
+    out: &egui_test_rig::FrameOutput,
+    n: usize,
+    payload: &dyn Fn(usize) -> Option<u32>,
+) -> Shown {
+    let mut v: Shown = a1_node_circles(out)
+        .into_iter()
+        .map(|(c, r)| (payload(a1_slot_of(c, n)), Form::Circle(c, r)))
+        .collect();
+    v.push((None, Form::Circle(C, 30.0)));
+    v
+}
+
+/// Раскрытие `Orbit` (8 узлов): тап в ещё не показанный узел ничего не
+/// делает, в показанный (пусть маленький и полупрозрачный) — его действие;
+/// нарисованные формы совпадают с формулой спеки.
+#[test]
+fn a1_orbit_expand_hits_only_shown_forms() {
+    let n = 8;
+    let shown = |out: &egui_test_rig::FrameOutput, k: u32, tau: f32| -> Shown {
+        let circles = a1_node_circles(out);
+        let want = (0..n).filter(|&i| a1_u(tau, i) > 0.0).count();
+        assert_eq!(circles.len(), want, "кадр {k}: τ {tau}");
+        for &(c, rr) in &circles {
+            let i = a1_slot_of(c, n);
+            let q = a1_q(a1_u(tau, i));
+            let fc = C + (node(i, n) - C) * q;
+            let fr = A1_NODE_R * (0.2 + 0.8 * q);
+            assert!(
+                c.distance(fc) < 0.05 && (rr - fr).abs() < 0.05,
+                "кадр {k}: узел {i} {c:?}/{rr} против формулы {fc:?}/{fr}"
+            );
+        }
+        a1_orbit_shown(out, n, &|i| Some(i as u32))
+    };
+    let sc = A1Scene {
+        radial: a1_actions(n, 0),
+        view: &|ui, r, st| a1_orbit(ui, r, st, 8),
+        start: &|rig, f, state| {
+            state.borrow_mut().collapsed = true;
+            rig.settle(3, &mut *f);
+            state.borrow_mut().collapsed = false;
+        },
+        shown: &shown,
+        total: a1_total(n),
+        ends: (0..n).map(|j| node(j, n)).collect(),
+        frames: 240,
+    };
+    let mut stats = A1Stats::default();
+    for run in 0..6 {
+        a1_run(&sc, run, &mut stats);
+    }
+    assert!(stats.hits > 150 && stats.misses > 150, "{stats:?}");
+    assert!(
+        stats.hidden_end > 8 && stats.world > 50,
+        "дефект A1 проверен: {stats:?}"
+    );
+}
+
+/// Смена страницы `Orbit` (вместимость 4: три узла и циклический): узлы
+/// новой страницы вылетают из центра — тап в их конечное место до вылета
+/// ничего не делает, исчезнувший узел прошлой страницы не превращается в
+/// соседа.
+#[test]
+fn a1_orbit_page_flight_hits_only_shown_forms() {
+    let n = 4;
+    let sc = A1Scene {
+        radial: a1_actions(7, 0),
+        view: &|ui, r, st| a1_orbit(ui, r, st, 4),
+        start: &|rig, f, state| {
+            rig.settle(3, &mut *f);
+            state.borrow_mut().page = 1;
+        },
+        // Страница 1: узлы 3, 4, 5 и циклический на месте 3.
+        shown: &|out, _, _| a1_orbit_shown(out, n, &|i| (i < 3).then_some(3 + i as u32)),
+        total: a1_total(n),
+        ends: (0..n).map(|j| node(j, n)).collect(),
+        frames: 200,
+    };
+    let mut stats = A1Stats::default();
+    for run in 0..6 {
+        a1_run(&sc, run, &mut stats);
+    }
+    assert!(stats.hits > 100 && stats.misses > 100, "{stats:?}");
+    assert!(stats.hidden_end > 4, "дефект A1 проверен: {stats:?}");
+}
+
+/// Вылет чипов: раскрытый узел (сверху) показывает детей пилюлями,
+/// вылетающими из него; тап в конечное место чипа до вылета — ничего, в
+/// показанную пилюлю — действие ребёнка.
+#[test]
+fn a1_orbit_chip_flight_hits_only_shown_forms() {
+    let n = 4;
+    let mut radial = Radial::new().node(
+        Node::new("Папка", 90)
+            .id("a1-folder")
+            .child(egui_radial::Child::new("Ребёнок 0", 100))
+            .child(egui_radial::Child::new("Ребёнок 1", 101))
+            .child(egui_radial::Child::new("Ребёнок 2", 102)),
+    );
+    for i in 1..n {
+        radial.push(Node::new(format!("Узел {i}"), i as u32).id(("a1", i)));
+    }
+    // Конечные пилюли — по кадру после вылета.
+    let ends: RefCell<Vec<Pos2>> = RefCell::default();
+    let pills = |out: &egui_test_rig::FrameOutput| -> Vec<(Rect, f32)> {
+        out.rects()
+            .into_iter()
+            // Пилюли — скругление в полвысоты (в полёте чип и выше 26 pt: перелёт).
+            .filter(|r| (2.0 * f32::from(r.corner_radius.nw) - r.rect.height()).abs() <= 1.5)
+            .map(|r| (r.rect, f32::from(r.corner_radius.nw)))
+            .collect()
+    };
+    {
+        let rig = Rig::new([600.0, 600.0]).warmed_up();
+        let mut st = RadialState::default();
+        st.open = Some(egui_radial::RadialId::new("a1-folder").value());
+        let out = rig.settle(60, |ui| {
+            let _ = a1_orbit(ui, &radial, &mut st, 8);
+        });
+        *ends.borrow_mut() = pills(&out).iter().map(|(r, _)| r.center()).collect();
+        assert_eq!(ends.borrow().len(), 3, "три чипа");
+    }
+    let shown = |out: &egui_test_rig::FrameOutput, _k: u32, _tau: f32| -> Shown {
+        // Чипы рисуются после узлов и хаба — сверху; раскрытый родитель
+        // (место 0) меняет сцену.
+        let mut v = a1_orbit_shown(out, n, &|i| (i > 0).then_some(i as u32));
+        for (j, (rect, r)) in pills(out).into_iter().enumerate() {
+            v.push((Some(100 + j as u32), Form::Pill(rect, r)));
+        }
+        v
+    };
+    let sc = A1Scene {
+        radial,
+        view: &|ui, r, st| a1_orbit(ui, r, st, 8),
+        start: &|rig, f, state| {
+            rig.settle(3, &mut *f);
+            state.borrow_mut().open = Some(egui_radial::RadialId::new("a1-folder").value());
+        },
+        shown: &shown,
+        total: a1_total(n),
+        ends: ends.borrow().clone(),
+        frames: 170,
+    };
+    let mut stats = A1Stats::default();
+    for run in 0..6 {
+        a1_run(&sc, run, &mut stats);
+    }
+    assert!(stats.hits > 30 && stats.misses > 100, "{stats:?}");
+    assert!(stats.hidden_end > 4, "дефект A1 проверен: {stats:?}");
+}
+
+/// Центр клетки `(q, r)` при стороне `A1_CELL_S` (480 pt) от центра `C`.
+fn a1_hex_at(q: i32, r: i32) -> Pos2 {
+    C + vec2(
+        A1_CELL_S * 1.732_050_8 * (q as f32 + r as f32 * 0.5),
+        1.5 * A1_CELL_S * r as f32,
+    )
+}
+
+/// Клетки `HexOrbit` по порядку мест (от верха по часовой).
+const A1_HEX_ORBIT: [(i32, i32); 12] = [
+    (1, -2),
+    (2, -2),
+    (2, -1),
+    (2, 0),
+    (1, 1),
+    (0, 2),
+    (-1, 2),
+    (-2, 2),
+    (-2, 1),
+    (-2, 0),
+    (-1, -1),
+    (0, -2),
+];
+
+/// Раскрытие `HexOrbit` (9 сот): формы изображения — по формуле спеки
+/// (вылет клетки преобразует и её хит-клетку), карточка хаба 1,75·S сверху.
+#[test]
+fn a1_hexorbit_expand_hits_only_shown_forms() {
+    let n = 9;
+    let ends: Vec<Pos2> = A1_HEX_ORBIT[..n]
+        .iter()
+        .map(|&(q, r)| a1_hex_at(q, r))
+        .collect();
+    let shown = |_: &egui_test_rig::FrameOutput, _k: u32, tau: f32| -> Shown {
+        let mut v: Shown = (0..n)
+            .filter(|&i| a1_u(tau, i) > 0.0)
+            .map(|i| {
+                let q = a1_q(a1_u(tau, i));
+                let c = C + (ends[i] - C) * q;
+                (Some(i as u32), Form::Hex(c, A1_CELL_S * (0.2 + 0.8 * q)))
+            })
+            .collect();
+        v.push((None, Form::Hex(C, A1_CELL_S * 1.75)));
+        v
+    };
+    let sc = A1Scene {
+        radial: a1_actions(n, 0),
+        view: &|ui, r, st| {
+            egui_radial::HexOrbit::new("a1-hexorbit")
+                .style(style())
+                .size(Size::Fixed(480.0))
+                .selection(egui_radial::Selection::Momentary)
+                .labels(egui_radial::Labels::None)
+                .show_in(ui, square(), r, st)
+        },
+        start: &|rig, f, state| {
+            state.borrow_mut().collapsed = true;
+            rig.settle(3, &mut *f);
+            state.borrow_mut().collapsed = false;
+        },
+        shown: &shown,
+        total: a1_total(n),
+        ends: ends.clone(),
+        frames: 240,
+    };
+    let mut stats = A1Stats::default();
+    for run in 0..6 {
+        a1_run(&sc, run, &mut stats);
+    }
+    assert!(stats.hits > 150 && stats.misses > 150, "{stats:?}");
+    assert!(stats.hidden_end > 8, "дефект A1 проверен: {stats:?}");
+}
+
+/// Узел, убранный приложением между нажатием и отпусканием, действия не
+/// даёт, и его место не достаётся соседу, сдвинувшемуся на него.
+#[test]
+fn a1_node_removed_between_press_and_release_does_nothing() {
+    let rig = rig();
+    let full = a1_actions(4, 0);
+    let fewer = Radial::new()
+        .node(Node::new("Узел 1", 1).id(("a1", 1_u32)))
+        .node(Node::new("Узел 2", 2).id(("a1", 2_u32)))
+        .node(Node::new("Узел 3", 3).id(("a1", 3_u32)));
+    let mut st = RadialState::default();
+    let top = node(0, 4);
+    let mut evs = Vec::new();
+    rig.settle(3, |ui| {
+        let _ = a1_orbit(ui, &full, &mut st, 8);
+    });
+    let _ = rig.frame(vec![Event::PointerMoved(top)], |ui| {
+        evs.extend(a1_orbit(ui, &full, &mut st, 8).events);
+    });
+    let _ = rig.frame(
+        vec![ev::pointer_button(top, PointerButton::Primary, true, M)],
+        |ui| evs.extend(a1_orbit(ui, &full, &mut st, 8).events),
+    );
+    // Узел 0 убран: место сверху теперь у узла 1.
+    let _ = rig.frame(
+        vec![ev::pointer_button(top, PointerButton::Primary, false, M)],
+        |ui| evs.extend(a1_orbit(ui, &fewer, &mut st, 8).events),
+    );
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+    // Следующий клик — уже по показанному узлу 1.
+    let _ = rig.frame(vec![], |ui| {
+        evs.extend(a1_orbit(ui, &fewer, &mut st, 8).events);
+    });
+    let _ = rig.frame(ev::click(top, M), |ui| {
+        evs.extend(a1_orbit(ui, &fewer, &mut st, 8).events);
+    });
+    assert_eq!(actions(&evs), [1]);
+}
+
+/// `animate(false)`: раскрытие — итог в том же кадре, тап следующего кадра
+/// попадает в узел.
+#[test]
+fn a1_animate_false_hits_final_forms_next_frame() {
+    let rig = rig();
+    let r = a1_actions(8, 0);
+    let mut st = RadialState::default();
+    st.collapsed = true;
+    let view = |ui: &mut Ui, st: &mut RadialState| {
+        Orbit::new("a1-still")
+            .style(style())
+            .size(Size::Fixed(480.0))
+            .selection(egui_radial::Selection::Momentary)
+            .animate(false)
+            .show_in(ui, square(), &r, st)
+    };
+    rig.settle(3, |ui| {
+        let _ = view(ui, &mut st);
+    });
+    st.collapsed = false;
+    let _ = rig.frame(vec![], |ui| {
+        let _ = view(ui, &mut st);
+    });
+    let mut evs = Vec::new();
+    let _ = rig.frame(ev::click(node(5, 8), M), |ui| {
+        evs.extend(view(ui, &mut st).events);
+    });
+    assert_eq!(actions(&evs), [5]);
+}

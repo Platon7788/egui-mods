@@ -352,19 +352,14 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
 
     /// Регистрация целей в корне панели `pui` с описанием для AccessKit,
     /// фильтр фокуса. Возвращает ввод кадра и «хаб в фокусе».
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "вход ввода — плоские данные кадра"
-    )]
     fn pointer(
         &self,
         pui: &mut Ui,
-        lui: Option<&Ui>,
+        lui: Option<&mut Ui>,
         inst: &mut Instance,
         kin: &KeyInput,
         backdrop: Option<Rect>,
         pan: Option<Rect>,
-        shift: Vec2,
     ) -> (input::Interactions, bool) {
         let ctx = self.ctx;
         let hub_focusable = keys::hub_focusable(ctx, kin);
@@ -377,7 +372,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
             roving,
             backdrop,
             pan,
-            shift,
+            pass: ctx.cumulative_pass_nr(),
         };
         let describer = a11y::Describer {
             radial: self.radial,
@@ -569,7 +564,14 @@ pub(crate) fn panel<A: Clone>(
     let mut extra = Extra::default();
     if place.interactive {
         // Колесо над списком прошлого кадра — прокрутка до раскладки этого.
-        list::wheel(&ctx, &mut inst.engine, instance, radial, core.wheel_step);
+        list::wheel(
+            &ctx,
+            &mut inst.engine,
+            instance,
+            radial,
+            core.wheel_step,
+            pass_nr,
+        );
     }
     // Приведение к составу (и автопереход фильтра) — без команд; кадр о
     // нём решает `wake` в конце по эффективным состояниям.
@@ -624,6 +626,31 @@ pub(crate) fn panel<A: Clone>(
             .max_rect(square)
             .accessibility_role(place.role.role()),
     );
+    // Вход рисования без итогов ввода (наведение, фокус, удержание, лупа):
+    // им же доли анимаций и позы считаются до регистрации (A1).
+    let pin_base = PaintInput {
+        instance,
+        style: &style,
+        list_style: None,
+        square,
+        class,
+        view: opts.kind,
+        labels: core.labels,
+        selection: core.selection,
+        enabled,
+        animate: animation_on(core, &base),
+        backdrop: core.backdrop,
+        hub: &core.hub,
+        hovered: None,
+        focus: None,
+        expand: place.expand,
+        hold: None,
+        lens: None,
+        pan_hold: None,
+        lens_on: opts.lens,
+        parallax_on: opts.parallax,
+        speed,
+    };
     let mut io = input::Interactions::default();
     let mut focused = false;
     if place.interactive {
@@ -638,23 +665,18 @@ pub(crate) fn panel<A: Clone>(
             .frame()
             .open
             .map(|id| input::widget_id(instance, TargetKey::Node(id)));
-        let lui = inst
+        let mut lui = inst
             .engine
             .list()
             .filter(|_| !kin.hub_only)
             .map(|l| list::ui(&ctx, instance, l, parent));
         // Площадь тяги — квадрат поля (∩ обрезка) при `pan(true)` (R5).
         let pan_rect = pan_area(field && opts.pan && !kin.hub_only, &inst.engine, square);
-        let shift = (shown - prev_shown) * k;
-        (io, focused) = p.pointer(
-            &mut pui,
-            lui.as_ref(),
-            &mut inst,
-            &kin,
-            backdrop,
-            pan_rect,
-            shift,
-        );
+        // Позы целей этого кадра (A1) — тем же вычислителем, что рисование:
+        // виджеты регистрируются той формой, что будет нарисована (по ней
+        // egui решит попадание следующего прохода).
+        let _ = paint::present_frame(&ctx, &mut inst.engine, &mut inst.paint.timing, &pin_base);
+        (io, focused) = p.pointer(&mut pui, lui.as_mut(), &mut inst, &kin, backdrop, pan_rect);
         // Нажатие «вне» — только то, что не досталось ни одному виджету панели
         // (поглощённое панелью миру не ушло и popup не закрывает).
         let (pressed, primary) = ctx.input(|i| {
@@ -698,6 +720,7 @@ pub(crate) fn panel<A: Clone>(
             wheel_step: core.wheel_step,
             pointer: input::layer_pointer(&pui),
             panning: io.panning,
+            pass: pass_nr,
         };
         let hold_frame = controls::after_register(
             &ctx,
@@ -790,27 +813,13 @@ pub(crate) fn panel<A: Clone>(
         None
     };
     let pin = PaintInput {
-        instance,
-        style: &style,
         list_style: list_style.as_ref(),
-        square,
-        class,
-        view: opts.kind,
-        labels: core.labels,
-        selection: core.selection,
-        enabled,
-        animate: animation_on(core, &base),
-        backdrop: core.backdrop,
-        hub: &core.hub,
         hovered: io.hovered_key(),
         focus: focused.then(|| inst.keys.roving().unwrap_or(TargetKey::Hub)),
-        expand: place.expand,
         hold: inst.controls.hold_progress(),
         lens,
         pan_hold,
-        lens_on: opts.lens,
-        parallax_on: opts.parallax,
-        speed,
+        ..pin_base
     };
     extra.expand = paint::paint(
         &pui,
@@ -823,6 +832,8 @@ pub(crate) fn panel<A: Clone>(
     if let Some(l) = inst.engine.list().filter(|_| list_painter.is_some()) {
         list::raise(&ctx, instance, l.card);
     }
+    // Снимок нарисованного — цели нажатия и наведения следующего прохода.
+    inst.engine.seal(pass_nr);
     extra.hub_rect = inst.engine.decor().hub.bounds();
 
     out.first_match = inst.engine.frame().first_match;

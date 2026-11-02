@@ -4,22 +4,23 @@
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
-use crate::arrange::{LIST_ROW_GAP, LIST_ROW_H, LIST_ROW_R, ListLayout};
+use crate::arrange::{LIST_ROW_H, LIST_ROW_R, ListLayout};
 
 use super::text::{
     TEXT_MINUS, TEXT_NO_VALUE, TEXT_PLUS, badge_inline, icon, text, text_fmt, value_text,
     value_text_at,
 };
 use super::{
-    CHIP_SCALE0, DIM, NODE_DISABLED_BG, Scene, Timing, badge_of, fill_shape, focus_outline,
-    hold_of, mul, toggle_mark,
+    DIM, NODE_DISABLED_BG, Scene, Timing, badge_of, fill_shape, focus_outline, hold_of, mul,
+    toggle_mark,
 };
 use crate::anim;
 use crate::engine::Engine;
 use crate::engine::frame::{Flags, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
-use crate::geom::{self, Shape};
+use crate::geom::Shape;
 use crate::model::{NodeData, NodeKind};
+use crate::present::{self, Pose};
 use crate::style::RadialStyle;
 
 /// Чипы раскрытого узла (вылет от родителя) и закрывающиеся (обратная
@@ -35,13 +36,8 @@ pub(super) fn paint_chips<A>(
 ) {
     let frame = sc.frame;
     let nodes = sc.radial.nodes_slice();
-    let parent_c = frame
-        .open_slot
-        .and_then(|i| sc.slots.get(i))
-        .map_or(sc.center, |s| super::circle_of(s.shape).0);
-    let m = frame.chips.len();
-    for (j, (shape, ch)) in engine.chip_shapes().iter().zip(&frame.chips).enumerate() {
-        let p = anim::stagger(t.chips, j, m, t.chip_per);
+    // Позы — общие с регистрацией (A1, `Engine::present`).
+    for (pose, ch) in engine.presentation().chips.iter().zip(&frame.chips) {
         let data = nodes
             .get(ch.node_index)
             .and_then(|nd| nd.children().get(ch.child_index))
@@ -71,11 +67,7 @@ pub(super) fn paint_chips<A>(
             hold: hold_of(sc.inp, key),
             live,
         };
-        let fly = Fly {
-            from: parent_c,
-            spring: t.chip_spring,
-        };
-        chip(sc, *shape, fly, p, ch.flags, cs, data);
+        chip(sc, *pose, ch.flags, cs, data);
     }
     let closing = engine.closing_chips();
     let mc = closing.len();
@@ -92,11 +84,10 @@ pub(super) fn paint_chips<A>(
                 bump: 0.0,
             },
         };
-        let fly = Fly {
-            from: cc.shape.bounds().center(),
-            spring: t.chip_spring,
-        };
-        chip(sc, cc.shape, fly, p, cc.flags, cs, data);
+        // Закрывающийся чип — та же поза, «вылет» к своему же центру.
+        let from = cc.shape.bounds().center();
+        let pose = present::chip_pose(p, from, cc.shape, sc.inp.square, t.chip_spring);
+        chip(sc, pose, cc.flags, cs, data);
     }
 }
 
@@ -134,14 +125,6 @@ const FADE_STEPS: usize = 7;
 const FADE_ALPHA: f32 = 0.92;
 /// Слабый тон заполнения удержания (доля непрозрачности `fg`).
 const HOLD_TONE: f32 = 0.14;
-
-/// Строк списка, видимых одновременно (с частично видимыми по краям).
-pub(super) fn visible_rows(l: &ListLayout) -> usize {
-    // Допуск: видимая часть ровно в N строк (строки вплотную) не должна
-    // давать N + 1 от погрешности деления.
-    let v = (l.viewport.height().max(0.0) / (LIST_ROW_H + LIST_ROW_GAP) - 1e-3).ceil();
-    (v as usize).saturating_add(1).max(1)
-}
 
 /// Нужна ли строке колонка значка слева.
 fn needs_icon_col<A>(d: &NodeData<'_, A>) -> bool {
@@ -200,17 +183,15 @@ pub(super) fn paint_list<A>(
         .iter()
         .any(|ch| data_of(ch.node_index, ch.child_index).is_some_and(|d| needs_icon_col(d)));
     let ptr = ctx.input(|i| i.pointer.hover_pos());
-    let m = visible_rows(l).min(frame.chips.len());
-    let mut shown = 0;
-    for (shape, ch) in engine.chip_shapes().iter().zip(&frame.chips) {
-        let rect = shape.bounds();
+    // Доля строки — поза движка (A1): видимые строки проявляются ступенькой.
+    for (pose, ch) in engine.presentation().chips.iter().zip(&frame.chips) {
+        let rect = pose.shape.bounds();
         // Строго пересекающие видимую часть: строка, лишь касающаяся её края
         // (строки идут вплотную), не видна.
-        if rect.bottom() <= l.viewport.top() || rect.top() >= l.viewport.bottom() {
+        if !present::row_visible(rect, l.viewport) {
             continue;
         }
-        let p = anim::stagger(t.chips, shown.min(m.saturating_sub(1)), m, t.chip_per);
-        shown += 1;
+        let p = pose.p;
         let data = data_of(ch.node_index, ch.child_index);
         let key = TargetKey::Chip(ch.id);
         let live = data.map_or(
@@ -512,15 +493,6 @@ fn check_box(painter: &Painter, c: Pos2, on: bool, st: &RadialStyle, a: f32, ena
     }
 }
 
-/// Откуда и как вылетает чип.
-#[derive(Clone, Copy, Debug)]
-struct Fly {
-    /// Точка вылета (центр родителя).
-    from: Pos2,
-    /// Сила пружины вылета.
-    spring: f32,
-}
-
 /// Состояние чипа в кадре.
 #[derive(Clone, Copy, Debug)]
 struct ChipState {
@@ -553,9 +525,8 @@ fn bottom_bar(painter: &Painter, rect: Rect, rad: f32, t: f32, w: f32, color: Co
     }
 }
 
-/// Чип: пилюля, вылетающая из `from` к своей форме с перелётом (сила
-/// пружины `spring`); прижата к квадрату на каждом кадре (перелёт не
-/// выносит чип за край).
+/// Чип в позе `pose` (`present::chip_pose`: вылет из родителя с перелётом,
+/// прижим к квадрату).
 ///
 /// Содержимое по данным ребёнка (то же, что у узла, в форме пилюли): значок
 /// (`glyph`) слева, отметка переключателя слева, у шага — значение с «−» и
@@ -564,28 +535,20 @@ fn bottom_bar(painter: &Painter, rect: Rect, rad: f32, t: f32, w: f32, color: Co
 /// перекрывает), бейдж — в правом верхнем углу пилюли.
 fn chip<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
-    shape: Shape,
-    fly: Fly,
-    p: f32,
+    pose: Pose,
     f: Flags,
     cs: ChipState,
     data: Option<&NodeData<'_, A>>,
 ) {
     let (st, k, tc) = (sc.st, sc.k, sc.tc);
     let (hot, focused) = (cs.hot, cs.focused);
-    let Shape::Pill { rect, r } = shape else {
+    let Shape::Pill { rect, r: rad } = pose.shape else {
         return;
     };
-    if p <= 0.0 {
+    if !pose.shown() {
         return;
     }
-    let q = anim::spring_overshoot_with(p, fly.spring);
-    let scale = CHIP_SCALE0 + (1.0 - CHIP_SCALE0) * q;
-    let size: Vec2 = rect.size() * scale;
-    let c = fly.from + (rect.center() - fly.from) * q;
-    let c = geom::clamp_chip(c, size, sc.inp.square, 2.0);
-    let rect = Rect::from_center_size(c, size);
-    let rad = (r * scale).min(size.y * 0.5);
+    let (p, scale) = (pose.p, pose.scale);
     let bg_a = (p * 2.5).min(1.0) * sc.fade;
     let a = bg_a * if f.dimmed { DIM } else { 1.0 };
     let bg = if hot { st.node_bg } else { st.node_bg_hover };

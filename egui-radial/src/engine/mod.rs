@@ -41,9 +41,12 @@ mod tests;
 
 use egui::{Pos2, Rect, Vec2};
 
+use crate::anim;
+
 use crate::arrange::{self, Arrangement, Decor, HubKind, ListAnchor, ListLayout, Params, Slot};
 use crate::geom::{Class, Shape};
 use crate::model::{Radial, RadialId};
+use crate::present::{self, Presentation, Seen, Timing};
 use crate::state::RadialState;
 
 use command::{Command, apply, snapshot};
@@ -93,6 +96,11 @@ pub(crate) struct Engine {
     capacity: usize,
     /// Обрезка мест последней раскладки (`Arrangement::clip`, R12).
     clip: Option<Rect>,
+    /// Позы целей последнего [`Self::present`] (A1).
+    shown: Presentation,
+    /// Снимок показанного изображения (по нему — нажатие, наведение,
+    /// удержание следующего прохода).
+    seen: Seen,
 }
 
 impl Default for Engine {
@@ -120,6 +128,8 @@ impl Default for Engine {
             class: Class::Full,
             capacity: 0,
             clip: None,
+            shown: Presentation::default(),
+            seen: Seen::default(),
         }
     }
 }
@@ -391,11 +401,137 @@ impl Engine {
         self.closing_parent = None;
     }
 
+    /// Позы целей по долям анимаций `t` (A1): места, чипы или строки списка,
+    /// хаб. Квадрат панели `square` — центр вылета мест и прижим чипов;
+    /// `hub_fades` — хаб проявляется вместе с раскрытием (popup). Зовётся
+    /// до регистрации и в рисовании (после команд и перекладки) — оба раза
+    /// по текущей раскладке; без выделений после первого кадра.
+    pub(crate) fn present(&mut self, t: &Timing, square: Rect, hub_fades: bool) {
+        let center = square.center();
+        let n = self.frame.items.len().min(self.slots.len());
+        let sh = &mut self.shown;
+        sh.slots.clear();
+        for (i, (slot, item)) in self.slots.iter().zip(&self.frame.items).enumerate() {
+            sh.slots
+                .push(if matches!(item.kind, ItemKind::Free { .. }) {
+                    // Свободный слот — плитка-заглушка на своём месте: не
+                    // вылетает, проявляется с кольцом.
+                    present::Pose {
+                        shape: slot.shape,
+                        p: t.ring.clamp(0.0, 1.0),
+                        q: 1.0,
+                        scale: 1.0,
+                    }
+                } else {
+                    present::slot_pose(t, i, n, center, slot.shape)
+                });
+        }
+        sh.hub = !(hub_fades && t.expand <= 0.0);
+        sh.chips.clear();
+        sh.list_card = false;
+        if let Some(l) = &self.list {
+            // Строки меню проявляются ступенькой по видимым (без вылета),
+            // подложка — сразу целиком.
+            sh.list_card = t.expand > 0.0;
+            let m = present::visible_rows(l).min(self.frame.chips.len());
+            let mut shown = 0;
+            for &shape in &self.chip_shapes {
+                let p = if present::row_visible(shape.bounds(), l.viewport) {
+                    let p = anim::stagger(t.chips, shown.min(m.saturating_sub(1)), m, t.chip_per);
+                    shown += 1;
+                    if sh.list_card { p } else { 0.0 }
+                } else {
+                    0.0
+                };
+                sh.chips.push(present::Pose {
+                    shape,
+                    p,
+                    q: 1.0,
+                    scale: 1.0,
+                });
+            }
+        } else {
+            let from = self
+                .frame
+                .open_slot
+                .and_then(|i| self.slots.get(i))
+                .map_or(center, |s| present::center_of(s.shape));
+            let m = self.frame.chips.len();
+            for (j, &shape) in self.chip_shapes.iter().enumerate() {
+                let p = anim::stagger(t.chips, j, m, t.chip_per);
+                sh.chips
+                    .push(present::chip_pose(p, from, shape, square, t.chip_spring));
+            }
+        }
+    }
+
+    /// Позы целей последнего [`Self::present`].
+    pub(crate) fn presentation(&self) -> &Presentation {
+        &self.shown
+    }
+
+    /// Запомнить показанное изображение прохода `pass` (после рисования):
+    /// цели в порядке перекрытия — чипы и строки, хаб, затем места (верхние
+    /// первыми: позже нарисованное лежит выше; свободные слоты — заглушки под
+    /// сотами). Свёрнутая панель — только хаб; закрывающиеся чипы не цели.
+    pub(crate) fn seal(&mut self, pass: u64) {
+        let frame = &self.frame;
+        let hub =
+            (self.decor.kind != HubKind::FocusOnly && self.shown.hub).then_some(self.decor.hub);
+        let list = self
+            .list
+            .filter(|_| self.shown.list_card)
+            .map(|l| (l.card, l.viewport));
+        let seen = &mut self.seen;
+        // Только хаб — свёрнутая панель и класс `Hub` (места и чипы не цели).
+        let hub_only = frame.collapsed || self.class == Class::Hub;
+        seen.begin(pass, hub_only, self.clip, hub, list);
+        let shown = |i: usize| self.shown.slots.get(i).filter(|p| p.shown());
+        for (i, item) in frame.items.iter().enumerate().rev() {
+            if !matches!(item.kind, ItemKind::Free { .. })
+                && let Some(p) = shown(i)
+            {
+                seen.push_slot(item.key(), p.shape);
+            }
+        }
+        for (i, item) in frame.items.iter().enumerate() {
+            if matches!(item.kind, ItemKind::Free { .. })
+                && let Some(p) = shown(i)
+            {
+                seen.push_slot(item.key(), p.shape);
+            }
+        }
+        for (j, pose) in self.shown.chips.iter().enumerate().rev() {
+            if pose.shown()
+                && let Some(key) = Target::Chip(j).key(frame)
+            {
+                seen.push_chip(key, pose.shape);
+            }
+        }
+    }
+
+    /// Цель в точке `p` (координаты слоя) по изображению прошлого прохода
+    /// (`pass` — текущий): то, что пользователь видел, нажимая.
+    #[must_use]
+    pub(crate) fn resolve_seen(&self, pass: u64, p: Pos2) -> Option<TargetKey> {
+        self.seen.resolve(pass, p)
+    }
+
+    /// Показанная в прошлом проходе форма цели `key`.
+    #[must_use]
+    pub(crate) fn seen_shape(&self, pass: u64, key: TargetKey) -> Option<Shape> {
+        self.seen.shape_of(pass, key)
+    }
+
     /// Цель в точке `p` по точным формам: чипы (сверху), затем хаб, затем места
     /// кольца (свободные слоты — только те, что в кадре; заглушки — нет).
     /// Свёрнутая панель отвечает только хабом; закрывающиеся чипы не
     /// интерактивны. Хаб `HubKind::FocusOnly` не цель указателя (R9); места
     /// вне обрезки раскладки (R12) — не цели.
+    ///
+    /// Эталон **конечной** раскладки для тестов движка: ввод разрешается по
+    /// показанному ([`Self::resolve_seen`], A1).
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn resolve(&self, p: Pos2) -> Option<TargetKey> {
         let collapsed = self.frame.collapsed;

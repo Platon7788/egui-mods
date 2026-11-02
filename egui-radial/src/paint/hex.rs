@@ -45,10 +45,9 @@ use super::text::{
     stepper_face, stepper_sign_size,
 };
 use super::{
-    BUMP_AMP, DIM, Labels, NODE_DISABLED_BG, NODE_SCALE0, PaintInput, Scene, TEXT_BACK, TEXT_MORE,
-    Timing, focus_outline, hold_of, mul, toggle_mark,
+    BUMP_AMP, DIM, Labels, NODE_DISABLED_BG, PaintInput, Scene, TEXT_BACK, TEXT_MORE, Timing,
+    focus_outline, hold_of, mul, toggle_mark,
 };
-use crate::anim;
 use crate::arrange::{
     HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HubKind, LENS_SECS, Lens, far, lens, parallax,
 };
@@ -641,37 +640,29 @@ fn field_pic_with<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2, lensed: bool) -> Pi
 }
 
 /// Состояние соты места `i` (`None` — ещё не вылетела или свободный слот).
-fn cell_of<A>(
-    sc: &Scene<'_, '_, '_, '_, A>,
-    t: Timing,
-    i: usize,
-    n: usize,
-    item: &Item,
-) -> Option<Cell> {
+/// Вылет — поза движка (`present::slot_pose`, A1): она же — хит-клетка
+/// регистрации; лупа и параллакс поля поверх неё — только картинка (R4).
+fn cell_of<A>(sc: &Scene<'_, '_, '_, '_, A>, i: usize, item: &Item) -> Option<Cell> {
     if matches!(item.kind, ItemKind::Free { .. }) {
         return None;
     }
-    let slot = sc.slots.get(i)?;
-    let Shape::Hex { c, s } = slot.shape else {
+    let pose = sc.poses.get(i).filter(|p| p.shown())?;
+    let Shape::Hex { c: base, .. } = sc.slots.get(i)?.shape else {
         return None;
     };
-    let p_open = anim::stagger(t.nodes, i, n, t.per);
-    let p = p_open.min(anim::stagger(t.page, i, n, t.per));
-    if p <= 0.0 {
+    let Shape::Hex { c, s } = pose.shape else {
         return None;
-    }
+    };
     let f = item.flags;
     let key = item.key();
     let on = matches!(item.kind, ItemKind::Nav { .. }) || f.enabled;
-    let q = anim::spring_overshoot_with(p, t.spring);
-    let scale = NODE_SCALE0 + (1.0 - NODE_SCALE0) * anim::spring_overshoot_with(p_open, t.spring);
-    let show = (p * 2.2).min(1.0) * sc.fade;
-    let pic = field_pic(sc, c);
-    let scale = scale * pic.scale;
+    let show = (pose.p * 2.2).min(1.0) * sc.fade;
+    // Лупа и приглушение дальних — по неподвижному центру клетки.
+    let pic = field_pic(sc, base);
     Some(Cell {
-        c: sc.center + (c - sc.center) * q + pic.shift,
-        s: s * scale,
-        scale,
+        c: c + pic.shift,
+        s: s * pic.scale,
+        scale: pose.scale * pic.scale,
         alpha: show * if f.dimmed { DIM } else { 1.0 },
         bg_alpha: show,
         ink: pic.ink,
@@ -1064,7 +1055,7 @@ fn paint_cells<A>(
         .iter()
         .enumerate()
         .take(n)
-        .map(|(i, item)| cell_of(sc, t, i, n, item))
+        .map(|(i, item)| cell_of(sc, i, item))
         .collect();
     let nodes = sc.radial.nodes_slice();
     let data_of = |item: &Item| match item.kind {

@@ -1512,13 +1512,18 @@ fn free_slot_click_on_disabled_panel_is_swallowed() {
             roving: None,
             backdrop: None,
             pan: None,
-            shift: egui::Vec2::ZERO,
+            pass: 0,
         };
+        let square = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 480.0));
         let mut io = Vec::new();
         let mut hit = false;
         for events in [vec![], ev::click(c7, Modifiers::NONE), vec![]] {
             let _ = rig.frame(events, |ui| {
+                let pass = ui.ctx().cumulative_pass_nr();
+                let opts = InputOptions { pass, ..opts };
+                e.present(&crate::present::Timing::settled(), square, false);
                 let got = register(ui, None, &e, &mut mem, inst, &opts, &mut |_, _, _, _| {});
+                e.seal(pass);
                 io.extend(got.cmds);
                 hit |= got.press_hit;
             });

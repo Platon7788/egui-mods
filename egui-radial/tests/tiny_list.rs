@@ -674,8 +674,10 @@ fn list_closes_by_outside_click_page_and_focus_loss() {
     let _ = s.idle();
     assert_eq!(s.open(), None, "смена страницы");
 
-    // Потеря фокуса окна.
+    // Потеря фокуса окна. Страница 0 вылетает заново — клик по узлу только
+    // после вылета (A1: не показанное не цель).
     s.state.borrow_mut().set_page(0);
+    s.settle();
     s.open_list();
     let _ = s.frame(vec![Event::WindowFocused(false)]);
     assert_eq!(s.open(), None, "потеря фокуса окна");

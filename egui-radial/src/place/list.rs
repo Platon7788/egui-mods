@@ -9,8 +9,8 @@
 //!   подложки ввод уходит миру.
 //! - Виджеты строк и подложки регистрирует тот же проход движка
 //!   (`engine::input::register`), цели — те же `TargetKey::Chip`, цель
-//!   нажатия решает тот же `Engine::resolve` (подложка закрывает узлы под
-//!   собой); фокус, AccessKit (роль `Menu`, родитель — раскрытый узел),
+//!   нажатия решает тот же снимок показанного `Engine::resolve_seen`
+//!   (подложка закрывает узлы под собой); фокус, AccessKit (роль `Menu`, родитель — раскрытый узел),
 //!   удержание и живые значения — общие с чипами.
 //! - Прокрутка: колесо над подложкой (кроме шага с `wheel_step` под
 //!   указателем) сдвигает список до раскладки кадра и съедается; roving на
@@ -46,6 +46,7 @@ pub(crate) fn wheel<A>(
     instance: Id,
     radial: &Radial<'_, A>,
     wheel_step: bool,
+    pass: u64,
 ) {
     let Some(l) = engine.list().copied() else {
         return;
@@ -57,7 +58,8 @@ pub(crate) fn wheel<A>(
         return;
     }
     let frame = engine.frame();
-    let stepper = engine.resolve(p).is_some_and(|k| {
+    // Строка под указателем — по показанному (A1).
+    let stepper = engine.resolve_seen(pass, p).is_some_and(|k| {
         controls::is_stepper(frame, radial, k)
             && frame
                 .resolve_key(k)
@@ -113,7 +115,7 @@ pub(crate) fn lost_focus(ctx: &Context, hub: Id, last: Option<Id>) -> bool {
 
 /// Корневой `Ui` слоя списка на подложку `l.card` (обрезка попадания:
 /// подложка целиком, строки — не дальше неё; цель вне видимой части решает
-/// `Engine::resolve` — поглощение без действия), в дереве AccessKit — меню
+/// `Engine::resolve_seen` — поглощение без действия), в дереве AccessKit — меню
 /// под раскрытым узлом `parent`.
 pub(crate) fn ui(ctx: &Context, instance: Id, l: &ListLayout, parent: Option<Id>) -> Ui {
     let lay = layer(instance);
