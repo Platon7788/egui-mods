@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Event, Modifiers, Pos2, Rect, Sense, Ui, vec2};
 use egui_radial::{
-    Badge, Child, Glyph, HexField, HexOrbit, Labels, Node, Orbit, Radial, RadialBuffer,
+    Badge, Child, Glyph, HexField, HexOrbit, Hub, Labels, Node, Orbit, Radial, RadialBuffer,
     RadialState, RadialStyle, Size,
 };
 use egui_test_rig::{Rig, ev};
@@ -462,6 +462,63 @@ fn steady_allocations_do_not_scale_with_nodes() {
         field[2] <= field[0] + 8,
         "выделения HexField растут с сотами: {field:?}"
     );
+}
+
+/// B4: дуги (кольца прогресса узлов и хаба) после прогрева не выделяют: у
+/// панели с 1, 8 и 64 дугами (все узлы с прогрессом, все на кольце — диаметр
+/// 2400) выделений в покое и при живых значениях столько же, сколько у
+/// одной дуги.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn arcs_allocate_nothing_after_warmup() {
+    let run = |n: usize, live: bool| {
+        let rig = Rig::new([2600.0, 2600.0]).dt(1.0 / 60.0).warmed_up();
+        let names = labels(n);
+        let mut state = RadialState::default();
+        let mut buf = Some(RadialBuffer::<Act>::default());
+        let mut st = Stats::default();
+        let d = 2400.0;
+        let rect = Rect::from_center_size(Pos2::new(1300.0, 1300.0), vec2(d, d));
+        for f in 0..(WARMUP + FRAMES) {
+            let v = if live {
+                0.2 + (f % 50) as f32 * 0.01
+            } else {
+                0.5
+            };
+            let _ = rig.frame(vec![], |ui: &mut Ui| {
+                let mut r = Radial::with_buffer(buf.take().unwrap_or_default());
+                for (i, name) in names.iter().enumerate() {
+                    r.push(Node::new(name.as_str(), Act(i)).id(("a", i)).progress(v));
+                }
+                let hub = Hub::new().progress(v);
+                let (_, dt, a) = measure(|| {
+                    Orbit::new("arcs")
+                        .size(Size::Fixed(d))
+                        .capacity(n)
+                        .labels(Labels::None)
+                        .hub(hub)
+                        .show_in(ui, rect, &r, &mut state)
+                });
+                if f >= WARMUP {
+                    st.push(dt, a);
+                }
+                buf = Some(r.into_buffer());
+            });
+        }
+        st.allocs_median()
+    };
+    for live in [false, true] {
+        let counts: Vec<u64> = [1usize, 8, 64].iter().map(|&n| run(n, live)).collect();
+        println!(
+            "выделений за кадр с дугами 1 / 8 / 64 ({}): {counts:?}",
+            if live {
+                "живые значения"
+            } else {
+                "покой"
+            }
+        );
+        assert_eq!(counts[0], counts[2], "дуги выделяют: {counts:?}");
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -12,7 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use egui::accesskit::{self, Action, NodeId, Role, Toggled};
-use egui::epaint::{CircleShape, ColorMode, PathShape};
+use egui::epaint::CircleShape;
 use egui::{
     Color32, Event, Id, Key, Modifiers, Pos2, Rect, ScrollArea, Sense, Shape, Ui, Vec2, Visuals,
     vec2,
@@ -298,11 +298,22 @@ fn circles(out: &FrameOutput) -> Vec<CircleShape> {
         .collect()
 }
 
-/// Дуги кольца удержания: контуры цветом `HOLD_RING`.
-fn hold_arcs(out: &FrameOutput) -> Vec<PathShape> {
-    out.paths()
+/// Кольцо удержания: вершины мешей дуг (B4) цветом `HOLD_RING` (сплошная
+/// часть штриха, без растушёвки).
+fn hold_arcs(out: &FrameOutput) -> Vec<Pos2> {
+    out.flat()
         .into_iter()
-        .filter(|p| p.stroke.color == ColorMode::Solid(HOLD_RING) && !p.closed)
+        .filter_map(|s| match s {
+            Shape::Mesh(m) => Some(m),
+            _ => None,
+        })
+        .flat_map(|m| {
+            m.vertices
+                .iter()
+                .filter(|v| v.color == HOLD_RING)
+                .map(|v| v.pos)
+                .collect::<Vec<_>>()
+        })
         .collect()
 }
 
@@ -670,11 +681,9 @@ fn hold_fires_after_duration_and_shows_ring() {
         assert!(s.rig.time() - t0 < 0.7, "удержание не кончилось");
         let arcs = hold_arcs(&out);
         assert!(!arcs.is_empty(), "кольцо удержания");
-        for a in &arcs {
-            for p in &a.points {
-                let d = (*p - at(FIRE)).length() + a.stroke.width * 0.5;
-                assert!(d <= NODE_R + 1e-3, "кольцо внутри формы: {d}");
-            }
+        for p in &arcs {
+            let d = (*p - at(FIRE)).length();
+            assert!(d <= NODE_R + 1e-3, "кольцо внутри формы: {d}");
         }
         saw_ring = true;
     };

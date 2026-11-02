@@ -10,7 +10,6 @@
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
-use egui::epaint::ColorMode;
 use egui::{Color32, Pos2, Rect, Shape, Ui, Vec2, Visuals, vec2};
 use egui_radial::{Badge, Hub, Node, Orbit, Radial, RadialState, RadialStyle, Size};
 use egui_test_rig::{FrameOutput, Rig};
@@ -174,32 +173,36 @@ fn badge_h(out: &FrameOutput) -> f32 {
     badge_heights(out).into_iter().fold(0.0, f32::max)
 }
 
-/// Развёртка кольца прогресса вокруг `c` радиусом `r`, градусы.
+/// Развёртка кольца прогресса вокруг `c` радиусом `r`, градусы: дуги —
+/// меши (B4), развёртка — по углам сплошных вершин цвета `ACCENT` у оси
+/// (от верха по часовой); без разрыва больше 12° — полный круг.
 fn sweep(out: &FrameOutput, c: Pos2, r: f32) -> Option<f32> {
+    let mut angs: Vec<f32> = Vec::new();
     for s in out.flat() {
-        match s {
-            Shape::Path(p) if p.stroke.color == ColorMode::Solid(ACCENT) && !p.closed => {
-                let first = *p.points.first()?;
-                if (first - (c + vec2(0.0, -r))).length() > 1.0 {
-                    continue;
+        if let Shape::Mesh(m) = s {
+            for v in &m.vertices {
+                let d = v.pos - c;
+                if v.color == ACCENT && (d.length() - r).abs() < 1.6 {
+                    angs.push((d.y.atan2(d.x).to_degrees() + 90.0).rem_euclid(360.0));
                 }
-                let last = *p.points.last()?;
-                let d = last - c;
-                let deg = d.y.atan2(d.x).to_degrees();
-                return Some((deg + 90.0).rem_euclid(360.0));
             }
-            Shape::Circle(cs)
-                if cs.stroke.color == ACCENT
-                    && (cs.center - c).length() < 0.5
-                    // Штрих круга в epaint 0.37 — снаружи радиуса.
-                    && (cs.radius + cs.stroke.width * 0.5 - r).abs() < 0.5 =>
-            {
-                return Some(360.0);
-            }
-            _ => {}
         }
     }
-    None
+    if angs.is_empty() {
+        return None;
+    }
+    angs.sort_by(f32::total_cmp);
+    let wrap = angs[0] + 360.0 - angs[angs.len() - 1];
+    let gap = angs.windows(2).map(|w| w[1] - w[0]).fold(wrap, f32::max);
+    if gap < 12.0 {
+        return Some(360.0);
+    }
+    // Начало — у верха (угол чуть меньше 360 — это 0).
+    Some(
+        angs.iter()
+            .map(|&a| if a > 359.0 { a - 360.0 } else { a })
+            .fold(0.0, f32::max),
+    )
 }
 
 fn approx(a: Option<f32>, b: f32) -> bool {

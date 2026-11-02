@@ -49,6 +49,8 @@ mod text;
 
 use egui::emath::easing;
 use egui::epaint::{CircleShape, PathShape};
+use std::cell::RefCell;
+
 use egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, vec2};
 
 use crate::anim;
@@ -131,6 +133,8 @@ pub(crate) struct PaintMemory {
     hex: hex::HexPaint,
     /// Строка состояния поля сот — вверху (триггер Шмитта, `paint::status`).
     status_top: bool,
+    /// Меши дуг (кольца прогресса и удержания, прорисовка кольца, B4).
+    arcs: ArcMeshes,
     /// Меш затухания краёв списка `Tiny` (пул на один меш, B3).
     fade: Vec<std::sync::Arc<egui::epaint::Mesh>>,
 }
@@ -357,36 +361,90 @@ pub(crate) fn compose(st: &RadialStyle, m: Marks) -> Ink {
 // Дуги, отметки
 // ---------------------------------------------------------------------------
 
-/// Дуга радиуса `r` от `from` (градусы, −90 — верх) на `sweep` по часовой.
-/// Точек — по длине дуги (не больше 65): `PathShape` владеет вектором, так
-/// что одно выделение на дугу неизбежно.
-fn arc(painter: &Painter, c: Pos2, r: f32, from: f32, sweep: f32, stroke: Stroke) {
+/// Меши дуг кадра (B4): путь тесселятора, буфер точек и пул мешей. Дуга —
+/// своим мешем на своём месте в порядке рисования (значки и бейджи узла
+/// ложатся поверх его кольца); к следующему проходу egui ссылки отпускает, и
+/// `Arc::get_mut` отдаёт буферы без выделений (держит кто-то ещё — меш
+/// заменяется новым, см. `hex::pool_mesh`).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ArcMeshes {
+    path: egui::epaint::tessellator::Path,
+    pts: Vec<Pos2>,
+    meshes: Vec<std::sync::Arc<egui::epaint::Mesh>>,
+    /// Следующий меш пула в этом кадре.
+    next: usize,
+}
+
+/// Дуга радиуса `r` от `from` (градусы, −90 — верх) на `sweep` по часовой —
+/// одной связной полосой (`Path::stroke_open`, концы прямые; полный круг —
+/// замкнутый путь без шва) в меш пула `arcs`: полупрозрачная дуга без
+/// наложений (у отдельных сегментов стык давал бы `2α − α²`). Точек — по
+/// длине дуги (не больше 65). Без выделений после прогрева.
+fn arc(
+    painter: &Painter,
+    arcs: &RefCell<ArcMeshes>,
+    c: Pos2,
+    r: f32,
+    (from, sweep): (f32, f32),
+    stroke: Stroke,
+) {
     if sweep.is_nan() || sweep <= 0.0 || stroke.color.a() == 0 || r.is_nan() || r <= 0.0 {
         return;
     }
-    if sweep >= 359.9 {
-        // Штрих `CircleShape` — снаружи радиуса: средняя линия на `r`.
-        painter.circle_stroke(c, r - stroke.width * 0.5, stroke);
+    if !(c.is_finite() && r.is_finite() && from.is_finite() && stroke.width > 0.0) {
         return;
     }
-    let n = ((sweep / 360.0 * 64.0).ceil() as usize).max(2);
-    let pts = (0..=n)
-        .map(|i| geom::polar(c.x, c.y, r, from + sweep * i as f32 / n as f32))
-        .collect();
-    painter.add(PathShape::line(pts, stroke));
+    let feather = 1.0 / painter.pixels_per_point().max(0.1);
+    let ps = egui::epaint::PathStroke {
+        width: stroke.width,
+        color: egui::epaint::ColorMode::Solid(stroke.color),
+        kind: StrokeKind::Middle,
+    };
+    let mut am = arcs.borrow_mut();
+    let ArcMeshes {
+        path,
+        pts,
+        meshes,
+        next,
+    } = &mut *am;
+    let i = *next;
+    *next += 1;
+    let Some(mesh) = hex::pool_mesh(meshes, i) else {
+        return;
+    };
+    path.clear();
+    if sweep >= 359.9 {
+        path.add_circle(c, r);
+        path.stroke_closed(feather, &ps, mesh);
+    } else {
+        let n = ((sweep.min(360.0) / 360.0 * 64.0).ceil() as usize).max(2);
+        pts.clear();
+        pts.extend((0..=n).map(|i| geom::polar(c.x, c.y, r, from + sweep * i as f32 / n as f32)));
+        path.add_open_points(pts);
+        path.stroke_open(feather, &ps, mesh);
+    }
+    hex::flush_mesh(painter, meshes, i);
 }
 
 /// Кольцо прогресса внутри края круга `c, r`: штрих 2·k, внешний край — на
 /// [`RING_INSET`] внутри формы (контур и фокус 1 px у края, зазор 0,75):
 /// фокус — отдельный контур и с прогрессом (B1), за форму ничего не выходит.
-fn progress_ring(painter: &Painter, c: Pos2, r: f32, v: f32, k: f32, color: Color32) {
+fn progress_ring(
+    painter: &Painter,
+    arcs: &RefCell<ArcMeshes>,
+    c: Pos2,
+    r: f32,
+    v: f32,
+    k: f32,
+    color: Color32,
+) {
     let w = 2.0 * k;
     arc(
         painter,
+        arcs,
         c,
         r - RING_INSET - w * 0.5,
-        -90.0,
-        360.0 * v,
+        (-90.0, 360.0 * v),
         Stroke::new(w, color),
     );
 }
@@ -439,6 +497,8 @@ struct Scene<'p, 'f, 'r, 'a, A> {
     fade: f32,
     /// Лупа и параллакс поля сот кадра (у других видов — нет).
     lens: hex::FieldLens,
+    /// Меши дуг кадра (B4).
+    arcs: &'p RefCell<ArcMeshes>,
 }
 
 /// Нарисовать кадр панели. Зовётся после ввода и команд (кадр движка уже
@@ -461,6 +521,8 @@ pub(crate) fn paint<A>(
     let t = present_frame(ctx, engine, &mut mem.timing, &inp);
     let tc = TextCell::new(std::mem::take(&mut mem.texts));
     tc.borrow_mut().begin(painter);
+    mem.arcs.next = 0;
+    let arcs = RefCell::new(std::mem::take(&mut mem.arcs));
     let lens = if inp.view == ViewKind::HexField {
         hex::field_lens(ui.ctx(), &inp, &mut mem.hex, engine)
     } else {
@@ -479,6 +541,7 @@ pub(crate) fn paint<A>(
         center: inp.square.center(),
         k: scale_of(inp.square.width()),
         fade: if inp.enabled { 1.0 } else { PANEL_DISABLED },
+        arcs: &arcs,
     };
     let lt = live_times(&sc);
     let hub_class = inp.class == Class::Hub;
@@ -542,6 +605,7 @@ pub(crate) fn paint<A>(
         }
     }
     mem.texts = tc.into_inner();
+    mem.arcs = arcs.into_inner();
     t.expand
 }
 
@@ -601,7 +665,7 @@ fn paint_ring<A>(sc: &Scene<'_, '_, '_, '_, A>, t: Timing) {
     );
     p.circle_stroke(sc.center, ring + TRACK_GAP * k, track);
     let draw = Stroke::new(1.2 * k.max(0.85), mul(st.fg_dim, 0.45 * sc.fade));
-    arc(p, sc.center, ring, -90.0, 360.0 * t.ring, draw);
+    arc(p, sc.arcs, sc.center, ring, (-90.0, 360.0 * t.ring), draw);
 }
 
 /// Комета к выбранному (`Selection::Persistent`; выбран ребёнок — к
@@ -859,11 +923,12 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
                 toggle_mark(p, at, (3.0 * u).max(1.5), on, st, a);
             }
             if let Some(v) = np.live.ring {
-                progress_ring(p, pos, rr, v, k, mul(ink.progress, a));
+                progress_ring(p, sc.arcs, pos, rr, v, k, mul(ink.progress, a));
             }
             if let Some(t) = np.hold {
                 // Удержание — кольцо внутри кольца прогресса, внутри формы.
-                progress_ring(p, pos, rr - 3.0 * k, t, k, mul(st.fg_hover, a));
+                let hold = mul(st.fg_hover, a);
+                progress_ring(p, sc.arcs, pos, rr - 3.0 * k, t, k, hold);
             }
             if let Some(b) = d.badge() {
                 let u = u * live::bump_scale(np.live.bump, BUMP_AMP);
@@ -975,7 +1040,7 @@ fn paint_hub<A>(sc: &Scene<'_, '_, '_, '_, A>, hc: Pos2, hr: f32, expand: f32, l
         }
     }
     if let Some(v) = live.ring {
-        progress_ring(p, hc, hr, v, k, mul(st.accent, fade));
+        progress_ring(p, sc.arcs, hc, hr, v, k, mul(st.accent, fade));
     }
     if let Some(b) = hub.badge {
         let u = k * live::bump_scale(live.bump, BUMP_AMP);
@@ -1123,26 +1188,150 @@ mod tests {
         let col = Color32::from_rgb(10, 120, 250);
         for v in [0.35_f32, 0.62, 1.0] {
             for k in [1.0_f32, 0.5] {
+                let arcs = RefCell::new(ArcMeshes::default());
                 let out = Rig::new([200.0, 200.0]).frame(vec![], |ui| {
-                    progress_ring(ui.painter(), c, r, v, k, col);
+                    progress_ring(ui.painter(), &arcs, c, r, v, k, col);
                 });
                 let shapes = out.flat();
                 assert!(!shapes.is_empty(), "v={v}: кольцо есть");
-                let mut tess = egui::epaint::Tessellator::new(
-                    1.0,
-                    egui::epaint::TessellationOptions::default(),
-                    [1, 1],
-                    vec![],
-                );
                 for s in shapes {
-                    let mut mesh = egui::epaint::Mesh::default();
-                    tess.tessellate_shape(s.clone(), &mut mesh);
+                    let EShape::Mesh(mesh) = s else {
+                        panic!("дуга — меш: {s:?}");
+                    };
                     for vert in &mesh.vertices {
                         let d = (vert.pos - c).length();
                         assert!(d <= r - 1.0 + 1e-3, "v={v} k={k}: вершина на {d}");
                     }
                 }
             }
+        }
+    }
+
+    /// Покрытие точки `p` мешем: композиция всех треугольников, накрывающих
+    /// её, «поверх» (альфа вершин интерполируется барицентрически) —
+    /// `1 − Π(1 − αᵢ)`. Наложение двух треугольников даёт `2α − α²` (шов).
+    fn coverage(mesh: &egui::epaint::Mesh, p: Pos2) -> f32 {
+        let mut keep = 1.0_f32;
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = t.map(|i| mesh.vertices[i as usize]);
+            let (pa, pb, pc) = (a.pos, b.pos, c.pos);
+            let det = (pb.x - pa.x) * (pc.y - pa.y) - (pc.x - pa.x) * (pb.y - pa.y);
+            if det.abs() < 1e-9 {
+                continue;
+            }
+            let l1 = ((pb.x - p.x) * (pc.y - p.y) - (pc.x - p.x) * (pb.y - p.y)) / det;
+            let l2 = ((pc.x - p.x) * (pa.y - p.y) - (pa.x - p.x) * (pc.y - p.y)) / det;
+            let l3 = 1.0 - l1 - l2;
+            if l1 < 0.0 || l2 < 0.0 || l3 < 0.0 {
+                continue;
+            }
+            let alpha = (l1 * f32::from(a.color.a())
+                + l2 * f32::from(b.color.a())
+                + l3 * f32::from(c.color.a()))
+                / 255.0;
+            keep *= 1.0 - alpha;
+        }
+        1.0 - keep
+    }
+
+    /// B4: дуга — одна связная полоса в меше пула, без швов: при
+    /// непрозрачности 0,1/0,5/0,9 покрытие ни в одной точке (сетка 0,25 pt со
+    /// сдвигом от рёбер) не больше непрозрачности цвета — треугольники не
+    /// накладываются (у отдельных сегментов стык давал бы `2α − α²`); меш —
+    /// те же вершины, что тесселяция `PathShape::line` из тех же точек
+    /// (растр прежний). Доли 1e-4, 0,5, 1 − 1e-4, 1; полный круг замкнут.
+    #[test]
+    fn arc_mesh_has_no_seams_and_matches_path_shape() {
+        let (c, r) = (pos2(100.0, 100.0), 30.0);
+        for alpha in [0.1_f32, 0.5, 0.9] {
+            let col = Color32::from_rgb(40, 120, 250).gamma_multiply(alpha);
+            for v in [1e-4_f32, 0.5, 1.0 - 1e-4, 1.0] {
+                let arcs = RefCell::new(ArcMeshes::default());
+                let stroke = Stroke::new(2.0, col);
+                let out = Rig::new([200.0, 200.0]).frame(vec![], |ui| {
+                    arc(ui.painter(), &arcs, c, r, (-90.0, 360.0 * v), stroke);
+                });
+                let meshes: Vec<_> = out
+                    .flat()
+                    .into_iter()
+                    .filter_map(|s| match s {
+                        EShape::Mesh(m) => Some(m),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(meshes.len(), 1, "α={alpha} v={v}: один меш");
+                let mesh = &meshes[0];
+                let a_max = f32::from(col.a()) / 255.0;
+                let mut y = c.y - r - 3.0 + 0.113;
+                while y < c.y + r + 3.0 {
+                    let mut x = c.x - r - 3.0 + 0.071;
+                    while x < c.x + r + 3.0 {
+                        let cov = coverage(mesh, pos2(x, y));
+                        assert!(cov <= a_max + 2e-3, "α={alpha} v={v} ({x}, {y}): {cov}");
+                        x += 0.25;
+                    }
+                    y += 0.25;
+                }
+                // Неполная дуга — те же вершины, что `PathShape::line`.
+                if v < 359.9 / 360.0 {
+                    let n = ((v * 64.0).ceil() as usize).max(2);
+                    let pts: Vec<Pos2> = (0..=n)
+                        .map(|i| geom::polar(c.x, c.y, r, -90.0 + 360.0 * v * i as f32 / n as f32))
+                        .collect();
+                    let mut tess = egui::epaint::Tessellator::new(
+                        1.0,
+                        egui::epaint::TessellationOptions::default(),
+                        [1, 1],
+                        vec![],
+                    );
+                    let mut want = egui::epaint::Mesh::default();
+                    tess.tessellate_shape(EShape::Path(PathShape::line(pts, stroke)), &mut want);
+                    assert_eq!(want.vertices.len(), mesh.vertices.len());
+                    for (a, b) in want.vertices.iter().zip(&mesh.vertices) {
+                        assert!((a.pos - b.pos).length() < 1e-4 && a.color == b.color);
+                    }
+                    assert_eq!(want.indices, mesh.indices);
+                }
+            }
+        }
+    }
+
+    /// B4: меши дуг переиспользуются: после прогрева у 1, 8 и 64 дуг за кадр
+    /// буферы вершин и индексов те же (те же указатели, без выделений), пока
+    /// вывод кадра отпущен; удержанный вывод — новый буфер (запасной путь).
+    #[test]
+    fn arc_meshes_are_pooled() {
+        let (c, r) = (pos2(100.0, 100.0), 30.0);
+        for count in [1usize, 8, 64] {
+            let arcs = RefCell::new(ArcMeshes::default());
+            let rig = Rig::new([200.0, 200.0]);
+            let draw = |ui: &mut Ui| {
+                arcs.borrow_mut().next = 0;
+                for i in 0..count {
+                    let v = 0.2 + 0.7 * (i as f32 / count as f32);
+                    let stroke = Stroke::new(2.0, Color32::RED);
+                    arc(ui.painter(), &arcs, c, r, (-90.0, 360.0 * v), stroke);
+                }
+            };
+            let ptrs = |a: &ArcMeshes| -> Vec<(usize, usize)> {
+                a.meshes
+                    .iter()
+                    .map(|m| (m.vertices.as_ptr() as usize, m.indices.as_ptr() as usize))
+                    .collect()
+            };
+            for _ in 0..3 {
+                drop(rig.frame(vec![], draw));
+            }
+            let before = ptrs(&arcs.borrow());
+            assert_eq!(before.len(), count);
+            for _ in 0..5 {
+                drop(rig.frame(vec![], draw));
+                assert_eq!(ptrs(&arcs.borrow()), before, "{count}: буферы те же");
+            }
+            // Вывод удержан — меш заменяется новым, старый кадр не портится.
+            let held = rig.frame(vec![], draw);
+            let _next = rig.frame(vec![], draw);
+            assert_eq!(held.flat().len(), count);
         }
     }
 }

@@ -328,11 +328,13 @@ fn hexorbit_slots_request_position() {
     // Наведение на слот: заливка внутри — `node_bg_hover × 0,5`, не акцент.
     let out = s.frame(vec![egui::Event::PointerMoved(cell(7))]);
     let want = style().node_bg_hover.gamma_multiply(0.5);
-    let fills: Vec<Color32> = out.paths().into_iter().map(|p| p.fill).collect();
-    assert!(
-        fills.contains(&want),
-        "заливка наведённого слота: {fills:?}"
-    );
+    // Заливка — в меше пула (B4), цвета вершин.
+    let fills: Vec<Color32> = meshes(&out)
+        .iter()
+        .flat_map(|m| m.vertices.iter().map(|v| v.color))
+        .chain(out.paths().into_iter().map(|p| p.fill))
+        .collect();
+    assert!(fills.contains(&want), "заливка наведённого слота");
     assert!(!fills.contains(&style().accent));
 }
 

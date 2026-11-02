@@ -485,20 +485,45 @@ fn hub_shows_status_when_collapsed() {
     let texts = out.texts();
     assert!(texts.contains(&"Ж".to_owned()), "значок-статус: {texts:?}");
     assert!(texts.contains(&"3".to_owned()), "бейдж хаба: {texts:?}");
+    // Дуга — меш (B4): все вершины у оси 30 − 1,75 − 1 (контур и фокус 1 px
+    // у края отдельно от кольца, B1) в полосе штриха с растушёвкой.
     let arc = out
-        .paths()
+        .flat()
         .into_iter()
-        .find(|p| {
-            p.points
-                .iter()
-                .all(|q| ((*q - C).length() - 27.25).abs() < 0.05)
+        .filter_map(|s| match s {
+            Shape::Mesh(m) => Some(m),
+            _ => None,
+        })
+        .find(|m| {
+            !m.vertices.is_empty()
+                && m.vertices
+                    .iter()
+                    .all(|v| ((v.pos - C).length() - 27.25).abs() < 1.6)
         })
         .expect("кольцо прогресса хаба");
-    // Половина круга: от верха по часовой до низа; ось — на 30 − 1,75 − 1
-    // (контур и фокус 1 px у края отдельно от кольца, B1).
-    let (first, last) = (arc.points[0], *arc.points.last().unwrap());
-    assert!((first - pos2(300.0, 272.75)).length() < 0.05, "{first:?}");
-    assert!((last - pos2(300.0, 327.25)).length() < 0.05, "{last:?}");
+    // Половина круга: от верха по часовой до низа (правая половина).
+    let ang = |q: Pos2| {
+        let d = q - C;
+        (d.y.atan2(d.x).to_degrees() + 90.0).rem_euclid(360.0)
+    };
+    // Сплошные вершины (растушёвка конца уходит за ось на доли градуса).
+    let angs: Vec<f32> = arc
+        .vertices
+        .iter()
+        .filter(|v| v.color.a() == 255)
+        .map(|v| ang(v.pos))
+        .map(|a| if a > 359.0 { a - 360.0 } else { a })
+        .collect();
+    let (lo, hi) = angs
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(l, h), &a| (l.min(a), h.max(a)));
+    assert!(lo.abs() < 0.1 && (hi - 180.0).abs() < 0.1, "{lo}..{hi}");
+    assert!(
+        arc.vertices
+            .iter()
+            .filter(|v| v.color.a() == 255)
+            .all(|v| v.pos.x >= C.x - 1.0)
+    );
     assert_eq!(segments(&out), 0, "свёрнутая со значком — без плюса");
 
     // Развёрнута: плюс (×) вместо значка; бейдж и прогресс остаются.

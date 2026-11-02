@@ -36,7 +36,7 @@ use std::sync::Arc;
 use egui::emath::GuiRounding as _;
 use egui::emath::easing;
 use egui::epaint::tessellator::Path;
-use egui::epaint::{ColorMode, Mesh, PathShape, PathStroke};
+use egui::epaint::{ColorMode, Mesh, PathStroke};
 use egui::{Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, vec2};
 
 use super::status::status_texts;
@@ -170,6 +170,8 @@ pub(crate) struct HexPaint {
     /// Сила лупы и параллакса (A3: локальные флаги, `ease-out`).
     lens: crate::anim::Flip,
     parallax: crate::anim::Flip,
+    /// Заливка наведённой неподнятой заглушки (B4: меш пула, не вектор).
+    ph_fill: Vec<Arc<Mesh>>,
 }
 
 /// Меш `i` пула, пустой и с прежней ёмкостью (см. [`HexPaint::meshes`]).
@@ -870,18 +872,30 @@ fn ph_body<A>(
 /// ещё «+»; наведённый слот — цветом внутри формы (контур `fg_dim`, «+»
 /// `fg_hover`, заливка `node_bg_hover × 0,5` — в теле); фокус — контур
 /// внутри. Неподнятая наведённая заглушка (лупа выключена) заливается
-/// здесь же, под пунктиром.
-fn ph_face<A>(sc: &Scene<'_, '_, '_, '_, A>, ph: &Ph, a: f32, lifted: bool) {
+/// здесь же, под пунктиром, — мешем пула `fill_pool` (без выделений; `None`
+/// — поднятая, заливка уже в её теле).
+fn ph_face<A>(sc: &Scene<'_, '_, '_, '_, A>, ph: &Ph, a: f32, fill_pool: Option<&mut HexPaint>) {
     let (p, st, k) = (sc.painter, sc.st, sc.k);
-    if ph.hot && !lifted {
+    if ph.hot
+        && let Some(hp) = fill_pool
+    {
         let fill = mul(st.node_bg_hover, SLOT_HOVER_FILL * st.fill_opacity * a);
         let inset = ph.sd - STROKE / COS30;
-        if inset > 1.0 {
-            p.add(PathShape::convex_polygon(
-                hex_pts(ph.c, inset).to_vec(),
+        let feather = 1.0 / p.pixels_per_point().max(0.1);
+        if inset > 1.0
+            && let Some(mesh) = pool_mesh(&mut hp.ph_fill, 0)
+        {
+            add_hex(
+                &mut hp.path,
+                mesh,
+                feather,
+                ph.c,
+                inset,
                 fill,
-                Stroke::NONE,
-            ));
+                Color32::TRANSPARENT,
+                0.0,
+            );
+            flush_mesh(p, &hp.ph_fill, 0);
         }
     }
     let line = if ph.hot { st.fg_dim } else { st.line };
@@ -1119,7 +1133,7 @@ fn paint_cells<A>(
     if ph_alpha > 0.0 {
         for &shape in engine.placeholders() {
             if let Some(ph) = ph_of(sc, shape).filter(|ph| !in_order(ph.target, ph.g)) {
-                ph_face(sc, &ph, ph_alpha, false);
+                ph_face(sc, &ph, ph_alpha, Some(hp));
             }
         }
     }
@@ -1178,7 +1192,7 @@ fn paint_cells<A>(
                 ph_body(sc, &ph, ph_alpha, &mut hp.path, mesh, feather);
             }
             flush_mesh(sc.painter, &hp.meshes, slot);
-            ph_face(sc, &ph, ph_alpha, true);
+            ph_face(sc, &ph, ph_alpha, None);
             continue;
         }
         let (Some(item), Some(Some(cell)), Some(Some(live))) =
