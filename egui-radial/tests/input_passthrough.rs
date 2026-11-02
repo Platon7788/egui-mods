@@ -979,12 +979,13 @@ fn a1_total(n: usize) -> f32 {
 }
 
 /// Нарисованные круги узлов кольца (хаб и трек — в самом центре, узел там
-/// не бывает): форма попадания — радиус + 0,5 (контур 1 px внутри).
+/// не бывает): форма попадания — радиус + 1,5 (штрих 1 px снаружи радиуса
+/// в epaint 0.37 и полпикселя растушёвки).
 fn a1_node_circles(out: &egui_test_rig::FrameOutput) -> Vec<(Pos2, f32)> {
     out.flat()
         .into_iter()
         .filter_map(|s| match s {
-            egui::Shape::Circle(c) if c.center != C => Some((c.center, c.radius + 0.5)),
+            egui::Shape::Circle(c) if c.center != C => Some((c.center, c.radius + 1.5)),
             _ => None,
         })
         .collect()

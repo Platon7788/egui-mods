@@ -903,18 +903,39 @@ fn ph_face<A>(sc: &Scene<'_, '_, '_, '_, A>, ph: &Ph, a: f32, lifted: bool) {
     }
 }
 
-/// Цвет контура соты: фокус, выбор или совпадение, наведение, покой.
-fn cell_line<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, cell: &Cell) -> Color32 {
-    let (st, f) = (sc.st, item.flags);
-    let line = if cell.focused {
-        st.focus_ring
-    } else if f.selected || f.child_selected || (f.matched && !f.dimmed) {
-        st.accent
-    } else if cell.hot {
-        st.fg_dim
-    } else {
-        st.line
-    };
+/// Цвета соты (B1, [`super::compose`]): выбор, совпадение, фокус,
+/// наведение, прогресс `progress`.
+fn cell_ink<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    item: &Item,
+    cell: &Cell,
+    progress: Option<f32>,
+) -> super::Ink {
+    let f = item.flags;
+    super::compose(
+        sc.st,
+        super::Marks {
+            selected: f.selected || f.child_selected,
+            matched: f.matched && !f.dimmed,
+            focused: cell.focused,
+            hovered: cell.hot,
+            enabled: cell.on,
+            checked: f.checked == Some(true),
+            progress,
+        },
+    )
+}
+
+/// Цвет контура соты: фокус (контур 1 pt у края — он и есть контур формы),
+/// иначе — композиция выбора, совпадения, наведения и прогресса.
+fn cell_line<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    item: &Item,
+    cell: &Cell,
+    progress: Option<f32>,
+) -> Color32 {
+    let ink = cell_ink(sc, item, cell, progress);
+    let line = ink.focus.unwrap_or(ink.border);
     mul(
         line,
         if cell.focused {
@@ -948,7 +969,7 @@ fn cell_body<A>(
         bg,
         st.fill_opacity * cell.bg_alpha * if cell.on { 1.0 } else { NODE_DISABLED_BG },
     );
-    let line = cell_line(sc, item, cell);
+    let line = cell_line(sc, item, cell, live.ring);
     let sd = cell.s * HEX_DRAW;
     add_hex(path, mesh, feather, cell.c, sd, bg, line, STROKE);
     if with_progress {
@@ -971,7 +992,7 @@ fn cell_progress<A>(
     let track = mul(st.line, PROGRESS_TRACK * a);
     let (v, fill) = match (hold_of(sc.inp, item.key()), live.ring) {
         (Some(h), _) => (h, mul(st.fg_hover, a)),
-        (None, Some(v)) => (v, mul(st.accent, a)),
+        (None, Some(v)) => (v, mul(cell_ink(sc, item, cell, Some(v)).progress, a)),
         (None, None) => return,
     };
     let sd = cell.s * HEX_DRAW;
@@ -1108,13 +1129,9 @@ fn paint_cells<A>(
         mesh.reserve_triangles(n * MESH_TRIS);
         // Сначала все заливки и контуры, затем прогресс: бейдж на ребре
         // соседа ложится поверх, а полоса прогресса — поверх своего контура.
-        for (item, cell) in sc.frame.items.iter().zip(&cells) {
-            if let Some(cell) = cell.filter(flat) {
-                let live = Live {
-                    ring: None,
-                    bump: 0.0,
-                };
-                cell_body(sc, item, &cell, live, &mut hp.path, mesh, feather, false);
+        for (i, (item, cell)) in sc.frame.items.iter().zip(&cells).enumerate() {
+            if let (Some(cell), Some(Some(live))) = (cell.filter(flat), lives.get(i)) {
+                cell_body(sc, item, &cell, *live, &mut hp.path, mesh, feather, false);
             }
         }
         for (i, (item, cell)) in sc.frame.items.iter().zip(&cells).enumerate() {
@@ -1464,15 +1481,7 @@ fn paint_cell_face<A>(
     let sd = cell.s * HEX_DRAW;
     let u = k * cell.scale;
     let marked = f.selected || f.child_selected;
-    let fg = if !cell.on {
-        st.fg_disabled
-    } else if marked || f.checked == Some(true) {
-        st.accent
-    } else if cell.hot {
-        st.fg_hover
-    } else {
-        st.fg
-    };
+    let fg = cell_ink(sc, item, cell, live.ring).icon;
     // Значок и подпись дальних клеток поля бледнее (R14).
     let fg = mul(fg, a * cell.ink);
 

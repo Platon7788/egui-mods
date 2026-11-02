@@ -17,10 +17,11 @@ use egui_test_rig::{FrameOutput, Rig};
 
 const C: Pos2 = Pos2::new(300.0, 300.0);
 const RING: f32 = 124.0;
-/// Радиус оси кольца прогресса узла (25 − половина штриха 2).
-const NODE_ARC: f32 = 24.0;
-/// То же у хаба (30 − 1).
-const HUB_ARC: f32 = 29.0;
+/// Радиус оси кольца прогресса узла: 25 − 1,75 (контур 1 px и зазор 0,75,
+/// B1) − половина штриха 2.
+const NODE_ARC: f32 = 22.25;
+/// То же у хаба (30 − 1,75 − 1).
+const HUB_ARC: f32 = 27.25;
 const WARN: Color32 = Color32::from_rgb(250, 200, 5);
 const ACCENT: Color32 = Color32::from_rgb(250, 3, 4);
 /// Высота бейджа-числа в покое при 480 pt.
@@ -190,7 +191,8 @@ fn sweep(out: &FrameOutput, c: Pos2, r: f32) -> Option<f32> {
             Shape::Circle(cs)
                 if cs.stroke.color == ACCENT
                     && (cs.center - c).length() < 0.5
-                    && (cs.radius - r).abs() < 0.5 =>
+                    // Штрих круга в epaint 0.37 — снаружи радиуса.
+                    && (cs.radius + cs.stroke.width * 0.5 - r).abs() < 0.5 =>
             {
                 return Some(360.0);
             }

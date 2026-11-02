@@ -438,11 +438,12 @@ fn focus_ring_is_inside_the_shape() {
 
     s.tab_to_hub();
     let out = s.frame(vec![]);
-    // Хаб r 30: штрих 1 px с центром на 29,5 — внешний край ровно 30.
-    assert_eq!(ring(&out), [(C, 29.5)]);
+    // Хаб r 30: штрих 1 px снаружи радиуса 28,5 (epaint 0.37) и полпикселя
+    // растушёвки — внешний край ровно 30.
+    assert_eq!(ring(&out), [(C, 28.5)]);
 
     let out = s.key(Key::ArrowRight);
-    assert_eq!(ring(&out), [(node_pos(0, 4), 24.5)], "контур у roving-узла");
+    assert_eq!(ring(&out), [(node_pos(0, 4), 23.5)], "контур у roving-узла");
     assert_eq!(labels(&out, "Один"), 2, "подпись (Auto) и строка состояния");
 
     // Чип в фокусе: пилюля с контуром внутрь.

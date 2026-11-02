@@ -239,9 +239,13 @@ fn fill_shape(painter: &Painter, shape: Shape, fill: Color32, line: Color32) {
     let stroke = Stroke::new(1.0, line);
     match shape {
         Shape::Circle { c, r } => {
+            // Штрих `CircleShape` в epaint 0.37 — снаружи радиуса (и ещё
+            // полрастушёвки): радиус — край формы минус штрих и полпикселя,
+            // так что внешний край сглаживания — ровно край формы.
+            let half_px = 0.5 / painter.pixels_per_point().max(0.1);
             painter.add(CircleShape {
                 center: c,
-                radius: (r - 0.5).max(0.0),
+                radius: (r - stroke.width - half_px).max(0.0),
                 fill,
                 stroke,
             });
@@ -269,6 +273,82 @@ pub(crate) fn focus_outline(painter: &Painter, shape: Shape, color: Color32) {
 }
 
 // ---------------------------------------------------------------------------
+// Композиция состояний (B1)
+// ---------------------------------------------------------------------------
+
+/// Доля `fg` в спокойном контуре выбранного узла с прогрессом (B1):
+/// `mix(line, fg, 0,35)` — заметнее покоя, но не акцент.
+const CALM_MIX: f32 = 0.35;
+
+/// Состояния цели для композиции цветов (B1): выбор (`selected` или выбран
+/// ребёнок), совпадение фильтра (не приглушённое), фокус, наведение,
+/// включённость, отметка переключателя, прогресс/индикатор (`None` — нет).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Marks {
+    pub(crate) selected: bool,
+    pub(crate) matched: bool,
+    pub(crate) focused: bool,
+    pub(crate) hovered: bool,
+    pub(crate) enabled: bool,
+    pub(crate) checked: bool,
+    pub(crate) progress: Option<f32>,
+}
+
+/// Итоговые цвета цели (без множителей прозрачности): контур формы 1 px
+/// внутри, значок, полоса прогресса и контур фокуса (тоже 1 px внутри, поверх
+/// контура формы — у края, там, где нет полос). Толщины от состояния не
+/// зависят: контур и фокус — 1 px, полоса прогресса — своя у вида.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Ink {
+    pub(crate) border: Color32,
+    pub(crate) icon: Color32,
+    pub(crate) progress: Color32,
+    pub(crate) focus: Option<Color32>,
+}
+
+/// Композиция цветов выбора, прогресса, фокуса, наведения, совпадения и
+/// выключенности (B1) — одна для узла орбиты, соты и чипа:
+/// - прогресс есть (`> 0`): полоса прогресса — единственная акцентная линия;
+///   выбор (и совпадение) — цветом значка и спокойным контуром
+///   `mix(line, fg, 0,35)`;
+/// - прогресса нет (или 0): выбор и совпадение — акцентный контур, как
+///   было;
+/// - наведение — контур `fg_dim`, значок `fg_hover` (только цвет внутри
+///   формы);
+/// - фокус — всегда отдельный контур `focus_ring`;
+/// - выключенный — значок `fg_disabled` (контур — по тем же правилам,
+///   прозрачность — у вызывающего).
+#[must_use]
+pub(crate) fn compose(st: &RadialStyle, m: Marks) -> Ink {
+    let progress = m.progress.is_some_and(|v| v > 0.0);
+    let marked = m.selected || m.matched;
+    let border = if marked && progress {
+        st.line.lerp_to_gamma(st.fg, CALM_MIX)
+    } else if marked {
+        st.accent
+    } else if m.hovered {
+        st.fg_dim
+    } else {
+        st.line
+    };
+    let icon = if !m.enabled {
+        st.fg_disabled
+    } else if m.selected || m.checked {
+        st.accent
+    } else if m.hovered {
+        st.fg_hover
+    } else {
+        st.fg
+    };
+    Ink {
+        border,
+        icon,
+        progress: st.accent,
+        focus: m.focused.then_some(st.focus_ring),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Дуги, отметки
 // ---------------------------------------------------------------------------
 
@@ -280,7 +360,8 @@ fn arc(painter: &Painter, c: Pos2, r: f32, from: f32, sweep: f32, stroke: Stroke
         return;
     }
     if sweep >= 359.9 {
-        painter.circle_stroke(c, r, stroke);
+        // Штрих `CircleShape` — снаружи радиуса: средняя линия на `r`.
+        painter.circle_stroke(c, r - stroke.width * 0.5, stroke);
         return;
     }
     let n = ((sweep / 360.0 * 64.0).ceil() as usize).max(2);
@@ -290,18 +371,24 @@ fn arc(painter: &Painter, c: Pos2, r: f32, from: f32, sweep: f32, stroke: Stroke
     painter.add(PathShape::line(pts, stroke));
 }
 
-/// Кольцо прогресса внутри края круга `c, r` (штрих 2·k целиком внутри).
+/// Кольцо прогресса внутри края круга `c, r`: штрих 2·k, внешний край — на
+/// [`RING_INSET`] внутри формы (контур и фокус 1 px у края, зазор 0,75):
+/// фокус — отдельный контур и с прогрессом (B1), за форму ничего не выходит.
 fn progress_ring(painter: &Painter, c: Pos2, r: f32, v: f32, k: f32, color: Color32) {
     let w = 2.0 * k;
     arc(
         painter,
         c,
-        r - w * 0.5,
+        r - RING_INSET - w * 0.5,
         -90.0,
         360.0 * v,
         Stroke::new(w, color),
     );
 }
+
+/// Внешний край кольца прогресса орбиты — внутри края формы на контур 1 px
+/// и зазор 0,75 pt (как у сот, B1).
+const RING_INSET: f32 = 1.75;
 
 /// Доля удержания цели `key`, если удерживают её.
 fn hold_of(inp: &PaintInput<'_, '_>, key: TargetKey) -> Option<f32> {
@@ -314,8 +401,9 @@ fn toggle_mark(painter: &Painter, at: Pos2, r: f32, on: bool, st: &RadialStyle, 
     if on {
         painter.circle_filled(at, r, mul(st.accent, a));
     } else {
+        // Штрих `CircleShape` — снаружи радиуса: кольцо `r − 1 ..= r`.
         let s = Stroke::new(1.0, mul(st.fg_dim, a));
-        painter.circle_stroke(at, (r - 0.5).max(0.5), s);
+        painter.circle_stroke(at, (r - 1.0).max(0.5), s);
     }
 }
 
@@ -693,13 +781,18 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
     );
     let marked = f.selected || f.child_selected;
     let matched = f.matched && !f.dimmed;
-    let line = if marked || matched {
-        st.accent
-    } else if np.hot {
-        st.fg_dim
-    } else {
-        st.line
-    };
+    let ink = compose(
+        st,
+        Marks {
+            selected: marked,
+            matched,
+            focused: np.focused,
+            hovered: np.hot,
+            enabled: np.on,
+            checked: f.checked == Some(true),
+            progress: np.live.ring,
+        },
+    );
     if matched {
         p.circle_stroke(
             pos,
@@ -707,21 +800,11 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
             Stroke::new(3.0 * k, mul(st.accent, 0.16 * a)),
         );
     }
-    fill_shape(p, np.shape, bg, mul(line, a));
-    if np.focused {
-        focus_outline(p, np.shape, mul(st.focus_ring, a));
+    fill_shape(p, np.shape, bg, mul(ink.border, a));
+    if let Some(fc) = ink.focus {
+        focus_outline(p, np.shape, mul(fc, a));
     }
-
-    let fg = if !np.on {
-        st.fg_disabled
-    } else if marked || f.checked == Some(true) {
-        st.accent
-    } else if np.hot {
-        st.fg_hover
-    } else {
-        st.fg
-    };
-    let fg = mul(fg, a);
+    let fg = mul(ink.icon, a);
     let u = k * np.scale;
     match item.kind {
         ItemKind::Nav {
@@ -770,7 +853,7 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
                 toggle_mark(p, at, (3.0 * u).max(1.5), on, st, a);
             }
             if let Some(v) = np.live.ring {
-                progress_ring(p, pos, rr, v, k, mul(st.accent, a));
+                progress_ring(p, pos, rr, v, k, mul(ink.progress, a));
             }
             if let Some(t) = np.hold {
                 // Удержание — кольцо внутри кольца прогресса, внутри формы.
@@ -927,7 +1010,9 @@ mod tests {
                 _ => None,
             })
             .expect("круг");
-        assert!((circle.radius + circle.stroke.width * 0.5 - 20.0).abs() < 1e-4);
+        // Штрих круга в epaint 0.37 — снаружи радиуса; внешний край сглаживания
+        // (полпикселя при ppp = 1) — край формы.
+        assert!((circle.radius + circle.stroke.width + 0.5 - 20.0).abs() < 1e-4);
         assert_eq!(circle.fill, Color32::TRANSPARENT);
         let rect = out.rects().into_iter().next().expect("пилюля");
         assert_eq!(rect.stroke_kind, StrokeKind::Inside);
@@ -937,5 +1022,121 @@ mod tests {
         let cos30 = 30.0_f32.to_radians().cos();
         let s_in = (hex.points[0] - c).length();
         assert!((s_in * cos30 + 0.5 - 20.0 * cos30).abs() < 1e-3);
+    }
+
+    /// B1: таблица `selected × progress{нет, 0, 0,5, 1} × focused × hovered ×
+    /// matched × disabled` для тёмного и светлого стилей:
+    /// - с прогрессом (`> 0`) акцентная линия одна — полоса прогресса;
+    ///   контур выбора спокойный (не акцент), выбор — акцентным значком;
+    /// - без прогресса (и при 0) выбор и совпадение — акцентный контур;
+    /// - фокус — всегда отдельный контур `focus_ring`;
+    /// - выбранный отличим от невыбранного при любом прогрессе (и при 100 %);
+    /// - выключенный — значок `fg_disabled`;
+    /// - наведение без выбора — контур `fg_dim`, значок `fg_hover`.
+    #[test]
+    fn compose_table() {
+        for st in [
+            RadialStyle::from_visuals(&egui::Visuals::dark()),
+            RadialStyle::from_visuals(&egui::Visuals::light()),
+        ] {
+            let calm = st.line.lerp_to_gamma(st.fg, CALM_MIX);
+            assert_ne!(calm, st.accent);
+            assert_ne!(calm, st.line, "спокойный контур отличим от покоя");
+            let mut n = 0;
+            for bits in 0..32u32 {
+                let b = |i: u32| bits & (1 << i) != 0;
+                for progress in [None, Some(0.0), Some(0.5), Some(1.0)] {
+                    let m = Marks {
+                        selected: b(0),
+                        focused: b(1),
+                        hovered: b(2),
+                        matched: b(3),
+                        enabled: !b(4),
+                        checked: false,
+                        progress,
+                    };
+                    let ink = compose(&st, m);
+                    let ctx = format!("{m:?}");
+                    let has = progress.is_some_and(|v| v > 0.0);
+                    let marked = m.selected || m.matched;
+                    assert_eq!(ink.progress, st.accent, "{ctx}");
+                    if has {
+                        assert_ne!(ink.border, st.accent, "{ctx}: двойной акцент");
+                    }
+                    match (marked, has) {
+                        (true, true) => assert_eq!(ink.border, calm, "{ctx}"),
+                        (true, false) => assert_eq!(ink.border, st.accent, "{ctx}"),
+                        (false, _) if m.hovered => assert_eq!(ink.border, st.fg_dim, "{ctx}"),
+                        (false, _) => assert_eq!(ink.border, st.line, "{ctx}"),
+                    }
+                    assert_eq!(ink.focus, m.focused.then_some(st.focus_ring), "{ctx}");
+                    let icon = if !m.enabled {
+                        st.fg_disabled
+                    } else if m.selected {
+                        st.accent
+                    } else if m.hovered {
+                        st.fg_hover
+                    } else {
+                        st.fg
+                    };
+                    assert_eq!(ink.icon, icon, "{ctx}");
+                    // Выбор различим при любом прогрессе.
+                    if m.selected && m.enabled {
+                        let other = compose(
+                            &st,
+                            Marks {
+                                selected: false,
+                                ..m
+                            },
+                        );
+                        assert_ne!(ink, other, "{ctx}: выбор не различим");
+                    }
+                    n += 1;
+                }
+            }
+            assert_eq!(n, 128);
+            // Отметка переключателя — акцентный значок и без выбора.
+            let on = compose(
+                &st,
+                Marks {
+                    enabled: true,
+                    checked: true,
+                    ..Marks::default()
+                },
+            );
+            assert_eq!(on.icon, st.accent);
+        }
+    }
+
+    /// B1: кольцо прогресса орбиты (и удержания) — внутри формы и не
+    /// заходит на контур/фокус 1 px у края: вершины меша после тесселяции не
+    /// дальше `r − 1` (с растушёвкой), при 0,35/0,62/1.
+    #[test]
+    fn progress_ring_clear_of_contour() {
+        let (c, r) = (pos2(100.0, 100.0), 26.0);
+        let col = Color32::from_rgb(10, 120, 250);
+        for v in [0.35_f32, 0.62, 1.0] {
+            for k in [1.0_f32, 0.5] {
+                let out = Rig::new([200.0, 200.0]).frame(vec![], |ui| {
+                    progress_ring(ui.painter(), c, r, v, k, col);
+                });
+                let shapes = out.flat();
+                assert!(!shapes.is_empty(), "v={v}: кольцо есть");
+                let mut tess = egui::epaint::Tessellator::new(
+                    1.0,
+                    egui::epaint::TessellationOptions::default(),
+                    [1, 1],
+                    vec![],
+                );
+                for s in shapes {
+                    let mut mesh = egui::epaint::Mesh::default();
+                    tess.tessellate_shape(s.clone(), &mut mesh);
+                    for vert in &mesh.vertices {
+                        let d = (vert.pos - c).length();
+                        assert!(d <= r - 1.0 + 1e-3, "v={v} k={k}: вершина на {d}");
+                    }
+                }
+            }
+        }
     }
 }

@@ -24,10 +24,11 @@ use egui_test_rig::{FrameOutput, Rig, ev};
 const M: Modifiers = Modifiers::NONE;
 const C: Pos2 = Pos2::new(300.0, 300.0);
 const RING: f32 = 124.0;
-/// Нарисованный радиус узла: контур 1 px внутри области попадания 25.
-const NODE_R: f32 = 24.5;
-/// Нарисованный радиус хаба (область попадания 30).
-const HUB_R: f32 = 29.5;
+/// Радиус `CircleShape` узла: штрих 1 px в epaint 0.37 — снаружи радиуса,
+/// и полпикселя растушёвки — внешний край ровно край области попадания 25.
+const NODE_R: f32 = 23.5;
+/// Радиус `CircleShape` хаба (область попадания 30).
+const HUB_R: f32 = 28.5;
 /// Точка вне квадрата панели: указатель «ушёл».
 const AWAY: Pos2 = Pos2::new(595.0, 595.0);
 /// Строка состояния — ниже этой линии (подписи нижнего узла выше).
@@ -490,13 +491,14 @@ fn hub_shows_status_when_collapsed() {
         .find(|p| {
             p.points
                 .iter()
-                .all(|q| ((*q - C).length() - 29.0).abs() < 0.05)
+                .all(|q| ((*q - C).length() - 27.25).abs() < 0.05)
         })
         .expect("кольцо прогресса хаба");
-    // Половина круга: от верха по часовой до низа.
+    // Половина круга: от верха по часовой до низа; ось — на 30 − 1,75 − 1
+    // (контур и фокус 1 px у края отдельно от кольца, B1).
     let (first, last) = (arc.points[0], *arc.points.last().unwrap());
-    assert!((first - pos2(300.0, 271.0)).length() < 0.05, "{first:?}");
-    assert!((last - pos2(300.0, 329.0)).length() < 0.05, "{last:?}");
+    assert!((first - pos2(300.0, 272.75)).length() < 0.05, "{first:?}");
+    assert!((last - pos2(300.0, 327.25)).length() < 0.05, "{last:?}");
     assert_eq!(segments(&out), 0, "свёрнутая со значком — без плюса");
 
     // Развёрнута: плюс (×) вместо значка; бейдж и прогресс остаются.
@@ -855,7 +857,9 @@ fn hover_changes_colour_only_and_no_backdrop_by_default() {
     let (a, b) = (at(&calm), at(&hot));
     assert_eq!(a.radius, b.radius, "форма не растёт");
     assert!(
-        (b.radius + b.stroke.width * 0.5 - 25.0).abs() < 1e-4,
+        // Штрих круга в epaint 0.37 — снаружи радиуса, и полпикселя
+        // растушёвки: внешний край — ровно край формы.
+        (b.radius + b.stroke.width + 0.5 - 25.0).abs() < 1e-4,
         "контур внутри"
     );
     assert_eq!((a.fill, b.fill), (st.node_bg, st.node_bg_hover));

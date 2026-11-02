@@ -11,8 +11,8 @@ use super::text::{
     value_text_at,
 };
 use super::{
-    DIM, NODE_DISABLED_BG, Scene, Timing, badge_of, fill_shape, focus_outline, hold_of, mul,
-    toggle_mark,
+    DIM, Marks, NODE_DISABLED_BG, Scene, Timing, badge_of, compose, fill_shape, focus_outline,
+    hold_of, mul, toggle_mark,
 };
 use crate::engine::Engine;
 use crate::engine::frame::{Flags, TargetKey};
@@ -536,13 +536,18 @@ fn chip<A>(
         st.fill_opacity * bg_a * if f.enabled { 1.0 } else { NODE_DISABLED_BG },
     );
     let matched = f.matched && !f.dimmed;
-    let line = if f.selected || matched {
-        st.accent
-    } else if hot {
-        st.fg_dim
-    } else {
-        st.line
-    };
+    let ink = compose(
+        st,
+        Marks {
+            selected: f.selected,
+            matched,
+            focused,
+            hovered: hot,
+            enabled: f.enabled,
+            checked: f.checked == Some(true),
+            progress: cs.live.ring,
+        },
+    );
     if matched {
         let halo = Stroke::new(3.0 * k, mul(st.accent, 0.16 * a));
         sc.painter.rect_stroke(
@@ -552,23 +557,16 @@ fn chip<A>(
             StrokeKind::Middle,
         );
     }
-    fill_shape(sc.painter, Shape::Pill { rect, r: rad }, bg, mul(line, a));
-    if focused {
-        focus_outline(
-            sc.painter,
-            Shape::Pill { rect, r: rad },
-            mul(st.focus_ring, a),
-        );
+    fill_shape(
+        sc.painter,
+        Shape::Pill { rect, r: rad },
+        bg,
+        mul(ink.border, a),
+    );
+    if let Some(fc) = ink.focus {
+        focus_outline(sc.painter, Shape::Pill { rect, r: rad }, mul(fc, a));
     }
-    let fg = if !f.enabled {
-        st.fg_disabled
-    } else if f.selected || f.checked == Some(true) {
-        st.accent
-    } else if hot {
-        st.fg_hover
-    } else {
-        st.fg
-    };
+    let fg = ink.icon;
     let size_pt = ((11.5 * k).max(8.0) * scale * 2.0).round() * 0.5;
     let u = k * scale;
     let kind = data.map(|d| d.kind());
@@ -642,7 +640,7 @@ fn chip<A>(
         bottom_bar(sc.painter, rect, rad, t, w, mul(st.fg_hover, a));
     } else if let Some(v) = cs.live.ring {
         // Прогресс или доля индикатора — та же полоса цветом акцента.
-        bottom_bar(sc.painter, rect, rad, v, w, mul(st.accent, a));
+        bottom_bar(sc.painter, rect, rad, v, w, mul(ink.progress, a));
     }
     if let Some(b) = data.and_then(|d| d.badge()) {
         // Бейдж — на правом торце пилюли (угол «правый верх», как у узла).

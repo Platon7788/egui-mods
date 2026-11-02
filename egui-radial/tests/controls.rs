@@ -410,7 +410,7 @@ fn toggle_draws_checked_state_inside_shape() {
     let body = |out: &FrameOutput| {
         circles(out)
             .into_iter()
-            .find(|c| (c.center - at(LIGHT)).length() < 0.01 && (c.radius - 24.5).abs() < 0.01)
+            .find(|c| (c.center - at(LIGHT)).length() < 0.01 && (c.radius - 23.5).abs() < 0.01)
             .expect("узел")
     };
     let b = body(&out);

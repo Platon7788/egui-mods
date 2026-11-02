@@ -1050,7 +1050,8 @@ fn ghost_outlines(out: &FrameOutput, ppp: f32) -> Vec<Outline> {
                 let w = c.stroke.width;
                 v.push(Outline {
                     c: c.center,
-                    reach: c.radius + 0.5 * (w + f),
+                    // Штрих круга в epaint 0.37 — снаружи радиуса.
+                    reach: c.radius + w + 0.5 * f,
                     sides: 0,
                     width: w,
                 });

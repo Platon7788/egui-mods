@@ -492,8 +492,11 @@ fn envelope(cells: &[crate::geom::Shape]) -> Option<Outline> {
 fn outline(painter: &Painter, c: Pos2, o: Outline, inset: f32, stroke: Stroke) {
     match o {
         Outline::Circle(r) => {
-            if r - inset > 0.0 {
-                painter.circle_stroke(c, r - inset, stroke);
+            // Штрих `CircleShape` в epaint 0.37 — снаружи радиуса: радиус на
+            // полштриха меньше, чтобы осевая линия легла на `r − inset`.
+            let rr = r - inset - stroke.width * 0.5;
+            if rr > 0.0 {
+                painter.circle_stroke(c, rr, stroke);
             }
         }
         Outline::Hex { s, flat } => {
