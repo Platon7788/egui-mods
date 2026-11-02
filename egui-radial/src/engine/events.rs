@@ -37,7 +37,9 @@ pub enum RadialEvent<A> {
     Opened(RadialId),
     /// Сменилась страница кольца (циклический узел, автопереход фильтра).
     PageChanged(usize),
-    /// Запрошен пустой слот (`HexField::slots`).
+    /// Запрошен свободный слот позиции `k` (`HexOrbit::slots`,
+    /// `HexField::slots`): приложение добавляет узел и пишет
+    /// `RadialState::slots[k] = Some(id)`.
     SlotRequested(usize),
     /// Панель свёрнута (`true`) или развёрнута.
     Collapsed(bool),
