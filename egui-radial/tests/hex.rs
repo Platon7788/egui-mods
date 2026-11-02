@@ -997,6 +997,603 @@ fn hex_cell_badges_stay_in_cell_and_clear_of_icon() {
 }
 
 // ---------------------------------------------------------------------------
+// Лупа и параллакс `HexField` (Task 8, R3, R4, R15, H3, H8).
+
+/// Ширина лупы `σ` при 480.
+const SIGMA: f32 = 68.0;
+/// Кадров без событий, которые egui делает сам после ввода (см. `idle.rs`).
+const EGUI_SLACK: usize = 2;
+/// Время включения и гашения лупы, с.
+const LENS_SECS: f32 = 0.2;
+
+/// Поле для проверок лупы: `show_in` в квадрате 480, 37 узлов, свои билдеры.
+struct LensScene {
+    rig: Rig,
+    n: u32,
+    lens: bool,
+    parallax: bool,
+    animate: bool,
+    labels: Labels,
+    /// У каждого узла — бейдж-число.
+    badges: bool,
+    state: RefCell<RadialState>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    instance: Cell<Id>,
+}
+
+impl LensScene {
+    fn new(lens: bool, parallax: bool, animate: bool) -> Self {
+        Self {
+            rig: Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up(),
+            n: 37,
+            lens,
+            parallax,
+            animate,
+            labels: Labels::None,
+            badges: false,
+            state: RefCell::default(),
+            events: RefCell::default(),
+            instance: Cell::new(Id::NULL),
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let _ = ui.interact(
+            ui.max_rect(),
+            Id::unique("lens-world"),
+            Sense::click_and_drag(),
+        );
+        let mut r = nodes(self.n);
+        if self.badges {
+            let mut b = Radial::new();
+            for i in 0..self.n {
+                b.push(
+                    Node::new(format!("Сота {i}"), i)
+                        .id(("h", i))
+                        .badge(Badge::count(3)),
+                );
+            }
+            r = b;
+        }
+        let out = HexField::new("lens")
+            .style(style())
+            .size(Size::Fixed(480.0))
+            .labels(self.labels)
+            .lens(self.lens)
+            .parallax(self.parallax)
+            .animate(self.animate)
+            .show_in(ui, square(), &r, &mut self.state.borrow_mut());
+        self.instance.set(out.instance);
+        self.events.borrow_mut().extend(out.events);
+    }
+
+    fn frame(&self, events: Vec<egui::Event>) -> FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    /// Указатель в `p` и кадры до покоя (лупа на полной силе).
+    fn hover(&self, p: Pos2) -> FrameOutput {
+        let _ = self.frame(vec![egui::Event::PointerMoved(p)]);
+        self.calm()
+    }
+
+    /// Кадры без событий до покоя; последний кадр.
+    fn calm(&self) -> FrameOutput {
+        for _ in 0..240 {
+            let out = self.frame(vec![]);
+            if out.repaint_delay() == Duration::MAX {
+                return out;
+            }
+        }
+        panic!("поле не успокоилось");
+    }
+
+    /// Прямоугольник виджета узла `i` (регистрация прошлого прохода).
+    fn hit_rect(&self, i: u32) -> Option<Rect> {
+        let id = egui_radial::RadialId::new(("h", i)).egui_id(self.instance.get());
+        self.rig.ctx().read_response(id).map(|r| r.rect)
+    }
+
+    fn take(&self) -> Vec<RadialEvent<u32>> {
+        std::mem::take(&mut self.events.borrow_mut())
+    }
+}
+
+/// Вершины мешей кадра цвета `color`.
+fn verts_of(out: &FrameOutput, color: Color32) -> Vec<Pos2> {
+    meshes(out)
+        .iter()
+        .flat_map(|m| m.vertices.iter())
+        .filter(|v| v.color == color)
+        .map(|v| v.pos)
+        .collect()
+}
+
+/// Наибольшее расстояние точек от `c`.
+fn reach(pts: &[Pos2], c: Pos2) -> f32 {
+    pts.iter().map(|p| (*p - c).length()).fold(0.0, f32::max)
+}
+
+/// Центр масс точек.
+fn centroid(pts: &[Pos2]) -> Pos2 {
+    let n = pts.len().max(1) as f32;
+    let s = pts.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2());
+    (s / n).to_pos2()
+}
+
+/// Вершины мешей в круге `r` около `c`, отсортированные.
+fn verts_near(out: &FrameOutput, c: Pos2, r: f32) -> Vec<Pos2> {
+    let mut v: Vec<Pos2> = meshes(out)
+        .iter()
+        .flat_map(|m| m.vertices.iter())
+        .filter(|v| (v.pos - c).length() < r)
+        .map(|v| v.pos)
+        .collect();
+    v.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    v
+}
+
+fn same_points(a: &[Pos2], b: &[Pos2], tol: f32) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(p, q)| (*p - *q).length() <= tol)
+}
+
+/// 20 положений указателя по полю: центры клеток, рёбра и точки между.
+fn field_points() -> Vec<Pos2> {
+    let mut v = Vec::new();
+    for pos in [0, 1, 3, 5, 8, 11, 14, 17, 20, 23, 27, 31, 34] {
+        v.push(fcell(pos));
+    }
+    for (a, b) in [
+        (0, 1),
+        (2, 3),
+        (9, 10),
+        (14, 15),
+        (21, 22),
+        (28, 29),
+        (33, 34),
+    ] {
+        v.push(fcell(a) + (fcell(b) - fcell(a)) * 0.5);
+    }
+    assert_eq!(v.len(), 20);
+    v
+}
+
+/// H3: лупа не меняет хит — прямоугольники виджетов сот те же при любом
+/// положении указателя; клик в точку, где видна увеличенная соседняя
+/// картинка, — действие клетки под точкой по хиту.
+#[test]
+fn lens_never_changes_hit_rects() {
+    for animate in [false, true] {
+        let s = LensScene::new(true, true, animate);
+        let _ = s.hover(AWAY);
+        let rest: Vec<Option<Rect>> = (0..37).map(|i| s.hit_rect(i)).collect();
+        assert!(
+            rest.iter().all(Option::is_some),
+            "все соты зарегистрированы"
+        );
+        for p in field_points() {
+            // Сразу после входа (сила лупы растёт) и в покое.
+            let _ = s.frame(vec![egui::Event::PointerMoved(p)]);
+            for (i, r) in rest.iter().enumerate() {
+                assert_eq!(
+                    s.hit_rect(i as u32),
+                    *r,
+                    "анимация {animate}: {p:?}, сота {i}"
+                );
+            }
+            let _ = s.calm();
+            for (i, r) in rest.iter().enumerate() {
+                assert_eq!(s.hit_rect(i as u32), *r, "покой: {p:?}, сота {i}");
+            }
+        }
+    }
+    // Над центральной клеткой увеличенная картинка (1,55·S) заходит на
+    // хит клетки 1 (правая верхняя): клик туда — клетка 1, не центр.
+    let s = LensScene::new(true, true, false);
+    let _ = s.hover(C);
+    let p = C + vec2(5.0, -36.0);
+    let _ = s.hover(p);
+    let _ = s.take();
+    let _ = s.frame(ev::click(p, M));
+    let _ = s.frame(vec![]);
+    assert_eq!(actions(&s.take()), [1], "клик — по хиту");
+}
+
+/// R3: картинка клетки под указателем — в 1,55 раза (`1 + 0,55·g`, `g = 1`
+/// в центре клетки), у клетки дальше 3σ — без изменения.
+#[test]
+fn lens_enlarges_picture_near_pointer() {
+    let hover_bg = style().node_bg_hover;
+    // Покой для сравнения: та же наведённая клетка без лупы (`lens(false)`,
+    // указатель в центре поля — параллакс ноль).
+    let flat = LensScene::new(false, false, false);
+    let r0 = reach(&verts_of(&flat.hover(C), hover_bg), C);
+    let s = LensScene::new(true, false, false);
+    let r1 = reach(&verts_of(&s.hover(C), hover_bg), C);
+    // Вершины заливки стоят внутри края на постоянную (контур, растушёвка):
+    // её даёт покой — край нарисованной соты `S·0,93`.
+    let inset = S * DRAW - r0;
+    assert!((0.0..3.0).contains(&inset), "запас {inset}");
+    let k = (r1 + inset) / (r0 + inset);
+    assert!((k - 1.5).abs() <= 0.06, "увеличение {k}");
+
+    // Клетка дальше 3σ от указателя — те же вершины, что в покое.
+    let p = fcell(23);
+    let far = fcell(32);
+    assert!((far - p).length() > 3.0 * SIGMA);
+    let s = LensScene::new(true, false, false);
+    let rest = verts_near(&s.hover(AWAY), far, S);
+    let lensed = verts_near(&s.hover(p), far, S);
+    assert!(!rest.is_empty());
+    assert!(
+        same_points(&rest, &lensed, 0.05),
+        "дальняя клетка изменилась"
+    );
+}
+
+/// H8: лупа включается и гаснет за 0,2 с и затихает; движение указателя без
+/// смены соты — только кадры самого egui.
+#[test]
+fn lens_fades_and_then_idles() {
+    let s = LensScene::new(true, true, true);
+    let _ = s.hover(AWAY);
+    let limit = (LENS_SECS * 60.0).ceil() as usize + EGUI_SLACK;
+    let frames_to_idle = |s: &LensScene| {
+        (1..=limit + 30)
+            .find(|_| s.frame(vec![]).repaint_delay() == Duration::MAX)
+            .expect("покой")
+    };
+    let hover_bg = style().node_bg_hover;
+    // Вход: лупа растёт, кадры — пока растёт.
+    let first = s.frame(vec![egui::Event::PointerMoved(fcell(9))]);
+    let grow = frames_to_idle(&s);
+    assert!(grow <= limit, "вход: {grow} кадров > {limit}");
+    assert!(grow > EGUI_SLACK, "вход анимируется: {grow}");
+    let full = s.frame(vec![]);
+    assert_eq!(full.repaint_delay(), Duration::MAX);
+    // Картинка в первом кадре меньше, чем в покое (лупа растёт плавно).
+    let a = reach(&verts_of(&first, hover_bg), fcell(9));
+    let b = reach(&verts_of(&full, hover_bg), fcell(9));
+    assert!(a < b - 3.0, "плавно: {a} → {b}");
+    // Движение в пределах соты: кадры только от ввода.
+    for dx in [2.0, 4.0, 6.0, -3.0] {
+        let _ = s.frame(vec![egui::Event::PointerMoved(fcell(9) + vec2(dx, 1.0))]);
+        let n = frames_to_idle(&s);
+        assert!(n <= EGUI_SLACK, "движение {dx}: {n} кадров");
+    }
+    // Смена соты при полной лупе — тоже без своей анимации.
+    let _ = s.frame(vec![egui::Event::PointerMoved(fcell(10))]);
+    let n = frames_to_idle(&s);
+    assert!(n <= EGUI_SLACK, "смена соты: {n} кадров");
+    // Уход: гаснет за 0,2 с, потом покой.
+    let _ = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
+    let fade = frames_to_idle(&s);
+    assert!(fade <= limit && fade > EGUI_SLACK, "уход: {fade}");
+    for _ in 0..3 {
+        assert_eq!(s.frame(vec![]).repaint_delay(), Duration::MAX);
+    }
+    // Угасание — у последнего положения указателя: после него — покой.
+    let rest = s.frame(vec![]);
+    assert!(verts_of(&rest, hover_bg).is_empty(), "наведения нет");
+}
+
+/// Review Focus 1: поле в HUD, над ним — `Area` слоем выше (и popup
+/// другой панели): указатель над перекрытием — лупы нет, сота не наведена.
+#[test]
+fn lens_off_when_field_is_covered_by_popup() {
+    for cover in ["area", "popup"] {
+        let rig = Rig::new([1000.0, 640.0]).warmed_up();
+        let mut state = RadialState::default();
+        let mut pop = RadialState::default();
+        let mut draw = |ui: &mut Ui, show_cover: bool| {
+            let ctx = ui.ctx().clone();
+            let _ = HexField::new("covered")
+                .style(style())
+                .size(Size::Fixed(480.0))
+                .anchor(C)
+                .animate(false)
+                .show_hud(&ctx, Id::unique("covered-hud"), &nodes(37), &mut state);
+            if !show_cover {
+                return;
+            }
+            if cover == "area" {
+                egui::Area::new(Id::unique("cover-area"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(C - vec2(60.0, 60.0))
+                    .show(&ctx, |ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(120.0, 120.0), Sense::click());
+                        ui.painter().rect_filled(r, 0.0, Color32::from_rgb(9, 9, 9));
+                    });
+            } else {
+                let _ = egui_radial::Orbit::new("cover-pop")
+                    .style(style())
+                    .size(Size::Fixed(240.0))
+                    .animate(false)
+                    .show_popup(&ctx, C, true, &nodes(5), &mut pop);
+            }
+        };
+        let frame = |ev: Vec<egui::Event>, show: bool, draw: &mut dyn FnMut(&mut Ui, bool)| {
+            let mut out = None;
+            for e in [ev, vec![], vec![]] {
+                out = Some(rig.frame(e, |ui| draw(ui, show)));
+            }
+            out.expect("кадр")
+        };
+        // Без перекрытия указатель у центра — лупа и наведение есть.
+        let hover_bg = style().node_bg_hover;
+        let p = C + vec2(2.0, 3.0);
+        let open = frame(vec![egui::Event::PointerMoved(p)], false, &mut draw);
+        assert!(
+            !verts_of(&open, hover_bg).is_empty(),
+            "{cover}: без перекрытия наведена"
+        );
+        let rest = frame(vec![egui::Event::PointerMoved(AWAY)], true, &mut draw);
+        let covered = frame(vec![egui::Event::PointerMoved(p)], true, &mut draw);
+        assert!(
+            verts_of(&covered, hover_bg).is_empty(),
+            "{cover}: сота под перекрытием не наведена"
+        );
+        let field_verts = |o: &FrameOutput| verts_near(o, C, 60.0);
+        assert!(
+            same_points(&field_verts(&rest), &field_verts(&covered), 0.01),
+            "{cover}: лупы нет"
+        );
+    }
+}
+
+/// `lens(false)` — картинка под указателем как в покое; `parallax(false)` —
+/// дальние клетки не сдвинуты.
+#[test]
+fn lens_off_and_parallax_off_builders() {
+    let hover_bg = style().node_bg_hover;
+    let idle = |lens: bool, parallax: bool, p: Pos2, c: Pos2| {
+        let s = LensScene::new(lens, parallax, true);
+        let _ = s.hover(AWAY);
+        let rest = verts_near(&s.calm(), c, S);
+        let out = s.hover(p);
+        (
+            rest,
+            verts_near(&out, c, S),
+            reach(&verts_of(&out, hover_bg), p),
+        )
+    };
+    // lens(false): клетка под указателем (центр — параллакса нет) — та же.
+    let (rest, now, r) = idle(false, true, C, C);
+    assert!(
+        same_points(&rest, &now, 0.01),
+        "lens(false): картинка как в покое"
+    );
+    assert!((r - S * DRAW).abs() < 3.0, "lens(false): размер {r}");
+    // parallax(false): клетка дальше 3σ от указателя — на месте.
+    let (rest, now, _) = idle(true, false, fcell(23), fcell(32));
+    assert!(
+        same_points(&rest, &now, 0.05),
+        "parallax(false): дальняя на месте"
+    );
+    // С параллаксом та же клетка сдвинута.
+    let (rest, now, _) = idle(true, true, fcell(23), fcell(32));
+    assert!(!same_points(&rest, &now, 0.5), "параллакс сдвигает дальнюю");
+}
+
+/// R4: указатель у правого края поля — картинка центральной клетки сдвинута
+/// вправо не больше `0,07·|указатель − центр|`, хит тот же.
+#[test]
+fn parallax_shifts_picture_toward_pointer_not_hit() {
+    let s = LensScene::new(true, true, false);
+    s.state.borrow_mut().selected = Some(egui_radial::RadialId::new(("h", 0u32)).0);
+    let accent = style().accent;
+    let rest = s.hover(AWAY);
+    let c0 = centroid(&verts_near_color(&rest, accent, C, S * 1.6));
+    assert!((c0 - C).length() < 0.5, "в покое — на месте: {c0:?}");
+    let hit0 = s.hit_rect(0);
+    let p = fcell(23);
+    let out = s.hover(p);
+    let c1 = centroid(&verts_near_color(&out, accent, C, S * 1.6));
+    let d = c1 - c0;
+    let limit = 0.07 * (p - C).length();
+    assert!(d.x > 1.0, "сдвиг вправо: {d:?}");
+    assert!(d.length() <= limit + 0.05, "сдвиг {d:?} > {limit}");
+    assert!(d.y.abs() < 0.5, "по горизонтали: {d:?}");
+    assert_eq!(s.hit_rect(0), hit0, "хит тот же");
+}
+
+/// Наведение — по точной форме и в углах ограничивающих прямоугольников:
+/// у сот прямоугольник соседа, зарегистрированного позже, накрывает верхний
+/// и нижний углы клетки — egui называет наведённым его виджет, а клетка под
+/// указателем — своя. Наведена должна быть клетка под указателем (и лупа
+/// не гаснет на этих углах).
+#[test]
+fn hex_hover_follows_shape_in_contested_corners() {
+    for field in [true, false] {
+        let s = Scene::new(Cfg {
+            labels: Labels::None,
+            nodes: 12,
+            field,
+            ..Cfg::default()
+        });
+        s.frame(vec![]);
+        let cells: Vec<Pos2> = (0..12)
+            .map(|i| if field { fcell(i) } else { cell(i) })
+            .collect();
+        for (i, &c) in cells.iter().enumerate() {
+            // Углы у верхней и нижней вершин — внутри клетки (хит — вся
+            // клетка), но в прямоугольниках соседей сверху и снизу.
+            for d in [
+                vec2(5.0, -(S - 7.0)),
+                vec2(-5.0, -(S - 7.0)),
+                vec2(5.0, S - 7.0),
+                vec2(-5.0, S - 7.0),
+            ] {
+                let p = c + d;
+                let _ = s.frame(vec![egui::Event::PointerMoved(p)]);
+                let out = s.frame(vec![]);
+                let want = format!("Сота {i}");
+                assert!(
+                    out.texts().contains(&want),
+                    "вид {}: {p:?} у {want}: {:?}",
+                    if field { "поле" } else { "орбита" },
+                    out.texts().last()
+                );
+            }
+        }
+    }
+}
+
+/// R4 при `lens(false)` с параллаксом: параллакс гаснет к указателю по
+/// профилю лупы — клетка под указателем у внутреннего края дальней клетки
+/// почти не едет (без этого — на `0,07·|указатель − центр|` ≈ 10 pt, и
+/// указатель оказывался на картинке соседа).
+#[test]
+fn lens_off_parallax_keeps_target_under_pointer() {
+    let s = LensScene::new(false, true, false);
+    let hover_bg = style().node_bg_hover;
+    for (pos, d) in [
+        (23, vec2(-24.0, 0.0)),
+        (26, vec2(0.0, -26.0)),
+        (32, vec2(22.0, 0.0)),
+    ] {
+        let c = fcell(pos);
+        let _ = s.hover(AWAY);
+        let out = s.hover(c + d);
+        let fill = verts_of(&out, hover_bg);
+        assert!(!fill.is_empty(), "позиция {pos} наведена");
+        let shift = centroid(&fill) - c;
+        assert!(
+            shift.length() <= 4.0,
+            "позиция {pos}: картинка уехала на {shift:?}"
+        );
+    }
+}
+
+/// Бейдж соседа, уходящий под поднятую соту, гаснет целиком (обрезанного
+/// края из-под неё не видно); бейджи вне перекрытия — на месте.
+#[test]
+fn lens_hides_badges_going_under_lifted_cell() {
+    let mut s = LensScene::new(true, false, false);
+    s.badges = true;
+    let warn = style().warn;
+    let badge_near = |out: &FrameOutput, pos: usize| {
+        out.rects().iter().any(|r| {
+            r.fill.a() > 0
+                && r.fill.to_opaque() == warn
+                && (r.rect.center() - fcell(pos)).length() < S
+        })
+    };
+    let rest = s.hover(AWAY);
+    // Позиция 4 — (−1, 1), слева снизу от центра: её правое верхнее ребро
+    // (место бейджа) смотрит на центральную клетку.
+    assert!(
+        badge_near(&rest, 4) && badge_near(&rest, 1),
+        "в покое бейджи есть"
+    );
+    let out = s.hover(C);
+    assert!(!badge_near(&out, 4), "бейдж под поднятой сотой погашен");
+    assert!(badge_near(&out, 1), "бейдж вне перекрытия на месте");
+}
+
+/// Между поднятой сотой и ниже лежащим соседом — вырез цвета подложки
+/// (обычный зазор), а не стык двух контуров.
+#[test]
+fn lens_keeps_gap_between_lifted_and_lower() {
+    let s = LensScene::new(true, false, false);
+    let bg = style().bg;
+    let out = s.hover(C);
+    // Ребро центральной клетки к соседу справа (позиция 2): поднятая
+    // картинка — 1,55·S·0,93, вырез — сразу за её краем.
+    let edge = C.x + 1.55 * S * DRAW * SQRT_3 * 0.5;
+    let cut = verts_of(&out, bg)
+        .into_iter()
+        .filter(|p| (p.y - C.y).abs() < 30.0 && p.x > edge - 1.0 && p.x < edge + 6.0)
+        .count();
+    assert!(cut >= 2, "вырез у ребра: {cut}");
+}
+
+/// Вершины цвета `color` в круге `r` около `c`.
+fn verts_near_color(out: &FrameOutput, color: Color32, c: Pos2, r: f32) -> Vec<Pos2> {
+    verts_of(out, color)
+        .into_iter()
+        .filter(|p| (*p - c).length() < r)
+        .collect()
+}
+
+/// Подпись «рядом»: при `Labels::Auto` у сот с `g > 0,5` подпись есть, у
+/// дальних — нет; поднятая сота рисуется поверх соседей (её заливка — позже
+/// значков соседей).
+#[test]
+fn lens_shows_near_labels_and_draws_lifted_on_top() {
+    let mut s = LensScene::new(true, false, false);
+    s.labels = Labels::Auto;
+    // Подпись соты `pos` — текст «Сота pos» у её клетки (не строка
+    // состояния внизу).
+    let label_at = |out: &FrameOutput, pos: usize| {
+        text_rects(out, &format!("Сота {pos}"))
+            .iter()
+            .any(|r| (r.center() - fcell(pos)).length() < S)
+    };
+    let out = s.hover(fcell(0));
+    assert!(label_at(&out, 0), "под указателем: {:?}", out.texts());
+    // Соседи кольца 1 при указателе в центре: g = e^(−(58,9/68)²) ≈ 0,47 —
+    // меньше 0,5: подписи нет; дальние — тоже.
+    for pos in [2, 5, 20] {
+        assert!(!label_at(&out, pos), "позиция {pos}: {:?}", out.texts());
+    }
+    // Указатель на трети пути к соседу справа: у обеих g > 0,5, подпись
+    // соседа не под картинкой центра — подписи у обеих.
+    let near = s.hover(fcell(0) + (fcell(2) - fcell(0)) * 0.3);
+    for pos in [0, 2] {
+        assert!(label_at(&near, pos), "позиция {pos}: {:?}", near.texts());
+    }
+    // Указатель у ребра между 0 и 1: у обеих g > 0,8, картинки сильно
+    // перекрыты. Подпись верхней (наведённой) есть; подпись нижней — только
+    // целиком вне картинки верхней (сужена или скрыта, не обрезана).
+    let mid = s.hover(fcell(0) + (fcell(1) - fcell(0)) * 0.45);
+    assert!(label_at(&mid, 0), "{:?}", mid.texts());
+    let top = verts_of(&mid, style().node_bg_hover);
+    let (tc, tr) = (centroid(&top), reach(&top, centroid(&top)));
+    let inks = mid
+        .text_hits()
+        .into_iter()
+        .filter(|t| t.text == "Сота 1")
+        .map(|t| t.galley.mesh_bounds.translate(t.pos.to_vec2()));
+    for r in inks {
+        for p in [
+            r.left_top(),
+            r.right_top(),
+            r.left_bottom(),
+            r.right_bottom(),
+        ] {
+            // Край верхней с вырезом-зазором (≈ 4 pt за вершинами заливки).
+            assert!(
+                inset_of(tc, tr + 5.0, p) < 0.0,
+                "подпись 1 под верхней: {r:?}"
+            );
+        }
+    }
+    // Порядок: заливка наведённой соты — после всех значков соседей.
+    let flat = out.flat();
+    let hover_bg = style().node_bg_hover;
+    let top = flat
+        .iter()
+        .rposition(|sh| match sh {
+            Shape::Mesh(m) => m.vertices.iter().any(|v| v.color == hover_bg),
+            _ => false,
+        })
+        .expect("меш наведённой соты");
+    let neighbor_icon = flat.iter().rposition(|sh| match sh {
+        Shape::Text(t) => {
+            let c = t.visual_bounding_rect().center();
+            t.galley.job.text == "С" && (c - fcell(2)).length() < S
+        }
+        _ => false,
+    });
+    let icon = neighbor_icon.expect("значок соседа");
+    assert!(
+        icon < top,
+        "значок соседа {icon} поверх поднятой соты {top}"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Выделения: счётный аллокатор только на потоке теста, пока включён флаг
 // (как в `tests/stress.rs`, `tests/budget.rs`).
 
@@ -1086,6 +1683,95 @@ fn hexorbit_progress_allocs_do_not_scale_with_cells() {
         big <= small + 4,
         "выделения растут с сотами: 2 → {small}, 11 → {big}"
     );
+}
+
+/// Медиана выделений за кадр поля из `n` узлов, пока указатель ходит по
+/// кругу у центра (лупа ведётся; круг повторяется — кэш галлей прогрет);
+/// `lens = false` — указатель вне поля (покой).
+fn field_allocs(n: u32, lens: bool) -> u64 {
+    let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+    let mut state = RadialState::default();
+    let mut counts = Vec::with_capacity(400);
+    let r = nodes(n);
+    for f in 0..480u32 {
+        let a = (f % 24) as f32 / 24.0 * std::f32::consts::TAU;
+        let p = if lens {
+            C + vec2(a.cos(), a.sin()) * 40.0
+        } else {
+            AWAY
+        };
+        CALLS.with(|c| c.set(0));
+        ON.with(|on| on.set(true));
+        let _ = rig.frame(vec![egui::Event::PointerMoved(p)], |ui| {
+            let _ = HexField::new("field-alloc")
+                .style(style())
+                .size(Size::Fixed(480.0))
+                .labels(Labels::Auto)
+                .show_in(ui, square(), &r, &mut state);
+        });
+        ON.with(|on| on.set(false));
+        if f >= 240 {
+            counts.push(CALLS.with(Cell::get));
+        }
+    }
+    counts.sort_unstable();
+    counts[counts.len() / 2]
+}
+
+/// R15 с лупой: выделения кадра не растут с числом сот (поднятых сот —
+/// столько, сколько накрывает лупа, а не всё поле) и с лупой не больше, чем
+/// в покое, плюс постоянная на слои поднятых.
+#[test]
+fn hexfield_lens_allocs_do_not_scale_with_cells() {
+    let rest = field_allocs(37, false);
+    let small = field_allocs(7, true);
+    let big = field_allocs(37, true);
+    println!("выделений за кадр поля: покой 37 — {rest}, лупа 7 — {small}, лупа 37 — {big}");
+    assert!(big <= small + 4, "растут с сотами: 7 → {small}, 37 → {big}");
+    // Поднятые соты — меши из пула (без выделений): лупа добавляет только
+    // смену подписей и строки состояния; потолок — кадр `HexOrbit` Task 6.
+    assert!(big <= rest + 8, "лупа: {rest} → {big}");
+    assert!(big <= 31, "лупа 37: {big} > 31");
+}
+
+/// Время кадра egui целиком с полем 37 сот: покой и лупа, ведомая по полю
+/// (release: `cargo test --release --test hex -- --ignored --nocapture`).
+/// Бюджет плана — p95 ≤ 1 мс; строки в `docs/RADIAL-PERF.md` — Task 11.
+#[test]
+#[ignore = "замер, release"]
+fn hexfield_lens_frame_time() {
+    let run = |lens: bool| {
+        let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+        let mut state = RadialState::default();
+        let r = nodes(37);
+        let mut us = Vec::with_capacity(600);
+        for f in 0..1200u32 {
+            let a = (f % 90) as f32 / 90.0 * std::f32::consts::TAU;
+            let p = if lens {
+                C + vec2(a.cos() * 150.0, (2.0 * a).sin() * 120.0)
+            } else {
+                AWAY
+            };
+            let t0 = std::time::Instant::now();
+            let _ = rig.frame(vec![egui::Event::PointerMoved(p)], |ui| {
+                let _ = HexField::new("field-time")
+                    .style(style())
+                    .size(Size::Fixed(480.0))
+                    .labels(Labels::Auto)
+                    .show_in(ui, square(), &r, &mut state);
+            });
+            if f >= 600 {
+                us.push(t0.elapsed().as_secs_f64() * 1e6);
+            }
+        }
+        us.sort_by(f64::total_cmp);
+        let q = |k: f64| us[((us.len() - 1) as f64 * k) as usize];
+        (q(0.5), q(0.95), q(0.99))
+    };
+    let rest = run(false);
+    let lens = run(true);
+    println!("кадр поля, мкс p50/p95/p99: покой {rest:.0?}, лупа {lens:.0?}");
+    assert!(lens.1 <= 1000.0, "p95 с лупой {:.0} мкс", lens.1);
 }
 
 /// Развёртка прогресса по контуру просит кадры, только пока идёт: смена

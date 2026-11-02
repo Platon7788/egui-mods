@@ -20,6 +20,16 @@
 //! переиспользуемый `epaint::tessellator::Path` (R15, спайк этапа 2 (д)):
 //! выделений за кадр не больше от числа сот. Пунктир заглушек — отрезками
 //! `Painter::line_segment` (тоже без выделений).
+//!
+//! Лупа поля (R3, R4, R15): картинка клетки — `placed(форма, центр + сдвиг
+//! лупы + параллакс, S·0,93·приглушение·масштаб лупы)`; хит, раскладка,
+//! регистрация и AccessKit её не видят. «Неподнятые» клетки (`g < 0,05`)
+//! рисуются как без лупы: заглушки, один меш, лица; «поднятые» — каждая своим
+//! мешем и своим лицом поверх, по возрастанию `g`, так что сота под
+//! указателем лежит целиком поверх соседей (их значки и бейджи на неё не
+//! лезут). Поднятая заглушка заслоняет то, что под ней, подложкой `bg`
+//! (плотность растёт с `g`). Меши — из пула [`HexPaint`]: кадр egui отпускает
+//! их до следующего прохода, и буферы переиспользуются без выделений.
 
 use std::sync::Arc;
 
@@ -27,18 +37,21 @@ use egui::emath::GuiRounding as _;
 use egui::emath::easing;
 use egui::epaint::tessellator::Path;
 use egui::epaint::{ColorMode, Mesh, PathShape, PathStroke};
-use egui::{Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, vec2};
+use egui::{Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, vec2};
 
 use super::status::status_texts;
 use super::text::{
-    badge, badge_half, font_size, icon_galley, icon_ink, icon_ink_galley, stepper_face,
+    STEPPER_SIDE, badge, badge_half, font_size, icon_galley, icon_ink, icon_ink_galley,
+    stepper_face, stepper_sign_size,
 };
 use super::{
-    BUMP_AMP, DIM, Labels, NODE_DISABLED_BG, NODE_SCALE0, Scene, TEXT_BACK, TEXT_MORE, Timing,
-    focus_outline, hold_of, mul, toggle_mark,
+    BUMP_AMP, DIM, Labels, NODE_DISABLED_BG, NODE_SCALE0, PaintInput, Scene, TEXT_BACK, TEXT_MORE,
+    Timing, focus_outline, hold_of, mul, toggle_mark,
 };
 use crate::anim;
-use crate::arrange::{HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HubKind, Lens, far};
+use crate::arrange::{
+    HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HubKind, LENS_SECS, Lens, far, lens, parallax,
+};
 use crate::engine::Engine;
 use crate::engine::frame::{Item, ItemKind, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
@@ -93,6 +106,9 @@ const BADGE_PAD: f32 = 0.5;
 const BADGE_ICON_GAP: f32 = 1.0;
 /// Бейдж соты уменьшается ради значка не больше, чем до этой доли.
 const BADGE_MIN_K: f32 = 0.7;
+/// Бейдж под поднятой соседней сотой гаснет целиком, зайдя под неё на
+/// столько, pt.
+const BADGE_COVER_FADE: f32 = 3.0;
 /// Пунктир заглушки: штрих 3 и промежуток 4 pt при 480.
 const DASH: f32 = 3.0;
 const GAP: f32 = 4.0;
@@ -121,10 +137,114 @@ const HUB_BUTTON_ICON_K: f32 = 0.85;
 const MESH_VERTS: usize = 24;
 const MESH_TRIS: usize = 42;
 
-/// Память рисования сот экземпляра: путь тесселятора переиспользуется.
+/// Поднятая лупой клетка — `g` не меньше: рисуется своим мешем поверх
+/// неподнятых (R15). Меньше — масштаб `< 1,03`, соседей она не перекрывает.
+const LIFT_G: f32 = 0.05;
+/// Подпись «рядом» (R2): у клеток с `g` больше — как у наведённой.
+const NEAR_G: f32 = 0.5;
+/// Подложка поднятой заглушки набирает полную плотность к этой прибавке
+/// `g` над [`LIFT_G`] (плавно, без скачка на пороге).
+const MASK_RAMP: f32 = 0.25;
+/// Метка заглушки в [`HexPaint::order`] (иначе — индекс места кадра).
+const PH_BIT: u16 = 0x8000;
+/// Меш неподнятых сот и меш карточки хаба в пуле; поднятые — за ними.
+const MESH_FLAT: usize = 0;
+const MESH_CARD: usize = 1;
+const MESH_LIFTED: usize = 2;
+
+/// Память рисования сот экземпляра (R15): путь тесселятора, пул мешей,
+/// порядок поднятых лупой, последний центр лупы (угасание — у него).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct HexPaint {
     path: Path,
+    /// Меши кадра. Кадр egui держит их только до тесселяции, к следующему
+    /// проходу ссылка — снова одна: `Arc::get_mut` отдаёт буферы без
+    /// выделений. Держит кто-то ещё (тест хранит вывод кадра, слой с
+    /// преобразованием скопировал) — меш заменяется новым.
+    meshes: Vec<Arc<Mesh>>,
+    /// Поднятые лупой: `(g, место)`, место — индекс места кадра или
+    /// [`PH_BIT`]` | `индекс заглушки; по возрастанию `g`.
+    order: Vec<(f32, u16)>,
+    /// Последний центр лупы: пока лупа гаснет, указатель уже не над полем.
+    lens_at: Option<Pos2>,
+}
+
+/// Меш `i` пула, пустой и с прежней ёмкостью (см. [`HexPaint::meshes`]).
+/// `Mesh::clear` в epaint 0.37 освобождает вершины — чистим поля сами.
+fn pool_mesh(pool: &mut Vec<Arc<Mesh>>, i: usize) -> Option<&mut Mesh> {
+    while pool.len() <= i {
+        pool.push(Arc::new(Mesh::default()));
+    }
+    let slot = pool.get_mut(i)?;
+    if Arc::get_mut(slot).is_none() {
+        *slot = Arc::new(Mesh::default());
+    }
+    let m = Arc::get_mut(slot)?;
+    m.indices.clear();
+    m.vertices.clear();
+    m.texture_id = egui::TextureId::default();
+    Some(m)
+}
+
+/// Отдать меш `i` пула рисовальщику (непустой).
+fn flush_mesh(painter: &Painter, pool: &[Arc<Mesh>], i: usize) {
+    if let Some(m) = pool.get(i).filter(|m| !m.is_empty()) {
+        painter.add(egui::Shape::Mesh(Arc::clone(m)));
+    }
+}
+
+/// Лупа и параллакс поля кадра (R3, R4): центр `at` — указатель в
+/// координатах слоя (угасая — последний), силы `0..=1`. Нулевые — картинка
+/// как без них.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FieldLens {
+    at: Pos2,
+    lens: f32,
+    parallax: f32,
+}
+
+impl FieldLens {
+    /// Ни лупы, ни параллакса.
+    pub(crate) const NONE: Self = Self {
+        at: Pos2::ZERO,
+        lens: 0.0,
+        parallax: 0.0,
+    };
+}
+
+/// Лупа поля кадра: одна сила `0 ↔ 1` за `LENS_SECS / скорость` (ease-out,
+/// как в макете) — у лупы и у параллакса; `lens(false)` — лупа 0 без
+/// анимации, `parallax(false)` — параллакс 0; выключены оба — значение
+/// сбрасывается в 0 без кадров. Кадры egui просит только пока сила
+/// меняется: неподвижный указатель над полем — простой.
+pub(crate) fn field_lens(
+    ctx: &egui::Context,
+    inp: &PaintInput<'_, '_>,
+    hp: &mut HexPaint,
+) -> FieldLens {
+    let id = inp.instance.with("egui-radial.lens");
+    if !(inp.lens_on || inp.parallax_on) {
+        let _ = ctx.animate_bool_with_time(id, false, 0.0);
+        hp.lens_at = None;
+        return FieldLens::NONE;
+    }
+    if inp.lens.is_some() {
+        hp.lens_at = inp.lens;
+    }
+    let secs = if inp.animate {
+        LENS_SECS / inp.speed
+    } else {
+        0.0
+    };
+    let s = ctx.animate_bool_with_time_and_easing(id, inp.lens.is_some(), secs, easing::cubic_out);
+    match hp.lens_at {
+        Some(at) if s > 0.0 => FieldLens {
+            at,
+            lens: if inp.lens_on { s } else { 0.0 },
+            parallax: if inp.parallax_on { s } else { 0.0 },
+        },
+        _ => FieldLens::NONE,
+    }
 }
 
 /// Вершины шестигранника «острием вверх» с радиусом `s` (без выделений).
@@ -212,7 +332,10 @@ fn badge_in<A>(
 /// Бейдж соты: у правого верхнего ребра внутри клетки ([`badge_in`]). Число
 /// или знак, не помещающиеся рядом со значком даже уменьшенными (мелкая
 /// сота, «99+»), становятся точкой того же цвета — значок бейдж не
-/// перекрывает никогда.
+/// перекрывает никогда. Бейдж, уходящий под поднятую лупой соседнюю соту
+/// (`above`), гаснет по глубине захода (за [`BADGE_COVER_FADE`]): обрезанного
+/// края бейджа из-под соседа не видно.
+#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
 fn cell_badge<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     c: Pos2,
@@ -221,10 +344,19 @@ fn cell_badge<A>(
     u: f32,
     avoid: Option<Rect>,
     a: f32,
+    above: &[(Pos2, f32)],
 ) {
     let (at, bu, clear) = badge_in(sc, c, s, b, u, avoid);
+    let shown = |at: Pos2, b: Badge, bu: f32| {
+        // Бейдж с кольцом-вырезом (2 pt).
+        let half = badge_half(sc.tc, sc.painter, b, bu) + Vec2::splat(2.0 * bu);
+        cover_fade(Rect::from_center_size(at, 2.0 * half), above)
+    };
     if clear || matches!(b, Badge::Dot) {
-        badge(sc.tc, sc.painter, at, 0.0, b, sc.st, bu, a);
+        let a = a * shown(at, b, bu);
+        if a > 0.0 {
+            badge(sc.tc, sc.painter, at, 0.0, b, sc.st, bu, a);
+        }
         return;
     }
     let st = sc.st;
@@ -233,6 +365,10 @@ fn cell_badge<A>(
         _ => st.warn,
     };
     let (at, du, _) = badge_in(sc, c, s, Badge::Dot, u, avoid);
+    let a = a * shown(at, Badge::Dot, du);
+    if a <= 0.0 {
+        return;
+    }
     let ring = Stroke::new(2.0 * du, mul(st.node_bg.to_opaque(), a));
     sc.painter
         .circle(at, (4.5 * du).max(3.0), mul(color, a), ring);
@@ -383,20 +519,69 @@ struct Cell {
     /// Множитель непрозрачности значка и подписи — дальние клетки поля
     /// (R14); фон и контур его не берут.
     ink: f32,
+    /// Сила лупы у клетки (`0` — не поднята).
+    g: f32,
     on: bool,
     hot: bool,
     focused: bool,
 }
 
-/// Приглушение дальних клеток поля (R14) по неподвижному центру клетки `c`
-/// (со сдвигом поля) от центра квадрата: `(масштаб картинки, непрозрачность
-/// значка и подписи)`. Лупа его снимает (`Lens::lift`; до лупы — без неё).
-/// У орбиты из сот — `(1, 1)`.
-fn field_far<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2) -> (f32, f32) {
-    if sc.inp.view == ViewKind::HexField {
-        Lens::NONE.lift(far((c - sc.center).length(), sc.k))
+/// Картинка клетки поля по её неподвижному центру `c` (со сдвигом поля).
+#[derive(Clone, Copy, Debug)]
+struct Pic {
+    /// Сдвиг картинки: лупа от указателя и параллакс к нему.
+    shift: Vec2,
+    /// Масштаб картинки: приглушение дальних (R14), снятое лупой, и лупа.
+    scale: f32,
+    /// Непрозрачность значка и подписи (R14, снятая лупой).
+    ink: f32,
+    /// Сила лупы у клетки.
+    g: f32,
+}
+
+/// Картинка клетки `c` (R3, R4, R14): приглушение дальних — по расстоянию
+/// от центра квадрата, лупа его снимает (`Lens::lift`); у орбиты из сот —
+/// клетка как есть.
+fn field_pic<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2) -> Pic {
+    field_pic_with(sc, c, true)
+}
+
+/// Как [`field_pic`]; `lensed = false` — без лупы (только параллакс и
+/// приглушение): заглушка без слотов — «дыра» сетки поля, не содержимое; лупа
+/// её не раздувает, и раздутые дыры не накладываются пунктирами друг на
+/// друга (поднятые соты лежат поверх них).
+fn field_pic_with<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2, lensed: bool) -> Pic {
+    if sc.inp.view != ViewKind::HexField {
+        return Pic {
+            shift: Vec2::ZERO,
+            scale: 1.0,
+            ink: 1.0,
+            g: 0.0,
+        };
+    }
+    let fl = sc.lens;
+    let l = if lensed && fl.lens > 0.0 {
+        lens(c, fl.at, sc.k, fl.lens)
     } else {
-        (1.0, 1.0)
+        Lens::NONE
+    };
+    // Параллакс гаснет к указателю по профилю лупы `e^(−(d/σ)²)` — без
+    // силы (сила — только размах): клетка под указателем почти не едет и
+    // пока сила растёт или гаснет, и при выключенной лупе (`lens(false)`),
+    // и у заглушки без слотов — цель не убегает (R4). При полной силе — ровно
+    // `g` лупы.
+    let par = if fl.parallax > 0.0 {
+        let profile = lens(c, fl.at, sc.k, 1.0).g;
+        parallax(fl.at, sc.center, profile, fl.parallax)
+    } else {
+        Vec2::ZERO
+    };
+    let (fs, ink) = l.lift(far((c - sc.center).length(), sc.k));
+    Pic {
+        shift: l.offset + par,
+        scale: fs * l.scale,
+        ink,
+        g: l.g,
     }
 }
 
@@ -426,15 +611,16 @@ fn cell_of<A>(
     let q = anim::spring_overshoot_with(p, t.spring);
     let scale = NODE_SCALE0 + (1.0 - NODE_SCALE0) * anim::spring_overshoot_with(p_open, t.spring);
     let show = (p * 2.2).min(1.0) * sc.fade;
-    let (far_scale, ink) = field_far(sc, c);
-    let scale = scale * far_scale;
+    let pic = field_pic(sc, c);
+    let scale = scale * pic.scale;
     Some(Cell {
-        c: sc.center + (c - sc.center) * q,
+        c: sc.center + (c - sc.center) * q + pic.shift,
         s: s * scale,
         scale,
         alpha: show * if f.dimmed { DIM } else { 1.0 },
         bg_alpha: show,
-        ink,
+        ink: pic.ink,
+        g: pic.g,
         on,
         hot: sc.inp.enabled && on && sc.inp.hovered == Some(key),
         focused: sc.inp.focus == Some(key),
@@ -455,8 +641,7 @@ pub(super) fn paint_hexorbit<A>(
     let hub_class = sc.inp.class == Class::Hub;
     if !hub_class && t.expand > 0.0 {
         paint_track(sc, engine, t);
-        paint_placeholders(sc, engine, t);
-        paint_cells(ctx, sc, lm, hp, lt, t);
+        paint_cells(ctx, sc, engine, lm, hp, lt, t);
     }
     paint_hub_hex(ctx, sc, engine, lm, hp, lt, t);
 }
@@ -489,17 +674,21 @@ pub(super) fn paint_hexfield<A>(
         painter: &painter,
         ..*sc
     };
-    paint_placeholders(&fsc, engine, t);
-    paint_cells(ctx, &fsc, lm, hp, lt, t);
+    paint_cells(ctx, &fsc, engine, lm, hp, lt, t);
     // Панель в фокусе без roving-цели (на поле нет узлов): контур — по
-    // центральной клетке, где стоит невидимая остановка Tab.
+    // картинке центральной клетки, где стоит невидимая остановка Tab.
     let decor = engine.decor();
     if sc.inp.focus == Some(TargetKey::Hub)
         && decor.kind == HubKind::FocusOnly
         && let Shape::Hex { c, s } = decor.hub
     {
         let col = mul(sc.st.focus_ring, sc.fade);
-        focus_outline(&painter, Shape::Hex { c, s: s * HEX_DRAW }, col);
+        let pic = field_pic(sc, c);
+        let shape = Shape::Hex {
+            c: c + pic.shift,
+            s: s * HEX_DRAW * pic.scale,
+        };
+        focus_outline(&painter, shape, col);
     }
 }
 
@@ -594,62 +783,129 @@ fn paint_track<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine, t: Timing) {
     }
 }
 
-/// Заглушки незанятых позиций: пунктир `line`. Со свободными слотами
-/// (`slots(true)`) — ещё «+»; наведённый слот — цветом внутри формы
-/// (контур `fg_dim`, «+» `fg_hover`, заливка `node_bg_hover × 0,5`).
-fn paint_placeholders<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine, t: Timing) {
-    let (p, st, k) = (sc.painter, sc.st, sc.k);
-    let a = t.ring * sc.fade;
-    if a <= 0.0 {
-        return;
+/// Заглушка незанятой позиции кадра: картинка и состояние.
+#[derive(Clone, Copy, Debug)]
+struct Ph {
+    /// Центр картинки (лупа, параллакс).
+    c: Pos2,
+    /// Нарисованная сторона (93 % клетки, приглушение, лупа).
+    sd: f32,
+    /// Масштаб картинки (для «+»).
+    scale: f32,
+    /// Непрозрачность «+» (R14, снятая лупой).
+    ink: f32,
+    g: f32,
+    /// Свободный слот — цель (`slots(true)`).
+    target: bool,
+    hot: bool,
+    focused: bool,
+}
+
+/// Заглушка `shape` (неподвижная клетка позиции): свободный слот кадра на
+/// ней (цель при `slots(true)`), состояние, картинка.
+fn ph_of<A>(sc: &Scene<'_, '_, '_, '_, A>, shape: Shape) -> Option<Ph> {
+    let Shape::Hex { c, s } = shape else {
+        return None;
+    };
+    let key = sc
+        .frame
+        .items
+        .iter()
+        .zip(sc.slots)
+        .find(|(it, sl)| {
+            matches!(it.kind, ItemKind::Free { .. })
+                && (sl.shape.bounds().center() - c).length_sq() < 0.25
+        })
+        .map(|(it, _)| it.key());
+    let pic = field_pic_with(sc, c, key.is_some());
+    Some(Ph {
+        c: c + pic.shift,
+        sd: s * HEX_DRAW * pic.scale,
+        scale: pic.scale,
+        ink: pic.ink,
+        g: pic.g,
+        target: key.is_some(),
+        hot: key.is_some() && sc.inp.enabled && sc.inp.hovered == key,
+        focused: key.is_some() && sc.inp.focus == key,
+    })
+}
+
+/// Тело поднятой заглушки в меш: подложка `bg`, заслоняющая то, что под
+/// ней (плотность растёт с `g` от нуля на пороге подъёма), и заливка
+/// наведённого слота поверх (цвет внутри формы).
+fn ph_body<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    ph: &Ph,
+    a: f32,
+    path: &mut Path,
+    mesh: &mut Mesh,
+    feather: f32,
+) {
+    let st = sc.st;
+    let mask = ((ph.g - LIFT_G) / MASK_RAMP).clamp(0.0, 1.0);
+    let inset = ph.sd - STROKE / COS30;
+    if mask > 0.0 {
+        let fill = mul(st.bg, mask * st.fill_opacity * a);
+        add_hex(
+            path,
+            mesh,
+            feather,
+            ph.c,
+            ph.sd,
+            fill,
+            Color32::TRANSPARENT,
+            0.0,
+        );
     }
-    for &shape in engine.placeholders() {
-        let Shape::Hex { c, s } = shape else {
-            continue;
+    if ph.hot {
+        let fill = mul(st.node_bg_hover, SLOT_HOVER_FILL * st.fill_opacity * a);
+        add_hex(
+            path,
+            mesh,
+            feather,
+            ph.c,
+            inset,
+            fill,
+            Color32::TRANSPARENT,
+            0.0,
+        );
+    }
+}
+
+/// Лицо заглушки: пунктир `line`; со свободными слотами (`slots(true)`) —
+/// ещё «+»; наведённый слот — цветом внутри формы (контур `fg_dim`, «+»
+/// `fg_hover`, заливка `node_bg_hover × 0,5` — в теле); фокус — контур
+/// внутри. Неподнятая наведённая заглушка (лупа выключена) заливается
+/// здесь же, под пунктиром.
+fn ph_face<A>(sc: &Scene<'_, '_, '_, '_, A>, ph: &Ph, a: f32, lifted: bool) {
+    let (p, st, k) = (sc.painter, sc.st, sc.k);
+    if ph.hot && !lifted {
+        let fill = mul(st.node_bg_hover, SLOT_HOVER_FILL * st.fill_opacity * a);
+        let inset = ph.sd - STROKE / COS30;
+        if inset > 1.0 {
+            p.add(PathShape::convex_polygon(
+                hex_pts(ph.c, inset).to_vec(),
+                fill,
+                Stroke::NONE,
+            ));
+        }
+    }
+    let line = if ph.hot { st.fg_dim } else { st.line };
+    dashed_hex(p, ph.c, ph.sd, k, mul(line, a));
+    if ph.target {
+        let col = if ph.hot {
+            st.fg_hover
+        } else {
+            mul(st.fg_dim, 0.6)
         };
-        // Свободный слот кадра на этой клетке (цель при `slots(true)`).
-        let key = sc
-            .frame
-            .items
-            .iter()
-            .zip(sc.slots)
-            .find(|(it, sl)| {
-                matches!(it.kind, ItemKind::Free { .. })
-                    && (sl.shape.bounds().center() - c).length_sq() < 0.25
-            })
-            .map(|(it, _)| it.key());
-        let hot = key.is_some() && sc.inp.enabled && sc.inp.hovered == key;
-        let focused = key.is_some() && sc.inp.focus == key;
-        // Дальние клетки поля мельче, «+» бледнее (R14), пунктир — тот же.
-        let (fs, ink) = field_far(sc, c);
-        let sd = s * HEX_DRAW * fs;
-        if hot {
-            let fill = mul(st.node_bg_hover, SLOT_HOVER_FILL * st.fill_opacity * a);
-            let inset = sd - STROKE / COS30;
-            if inset > 1.0 {
-                p.add(PathShape::convex_polygon(
-                    hex_pts(c, inset).to_vec(),
-                    fill,
-                    Stroke::NONE,
-                ));
-            }
-        }
-        let line = if hot { st.fg_dim } else { st.line };
-        dashed_hex(p, c, sd, k, mul(line, a));
-        if key.is_some() {
-            let col = if hot {
-                st.fg_hover
-            } else {
-                mul(st.fg_dim, 0.6)
-            };
-            let arm = PLUS_ARM * k * fs;
-            let s = Stroke::new((1.4 * k).max(1.0), mul(col, a * ink));
-            p.line_segment([c - vec2(arm, 0.0), c + vec2(arm, 0.0)], s);
-            p.line_segment([c - vec2(0.0, arm), c + vec2(0.0, arm)], s);
-        }
-        if focused {
-            focus_outline(p, Shape::Hex { c, s: sd }, mul(st.focus_ring, a));
-        }
+        let arm = PLUS_ARM * k * ph.scale;
+        let s = Stroke::new((1.4 * k).max(1.0), mul(col, a * ph.ink));
+        p.line_segment([ph.c - vec2(arm, 0.0), ph.c + vec2(arm, 0.0)], s);
+        p.line_segment([ph.c - vec2(0.0, arm), ph.c + vec2(0.0, arm)], s);
+    }
+    if ph.focused {
+        let shape = Shape::Hex { c: ph.c, s: ph.sd };
+        focus_outline(p, shape, mul(st.focus_ring, a));
     }
 }
 
@@ -675,101 +931,421 @@ fn cell_line<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, cell: &Cell) -> Colo
     )
 }
 
-/// Соты: заливки, контуры и прогресс по контуру — один меш, затем значки,
-/// бейджи и подписи (бейдж на ребре — поверх контура прогресса).
+/// Тело соты в меш: заливка и контур 1 pt внутри, прогресс по контуру
+/// (удержание заменяет его своим тоном).
+#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
+fn cell_body<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    item: &Item,
+    cell: &Cell,
+    live: Live,
+    path: &mut Path,
+    mesh: &mut Mesh,
+    feather: f32,
+    with_progress: bool,
+) {
+    let st = sc.st;
+    let bg = if cell.hot {
+        st.node_bg_hover
+    } else {
+        st.node_bg
+    };
+    let bg = mul(
+        bg,
+        st.fill_opacity * cell.bg_alpha * if cell.on { 1.0 } else { NODE_DISABLED_BG },
+    );
+    let line = cell_line(sc, item, cell);
+    let sd = cell.s * HEX_DRAW;
+    add_hex(path, mesh, feather, cell.c, sd, bg, line, STROKE);
+    if with_progress {
+        cell_progress(sc, item, cell, live, path, mesh, feather);
+    }
+}
+
+/// Прогресс и индикатор соты по контуру; удержание заменяет их на время
+/// удержания (своим тоном).
+fn cell_progress<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    item: &Item,
+    cell: &Cell,
+    live: Live,
+    path: &mut Path,
+    mesh: &mut Mesh,
+    feather: f32,
+) {
+    let (st, a) = (sc.st, cell.alpha);
+    let track = mul(st.line, PROGRESS_TRACK * a);
+    let (v, fill) = match (hold_of(sc.inp, item.key()), live.ring) {
+        (Some(h), _) => (h, mul(st.fg_hover, a)),
+        (None, Some(v)) => (v, mul(st.accent, a)),
+        (None, None) => return,
+    };
+    let sd = cell.s * HEX_DRAW;
+    add_progress(path, mesh, feather, cell.c, sd, v, track, fill);
+}
+
+/// Заглушки, соты и их лица (R15). Неподнятые лупой: заглушки, затем
+/// заливки, контуры и прогресс всех сот одним мешем, затем значки, бейджи и
+/// подписи (бейдж на ребре — поверх контура прогресса). Поднятые (`g ≥
+/// 0,05`, заглушки и соты вместе) — по возрастанию `g`, каждая своим мешем
+/// и сразу своим лицом: выше поднятая лежит целиком поверх ниже лежащих, с
+/// их значками и бейджами. У орбиты из сот лупы нет — всё неподнятое.
 fn paint_cells<A>(
     ctx: &egui::Context,
     sc: &Scene<'_, '_, '_, '_, A>,
+    engine: &Engine,
     lm: &mut LiveMemory,
     hp: &mut HexPaint,
     lt: LiveTimes,
     t: Timing,
 ) {
-    let st = sc.st;
     let n = sc.frame.items.len().min(sc.slots.len());
     let feather = 1.0 / sc.painter.pixels_per_point().max(0.1);
-    let mut mesh = Mesh::default();
-    mesh.reserve_vertices(n * MESH_VERTS);
-    mesh.reserve_triangles(n * MESH_TRIS);
-    for (i, item) in sc.frame.items.iter().enumerate().take(n) {
-        let Some(cell) = cell_of(sc, t, i, n, item) else {
-            continue;
-        };
-        let bg = if cell.hot {
-            st.node_bg_hover
-        } else {
-            st.node_bg
-        };
-        let bg = mul(
-            bg,
-            st.fill_opacity * cell.bg_alpha * if cell.on { 1.0 } else { NODE_DISABLED_BG },
-        );
-        let line = cell_line(sc, item, &cell);
-        add_hex(
-            &mut hp.path,
-            &mut mesh,
-            feather,
-            cell.c,
-            cell.s * HEX_DRAW,
-            bg,
-            line,
-            STROKE,
-        );
-    }
-    // Живые значения мест (на стеке: мест у сот не больше 12 + слоты).
+    let ph_alpha = t.ring * sc.fade;
+    // Соты и живые значения мест — на стеке (мест у сот не больше 37).
+    let cells: SmallVec<[Option<Cell>; 40]> = sc
+        .frame
+        .items
+        .iter()
+        .enumerate()
+        .take(n)
+        .map(|(i, item)| cell_of(sc, t, i, n, item))
+        .collect();
     let nodes = sc.radial.nodes_slice();
     let data_of = |item: &Item| match item.kind {
         ItemKind::Node { index } => nodes.get(index).map(|nd| nd.data()),
         ItemKind::Nav { .. } | ItemKind::Free { .. } => None,
     };
-    let mut lives: SmallVec<[Option<Live>; 16]> = SmallVec::new();
-    for (i, item) in sc.frame.items.iter().enumerate().take(n) {
-        if cell_of(sc, t, i, n, item).is_none() {
-            lives.push(None);
+    let lives: SmallVec<[Option<Live>; 40]> = sc
+        .frame
+        .items
+        .iter()
+        .zip(&cells)
+        .map(|(item, cell)| {
+            cell.as_ref()?;
+            Some(match data_of(item) {
+                Some(d) => lm.see(
+                    ctx,
+                    sc.inp.instance,
+                    LiveKey::Node(d.id()),
+                    super::chip::ring_of(d),
+                    d.badge(),
+                    lt,
+                ),
+                None => Live {
+                    ring: None,
+                    bump: 0.0,
+                },
+            })
+        })
+        .collect();
+    let has_ring = |i: usize, item: &Item| {
+        lives
+            .get(i)
+            .copied()
+            .flatten()
+            .is_some_and(|l| l.ring.is_some())
+            || hold_of(sc.inp, item.key()).is_some()
+    };
+
+    // Поднятые лупой — порядок по возрастанию `g` (без выделений: вектор
+    // памяти рисования живёт между кадрами). Заглушка без слотов —
+    // «дыра» поля: всегда ниже сот и в порядок не входит; свободный слот
+    // (`slots(true)`) — плитка-цель, поднимается, как сота.
+    hp.order.clear();
+    for (i, cell) in cells.iter().enumerate() {
+        if let Some(c) = cell.filter(|c| c.g >= LIFT_G)
+            && let Ok(i) = u16::try_from(i)
+        {
+            hp.order.push((c.g, i));
+        }
+    }
+    if ph_alpha > 0.0 {
+        for (j, &shape) in engine.placeholders().iter().enumerate() {
+            if let Some(ph) = ph_of(sc, shape).filter(|ph| ph.target && ph.g >= LIFT_G)
+                && let Ok(j) = u16::try_from(j)
+                && j < PH_BIT
+            {
+                hp.order.push((ph.g, PH_BIT | j));
+            }
+        }
+    }
+    hp.order
+        .sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let in_order = |target: bool, g: f32| target && g >= LIFT_G;
+    // Слой места: 0 — неподнятые, `k + 1` — `k`-я поднятая.
+    let mut rank: SmallVec<[usize; 40]> = SmallVec::from_elem(0, n);
+    for (k, &(_, at)) in hp.order.iter().enumerate() {
+        if let Some(r) = rank.get_mut(usize::from(at)) {
+            *r = k + 1;
+        }
+    }
+    // Что заслоняют поднятые в том же порядке — нарисованный шестигранник
+    // с вырезом-зазором (`add_halo`): подписи, бейджи и знаки ниже лежащих
+    // его обходят (`cover_depth`).
+    let pics: SmallVec<[(Pos2, f32); 40]> = hp
+        .order
+        .iter()
+        .filter_map(|&(_, at)| {
+            let at = usize::from(at);
+            if at & usize::from(PH_BIT) != 0 {
+                let j = at & !usize::from(PH_BIT);
+                let shape = *engine.placeholders().get(j)?;
+                let ph = ph_of(sc, shape)?;
+                Some((ph.c, ph.sd + halo_gap(shape) / COS30))
+            } else {
+                let cell = cells.get(at).copied().flatten()?;
+                let gap = sc.slots.get(at).map_or(0.0, |sl| halo_gap(sl.shape));
+                Some((cell.c, cell.s * HEX_DRAW + gap / COS30))
+            }
+        })
+        .collect();
+
+    // Неподнятые: заглушки, меш, лица.
+    if ph_alpha > 0.0 {
+        for &shape in engine.placeholders() {
+            if let Some(ph) = ph_of(sc, shape).filter(|ph| !in_order(ph.target, ph.g)) {
+                ph_face(sc, &ph, ph_alpha, false);
+            }
+        }
+    }
+    let flat = |c: &Cell| !in_order(true, c.g);
+    if let Some(mesh) = pool_mesh(&mut hp.meshes, MESH_FLAT) {
+        mesh.reserve_vertices(n * MESH_VERTS);
+        mesh.reserve_triangles(n * MESH_TRIS);
+        // Сначала все заливки и контуры, затем прогресс: бейдж на ребре
+        // соседа ложится поверх, а полоса прогресса — поверх своего контура.
+        for (item, cell) in sc.frame.items.iter().zip(&cells) {
+            if let Some(cell) = cell.filter(flat) {
+                let live = Live {
+                    ring: None,
+                    bump: 0.0,
+                };
+                cell_body(sc, item, &cell, live, &mut hp.path, mesh, feather, false);
+            }
+        }
+        for (i, (item, cell)) in sc.frame.items.iter().zip(&cells).enumerate() {
+            if let (Some(cell), Some(Some(live))) = (cell.filter(flat), lives.get(i)) {
+                cell_progress(sc, item, &cell, *live, &mut hp.path, mesh, feather);
+            }
+        }
+    }
+    flush_mesh(sc.painter, &hp.meshes, MESH_FLAT);
+    for (i, (item, cell)) in sc.frame.items.iter().zip(&cells).enumerate() {
+        if let (Some(cell), Some(Some(live))) = (cell.filter(flat), lives.get(i)) {
+            let face = Face {
+                live: *live,
+                ring: has_ring(i, item),
+                above: &pics,
+            };
+            paint_cell_face(sc, item, &cell, data_of(item), &face);
+        }
+    }
+
+    // Поднятые: по одной, тело и лицо.
+    for k in 0..hp.order.len() {
+        let Some(&(_, at)) = hp.order.get(k) else {
+            break;
+        };
+        let slot = MESH_LIFTED + k;
+        let at = usize::from(at);
+        if at & usize::from(PH_BIT) != 0 {
+            let j = at & !usize::from(PH_BIT);
+            let Some(ph) = engine.placeholders().get(j).and_then(|&s| ph_of(sc, s)) else {
+                continue;
+            };
+            if let Some(mesh) = pool_mesh(&mut hp.meshes, slot) {
+                // Зазор до ниже лежащих сот — как у поднятой соты.
+                let gap = engine.placeholders().get(j).map_or(0.0, |&s| halo_gap(s));
+                let col = mul(sc.st.bg, sc.st.fill_opacity * ph_alpha);
+                for (l, lower) in cells.iter().enumerate() {
+                    let below = rank.get(l).is_some_and(|&r| r <= k);
+                    if let Some(lc) = lower.filter(|_| below) {
+                        let low = (lc.c, lc.s * HEX_DRAW);
+                        add_halo(&mut hp.path, mesh, feather, (ph.c, ph.sd), low, gap, col);
+                    }
+                }
+                ph_body(sc, &ph, ph_alpha, &mut hp.path, mesh, feather);
+            }
+            flush_mesh(sc.painter, &hp.meshes, slot);
+            ph_face(sc, &ph, ph_alpha, true);
             continue;
         }
-        let live = match data_of(item) {
-            Some(d) => lm.see(
-                ctx,
-                sc.inp.instance,
-                LiveKey::Node(d.id()),
-                super::chip::ring_of(d),
-                d.badge(),
-                lt,
-            ),
-            None => Live {
-                ring: None,
-                bump: 0.0,
-            },
-        };
-        lives.push(Some(live));
-    }
-    // Прогресс и индикатор — по контуру; удержание заменяет их на время
-    // удержания (своим тоном).
-    for (i, item) in sc.frame.items.iter().enumerate().take(n) {
-        let (Some(cell), Some(Some(live))) = (cell_of(sc, t, i, n, item), lives.get(i)) else {
+        let (Some(item), Some(Some(cell)), Some(Some(live))) =
+            (sc.frame.items.get(at), cells.get(at), lives.get(at))
+        else {
             continue;
         };
-        let a = cell.alpha;
-        let track = mul(st.line, PROGRESS_TRACK * a);
-        let (v, fill) = match (hold_of(sc.inp, item.key()), live.ring) {
-            (Some(h), _) => (h, mul(st.fg_hover, a)),
-            (None, Some(v)) => (v, mul(st.accent, a)),
-            (None, None) => continue,
+        if let Some(mesh) = pool_mesh(&mut hp.meshes, slot) {
+            // Зазор до ниже лежащих сот — вырезом цвета подложки по их
+            // картинке: край поднятой не сливается с их контуром в двойную
+            // линию.
+            let gap = sc.slots.get(at).map_or(0.0, |sl| halo_gap(sl.shape));
+            let col = mul(sc.st.bg, sc.st.fill_opacity * cell.bg_alpha);
+            let up = (cell.c, cell.s * HEX_DRAW);
+            for (l, lower) in cells.iter().enumerate() {
+                let below = rank.get(l).is_some_and(|&r| r <= k);
+                if let Some(lc) = lower.filter(|_| below && l != at) {
+                    let low = (lc.c, lc.s * HEX_DRAW);
+                    add_halo(&mut hp.path, mesh, feather, up, low, gap, col);
+                }
+            }
+            cell_body(sc, item, cell, *live, &mut hp.path, mesh, feather, true);
+        }
+        flush_mesh(sc.painter, &hp.meshes, slot);
+        let face = Face {
+            live: *live,
+            ring: has_ring(at, item),
+            above: pics.get(k + 1..).unwrap_or(&[]),
         };
-        let sd = cell.s * HEX_DRAW;
-        add_progress(&mut hp.path, &mut mesh, feather, cell.c, sd, v, track, fill);
+        paint_cell_face(sc, item, cell, data_of(item), &face);
     }
-    if !mesh.is_empty() {
-        sc.painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Обычный зазор между нарисованными сотами клетки `shape` (между краями
+/// соседей: `2 · (1 − 0,93) · апофема`); не шестигранник — 0.
+fn halo_gap(shape: Shape) -> f32 {
+    match shape {
+        Shape::Hex { s, .. } => 2.0 * (1.0 - HEX_DRAW) * s * COS30,
+        _ => 0.0,
     }
-    for (i, item) in sc.frame.items.iter().enumerate().take(n) {
-        let (Some(cell), Some(Some(live))) = (cell_of(sc, t, i, n, item), lives.get(i)) else {
+}
+
+/// Непрозрачность мелкого знака ниже лежащей соты (бейдж, «−»/«+» шага,
+/// отметка переключателя), уходящего под поднятые `above`: гаснет по
+/// глубине захода за [`BADGE_COVER_FADE`] — обрезанного края из-под соседа не
+/// видно.
+fn cover_fade(r: Rect, above: &[(Pos2, f32)]) -> f32 {
+    (1.0 - cover_depth(r, above) / BADGE_COVER_FADE).clamp(0.0, 1.0)
+}
+
+/// Вырез-зазор поднятой соты `up` на ниже лежащей `low` (`(центр,
+/// нарисованная сторона)`): полоса цвета `color` вдоль ребра `up`, обращённого
+/// к `low`, шириной до обычного зазора между сотами `gap` — только по
+/// картинке `low` (полоса обрезана её шестигранником, за неё не выходит).
+/// Без неё ребро поднятой соты и контур соседа, сошедшиеся почти вплотную,
+/// читаются двойной линией; с ней между ними — тот же зазор, что в покое.
+/// Соседи дальше зазора — ничего. Без выделений.
+fn add_halo(
+    path: &mut Path,
+    mesh: &mut Mesh,
+    feather: f32,
+    up: (Pos2, f32),
+    low: (Pos2, f32),
+    gap: f32,
+    color: Color32,
+) {
+    let ((uc, us), (lc, ls)) = (up, low);
+    let d = lc - uc;
+    if color.a() == 0
+        || !(gap > 0.0 && d.is_finite() && us.is_finite() && ls.is_finite())
+        || d.length() > 2.0 * (us + ls)
+    {
+        return;
+    }
+    // Ребро `j` (вершины `j`, `j + 1` из `hex_pts`) — нормаль под углом
+    // `−60° + 60°·j`; к соседу обращено ребро с наибольшей проекцией.
+    let normal = |j: usize| {
+        let a = (-60.0 + 60.0 * j as f32).to_radians();
+        vec2(a.cos(), a.sin())
+    };
+    let Some(j) = (0..6).max_by(|&a, &b| d.dot(normal(a)).total_cmp(&d.dot(normal(b)))) else {
+        return;
+    };
+    let (au, al) = (us * COS30, ls * COS30);
+    let delta = d.dot(normal(j)) - au - al;
+    if delta >= gap {
+        return;
+    }
+    let (t0, t1) = (au + delta.max(0.0), au + gap);
+    let (inner, outer) = (hex_pts(uc, t0 / COS30), hex_pts(uc, t1 / COS30));
+    let mut poly = [Pos2::ZERO; 12];
+    // Обход — как у `hex_pts` (по часовой на экране): растушёвка наружу.
+    poly[..4].copy_from_slice(&[outer[j], outer[(j + 1) % 6], inner[(j + 1) % 6], inner[j]]);
+    let mut n = 4;
+    // Обрезка полуплоскостями шестигранника `low` (Сазерленд — Ходжмен).
+    let mut buf = [Pos2::ZERO; 12];
+    for e in 0..6 {
+        let nn = normal(e);
+        let inside = |p: Pos2| (p - lc).dot(nn) <= al;
+        let mut m = 0;
+        for i in 0..n {
+            let (a, b) = (poly[i], poly[(i + 1) % n]);
+            let (ia, ib) = (inside(a), inside(b));
+            if ia {
+                buf[m] = a;
+                m += 1;
+            }
+            if ia != ib && m < buf.len() {
+                let (da, db) = ((a - lc).dot(nn) - al, (b - lc).dot(nn) - al);
+                buf[m] = a + (b - a) * (da / (da - db));
+                m += 1;
+            }
+        }
+        n = m.min(poly.len());
+        poly[..n].copy_from_slice(&buf[..n]);
+        if n < 3 {
+            return;
+        }
+    }
+    path.clear();
+    path.add_line_loop(&poly[..n]);
+    path.fill(feather, color, mesh);
+}
+
+/// Наибольшая полуширина строки с центром `cx` на высотах `rows`, при
+/// которой она не заходит под шестигранники `above` (с запасом `pad`):
+/// шестигранник, перекрывающий эти высоты сбоку, ограничивает её своим
+/// ближним краем на этих высотах; накрывающий сам столбец `cx` — `None`
+/// (строку не уложить). Ничего не мешает — бесконечность.
+fn side_room(cx: f32, rows: egui::Rangef, above: &[(Pos2, f32)], pad: f32) -> Option<f32> {
+    let mut room = f32::INFINITY;
+    for &(c, s) in above {
+        let a = s * COS30 + pad;
+        // Ближайшая к центру шестигранника высота строки.
+        let dy = (rows.min - c.y).max(c.y - rows.max).max(0.0);
+        let hw = a.min(2.0 * (a - COS30 * dy));
+        if hw <= 0.0 || hw.is_nan() {
             continue;
-        };
-        let ring = live.ring.is_some() || hold_of(sc.inp, item.key()).is_some();
-        paint_cell_face(sc, item, &cell, data_of(item), *live, ring);
+        }
+        let (left, right) = (c.x - hw, c.x + hw);
+        if (left..=right).contains(&cx) {
+            return None;
+        }
+        room = room.min(if c.x > cx { left - cx } else { cx - right });
     }
+    Some(room)
+}
+
+/// Насколько прямоугольник `r` заходит под шестигранники `above` — картинки
+/// поднятых лупой, лежащие выше (`(центр, нарисованная сторона)`, острием
+/// вверх): по каждой — наименьшее перекрытие проекций на оси разделения
+/// (нормали рёбер 0°, 60°, 120° и вертикаль — точно для выпуклых фигур),
+/// по всем — наибольшее; 0 — не заходит. Без выделений.
+fn cover_depth(r: Rect, above: &[(Pos2, f32)]) -> f32 {
+    if !r.is_finite() {
+        return 0.0;
+    }
+    let (rc, h) = (r.center(), r.size() * 0.5);
+    above
+        .iter()
+        .map(|&(c, s)| {
+            let a = s * COS30;
+            [
+                (vec2(1.0, 0.0), a),
+                (vec2(0.5, COS30), a),
+                (vec2(-0.5, COS30), a),
+                (vec2(0.0, 1.0), s),
+            ]
+            .iter()
+            .map(|&(n, ext)| {
+                let d = (rc - c).dot(n).abs();
+                h.x * n.x.abs() + h.y * n.y.abs() + ext - d
+            })
+            .fold(f32::INFINITY, f32::min)
+            .max(0.0)
+        })
+        .fold(0.0, f32::max)
 }
 
 /// Подпись соты, уложенная в форму: левый верхний угол галлеи и галлея.
@@ -784,14 +1360,18 @@ struct FitLabel {
 /// Ширина — сколько позволяет шестигранник на высоте чернил подписи: каждый
 /// угол чернил не ближе [`LABEL_PAD`] к внутреннему краю того, что
 /// нарисовано у края (`ring` — полоса прогресса, иначе контур 1 pt); лишнее
-/// — многоточием. Возвращает центр значка и подпись; не помещаются и две
-/// буквы — `None` (значок тогда по центру, название — в строке состояния).
+/// — многоточием. Чернила не заходят и под поднятые лупой соседние соты
+/// `above` (с тем же запасом): подпись ниже лежащей соты сужается до видимой
+/// части и не бывает обрезана соседом. Возвращает центр значка и подпись; не
+/// помещаются и две буквы — `None` (значок тогда по центру, название — в
+/// строке состояния).
 fn fit_label<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     cell: &Cell,
     text: &str,
     icon_h: f32,
     ring: bool,
+    above: &[(Pos2, f32)],
 ) -> Option<(Pos2, FitLabel)> {
     let (p, c) = (sc.painter, cell.c);
     let u = sc.k * cell.scale;
@@ -837,12 +1417,16 @@ fn fit_label<A>(
         }
         let y = (ink.min.y - c.y).abs().max((ink.max.y - c.y).abs());
         let x = (ink.min.x - c.x).abs().max((ink.max.x - c.x).abs());
-        let over = x - half(y);
+        // Поднятые соседи сбоку сужают подпись; сосед поперёк столбца — её нет.
+        let room = side_room(c.x, ink.y_range(), above, LABEL_PAD)?;
+        let over = (x - half(y)).max(x - room);
         if over <= 0.0 {
             return Some((icon, FitLabel { pos, galley: g }));
         }
-        // Уже на перебор и полпикселя на округление угла.
-        w = (w - 2.0 * over - 0.5).min(w - 1.0);
+        // Уже на перебор и полпикселя на округление угла — от ширины самой
+        // строки (она бывает уже ширины переноса: сужение до неё ничего не
+        // меняет).
+        w = (w.min(2.0 * x) - 2.0 * over - 0.5).min(w - 1.0);
     }
     None
 }
@@ -862,17 +1446,27 @@ fn label_text<'d, A>(item: &Item, data: Option<&'d NodeData<'_, A>>) -> &'d str 
     }
 }
 
+/// Что нужно лицу соты сверх её самой.
+struct Face<'o> {
+    /// Живые значения (подпрыгивание бейджа).
+    live: Live,
+    /// Прогресс (удержание) нарисован по контуру: подпись держится от него.
+    ring: bool,
+    /// Картинки поднятых лупой сот, лежащие выше (подпись и бейдж под них
+    /// не заходят).
+    above: &'o [(Pos2, f32)],
+}
+
 /// Содержимое соты: значок (или лицо шага, точки «Ещё»), отметка
-/// переключателя, бейдж, подпись (прогресс — по контуру, в меше сот; `ring`
-/// — он нарисован: подпись держится от него).
+/// переключателя, бейдж, подпись (прогресс — по контуру, в меше сот).
 fn paint_cell_face<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     item: &Item,
     cell: &Cell,
     data: Option<&NodeData<'_, A>>,
-    live: Live,
-    ring: bool,
+    face: &Face<'_>,
 ) {
+    let (live, ring, above) = (face.live, face.ring, face.above);
     let (p, st, k, a, f) = (sc.painter, sc.st, sc.k, cell.alpha, item.flags);
     let sd = cell.s * HEX_DRAW;
     let u = k * cell.scale;
@@ -889,9 +1483,11 @@ fn paint_cell_face<A>(
     // Значок и подпись дальних клеток поля бледнее (R14).
     let fg = mul(fg, a * cell.ink);
 
-    // Подпись (R2): внутри клетки под значком; значок тогда выше центра.
+    // Подпись (R2): внутри клетки под значком; значок тогда выше центра. У
+    // поля подпись показывает и лупа — клетки «рядом» (`g > 0,5`).
     let frame = sc.frame;
-    let reason = cell.hot || cell.focused || marked || (frame.filter_active && f.matched);
+    let reason =
+        cell.hot || cell.focused || marked || cell.g > NEAR_G || (frame.filter_active && f.matched);
     let show_label = !frame.collapsed
         && !f.open
         && cell.s >= LABEL_MIN_SIDE
@@ -913,7 +1509,7 @@ fn paint_cell_face<A>(
     // одной базовой линии; сам значок — по центру своих чернил.
     let icon_h = ICON_INK * st.icon_size * cell.scale;
     let fit = show_label
-        .then(|| fit_label(sc, cell, label_text(item, data), icon_h, ring))
+        .then(|| fit_label(sc, cell, label_text(item, data), icon_h, ring, above))
         .flatten();
     let ic = fit.as_ref().map_or(cell.c, |(ic, _)| *ic);
     // Чернила значка на месте — бейдж их обходит.
@@ -942,7 +1538,7 @@ fn paint_cell_face<A>(
             if matches_elsewhere > 0 {
                 let count = u32::try_from(matches_elsewhere).unwrap_or(u32::MAX);
                 let b = Badge::Count(count);
-                cell_badge(sc, cell.c, cell.s, b, u, icon_rect, a);
+                cell_badge(sc, cell.c, cell.s, b, u, icon_rect, a, above);
             }
         }
         ItemKind::Free { .. } => {}
@@ -953,18 +1549,34 @@ fn paint_cell_face<A>(
             match (d.kind(), glyph) {
                 (&NodeKind::Stepper { value, step, .. }, _) => {
                     let dim = mul(st.fg_dim, a * cell.ink);
-                    stepper_face(sc.tc, p, ic, sd * COS30, (value, step), u, (fg, dim));
+                    let rr = sd * COS30;
+                    // Знаки у краёв: под поднятой соседней сотой гаснут — оба
+                    // сразу (один «−» читался бы знаком числа).
+                    let sign = |dx: f32| {
+                        let size = Vec2::splat(stepper_sign_size(u) * 1.2);
+                        cover_fade(Rect::from_center_size(ic + vec2(dx, 0.0), size), above)
+                    };
+                    let signs = sign(-STEPPER_SIDE * rr).min(sign(STEPPER_SIDE * rr));
+                    let colors = (fg, dim);
+                    stepper_face(sc.tc, p, ic, rr, (value, step), u, colors, signs);
                 }
                 (_, Some(g)) => icon_ink_galley(p, ic, g, fg),
                 (_, None) => {}
             }
             if let NodeKind::Toggle { on } = *d.kind() {
                 let at = cell.c + vec2(0.0, TOGGLE_DY * sd);
-                toggle_mark(p, at, (3.0 * u).max(1.5), on, st, a * cell.ink);
+                let r = (3.0 * u).max(1.5);
+                let seen = cover_fade(
+                    Rect::from_center_size(at, Vec2::splat(2.0 * r + 2.0)),
+                    above,
+                );
+                if seen > 0.0 {
+                    toggle_mark(p, at, r, on, st, a * cell.ink * seen);
+                }
             }
             if let Some(b) = d.badge() {
                 let u = u * live::bump_scale(live.bump, BUMP_AMP);
-                cell_badge(sc, cell.c, cell.s, b, u, icon_rect, a);
+                cell_badge(sc, cell.c, cell.s, b, u, icon_rect, a, above);
             }
         }
     }
@@ -998,24 +1610,15 @@ fn paint_card<A>(
     );
     let line = mul(if focused { st.focus_ring } else { st.line }, fade);
     let feather = 1.0 / p.pixels_per_point().max(0.1);
-    let mut mesh = Mesh::default();
-    add_hex(&mut hp.path, &mut mesh, feather, c, sd, bg, line, STROKE);
-    if let Some(v) = live.ring {
-        let track = mul(st.line, PROGRESS_TRACK * fade);
-        add_progress(
-            &mut hp.path,
-            &mut mesh,
-            feather,
-            c,
-            sd,
-            v,
-            track,
-            mul(st.accent, fade),
-        );
+    if let Some(mesh) = pool_mesh(&mut hp.meshes, MESH_CARD) {
+        add_hex(&mut hp.path, mesh, feather, c, sd, bg, line, STROKE);
+        if let Some(v) = live.ring {
+            let track = mul(st.line, PROGRESS_TRACK * fade);
+            let fill = mul(st.accent, fade);
+            add_progress(&mut hp.path, mesh, feather, c, sd, v, track, fill);
+        }
     }
-    if !mesh.is_empty() {
-        p.add(egui::Shape::mesh(mesh));
-    }
+    flush_mesh(p, &hp.meshes, MESH_CARD);
 
     let e = easing::cubic_out(expand);
     let fg = mul(if hot { st.fg_hover } else { st.fg }, fade);

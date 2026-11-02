@@ -339,6 +339,30 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
     }
 }
 
+/// Центр лупы поля сот (R3, спайк С8): указатель в координатах слоя панели —
+/// только пока egui наводит **наш** виджет клетки поля (сота, циклический
+/// узел, свободный слот). Чип, хаб, список, перекрытие поля другим слоем
+/// (`Area`, окно, popup — тогда egui не наводит ни одну соту) и выключенная
+/// панель лупу не включают. Хит лупа не видит: регистрация уже прошла.
+fn lens_pointer(
+    ctx: &Context,
+    pui: &Ui,
+    opts: ViewOpts,
+    live: bool,
+    io: &input::Interactions,
+) -> Option<egui::Pos2> {
+    if opts.kind != ViewKind::HexField || !live {
+        return None;
+    }
+    io.hovered_key()
+        .filter(|k| matches!(k, TargetKey::Node(_) | TargetKey::Nav | TargetKey::Free(_)))?;
+    let p = ctx.input(|i| i.pointer.hover_pos())?;
+    let p = ctx
+        .layer_transform_from_global(pui.layer_id())
+        .map_or(p, |t| t * p);
+    p.is_finite().then_some(p)
+}
+
 /// Кадр панели в квадрате `place.square`: движок, клавиатура и AccessKit,
 /// ввод указателя, команды, рисование. Ничего не выделяет (это дело `show`).
 ///
@@ -598,6 +622,7 @@ pub(crate) fn panel<A: Clone>(
         .list()
         .filter(|_| !kin.hub_only)
         .map(|l| egui::Painter::new(ctx.clone(), list::layer(instance), l.card));
+    let lens = lens_pointer(&ctx, &pui, opts, enabled && place.interactive, &io);
     let pin = PaintInput {
         instance,
         style: &style,
@@ -615,6 +640,10 @@ pub(crate) fn panel<A: Clone>(
         focus: focused.then(|| inst.keys.roving().unwrap_or(TargetKey::Hub)),
         expand: place.expand,
         hold: inst.controls.hold_progress(),
+        lens,
+        lens_on: opts.lens,
+        parallax_on: opts.parallax,
+        speed,
     };
     extra.expand = paint::paint(
         &pui,

@@ -664,6 +664,9 @@ pub(super) fn badge_inline(
 
 /// Лицо шага в круге `c, rr`: значение по центру, «−» слева и «+» справа
 /// (половины формы — уменьшить/увеличить). Неизвестное значение — «—».
+/// `signs` — непрозрачность знаков (`0` — без них: их накрыла соседняя
+/// сота).
+#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
 pub(super) fn stepper_face(
     tc: &TextCell,
     painter: &Painter,
@@ -672,11 +675,15 @@ pub(super) fn stepper_face(
     value: (Option<f32>, f32),
     u: f32,
     (fg, dim): (Color32, Color32),
+    signs: f32,
 ) {
-    let size = ((11.0 * u).max(6.0) * 2.0).round() * 0.5;
+    let size = stepper_sign_size(u);
     value_text(tc, painter, c, value, size, fg, rr * 1.1);
     let inf = f32::INFINITY;
-    let side = rr * 0.72;
+    let side = rr * STEPPER_SIDE;
+    if signs <= 0.0 {
+        return;
+    }
     for (dx, sign) in [(-side, TEXT_MINUS), (side, TEXT_PLUS)] {
         text(
             tc,
@@ -686,10 +693,18 @@ pub(super) fn stepper_face(
             sign,
             size,
             None,
-            dim,
+            dim.gamma_multiply(signs.min(1.0)),
             inf,
         );
     }
+}
+
+/// Знаки «−»/«+» шага — на такой доле радиуса формы от центра.
+pub(super) const STEPPER_SIDE: f32 = 0.72;
+
+/// Кегль значения и знаков шага при масштабе `u` (полупункты).
+pub(super) fn stepper_sign_size(u: f32) -> f32 {
+    ((11.0 * u).max(6.0) * 2.0).round() * 0.5
 }
 
 #[cfg(test)]

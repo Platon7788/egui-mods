@@ -176,6 +176,11 @@ impl Interactions {
 struct Pass {
     instance: Id,
     hover: Option<TargetKey>,
+    /// egui наводит один из наших виджетов целей (самый верхний под
+    /// указателем — наш).
+    any_hovered: bool,
+    /// Прямоугольник виджета цели `hover`, если она зарегистрирована.
+    hover_rect: Option<Rect>,
     held: bool,
     pinned_seen: bool,
     out: Interactions,
@@ -207,6 +212,8 @@ pub(crate) fn register(
     let mut pass = Pass {
         instance,
         hover,
+        any_hovered: false,
+        hover_rect: None,
         held: false,
         pinned_seen: false,
         out: Interactions::default(),
@@ -308,6 +315,19 @@ pub(crate) fn register(
     if !pass.held {
         mem.press = None;
     }
+    // Углы ограничивающих прямоугольников: у сот прямоугольник соседа,
+    // зарегистрированного позже, накрывает верхний и нижний углы клетки, и
+    // egui наводит его виджет, хотя под указателем — другая наша цель. Раз
+    // самый верхний виджет под указателем — наш, чужого слоя и виджета выше
+    // нет: наведена цель `resolve`. Пока держат нажатие на нашем виджете —
+    // как у egui, только он (соседи во время тяги не подсвечиваются).
+    if pass.out.hovered.is_none()
+        && pass.any_hovered
+        && !pass.held
+        && let (Some(key), Some(rect)) = (pass.hover, pass.hover_rect)
+    {
+        pass.out.hovered = Some((key, rect));
+    }
     pass.out.pressing = mem.press.is_some();
     pass.out
 }
@@ -364,6 +384,10 @@ fn target(
     // подсвечиваются.
     if r.hovered() && pass.hover == Some(key) {
         pass.out.hovered = Some((key, rect));
+    }
+    pass.any_hovered |= r.hovered();
+    if pass.hover == Some(key) {
+        pass.hover_rect = Some(rect);
     }
 
     let down = r.is_pointer_button_down_on() || r.dragged();

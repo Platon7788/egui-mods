@@ -109,9 +109,7 @@ pub(crate) struct ViewOpts {
     pub(crate) slots: bool,
     #[cfg_attr(not(test), expect(dead_code, reason = "тяга поля — Task 9"))]
     pub(crate) pan: bool,
-    #[cfg_attr(not(test), expect(dead_code, reason = "лупа — Task 8"))]
     pub(crate) lens: bool,
-    #[cfg_attr(not(test), expect(dead_code, reason = "параллакс — Task 8"))]
     pub(crate) parallax: bool,
 }
 

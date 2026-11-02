@@ -165,6 +165,15 @@ pub(crate) struct PaintInput<'s, 'h> {
     pub(crate) expand: Option<bool>,
     /// Идущее удержание: цель и доля `0..=1` (кольцо внутри формы).
     pub(crate) hold: Option<(TargetKey, f32)>,
+    /// Центр лупы поля сот — указатель в координатах слоя, пока наведена
+    /// клетка поля (`place::lens_pointer`); `None` — лупа гаснет.
+    pub(crate) lens: Option<Pos2>,
+    /// `HexField::lens` и `HexField::parallax` (R3, R4).
+    pub(crate) lens_on: bool,
+    pub(crate) parallax_on: bool,
+    /// Скорость анимаций (времена стиля уже поделены на неё; время лупы —
+    /// константа `LENS_SECS`, делится здесь).
+    pub(crate) speed: f32,
 }
 
 /// Радиус подложки площади: вписанный круг квадрата (под ним кольцо, подписи
@@ -354,6 +363,8 @@ struct Scene<'p, 'f, 'r, 'a, A> {
     k: f32,
     /// Множитель выключенной панели.
     fade: f32,
+    /// Лупа и параллакс поля сот кадра (у других видов — нет).
+    lens: hex::FieldLens,
 }
 
 /// Доли анимаций кадра.
@@ -397,7 +408,13 @@ pub(crate) fn paint<A>(
     let painter = ui.painter();
     let tc = TextCell::new(std::mem::take(&mut mem.texts));
     tc.borrow_mut().begin(painter);
+    let lens = if inp.view == ViewKind::HexField {
+        hex::field_lens(ui.ctx(), &inp, &mut mem.hex)
+    } else {
+        hex::FieldLens::NONE
+    };
     let sc = Scene {
+        lens,
         painter,
         st: inp.style,
         inp: &inp,
@@ -864,7 +881,7 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
             match *d.kind() {
                 NodeKind::Stepper { value, step, .. } => {
                     let dim = mul(st.fg_dim, a);
-                    stepper_face(sc.tc, p, pos, rr, (value, step), u, (fg, dim));
+                    stepper_face(sc.tc, p, pos, rr, (value, step), u, (fg, dim), 1.0);
                 }
                 _ => icon(
                     sc.tc,

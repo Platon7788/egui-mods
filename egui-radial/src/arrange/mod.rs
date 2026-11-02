@@ -20,8 +20,8 @@ use crate::style::RadialStyle;
 mod hex;
 
 pub(crate) use hex::{
-    HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HexFieldArrangement, HexOrbitArrangement, Lens, far,
-    pan_offset,
+    HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HexFieldArrangement, HexOrbitArrangement, LENS_SECS,
+    Lens, far, lens, pan_offset, parallax,
 };
 
 /// Диаметр, для которого заданы метрики стиля (спека §4.2).

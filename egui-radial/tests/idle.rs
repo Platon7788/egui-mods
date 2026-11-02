@@ -24,8 +24,11 @@
 //!
 //! Список детей класса `Tiny` (§7.5, Task 21) — своя таблица на своей сцене
 //! (узкая док-полоса): открытие, закрытие, колесо, Esc, смена страницы при
-//! открытом списке, ввод в шаг строки, ↓ с прокруткой. Уход лупы
-//! (`HexField`) — этап 2.
+//! открытом списке, ввод в шаг строки, ↓ с прокруткой.
+//!
+//! Поле сот (этап 2) — таблица `idle_after_hex_triggers` на своей сцене
+//! (`HexField` в HUD 300 pt внизу справа): вход лупы и покой, уход, ход
+//! указателя между клетками.
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -1013,6 +1016,147 @@ fn idle_after_tiny_list_triggers() {
                 }
             }
             let _ = s.events.take();
+        }
+    }
+    assert!(fails.is_empty(), "простой нарушен:\n{}", fails.join("\n"));
+}
+
+// ---------------------------------------------------------------------------
+// Поле сот (этап 2): лупа `HexField` — HUD 300 pt внизу справа.
+
+/// Время включения и гашения лупы (R3), с.
+const A_LENS: f32 = 0.2;
+const HEX_C: Pos2 = Pos2::new(800.0, 420.0);
+/// Сторона клетки поля при 300 pt (`d / (3·√3)` зажата стилем: 34·300/480).
+const HEX_S: f32 = 34.0 * 300.0 / 480.0;
+
+/// Центр клетки поля `(q, r)`.
+fn hex_cell(q: f32, r: f32) -> Pos2 {
+    HEX_C + vec2(HEX_S * 1.732_050_8 * (q + r * 0.5), 1.5 * HEX_S * r)
+}
+
+struct HexScene {
+    rig: Rig,
+    animate: bool,
+    state: RefCell<RadialState>,
+}
+
+impl HexScene {
+    fn new(animate: bool) -> Self {
+        Self {
+            rig: Rig::new(WIDE).warmed_up(),
+            animate,
+            state: RefCell::default(),
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let _ = ui.interact(
+            ui.max_rect(),
+            Id::unique("idle-hex-world"),
+            Sense::CLICK | Sense::DRAG,
+        );
+        let mut r = Radial::new();
+        for i in 0..20u32 {
+            r.push(Node::new(format!("Сота {i}"), i).id(("hx", i)));
+        }
+        let ctx = ui.ctx().clone();
+        let _ = egui_radial::HexField::new("idle-hex")
+            .size(Size::Fixed(300.0))
+            .anchor(HEX_C)
+            .animate(self.animate)
+            .show_hud(
+                &ctx,
+                Id::unique("idle-hex-layer"),
+                &r,
+                &mut self.state.borrow_mut(),
+            );
+    }
+
+    fn frame(&self, events: Vec<Event>) -> FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    fn calm(&self) -> bool {
+        (0..=ANIM_BUDGET).any(|_| self.frame(vec![]).repaint_delay() == Duration::MAX)
+    }
+
+    fn to(&self, p: Pos2) {
+        let _ = self.frame(vec![Event::PointerMoved(p)]);
+    }
+}
+
+struct HexRow {
+    name: &'static str,
+    anim: f32,
+    setup: fn(&HexScene),
+    trigger: fn(&HexScene),
+}
+
+fn hex_rows() -> Vec<HexRow> {
+    vec![
+        HexRow {
+            name: "lens_enter_rest",
+            anim: A_LENS,
+            setup: |s| s.to(pos2(400.0, 300.0)),
+            trigger: |s| s.to(hex_cell(1.0, 0.0)),
+        },
+        HexRow {
+            name: "lens_leave",
+            anim: A_LENS,
+            setup: |s| s.to(hex_cell(1.0, 0.0)),
+            trigger: |s| s.to(pos2(400.0, 300.0)),
+        },
+        HexRow {
+            name: "lens_move_between_cells",
+            anim: A_NONE,
+            setup: |s| s.to(hex_cell(1.0, 0.0)),
+            trigger: |s| {
+                for p in [hex_cell(0.5, 0.0), hex_cell(0.0, 0.0), hex_cell(0.0, 1.0)] {
+                    s.to(p);
+                }
+            },
+        },
+    ]
+}
+
+/// Лупа поля просит кадры только пока растёт или гаснет (0,2 с);
+/// неподвижный указатель и ход по полю на полной силе — кадры самого egui.
+#[test]
+fn idle_after_hex_triggers() {
+    let mut fails = Vec::new();
+    for animate in [false, true] {
+        for row in hex_rows() {
+            let anim = if animate {
+                (row.anim * 60.0).ceil() as usize
+            } else {
+                0
+            };
+            let limit = anim + EGUI_SLACK;
+            let s = HexScene::new(animate);
+            assert!(s.calm(), "«{}»: сцена не успокоилась", row.name);
+            (row.setup)(&s);
+            if !s.calm() {
+                fails.push(format!("«{}»: подготовка не успокоилась", row.name));
+                continue;
+            }
+            (row.trigger)(&s);
+            let idle_after = (1..=limit).find(|_| s.frame(vec![]).repaint_delay() == Duration::MAX);
+            match idle_after {
+                None => fails.push(format!(
+                    "«{}» (анимация {animate}): кадры идут дольше {limit}",
+                    row.name
+                )),
+                Some(n) => {
+                    // Анимированный триггер действительно анимирует лупу.
+                    if animate && row.anim > 0.0 && n <= EGUI_SLACK {
+                        fails.push(format!("«{}»: лупа не анимировалась ({n})", row.name));
+                    }
+                    if (0..3).any(|_| s.frame(vec![]).repaint_delay() != Duration::MAX) {
+                        fails.push(format!("«{}»: снова кадр", row.name));
+                    }
+                }
+            }
         }
     }
     assert!(fails.is_empty(), "простой нарушен:\n{}", fails.join("\n"));

@@ -91,19 +91,14 @@ pub(crate) const HEX_CHIP_RADIUS: f32 = 194.0;
 /// Чипы `HexField` — дальше центра клетки на столько, pt при 480 (R13).
 pub(crate) const FIELD_CHIP_GAP: f32 = 80.0;
 /// Ширина лупы `σ`, pt при 480 (R3).
-#[cfg_attr(not(test), expect(dead_code, reason = "лупа и параллакс — Task 8"))]
 pub(crate) const LENS_SIGMA: f32 = 68.0;
 /// Прирост масштаба картинки в центре лупы (R3).
-#[cfg_attr(not(test), expect(dead_code, reason = "лупа и параллакс — Task 8"))]
 pub(crate) const LENS_GAIN: f32 = 0.55;
 /// Наибольший сдвиг картинки от указателя, pt при 480 (R3).
-#[cfg_attr(not(test), expect(dead_code, reason = "лупа и параллакс — Task 8"))]
 pub(crate) const LENS_SHIFT: f32 = 11.0;
 /// Время включения и гашения лупы, с (R3).
-#[expect(dead_code, reason = "лупа — Task 8")]
 pub(crate) const LENS_SECS: f32 = 0.2;
 /// Доля смещения указателя от центра, на которую едет картинка (R4).
-#[cfg_attr(not(test), expect(dead_code, reason = "лупа и параллакс — Task 8"))]
 pub(crate) const PARALLAX: f32 = 0.07;
 /// Наибольшая длина сдвига поля, pt при 480 (R7).
 pub(crate) const PAN_LIMIT: f32 = 92.0;
@@ -194,7 +189,6 @@ impl Lens {
 /// самого указателя: картинка не прыгает, когда указатель проходит центр
 /// клетки, и сота под указателем его не теряет (оракул R4). `strength = 0` и
 /// мусор → [`Lens::NONE`].
-#[cfg_attr(not(test), expect(dead_code, reason = "лупа и параллакс — Task 8"))]
 #[must_use]
 pub(crate) fn lens(cell: Pos2, pointer: Pos2, k: f32, strength: f32) -> Lens {
     let to = cell - pointer;
@@ -219,7 +213,6 @@ pub(crate) fn lens(cell: Pos2, pointer: Pos2, k: f32, strength: f32) -> Lens {
 
 /// Параллакс картинки (R4): `(указатель − центр квадрата) · 0,07 · (1 − g) ·
 /// сила`. Мусор → ноль.
-#[cfg_attr(not(test), expect(dead_code, reason = "лупа и параллакс — Task 8"))]
 #[must_use]
 pub(crate) fn parallax(pointer: Pos2, center: Pos2, g: f32, strength: f32) -> Vec2 {
     let v = pointer - center;
