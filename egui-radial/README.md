@@ -4,13 +4,14 @@ Circular and honeycomb panels for [egui](https://github.com/emilk/egui): a ring
 of round nodes around a hub, a HUD that floats over a live world without
 stealing its input, a popup palette at the pointer.
 
-Stage 1 delivers **`Orbit`** (the ring layout) with all four placements. The
+Stages 1 and 2 deliver **`Orbit`** (the ring layout) and the honeycomb views
+**`HexOrbit`** and **`HexField`**, all with the same four placements. The
 planned next stages reuse the same engine, model, input and accessibility code:
 
 | Stage | View | State |
 |-------|------|-------|
 | 1 | `Orbit` (ring of nodes around a hub) | done |
-| 2 | `HexOrbit` / `HexField` (honeycomb ring and pannable field) | planned |
+| 2 | `HexOrbit` / `HexField` (honeycomb ring and pannable field) | done |
 | 3 | `Fan` (arc anchored in a corner) | planned |
 | 4 | `Wheel` (pie menu with a swipe gesture) | planned |
 
@@ -150,6 +151,145 @@ for event in &out.events {
 | `show_hud(ctx, hud_id, ..)` | **no** | own layer | no (permanent) | `Off` | game HUD, quick actions |
 | `show_popup(ctx, anchor, open, ..)` | **no** | own layer, above HUDs | Esc, outside click, action | `Manual` | palette at the pointer |
 
+## Honeycomb views: `HexOrbit` and `HexField`
+
+Two more views over the same engine, model, state, output, size classes,
+focus, AccessKit and the four placements (`show`, `show_in`, `show_hud`,
+`show_popup`). They have **the same core builders as `Orbit`** (`style`, `size`,
+`selection`, `labels`, `capacity`, `filter`, `animate`, `hub`, `focus`, `host`,
+`movable`, `pinning`, ... and `forget`) and a few of their own. Cells are
+regular hexagons, point up; hit-testing is exact on the hexagon.
+
+| | `HexOrbit` | `HexField` |
+|---|---|---|
+| Layout | 12 cells around a hexagonal hub card | up to 37 cells, `ring(0..=3)` from the centre |
+| Hub | the card: glyph, title and hint of the hovered / selected node; a collapsed panel is one card with the `Hub` status | none: the centre cell is the first node |
+| Own builders | `slots(bool)` | `slots(bool)`, `pan(bool)`, `lens(bool)`, `parallax(bool)` |
+| Title and hint | in the hub card | status line at the bottom, like `Orbit` |
+| Keys | arrows walk the ring, like `Orbit` | arrows move to the neighbour in that direction |
+
+```rust
+use egui_radial::{HexField, Node, Radial, RadialEvent, RadialId, RadialState};
+
+# fn f(ui: &mut egui::Ui, state: &mut RadialState, names: &[&str], added: &mut Vec<usize>) {
+let mut radial: Radial<'_, usize> = Radial::new();
+for (i, name) in names.iter().enumerate() {
+    radial.push(Node::new(*name, i).id(("tool", i)));
+}
+
+let out = HexField::new("tools")
+    .slots(true) // free cells become buttons
+    .pan(true)   // drag the field (off by default)
+    .show(ui, &radial, state);
+
+for event in out.events {
+    match event {
+        RadialEvent::Action(_tool) => { /* run it */ }
+        RadialEvent::SlotRequested(k) => {
+            // the app adds a node and pins it to position k
+            let new_index = names.len() + added.len();
+            added.push(new_index);
+            if state.slots.len() <= k {
+                state.slots.resize(k + 1, None);
+            }
+            state.slots[k] = Some(RadialId::new(("tool", new_index)).value());
+        }
+        _ => {}
+    }
+}
+# }
+```
+
+`HexOrbit` is used the same way (`HexOrbit::new("tools").slots(true)`); it has
+no `pan`, `lens` or `parallax`.
+
+**Positions and slots.** A cell position is its fixed index: `HexOrbit` 0..12
+on `ring(2)` from the top clockwise; `HexField` 0..37 - the centre, then
+`ring(1)`, `ring(2)`, `ring(3)` from the top clockwise. Nodes fill positions in
+order; with pages the cycling "More" node takes position `capacity - 1`.
+`RadialState::slots[k] = Some(id)` pins a node to position `k` (this works with
+or without `slots(true)`; unknown ids become empty slots). Empty positions are
+drawn as dashed placeholders. Without `slots(true)` they are decoration and
+pass input to the world; with `slots(true)` each empty position below
+`capacity` is a target: a press, Enter or an AccessKit click sends
+`RadialEvent::SlotRequested(k)` (role `Button`, "Free slot"), and the app adds
+the node and writes `state.slots[k]`. The field shows as many rings as fit the
+diameter: 37 cells from 220 pt, 19 at 160, 7 at 100.
+
+**Lens and parallax (`HexField`, on by default).** While the pointer is over a
+cell of the field, the picture of the cells near the pointer grows by up to
+55 % and is pushed away from the pointer, nearby cells show their labels, the
+dimming of far cells is lifted for the raised ones, and the whole field leans
+slightly towards the pointer (parallax: 7 % of the pointer's offset from the
+field centre; the cell under the pointer barely moves). Lens and parallax fade
+in and out in 0.2 s, ask for frames only while that runs (a still pointer over
+the field costs 0 frames) and **never change hit-testing**: a click always goes
+to the cell under the point by its resting shape, and at full strength the drawn
+cell under the pointer contains the pointer. `lens(false)` and `parallax(false)`
+switch them off independently (parallax keeps the lens strength as its
+envelope). There is no lens over chips, the hub, the `Tiny` list, another layer
+covering the field, or in a disabled panel.
+
+**Panning (`pan(true)`, off by default).** The field can be dragged from empty
+space, a cell, the cycling node or a free slot (not from a chip or a list row).
+The drag starts when the pointer moves farther from the press than egui's
+`InputOptions::max_click_dist`; a smaller movement is a click, and a long still
+press is not a drag. The field follows the hand from the press point.
+`RadialState::pan` holds the offset in points of the 480 pt scale (on screen
+`pan * diameter / 480`), clamped to 92. A drag does not run the cell's action,
+cancels a `hold_to_confirm` (`HoldCancelled`) and, while it lasts, there is no
+lens and no hover highlight. A double click on empty space and Home return the
+field to zero with a 0.5 s animation (curve `cubic-bezier(.2,.8,.2,1)`, divided
+by the animation speed); changing `state.pan` from the app is animated the same
+way. Moving the focus with arrows to a cell outside the square pans the field
+just enough to show it. A **filter** also shifts the field towards the first
+match (0.6 of its offset, even with `pan(false)`) and returns it when the filter
+is cleared, if the field has not been touched since.
+
+**With `pan(true)` the whole square is a drawn element**: it absorbs presses,
+drags and the wheel (the wheel over a stepper with `wheel_step` still steps),
+`RadialOutput::pointer_over` is `true` over it, and there is **no pass-through
+to the world under the empty part of the field**. In `show` / `show_in` the
+panel strips the frame's `MouseWheel` events there; an `egui::Scene` that
+contains the panel reads the wheel before the panel does, and that cannot be
+undone. A click on the empty part closes chips; a drag does not.
+
+**Ignored by `HexField`:** there is no hub, so `collapsed`, `movable` and
+`pinning` do nothing (also in the `Hub` size class). Keyboard entry is an
+invisible Tab stop on the centre cell that has no pointer hit area (the mouse
+never sees it; Tab, Enter, Space and AccessKit work). A collapsed HUD
+occupies the layout hub of its view. The `Hub` size class draws one hexagonal
+hub button (`HubClicked`). The field is clipped to the square: a cell outside
+it is neither drawn nor registered.
+
+**Keyboard.** `HexOrbit`: Left/Up and Right/Down walk the ring, Home/End jump
+to the ends, Enter/Space choose or open, Esc closes chips - as for `Orbit`.
+`HexField`: each arrow moves to the nearest cell in that direction (within about
++-63 degrees; ties go to the cell nearer the remembered column, then to the
+right). Left / Right go along the row, Up / Down zigzag along a column, so all
+six neighbours are reachable. Home goes to the centre cell (and returns the
+field to zero), End to the last position. Enter / Space choose; on a free slot
+with `slots(true)` they send `SlotRequested`.
+
+**Looks.** Labels are inside the cell, under the glyph (shortened with an
+ellipsis, dropped when they do not fit; the full title is in the status line or
+the hub card). A badge sits inside the cell; progress and the indicator run
+along the cell outline (2 pt, from the top vertex clockwise); `hold_to_confirm`
+replaces it while holding. Far cells (more than ~150 pt from the centre at 480)
+are smaller and paler in glyph and label, but keep fill and outline. Chips of a
+`HexOrbit` open on an arc of radius 194 pt (at 480) around the centre; chips of a
+`HexField` on a circle of `|c| + 80` around the shifted field centre, and move
+with the field. The progress ring of round `Orbit` nodes follows the same speed
+law since stage 2: the fill speed is constant, so the duration is proportional
+to the change (about 1.2 s for a full circle, clamped to 0.12..1.2 s) and a new
+target continues from the value currently shown.
+
+**Do not overwrite the state every frame.** The panel clamps `state.pan` (and
+`selected`, `open`, `page`, `slots`) to what is valid and asks for a frame when
+it had to change it. An app that writes garbage into them **every** frame, or
+copies them back from a source that is not updated from `state`, makes an
+endless clamp-and-repaint loop. Write the state only when your data changes.
+
 ## Model
 
 `Radial<'a, A>` holds top-level `Node<'a, A>`; a node may have `Child<'a, A>`
@@ -229,7 +369,7 @@ popup) and the helpers `has_events()` and `bring_to_front(ctx)`.
 | `Pinned(anchor)` / `Unpinned` | HUD snapped to / left an anchor |
 | `DockRequested` | the `dock_request_key` shortcut was pressed |
 | `HoldProgress { id, t }` / `HoldCancelled { id }` | `hold_to_confirm` progress and cancel |
-| `SlotRequested(n)` | reserved for stage 2 (`HexField` slots) |
+| `SlotRequested(n)` | a free cell at position `n` was pressed (`HexOrbit` / `HexField` with `slots(true)`); see [Honeycomb views](#honeycomb-views-hexorbit-and-hexfield) |
 
 Events carry `RadialId`, not `u64`; `RadialState` stores `u64`.
 
@@ -561,8 +701,14 @@ checks for panics, non-finite shapes and growth of live memory.
   `Areas` entry of every HUD/popup/list layer forever, with no API to drop
   them. A fresh `hud_id` per session therefore still leaks a small fixed amount
   inside egui; reuse ids where possible.
-- Stages 2-4 views (`HexOrbit`, `HexField`, `Fan`, `Wheel`) and `SlotRequested`
-  are not implemented yet.
+- Stages 3-4 views (`Fan`, `Wheel`) are not implemented yet.
+- Honeycomb views (see [their section](#honeycomb-views-hexorbit-and-hexfield)):
+  pinning ghosts of a collapsed `HexOrbit` HUD are drawn as circles of the hub
+  size (stage 3, together with `Fan`); a hovered placeholder costs one
+  allocation per frame with `lens(false)`; with `pan(true)` hovering the empty
+  part of the square shifts the field by up to ~14 pt (lens and parallax work
+  over the whole square) and the parallax stays on while dragging; the `Tiny`
+  child list under a layer transform is not verified.
 - `Orbit::movable`, `host`, `placement`, `pinning` and `dock_request_key` apply to `show_hud` only.
 
 ## Performance budget
@@ -620,15 +766,16 @@ Details and the full tables are in section 8 of `docs/RADIAL-PERF.md`.
 cargo run --release -p egui-radial --example radial-demo
 ```
 
-Tabs: orbit navigation (U1/U2), two HUDs over a radar (U8), a palette on
-Ctrl+Space (U3), a narrow dock panel with all size classes (U7), and panels in a
-host tab with movable pinned positions. The demo requests no frames of its own
+Tabs: orbit navigation (U1/U2), honeycomb ring and field (`hexorbit`,
+`hexfield`), two HUDs over a radar (U8), a palette on Ctrl+Space (U3), a narrow
+dock panel with all size classes (U7), and panels in a host tab with movable
+pinned positions. The demo requests no frames of its own
 (the frame counter stands still while idle). Environment variables for
 reproducible screenshots:
 
 | Variable | Meaning |
 |----------|---------|
-| `RADIAL_DEMO_TAB=hud\|popup\|dock\|host` | start tab (default: orbit) |
+| `RADIAL_DEMO_TAB=hexorbit\|hexfield\|hud\|popup\|dock\|host` | start tab (default: orbit) |
 | `RADIAL_DEMO_PACK=<id>`, `RADIAL_DEMO_LIGHT=1` | theme pack / first light pack |
 | `RADIAL_DEMO_FILTER=<text>` | filter string |
 | `RADIAL_DEMO_COLLAPSED=1`, `RADIAL_DEMO_HUD_COLLAPSED=1` | collapsed orbit / HUD |
@@ -643,6 +790,10 @@ reproducible screenshots:
 | `RADIAL_DEMO_PINMODE=off\|corners\|grid` | pinning mode (default: nine anchors) |
 | `RADIAL_DEMO_DOCK_OPEN=q.bag`, `RADIAL_DEMO_TAB_OPEN=q.bag` | open the "Bag" (14 children; a list in the `Tiny` class) in the dock / host tab |
 | `RADIAL_DEMO_TAB_D=<pt>`, `RADIAL_DEMO_TAB_PIN=tl\|tr\|bl\|br`, `RADIAL_DEMO_HUD_D=<pt>` | host-tab HUD size and corner, autobattle HUD size (180 / 190 - `Tiny`) |
+| `RADIAL_DEMO_SLOTS=1`, `RADIAL_DEMO_PAN=1`, `RADIAL_DEMO_LENS=0`, `RADIAL_DEMO_PARALLAX=0` | honeycomb tabs: free slots / field drag on, lens / parallax off |
+| `RADIAL_DEMO_HEX_CAPACITY=<1..12>`, `RADIAL_DEMO_FIELD_CAPACITY=<1..37>`, `RADIAL_DEMO_HEX_PAN=x,y` | honeycomb capacity, initial field offset (pt at 480) |
+| `RADIAL_DEMO_HEX_OPEN`, `RADIAL_DEMO_HEX_SELECT`, `RADIAL_DEMO_FIELD_OPEN`, `RADIAL_DEMO_FIELD_SELECT` | open / select a node in `HexOrbit` / `HexField` |
+| `RADIAL_DEMO_HUD_HEX=1`, `RADIAL_DEMO_DOCK_VIEW=hexorbit\|hexfield` | the autobattle HUD / the dock panel as honeycomb |
 
 The README snippets are compile-checked as doc-tests of the crate
 (`cargo test -p egui-radial --all-features --doc`).
