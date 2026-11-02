@@ -29,6 +29,7 @@ mod paint;
 mod place;
 pub mod state;
 pub mod style;
+mod view;
 
 pub use engine::events::{RadialEvent, RadialOutput};
 pub use geom::Class;

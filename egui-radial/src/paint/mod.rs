@@ -53,6 +53,7 @@ use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
 use crate::geom::{self, Class, Shape};
 use crate::model::{Badge, Hub, Labels, NodeData, NodeKind, Radial, RadialId, Selection};
 use crate::style::RadialStyle;
+use crate::view::ViewKind;
 
 use text::{TextCache, TextCell, icon, stepper_face};
 
@@ -137,6 +138,12 @@ pub(crate) struct PaintInput<'s, 'h> {
     pub(crate) list_style: Option<&'s RadialStyle>,
     pub(crate) square: Rect,
     pub(crate) class: Class,
+    /// Какой вид рисуется.
+    #[expect(
+        dead_code,
+        reason = "читает рисование сотовых видов (следующие задачи)"
+    )]
+    pub(crate) view: ViewKind,
     pub(crate) labels: Labels,
     pub(crate) selection: Selection,
     /// Панель и родительский `Ui` включены.

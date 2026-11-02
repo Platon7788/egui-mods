@@ -20,7 +20,7 @@ use egui::{Align2, Context, Id, Rect, Ui, UiBuilder, Vec2, vec2};
 use egui_mods_core::sanitize::{finite_or, non_negative_or, positive_or};
 
 use crate::RadialOutput;
-use crate::arrange::{self, OrbitArrangement, Params};
+use crate::arrange::{self, Arrangement, Params};
 use crate::engine::Engine;
 use crate::engine::a11y::{self, PanelRole};
 use crate::engine::command::Command;
@@ -30,10 +30,10 @@ use crate::engine::input::{self, InputMemory, InputOptions};
 use crate::engine::keys::{self, KeyInput, KeyMemory};
 use crate::geom::{self, Class};
 use crate::model::{Focus, Radial};
-use crate::orbit::Orbit;
 use crate::paint::{self, PaintInput, PaintMemory};
 use crate::state::RadialState;
 use crate::style::RadialStyle;
+use crate::view::{Core, ViewOpts, arrangement};
 
 /// Наибольший диаметр (защита от враждебных чисел).
 const MAX_DIAMETER: f32 = 16384.0;
@@ -112,8 +112,8 @@ struct Instance {
 /// Анимация разрешена: билдер `animate(true)` и `anim_secs` не нулевой.
 /// Нулевой (или отрицательный) `anim_secs` `normalized` заменил бы
 /// умолчанием, поэтому смотрим на исходный стиль.
-fn animation_on(orbit: &Orbit<'_>, base: &RadialStyle) -> bool {
-    orbit.animate && !(base.anim_secs.is_finite() && base.anim_secs <= 0.0)
+fn animation_on(core: &Core<'_>, base: &RadialStyle) -> bool {
+    core.animate && !(base.anim_secs.is_finite() && base.anim_secs <= 0.0)
 }
 
 /// Как размещение показывает панель в этом кадре.
@@ -148,14 +148,14 @@ pub(crate) struct Place {
 impl Place {
     /// Встроенное размещение в квадрате `square`; список детей класса
     /// `Tiny` — в окне `screen` (`ctx.content_rect()`).
-    pub(crate) fn inline(orbit: &Orbit<'_>, square: Rect, screen: Rect) -> Self {
+    pub(crate) fn inline(core: &Core<'_>, square: Rect, screen: Rect) -> Self {
         Self {
             square,
             role: PanelRole::Navigation,
             chip_bounds: square,
             list_bounds: screen,
-            focus: orbit.focus.unwrap_or(Focus::Tab),
-            request_focus: orbit.request_focus,
+            focus: core.focus.unwrap_or(Focus::Tab),
+            request_focus: core.request_focus,
             escape_unfocused: false,
             hub_closes: false,
             interactive: true,
@@ -167,7 +167,7 @@ impl Place {
     /// Слой над миром (HUD, popup): чипы прижаты к `content`, остальное —
     /// как у встроенных; особенности popup задаёт он сам поверх.
     pub(crate) fn layer(
-        orbit: &Orbit<'_>,
+        core: &Core<'_>,
         square: Rect,
         content: Rect,
         role: PanelRole,
@@ -178,7 +178,7 @@ impl Place {
             chip_bounds: content,
             list_bounds: content,
             focus,
-            ..Self::inline(orbit, square, content)
+            ..Self::inline(core, square, content)
         }
     }
 }
@@ -221,7 +221,8 @@ impl Default for Extra {
 /// Неизменный вход кадра панели (после первого `Engine::run`).
 struct Pass<'p, 'a, 'r, A> {
     ctx: &'p Context,
-    orbit: &'p Orbit<'a>,
+    core: &'p Core<'a>,
+    arr: &'static dyn Arrangement,
     place: &'p Place,
     instance: Id,
     radial: &'p Radial<'r, A>,
@@ -247,7 +248,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
     ) -> bool {
         !cmds.is_empty()
             && inst.engine.run_more(
-                &OrbitArrangement,
+                self.arr,
                 self.params,
                 self.radial,
                 state,
@@ -277,7 +278,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
         keys::request(ctx, kin);
         keys::before(
             ctx,
-            &OrbitArrangement,
+            self.arr,
             self.radial,
             &inst.engine,
             &mut inst.keys,
@@ -318,8 +319,8 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
                 .filter(|_| focused_before)
                 .map(|k| input::widget_id(self.instance, k)),
             armed: inst.controls.armed(ctx.input(|i| i.time)),
-            hub_badge: self.orbit.hub.badge,
-            hub_progress: self.orbit.hub.progress,
+            hub_badge: self.core.hub.badge,
+            hub_progress: self.core.hub.progress,
             list: inst.engine.list().is_some(),
         };
         let io = input::register(
@@ -349,7 +350,8 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
 /// свежему кадру) → регистрация целей (клик, Enter/Space на хабе) → команды
 /// указателя → roving к итоговому кадру → рисование.
 pub(crate) fn panel<A: Clone>(
-    orbit: &Orbit<'_>,
+    core: &Core<'_>,
+    opts: ViewOpts,
     ui: &mut Ui,
     instance: Id,
     place: &Place,
@@ -384,16 +386,16 @@ pub(crate) fn panel<A: Clone>(
     }
 
     let d = square.width();
-    let class = geom::class_with_min(d, orbit.size.min(), inst.class);
+    let class = geom::class_with_min(d, core.size.min(), inst.class);
     inst.class = Some(class);
-    let base = orbit
+    let base = core
         .style
         .clone()
         .unwrap_or_else(|| RadialStyle::from_visuals(ui.visuals()));
     let mut style = arrange::scaled_style(&base, d);
     // Скорость анимаций: делим времена (смысловые длительности — удержание,
     // окно AccessKit — живут не в стиле и не меняются).
-    let speed = orbit
+    let speed = core
         .animation_speed
         .map_or(style.anim_speed, crate::style::sanitize_speed);
     style.anim_secs /= speed;
@@ -407,12 +409,14 @@ pub(crate) fn panel<A: Clone>(
         list_bounds: place.list_bounds,
         pan: state.pan,
     };
-    let fin = FrameInput::new(orbit.capacity, orbit.filter)
-        .with_selection(orbit.selection)
+    let fin = FrameInput::new(core.capacity, core.filter)
+        .with_selection(core.selection)
         .with_class(class);
+    let arr = arrangement(opts.kind);
     let p = Pass {
         ctx: &ctx,
-        orbit,
+        core,
+        arr,
         place,
         instance,
         radial,
@@ -425,31 +429,25 @@ pub(crate) fn panel<A: Clone>(
     let mut extra = Extra::default();
     if place.interactive {
         // Колесо над списком прошлого кадра — прокрутка до раскладки этого.
-        list::wheel(&ctx, &mut inst.engine, instance, radial, orbit.wheel_step);
+        list::wheel(&ctx, &mut inst.engine, instance, radial, core.wheel_step);
     }
-    let mut changed = inst.engine.run(
-        &OrbitArrangement,
-        &params,
-        radial,
-        state,
-        &fin,
-        &[],
-        &mut out.events,
-    );
+    let mut changed = inst
+        .engine
+        .run(arr, &params, radial, state, &fin, &[], &mut out.events);
     if place.reset {
         // Чипы прошлого показа не доигрываются.
         inst.engine.end_closing();
     }
     // В выключенном родительском `Ui` egui кликов виджетам не даёт: панель
     // рисуется приглушённо и команд не исполняет сама.
-    let enabled = p.orbit.enabled && ui.is_enabled();
+    let enabled = p.core.enabled && ui.is_enabled();
     let mut kin = KeyInput {
         hub: input::widget_id(instance, TargetKey::Hub),
         focus: place.focus,
         request_focus: place.request_focus,
         enabled,
         hub_only: p.hub_only(&inst.engine),
-        shortcuts: orbit.shortcuts,
+        shortcuts: core.shortcuts,
         // Открытый список закрывается Esc и без фокуса панели, если фокуса
         // нет ни у кого (как меню).
         escape_unfocused: place.escape_unfocused || inst.engine.list().is_some(),
@@ -482,7 +480,7 @@ pub(crate) fn panel<A: Clone>(
     let mut io = input::Interactions::default();
     let mut focused = false;
     if place.interactive {
-        let backdrop = (orbit.backdrop && !kin.hub_only).then(|| {
+        let backdrop = (core.backdrop && !kin.hub_only).then(|| {
             Rect::from_center_size(
                 square.center(),
                 Vec2::splat(2.0 * paint::backdrop_radius(&style, d)),
@@ -517,7 +515,7 @@ pub(crate) fn panel<A: Clone>(
         // Чипы закрываются нажатием основной кнопкой вне панели (спека §7.5;
         // тот же признак «не досталось ни одному виджету панели», что у
         // popup). Popup закрывается целиком — у него это его правило.
-        if orbit.close_chips_on_click_outside
+        if core.close_chips_on_click_outside
             && enabled
             && !place.hub_closes
             && primary
@@ -539,7 +537,7 @@ pub(crate) fn panel<A: Clone>(
             focused,
             roving: inst.keys.roving(),
             pressed: inst.input.pressed_target(),
-            wheel_step: orbit.wheel_step,
+            wheel_step: core.wheel_step,
         };
         let hold_frame = controls::after_register(
             &ctx,
@@ -598,12 +596,13 @@ pub(crate) fn panel<A: Clone>(
         list_style: list_style.as_ref(),
         square,
         class,
-        labels: orbit.labels,
-        selection: orbit.selection,
+        view: opts.kind,
+        labels: core.labels,
+        selection: core.selection,
         enabled,
-        animate: animation_on(orbit, &base),
-        backdrop: orbit.backdrop,
-        hub: &orbit.hub,
+        animate: animation_on(core, &base),
+        backdrop: core.backdrop,
+        hub: &core.hub,
         hovered: io.hovered_key(),
         focus: focused.then(|| inst.keys.roving().unwrap_or(TargetKey::Hub)),
         expand: place.expand,
@@ -628,7 +627,7 @@ pub(crate) fn panel<A: Clone>(
     out.class = class;
     out.focused = focused;
     out.instance = instance;
-    let show = registry::Show::of(&ctx, orbit.memory_ttl);
+    let show = registry::Show::of(&ctx, core.memory_ttl);
     // Запись — на место, показ — в реестр окна, попутно уборка ушедших.
     ctx.data_mut(|d| registry::put_back(d, instance, inst, show));
     (out, extra)

@@ -33,9 +33,9 @@ use crate::engine::a11y::PanelRole;
 use crate::engine::events::RadialEvent;
 use crate::geom::Class;
 use crate::model::{Focus, Radial};
-use crate::orbit::Orbit;
 use crate::state::RadialState;
 use crate::style::RadialStyle;
+use crate::view::{Core, View};
 
 use super::pin::{self, Anchor, Host, Pinning, Placement};
 use super::{Place, layer, panel, place_square};
@@ -73,266 +73,247 @@ struct Drag {
     unpinned: bool,
 }
 
-impl Orbit<'_> {
-    /// Постоянная панель в своём слое над миром (спека §6, §6.1, U5/U8).
-    ///
-    /// `hud_id` — `Id` экземпляра и слоя (соль `Orbit::new` не участвует);
-    /// для нескольких сессий или вкладок включите в него их номер. Слой —
-    /// `LayerId::new(order, hud_id)` ([`Self::order`]; по умолчанию
-    /// `Foreground`, у рамки `Host::Rect` — `Middle`). Ничего не выделяет;
-    /// клики, тяга и колесо над пустым местом уходят миру, над узлами —
-    /// поглощаются (колесо тоже). `ctx.is_pointer_over_egui()` истинен только
-    /// над нарисованным; надёжнее [`RadialOutput::pointer_over`].
-    ///
-    /// Рамка — [`Self::host`] (по умолчанию окно, `ctx.content_rect()`):
-    /// панель обрезается по ней, перенос и прижим ограничены ею. Положение —
-    /// центр квадрата: `RadialState::placement` (относительно рамки, не
-    /// зависит от её размера), иначе [`Self::placement`], иначе
-    /// [`Self::anchor`], иначе [`Self::align`] в рамке; к двум последним —
-    /// [`Self::offset`]. Квадрат прижимается к рамке целиком. Фокус по
-    /// умолчанию `Focus::Off`. Роль AccessKit корня — `Toolbar`. Приложение
-    /// вызывает `show_hud` каждый кадр, пока HUD показан; скрытая вкладка —
-    /// не вызывать (состояние остаётся).
-    pub fn show_hud<A: Clone>(
-        self,
-        ctx: &Context,
-        hud_id: Id,
-        radial: &Radial<'_, A>,
-        state: &mut RadialState,
-    ) -> RadialOutput<A> {
-        let instance = hud_id;
-        let order = self.order.unwrap_or(match self.host {
-            Host::Rect(_) => Order::Middle,
-            _ => Order::Foreground,
-        });
-        let layer = LayerId::new(order, instance);
-        let host = pin::host_rect(self.host, ctx.content_rect());
-        let d = self.size.diameter(host.size());
-        let base = self
-            .style
-            .clone()
-            .unwrap_or_else(|| RadialStyle::from_visuals(&ctx.global_style().visuals));
-        let scaled = arrange::scaled_style(&base, d);
-        // Занятое: свёрнутая — только хаб (спека §6: остальное свободно).
-        let fd = if state.collapsed {
-            scaled.hub_size.min(d)
-        } else {
-            d
-        };
-        // Мусор в сохранённом положении (не конечные числа) — к начальному;
-        // движок сделает то же в `clamp_to`, но центр нужен до него.
-        if state.placement.is_some_and(|p| !p.is_finite()) {
-            state.placement = None;
-        }
-        let rest_for = |fd: f32| match state.placement.or(self.placement) {
-            Some(p) => pin::to_abs(p, host, fd),
-            None => pin::clamp_to_host(
-                self.anchor
-                    .unwrap_or_else(|| place_square(host, fd, self.align).center())
-                    + self.offset,
-                fd,
-                host,
-            ),
-        };
-        let mem_id = memory_id(instance);
-        let mut hm: HudMemory = ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default();
-        // Сворачивание и раскрытие меняют занятое (квадрат ↔ хаб), и центр у
-        // края рамки или якоря смещается на `(d − хаб)/2` по оси: без
-        // перелёта хаб прыгал бы из-под указателя в угол (приёмка T19).
-        // Центр плавно идёт между двумя положениями покоя за `anim_secs`
-        // (не дольше анимации раскрытия — кадров сверх неё не просит);
-        // во время тяги — сразу положение покоя.
-        let expanded = !state.collapsed;
-        let glide_secs = if super::animation_on(&self, &base) {
-            let speed = self
-                .animation_speed
-                .map_or(scaled.anim_speed, crate::style::sanitize_speed);
-            scaled.anim_secs / speed
-        } else {
-            0.0
-        };
-        let g = ctx.animate_bool_with_time(mem_id.with("glide"), expanded, glide_secs);
-        let rest = if hm.grab.is_some() || g == f32::from(u8::from(expanded)) {
-            rest_for(fd)
-        } else {
-            let e = egui::emath::easing::cubic_in_out(g);
-            rest_for(scaled.hub_size.min(d)).lerp(rest_for(d), e)
-        };
+/// Постоянная панель в слое над миром (`Orbit::show_hud`); документация — у обёртки вида.
+pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
+    v: &V,
+    ctx: &Context,
+    hud_id: Id,
+    radial: &Radial<'_, A>,
+    state: &mut RadialState,
+) -> RadialOutput<A> {
+    let core = v.core();
+    let instance = hud_id;
+    let order = core.order.unwrap_or(match core.host {
+        Host::Rect(_) => Order::Middle,
+        _ => Order::Foreground,
+    });
+    let layer = LayerId::new(order, instance);
+    let host = pin::host_rect(core.host, ctx.content_rect());
+    let d = core.size.diameter(host.size());
+    let base = core
+        .style
+        .clone()
+        .unwrap_or_else(|| RadialStyle::from_visuals(&ctx.global_style().visuals));
+    let scaled = arrange::scaled_style(&base, d);
+    // Занятое: свёрнутая — только хаб (спека §6: остальное свободно).
+    let fd = if state.collapsed {
+        scaled.hub_size.min(d)
+    } else {
+        d
+    };
+    // Мусор в сохранённом положении (не конечные числа) — к начальному;
+    // движок сделает то же в `clamp_to`, но центр нужен до него.
+    if state.placement.is_some_and(|p| !p.is_finite()) {
+        state.placement = None;
+    }
+    let rest_for = |fd: f32| match state.placement.or(core.placement) {
+        Some(p) => pin::to_abs(p, host, fd),
+        None => pin::clamp_to_host(
+            core.anchor
+                .unwrap_or_else(|| place_square(host, fd, core.align).center())
+                + core.offset,
+            fd,
+            host,
+        ),
+    };
+    let mem_id = memory_id(instance);
+    let mut hm: HudMemory = ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default();
+    // Сворачивание и раскрытие меняют занятое (квадрат ↔ хаб), и центр у
+    // края рамки или якоря смещается на `(d − хаб)/2` по оси: без
+    // перелёта хаб прыгал бы из-под указателя в угол (приёмка T19).
+    // Центр плавно идёт между двумя положениями покоя за `anim_secs`
+    // (не дольше анимации раскрытия — кадров сверх неё не просит);
+    // во время тяги — сразу положение покоя.
+    let expanded = !state.collapsed;
+    let glide_secs = if super::animation_on(core, &base) {
+        let speed = core
+            .animation_speed
+            .map_or(scaled.anim_speed, crate::style::sanitize_speed);
+        scaled.anim_secs / speed
+    } else {
+        0.0
+    };
+    let g = ctx.animate_bool_with_time(mem_id.with("glide"), expanded, glide_secs);
+    let rest = if hm.grab.is_some() || g == f32::from(u8::from(expanded)) {
+        rest_for(fd)
+    } else {
+        let e = egui::emath::easing::cubic_in_out(g);
+        rest_for(scaled.hub_size.min(d)).lerp(rest_for(d), e)
+    };
 
-        let mut events_before = Vec::new();
-        if let Some(key) = self.dock_request_key
-            && self.enabled
-            && consume_first(ctx, &[(key, ())]).is_some()
-        {
-            events_before.push(RadialEvent::DockRequested);
-        }
-
-        // Перенос — до раскладки: панель рисуется сразу под указателем.
-        let pinning = self.pinning.sanitized();
-        let drag = self.drag(ctx, &mut hm, state, pinning, host, fd, rest);
-        let center = drag.center;
-        if drag.unpinned {
-            events_before.push(RadialEvent::Unpinned);
-        }
-
-        let square = Rect::from_center_size(center, Vec2::splat(d));
-        let focus = self.focus.unwrap_or(Focus::Off);
-        let place = Place::layer(&self, square, host, PanelRole::Toolbar, focus);
-        let mut ui = layer::layer_ui(ctx, layer, host);
-        if drag.active
-            && let Pinning::Snap {
-                margin, anchors, ..
-            } = pinning
-        {
-            // Призраки — под панелью, только во время тяги.
-            let ghost = Ghost {
-                style: scaled,
-                hub_only: state.collapsed,
-            };
-            for &a in anchors.list() {
-                let c = pin::anchor_point(a, host, fd, margin);
-                ghost.paint(ui.painter(), c, drag.magnet == Some(a));
-            }
-        }
-        let (mut out, extra) = panel(&self, &mut ui, instance, &place, radial, state);
-        drop(ui);
-
-        if self.movable
-            && hm.grab.is_none()
-            && extra.pressing_hub
-            && let Some(origin) = ctx.input(|i| i.pointer.press_origin())
-        {
-            hm.grab = Some(origin - center);
-        }
-        let hot = extra
-            .hot_rect
-            .or_else(|| hm.dragging.then_some(extra.hub_rect));
-        layer::set_state(ctx, layer, hot, square);
-        // Запись на место: `insert_temp` упаковывал бы значение заново каждый кадр.
-        ctx.data_mut(|m| *m.get_temp_mut_or_default::<HudMemory>(mem_id) = hm);
-
-        if !events_before.is_empty() {
-            events_before.append(&mut out.events);
-            out.events = events_before;
-        }
-        if let Some(p) = drag.moved {
-            out.events.push(RadialEvent::Moved(p));
-        }
-        if let Some(a) = drag.pinned {
-            out.events.push(RadialEvent::Pinned(a));
-        }
-        out.pointer_over |= hm.dragging;
-        if state.collapsed || out.class == Class::Hub {
-            out.used_rect = extra.hub_rect;
-        }
-        out.layer = Some(layer);
-        out
+    let mut events_before = Vec::new();
+    if let Some(key) = core.dock_request_key
+        && core.enabled
+        && consume_first(ctx, &[(key, ())]).is_some()
+    {
+        events_before.push(RadialEvent::DockRequested);
     }
 
-    /// Тяга хаба за кадр: центр, магнит, закрепление и открепление.
-    /// `rest` — центр покоя (из положения); `d` — сторона занятого (у
-    /// свёрнутой — хаб); состояние пишется сразу.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "вход тяги — плоские данные кадра"
-    )]
-    fn drag(
-        &self,
-        ctx: &Context,
-        hm: &mut HudMemory,
-        state: &mut RadialState,
-        pinning: Pinning<'_>,
-        host: Rect,
-        d: f32,
-        rest: Pos2,
-    ) -> Drag {
-        let mut out = Drag {
-            center: rest,
-            ..Drag::default()
+    // Перенос — до раскладки: панель рисуется сразу под указателем.
+    let pinning = core.pinning.sanitized();
+    let drag = drag(core, ctx, &mut hm, state, pinning, host, fd, rest);
+    let center = drag.center;
+    if drag.unpinned {
+        events_before.push(RadialEvent::Unpinned);
+    }
+
+    let square = Rect::from_center_size(center, Vec2::splat(d));
+    let focus = core.focus.unwrap_or(Focus::Off);
+    let place = Place::layer(core, square, host, PanelRole::Toolbar, focus);
+    let mut ui = layer::layer_ui(ctx, layer, host);
+    if drag.active
+        && let Pinning::Snap {
+            margin, anchors, ..
+        } = pinning
+    {
+        // Призраки — под панелью, только во время тяги.
+        let ghost = Ghost {
+            style: scaled,
+            hub_only: state.collapsed,
         };
-        let Some(grab) = hm.grab.filter(|_| self.movable) else {
-            *hm = HudMemory::default();
-            return out;
-        };
-        let (down, deciding, pos) = ctx.input(|i| {
+        for &a in anchors.list() {
+            let c = pin::anchor_point(a, host, fd, margin);
+            ghost.paint(ui.painter(), c, drag.magnet == Some(a));
+        }
+    }
+    let (mut out, extra) = panel(core, v.opts(), &mut ui, instance, &place, radial, state);
+    drop(ui);
+
+    if core.movable
+        && hm.grab.is_none()
+        && extra.pressing_hub
+        && let Some(origin) = ctx.input(|i| i.pointer.press_origin())
+    {
+        hm.grab = Some(origin - center);
+    }
+    let hot = extra
+        .hot_rect
+        .or_else(|| hm.dragging.then_some(extra.hub_rect));
+    layer::set_state(ctx, layer, hot, square);
+    // Запись на место: `insert_temp` упаковывал бы значение заново каждый кадр.
+    ctx.data_mut(|m| *m.get_temp_mut_or_default::<HudMemory>(mem_id) = hm);
+
+    if !events_before.is_empty() {
+        events_before.append(&mut out.events);
+        out.events = events_before;
+    }
+    if let Some(p) = drag.moved {
+        out.events.push(RadialEvent::Moved(p));
+    }
+    if let Some(a) = drag.pinned {
+        out.events.push(RadialEvent::Pinned(a));
+    }
+    out.pointer_over |= hm.dragging;
+    if state.collapsed || out.class == Class::Hub {
+        out.used_rect = extra.hub_rect;
+    }
+    out.layer = Some(layer);
+    out
+}
+
+/// Тяга хаба за кадр: центр, магнит, закрепление и открепление.
+/// `rest` — центр покоя (из положения); `d` — сторона занятого (у
+/// свёрнутой — хаб); состояние пишется сразу.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "вход тяги — плоские данные кадра"
+)]
+fn drag(
+    core: &Core<'_>,
+    ctx: &Context,
+    hm: &mut HudMemory,
+    state: &mut RadialState,
+    pinning: Pinning<'_>,
+    host: Rect,
+    d: f32,
+    rest: Pos2,
+) -> Drag {
+    let mut out = Drag {
+        center: rest,
+        ..Drag::default()
+    };
+    let Some(grab) = hm.grab.filter(|_| core.movable) else {
+        *hm = HudMemory::default();
+        return out;
+    };
+    let (down, deciding, pos) = ctx.input(|i| {
+        (
+            i.pointer.primary_down(),
+            i.pointer.is_decidedly_dragging(),
+            i.pointer.latest_pos(),
+        )
+    });
+    if (deciding || hm.moving || hm.dragging)
+        && let Some(p) = pos
+    {
+        hm.dragging = true;
+        out.active = down;
+        let raw = pin::clamp_to_host(p - grab, d, host);
+        let mut target = raw;
+        let mut floating = true;
+        match (pinning, state.placement.and_then(Placement::pinned)) {
             (
-                i.pointer.primary_down(),
-                i.pointer.is_decidedly_dragging(),
-                i.pointer.latest_pos(),
-            )
-        });
-        if (deciding || hm.moving || hm.dragging)
-            && let Some(p) = pos
-        {
-            hm.dragging = true;
-            out.active = down;
-            let raw = pin::clamp_to_host(p - grab, d, host);
-            let mut target = raw;
-            let mut floating = true;
-            match (pinning, state.placement.and_then(Placement::pinned)) {
-                (
-                    Pinning::Snap {
-                        unpin_distance,
-                        margin,
-                        ..
-                    },
-                    Some(a),
-                ) => {
-                    let ap = pin::anchor_point(a, host, d, margin);
-                    if raw.distance(ap) > unpin_distance {
-                        out.unpinned = true;
-                    } else {
-                        // В пределах открепления панель стоит у якоря.
-                        target = ap;
-                        floating = false;
-                        out.magnet = Some(a);
-                    }
+                Pinning::Snap {
+                    unpin_distance,
+                    margin,
+                    ..
+                },
+                Some(a),
+            ) => {
+                let ap = pin::anchor_point(a, host, d, margin);
+                if raw.distance(ap) > unpin_distance {
+                    out.unpinned = true;
+                } else {
+                    // В пределах открепления панель стоит у якоря.
+                    target = ap;
+                    floating = false;
+                    out.magnet = Some(a);
                 }
-                (
-                    Pinning::Snap {
-                        threshold,
-                        margin,
-                        anchors,
-                        ..
-                    },
-                    None,
-                ) => {
-                    if let Some(a) =
-                        pin::nearest_anchor(raw, host, d, margin, anchors.list(), threshold)
-                    {
-                        target = pin::anchor_point(a, host, d, margin);
-                        out.magnet = Some(a);
-                    }
-                }
-                (Pinning::Grid { step }, pinned) => {
-                    target = pin::snap_to_grid(raw, d, host, step);
-                    out.unpinned = pinned.is_some() && target != rest;
-                }
-                (_, pinned) => out.unpinned = pinned.is_some() && target != rest,
             }
-            if floating && (target != rest || out.unpinned) {
-                out.center = target;
-                state.placement = Some(pin::to_rel(target, host, d));
-                hm.moving = true;
-            } else if !floating {
-                out.center = target;
-            }
-        }
-        if !down {
-            if hm.moving {
-                out.moved = Some((out.center - host.min).to_pos2());
-                if let (Pinning::Snap { margin, .. }, Some(a)) = (pinning, out.magnet)
-                    && state.placement.and_then(Placement::pinned) != Some(a)
+            (
+                Pinning::Snap {
+                    threshold,
+                    margin,
+                    anchors,
+                    ..
+                },
+                None,
+            ) => {
+                if let Some(a) =
+                    pin::nearest_anchor(raw, host, d, margin, anchors.list(), threshold)
                 {
-                    state.placement = Some(Placement::Pinned { anchor: a, margin });
-                    out.pinned = Some(a);
+                    target = pin::anchor_point(a, host, d, margin);
+                    out.magnet = Some(a);
                 }
             }
-            out.active = false;
-            *hm = HudMemory::default();
+            (Pinning::Grid { step }, pinned) => {
+                target = pin::snap_to_grid(raw, d, host, step);
+                out.unpinned = pinned.is_some() && target != rest;
+            }
+            (_, pinned) => out.unpinned = pinned.is_some() && target != rest,
         }
-        out
+        if floating && (target != rest || out.unpinned) {
+            out.center = target;
+            state.placement = Some(pin::to_rel(target, host, d));
+            hm.moving = true;
+        } else if !floating {
+            out.center = target;
+        }
     }
+    if !down {
+        if hm.moving {
+            out.moved = Some((out.center - host.min).to_pos2());
+            if let (Pinning::Snap { margin, .. }, Some(a)) = (pinning, out.magnet)
+                && state.placement.and_then(Placement::pinned) != Some(a)
+            {
+                state.placement = Some(Placement::Pinned { anchor: a, margin });
+                out.pinned = Some(a);
+            }
+        }
+        out.active = false;
+        *hm = HudMemory::default();
+    }
+    out
 }
 
 /// Непрозрачность контура обычного призрака (доля `RadialStyle::line`):

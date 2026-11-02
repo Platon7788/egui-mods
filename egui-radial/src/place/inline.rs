@@ -11,45 +11,41 @@ use egui::{Rect, Sense, Ui};
 use crate::RadialOutput;
 use crate::model::Radial;
 use crate::state::RadialState;
-
-use crate::orbit::Orbit;
+use crate::view::View;
 
 use super::{Place, panel, place_square};
 
-impl Orbit<'_> {
-    /// Панель в потоке `ui`: квадрат по [`super::Size`] и `align` в доступной
-    /// области выделяется (`allocate_rect`), панель рисуется в нём.
-    /// `Id` экземпляра — `ui.scope_id().with_salt(IdSalt::new(id))`.
-    pub fn show<A: Clone>(
-        self,
-        ui: &mut Ui,
-        radial: &Radial<'_, A>,
-        state: &mut RadialState,
-    ) -> RadialOutput<A> {
-        let instance = ui.scope_id().with_salt(self.salt);
-        let avail = ui.available_rect_before_wrap();
-        let d = self.size.diameter(avail.size());
-        let square = place_square(avail, d, self.align);
-        let _ = ui.allocate_rect(square, Sense::hover());
-        let place = Place::inline(&self, square, ui.ctx().content_rect());
-        panel(&self, ui, instance, &place, radial, state).0
-    }
+/// Панель в потоке `ui` (`Orbit::show`): квадрат по [`super::Size`] и `align`
+/// в доступной области выделяется (`allocate_rect`), панель рисуется в нём.
+pub(crate) fn show<'a, V: View<'a>, A: Clone>(
+    v: &V,
+    ui: &mut Ui,
+    radial: &Radial<'_, A>,
+    state: &mut RadialState,
+) -> RadialOutput<A> {
+    let core = v.core();
+    let instance = ui.scope_id().with_salt(core.salt);
+    let avail = ui.available_rect_before_wrap();
+    let d = core.size.diameter(avail.size());
+    let square = place_square(avail, d, core.align);
+    let _ = ui.allocate_rect(square, Sense::hover());
+    let place = Place::inline(core, square, ui.ctx().content_rect());
+    panel(core, v.opts(), ui, instance, &place, radial, state).0
+}
 
-    /// Панель в прямоугольнике `rect` поверх содержимого того же `ui`:
-    /// **ничего не выделяет** (только рисование и `interact` узлов), курсор и
-    /// `min_rect` не меняются. Квадрат — по [`super::Size`] от размера `rect`
-    /// и `align` внутри него.
-    pub fn show_in<A: Clone>(
-        self,
-        ui: &mut Ui,
-        rect: Rect,
-        radial: &Radial<'_, A>,
-        state: &mut RadialState,
-    ) -> RadialOutput<A> {
-        let instance = ui.scope_id().with_salt(self.salt);
-        let d = self.size.diameter(rect.size());
-        let square = place_square(rect, d, self.align);
-        let place = Place::inline(&self, square, ui.ctx().content_rect());
-        panel(&self, ui, instance, &place, radial, state).0
-    }
+/// Панель в прямоугольнике `rect` поверх содержимого того же `ui`
+/// (`Orbit::show_in`): ничего не выделяет.
+pub(crate) fn show_in<'a, V: View<'a>, A: Clone>(
+    v: &V,
+    ui: &mut Ui,
+    rect: Rect,
+    radial: &Radial<'_, A>,
+    state: &mut RadialState,
+) -> RadialOutput<A> {
+    let core = v.core();
+    let instance = ui.scope_id().with_salt(core.salt);
+    let d = core.size.diameter(rect.size());
+    let square = place_square(rect, d, core.align);
+    let place = Place::inline(core, square, ui.ctx().content_rect());
+    panel(core, v.opts(), ui, instance, &place, radial, state).0
 }
