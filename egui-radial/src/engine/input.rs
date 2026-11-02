@@ -195,12 +195,18 @@ pub(crate) struct InputOptions {
 pub(crate) struct Interactions {
     /// Команды для `Engine::run` (в простое пуст и памяти не выделяет).
     pub(crate) cmds: Vec<Command>,
-    /// Цель под указателем (по точной форме и `Response::hovered` egui) и
-    /// прямоугольник её виджета — для `Areas::set_state` у HUD/popup. Колесо
-    /// шага (`wheel_step`, `engine::controls`) забирается только по этому
-    /// признаку (`hovered` своего виджета), а не по прямоугольнику
-    /// `set_state` — тот запаздывает на кадр.
+    /// Цель под указателем (по точной форме и `Response::hovered` egui —
+    /// владение egui) и прямоугольник её виджета: подсветка, колесо шага
+    /// (`wheel_step`, `engine::controls`), `RadialOutput::pointer_over`.
     pub(crate) hovered: Option<(TargetKey, Rect)>,
+    /// Покрытие (A5): прямоугольник показанного под указателем — цели по
+    /// снимку изображения прошлого прохода или подложки — **независимо** от
+    /// `Response::hovered`. Источник `Areas::set_state` у HUD/popup: выводить
+    /// его из наведения нельзя — наведение само зависит от прошлого
+    /// состояния слоя и гаснет, пока держат нажатие на другом виджете.
+    /// Покрытие — не разрешение действовать: действие требует ещё владения
+    /// жестом egui (клик своего виджета) и принятия ключа моделью.
+    pub(crate) covered: Option<Rect>,
     /// Идёт нажатие, начатое на нашем виджете (тяга с узла).
     pub(crate) pressing: bool,
     /// Указатель над нарисованной подложкой.
@@ -294,6 +300,7 @@ pub(crate) fn register(
         .and_then(|p| engine.resolve_seen(opts.pass, p))
         .filter(|&k| !opts.hub_only || k == TargetKey::Hub);
     let shown = engine.presentation();
+    let covered = cover(ui, engine, opts, hover);
     let mut pass = Pass {
         instance,
         hover,
@@ -456,12 +463,27 @@ pub(crate) fn register(
         pass.out.hovered = Some((key, rect));
     }
     pass.out.pressing = mem.press.is_some();
+    pass.out.covered = covered;
     if pass.out.panning {
         // Пассивный ввод на время тяги (R6, С9): тянущийся виджет egui
         // наводит — подсветку гасим.
         pass.out.hovered = None;
     }
     pass.out
+}
+
+/// Покрытие указателя (A5): форма показанной цели `hover` (без строк списка
+/// — у списка свой слой и своё состояние) по снимку прошлого прохода, иначе
+/// подложка, если указатель в её квадрате (она поглощает весь квадрат).
+fn cover(ui: &Ui, engine: &Engine, opts: &InputOptions, hover: Option<TargetKey>) -> Option<Rect> {
+    let target = hover
+        .filter(|&k| !(engine.list().is_some() && matches!(k, TargetKey::Chip(_))))
+        .and_then(|k| engine.seen_shape(opts.pass, k))
+        .map(|s| s.bounds());
+    target.or_else(|| {
+        let p = layer_pointer(ui)?;
+        opts.backdrop.filter(|b| b.contains(p))
+    })
 }
 
 /// Закрепить нажатие этого кадра на виджете `widget`.

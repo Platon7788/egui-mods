@@ -26,7 +26,6 @@ use egui::{Context, Event, Id, LayerId, MouseWheelUnit, Order, Rect, Ui, UiBuild
 use crate::arrange::{LIST_ROW_GAP, LIST_ROW_H, ListLayout};
 use crate::engine::Engine;
 use crate::engine::controls;
-use crate::engine::frame::TargetKey;
 use crate::model::Radial;
 
 /// Сдвиг списка на одну строку колеса мыши (`MouseWheelUnit::Line`), pt.
@@ -134,10 +133,4 @@ pub(crate) fn raise(ctx: &Context, instance: Id, card: Rect) {
     let lay = layer(instance);
     super::layer::set_state(ctx, lay, Some(card), card);
     ctx.move_to_top(lay);
-}
-
-/// Цель — строка списка (а не узел кольца или хаб).
-#[must_use]
-pub(crate) fn is_row(engine: &Engine, key: TargetKey) -> bool {
-    engine.list().is_some() && matches!(key, TargetKey::Chip(_))
 }

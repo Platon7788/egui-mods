@@ -1449,3 +1449,198 @@ fn a1_animate_false_hits_final_forms_next_frame() {
     });
     assert_eq!(actions(&evs), [5]);
 }
+
+// ---------------------------------------------------------------------------
+// A5: покрытие, владение жестом и цель — три разных результата.
+//
+// Сцена: HUD `Orbit` 480 pt (стиль не масштабируется) с центром (300, 300)
+// над холстом мира; мир читает `ctx.is_pointer_over_egui()` **после** панели.
+
+/// HUD-кадр: холст мира, затем панель; `over` — `is_pointer_over_egui()`
+/// после панели, `canvas` — клик холста.
+struct A5Hud {
+    rig: Rig,
+    state: RefCell<RadialState>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    over: Cell<bool>,
+    canvas: Cell<bool>,
+    /// Чужое окно (Area) поверх панели в этой точке.
+    cover: Cell<Option<Pos2>>,
+    cover_clicked: Cell<bool>,
+}
+
+impl A5Hud {
+    fn new() -> Self {
+        Self {
+            rig: rig(),
+            state: RefCell::default(),
+            events: RefCell::default(),
+            over: Cell::new(false),
+            canvas: Cell::new(false),
+            cover: Cell::new(None),
+            cover_clicked: Cell::new(false),
+        }
+    }
+
+    fn frame(&self, events: Vec<Event>) {
+        let _ = self.rig.frame(events, |ui| {
+            let c = ui.interact(
+                ui.max_rect(),
+                Id::unique("a5-world"),
+                Sense::click_and_drag(),
+            );
+            self.canvas.set(self.canvas.get() | c.clicked());
+            let ctx = ui.ctx().clone();
+            let out = Orbit::new("a5-hud")
+                .style(style())
+                .size(Size::Fixed(480.0))
+                .anchor(C)
+                .selection(egui_radial::Selection::Momentary)
+                .show_hud(
+                    &ctx,
+                    Id::unique("a5-hud-layer"),
+                    &radial(),
+                    &mut self.state.borrow_mut(),
+                );
+            self.events.borrow_mut().extend(out.events);
+            if let Some(at) = self.cover.get() {
+                egui::Area::new(Id::unique("a5-cover"))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(at - vec2(30.0, 30.0))
+                    .show(&ctx, |ui| {
+                        let (_, r) = ui.allocate_exact_size(vec2(60.0, 60.0), Sense::click());
+                        self.cover_clicked
+                            .set(self.cover_clicked.get() | r.clicked());
+                    });
+            }
+            self.over.set(ctx.is_pointer_over_egui());
+        });
+    }
+}
+
+/// Покрытие — по показанной геометрии, не по `Response::hovered`: пока
+/// держат нажатие на узле и ведут указатель на соседний узел (egui его не
+/// наводит — нажатие закреплено), мир после панели видит «указатель над
+/// egui»; на пустом месте — нет.
+#[test]
+fn a5_cover_follows_shown_geometry_not_hover() {
+    let s = A5Hud::new();
+    s.frame(vec![]);
+    let (a, b) = (node(0, 4), node(3, 4));
+    s.frame(vec![Event::PointerMoved(a)]);
+    s.frame(vec![ev::pointer_button(a, PointerButton::Primary, true, M)]);
+    s.frame(vec![Event::PointerMoved(b)]);
+    s.frame(vec![]);
+    assert!(s.over.get(), "над нарисованным соседом при удержании");
+    s.frame(vec![Event::PointerMoved(EMPTY)]);
+    s.frame(vec![]);
+    assert!(!s.over.get(), "пустое место при удержании");
+    s.frame(vec![ev::pointer_button(
+        EMPTY,
+        PointerButton::Primary,
+        false,
+        M,
+    )]);
+    assert!(
+        actions(&s.events.borrow()).is_empty(),
+        "отпускание мимо — не клик"
+    );
+}
+
+/// Чужое окно поверх узла: нажатие принадлежит ему — панель действия не
+/// выполняет, хотя под окном показан её узел.
+#[test]
+fn a5_foreign_window_over_node_owns_the_press() {
+    let s = A5Hud::new();
+    s.cover.set(Some(node(0, 4)));
+    s.frame(vec![]);
+    s.frame(vec![Event::PointerMoved(node(0, 4))]);
+    s.frame(vec![]);
+    s.frame(ev::click(node(0, 4), M));
+    s.frame(vec![]);
+    assert!(s.cover_clicked.get(), "клик достался окну");
+    assert!(
+        actions(&s.events.borrow()).is_empty(),
+        "{:?}",
+        s.events.borrow()
+    );
+    assert!(!s.canvas.get(), "и не миру");
+}
+
+/// Тяга мира, начатая на пустом месте и отпущенная над узлом, узлу не
+/// достаётся: жестом владеет мир.
+#[test]
+fn a5_world_drag_released_over_node_is_not_a_click() {
+    let s = A5Hud::new();
+    s.frame(vec![]);
+    s.frame(vec![Event::PointerMoved(EMPTY)]);
+    s.frame(vec![ev::pointer_button(
+        EMPTY,
+        PointerButton::Primary,
+        true,
+        M,
+    )]);
+    let to = node(0, 4);
+    for k in 1..=6 {
+        let p = EMPTY + (to - EMPTY) * (k as f32 / 6.0);
+        s.frame(vec![Event::PointerMoved(p)]);
+    }
+    s.frame(vec![ev::pointer_button(
+        to,
+        PointerButton::Primary,
+        false,
+        M,
+    )]);
+    s.frame(vec![]);
+    assert!(
+        actions(&s.events.borrow()).is_empty(),
+        "{:?}",
+        s.events.borrow()
+    );
+}
+
+/// Свободный слот, занятый узлом посреди нажатия, нажатие не передаёт:
+/// отпускание не даёт ни действия нового узла, ни просьбы занятого слота;
+/// следующий клик — уже узлу.
+#[test]
+fn a5_slot_filled_during_press_does_not_inherit_it() {
+    let rig = rig();
+    let n = Cell::new(3_u32);
+    let mut st = RadialState::default();
+    let mut evs = Vec::new();
+    let frame = |events: Vec<Event>, st: &mut RadialState, evs: &mut Vec<RadialEvent<u32>>| {
+        let _ = rig.frame(events, |ui| {
+            let mut r = Radial::new();
+            for i in 0..n.get() {
+                r.push(Node::new(format!("Сота {i}"), i).id(("a5s", i)));
+            }
+            let rect = Rect::from_center_size(C, Vec2::splat(300.0));
+            let out = egui_radial::HexOrbit::new("a5-slots")
+                .size(Size::Fixed(300.0))
+                .slots(true)
+                .animate(false)
+                .show_in(ui, rect, &r, st);
+            evs.extend(out.events);
+        });
+    };
+    // Позиция 3 — клетка (2, 0): при трёх узлах свободный слот.
+    let p = hex_at(2.0, 0.0);
+    frame(vec![], &mut st, &mut evs);
+    frame(vec![Event::PointerMoved(p)], &mut st, &mut evs);
+    frame(
+        vec![ev::pointer_button(p, PointerButton::Primary, true, M)],
+        &mut st,
+        &mut evs,
+    );
+    n.set(4);
+    frame(vec![], &mut st, &mut evs);
+    frame(
+        vec![ev::pointer_button(p, PointerButton::Primary, false, M)],
+        &mut st,
+        &mut evs,
+    );
+    frame(vec![], &mut st, &mut evs);
+    assert!(evs.is_empty(), "нажатие слота не досталось узлу: {evs:?}");
+    frame(ev::click(p, M), &mut st, &mut evs);
+    assert_eq!(actions(&evs), [3]);
+}

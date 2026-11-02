@@ -248,8 +248,9 @@ impl Place {
 /// Что панель сообщает размещению сверх [`RadialOutput`].
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Extra {
-    /// Прямоугольник нарисованного под указателем (цель или подложка) —
-    /// для `Areas::set_state` слоя HUD/popup.
+    /// Прямоугольник показанного под указателем (цель или подложка, по
+    /// геометрии — не по наведению egui, A5) — для `Areas::set_state` слоя
+    /// HUD/popup.
     pub(crate) hot_rect: Option<Rect>,
     /// Ограничивающий прямоугольник хаба.
     pub(crate) hub_rect: Rect,
@@ -736,12 +737,9 @@ pub(crate) fn panel<A: Clone>(
             ctx.request_repaint();
         }
         let _ = p.run(&mut inst, state, &io.cmds, &mut out);
-        // Строка списка — в своём слое (его состояние — подложка списка).
-        extra.hot_rect = io
-            .hovered
-            .filter(|&(k, _)| !list::is_row(&inst.engine, k))
-            .map(|(_, r)| r)
-            .or(backdrop.filter(|_| io.over_backdrop));
+        // Покрытие — по показанной геометрии (A5); строка списка — в своём
+        // слое (его состояние — подложка списка).
+        extra.hot_rect = io.covered;
         if let Some(sq) = pan_rect {
             // Квадрат поля — нарисованное **каждый кадр** (спайк С5): иначе
             // колесо над пустым местом площади ушло бы `ScrollArea` мира, а
