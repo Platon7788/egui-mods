@@ -49,7 +49,8 @@ use super::{
     focus_outline, hold_of, mul, toggle_mark,
 };
 use crate::arrange::{
-    HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HubKind, LENS_SECS, Lens, far, lens, parallax,
+    FieldFx, HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HubKind, LENS_SECS, Picture, field_activation,
+    picture,
 };
 use crate::engine::Engine;
 use crate::engine::frame::{Item, ItemKind, TargetKey};
@@ -195,33 +196,11 @@ fn flush_mesh(painter: &Painter, pool: &[Arc<Mesh>], i: usize) {
     }
 }
 
-/// Лупа и параллакс поля кадра (R3, R4): центр `at` — указатель в
-/// координатах слоя (угасая — последний), силы `0..=1`. Нулевые — картинка
-/// как без них.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct FieldLens {
-    at: Pos2,
-    lens: f32,
-    parallax: f32,
-    /// Центр поля (со сдвигом `pan`): параллакс — от него, а не от центра
-    /// квадрата, поэтому на тяге (указатель и поле едут вместе) он не
-    /// меняется.
-    origin: Pos2,
-    /// Дальше этого от `origin` (вершина крайней клетки) параллакс не растёт:
-    /// пустой угол площади тяги сдвигает поле не сильнее крайней соты.
-    reach: f32,
-}
-
-impl FieldLens {
-    /// Ни лупы, ни параллакса.
-    pub(crate) const NONE: Self = Self {
-        at: Pos2::ZERO,
-        lens: 0.0,
-        parallax: 0.0,
-        origin: Pos2::ZERO,
-        reach: 0.0,
-    };
-}
+/// Лупа и параллакс поля кадра (R3, R4) — эффекты поля
+/// [`crate::arrange::FieldFx`]: центр `at` — указатель в координатах слоя
+/// (угасая — последний), силы, центр поля и досягаемость параллакса,
+/// локальная активация `w`. Нулевые — картинка как без них.
+pub(crate) type FieldLens = FieldFx;
 
 /// Центр поля и досягаемость параллакса: центр — невидимый хаб центральной
 /// клетки (он со сдвигом поля), в классе `Hub` — центр квадрата; досягаемость
@@ -289,12 +268,20 @@ pub(crate) fn field_lens(
     match hp.lens_at {
         Some(at) if s > 0.0 || sp > 0.0 => {
             let (origin, reach) = field_extent(engine, inp.square.center());
+            // Локальная активация (B2): по расстоянию указателя до хит-клеток
+            // содержимого (занятые места и свободные слоты; декоративные
+            // заглушки — нет). Указатель не сглаживается: запаздывающий
+            // оптический центр ломал бы R4. На тяге клетки едут с рукой —
+            // расстояние, а с ним и добавочный сдвиг, не меняются.
+            let k = super::scale_of(inp.square.width());
+            let w = field_activation(at, engine.slots().iter().map(|sl| &sl.shape), k);
             FieldLens {
                 at,
                 lens: if inp.lens_on { s } else { 0.0 },
                 parallax: if inp.parallax_on { sp } else { 0.0 },
                 origin,
                 reach,
+                w,
             }
         }
         _ => FieldLens::NONE,
@@ -580,72 +567,31 @@ struct Cell {
     focused: bool,
 }
 
-/// Картинка клетки поля по её неподвижному центру `c` (со сдвигом поля).
-#[derive(Clone, Copy, Debug)]
-struct Pic {
-    /// Сдвиг картинки: лупа от указателя и параллакс к нему.
-    shift: Vec2,
-    /// Масштаб картинки: приглушение дальних (R14), снятое лупой, и лупа.
-    scale: f32,
-    /// Непрозрачность значка и подписи (R14, снятая лупой).
-    ink: f32,
-    /// Сила лупы у клетки.
-    g: f32,
-}
-
-/// Картинка клетки `c` (R3, R4, R14): приглушение дальних — по расстоянию
-/// от центра квадрата, лупа его снимает (`Lens::lift`); у орбиты из сот —
-/// клетка как есть.
-fn field_pic<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2) -> Pic {
-    field_pic_with(sc, c, true)
+/// Картинка клетки `c, s` (R3, R4, R14): одна формула с оракулом R4
+/// ([`crate::arrange::picture`]) — лупа, параллакс с потолком `3·k` и
+/// локальной активацией, приглушение дальних по расстоянию от центра
+/// квадрата (лупа его снимает), страховка R4 при полной лупе. У орбиты из
+/// сот — клетка как есть.
+fn field_pic<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2, s: f32) -> Picture {
+    field_pic_with(sc, c, s, true)
 }
 
 /// Как [`field_pic`]; `lensed = false` — без лупы (только параллакс и
 /// приглушение): заглушка без слотов — «дыра» сетки поля, не содержимое; лупа
 /// её не раздувает, и раздутые дыры не накладываются пунктирами друг на
 /// друга (поднятые соты лежат поверх них).
-fn field_pic_with<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2, lensed: bool) -> Pic {
+fn field_pic_with<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2, s: f32, lensed: bool) -> Picture {
     if sc.inp.view != ViewKind::HexField {
-        return Pic {
+        return Picture {
             shift: Vec2::ZERO,
             scale: 1.0,
             ink: 1.0,
             g: 0.0,
         };
     }
-    let fl = sc.lens;
-    let l = if lensed && fl.lens > 0.0 {
-        lens(c, fl.at, sc.k, fl.lens)
-    } else {
-        Lens::NONE
-    };
-    // Параллакс гаснет к указателю по профилю лупы `e^(−(d/σ)²)` — без
-    // силы (сила — только размах): клетка под указателем почти не едет и
-    // пока сила растёт или гаснет, и при выключенной лупе (`lens(false)`),
-    // и у заглушки без слотов — цель не убегает (R4). При полной силе — ровно
-    // `g` лупы.
-    // Параллакс — от центра поля со сдвигом (на тяге не меняется) и не
-    // дальше крайней клетки (пустой угол площади тяги не тащит поле).
-    let par = if fl.parallax > 0.0 {
-        let profile = lens(c, fl.at, sc.k, 1.0).g;
-        let to = fl.at - fl.origin;
-        let len = to.length();
-        let eye = if len > fl.reach && len > 0.0 {
-            fl.origin + to * (fl.reach / len)
-        } else {
-            fl.at
-        };
-        parallax(eye, fl.origin, profile, fl.parallax)
-    } else {
-        Vec2::ZERO
-    };
-    let (fs, ink) = l.lift(far((c - sc.center).length(), sc.k));
-    Pic {
-        shift: l.offset + par,
-        scale: fs * l.scale,
-        ink,
-        g: l.g,
-    }
+    // Запас страховки R4 — 0,1 физического пикселя по апофеме.
+    let margin = 0.1 / sc.painter.pixels_per_point().max(0.1);
+    picture(&sc.lens, c, s, sc.k, sc.center, lensed, margin)
 }
 
 /// Состояние соты места `i` (`None` — ещё не вылетела или свободный слот).
@@ -656,7 +602,7 @@ fn cell_of<A>(sc: &Scene<'_, '_, '_, '_, A>, i: usize, item: &Item) -> Option<Ce
         return None;
     }
     let pose = sc.poses.get(i).filter(|p| p.shown())?;
-    let Shape::Hex { c: base, .. } = sc.slots.get(i)?.shape else {
+    let Shape::Hex { c: base, s: base_s } = sc.slots.get(i)?.shape else {
         return None;
     };
     let Shape::Hex { c, s } = pose.shape else {
@@ -667,7 +613,7 @@ fn cell_of<A>(sc: &Scene<'_, '_, '_, '_, A>, i: usize, item: &Item) -> Option<Ce
     let on = matches!(item.kind, ItemKind::Nav { .. }) || f.enabled;
     let show = (pose.p * 2.2).min(1.0) * sc.fade;
     // Лупа и приглушение дальних — по неподвижному центру клетки.
-    let pic = field_pic(sc, base);
+    let pic = field_pic(sc, base, base_s);
     Some(Cell {
         c: c + pic.shift,
         s: s * pic.scale,
@@ -738,7 +684,7 @@ pub(super) fn paint_hexfield<A>(
         && let Shape::Hex { c, s } = decor.hub
     {
         let col = mul(sc.st.focus_ring, sc.fade);
-        let pic = field_pic(sc, c);
+        let pic = field_pic(sc, c, s);
         let shape = Shape::Hex {
             c: c + pic.shift,
             s: s * HEX_DRAW * pic.scale,
@@ -865,7 +811,7 @@ fn ph_of<A>(sc: &Scene<'_, '_, '_, '_, A>, shape: Shape) -> Option<Ph> {
                 && (sl.shape.bounds().center() - c).length_sq() < 0.25
         })
         .map(|(it, _)| it.key());
-    let pic = field_pic_with(sc, c, key.is_some());
+    let pic = field_pic_with(sc, c, s, key.is_some());
     Some(Ph {
         c: c + pic.shift,
         sd: s * HEX_DRAW * pic.scale,

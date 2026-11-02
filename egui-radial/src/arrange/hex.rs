@@ -220,6 +220,236 @@ pub(crate) fn parallax(pointer: Pos2, center: Pos2, g: f32, strength: f32) -> Ve
     v * (PARALLAX * (1.0 - g.clamp(0.0, 1.0)) * strength.clamp(0.0, 1.0))
 }
 
+/// Радиус локальной активации эффектов поля, pt при 480 (R4, B2): дальше
+/// стольких от содержимого лупа и параллакс выключены.
+pub(crate) const FX_REACH: f32 = 12.0;
+/// Потолок длины параллакса, pt при 480 (R4, B2).
+pub(crate) const PARALLAX_CAP: f32 = 3.0;
+/// Страховка R4 набирается с силой лупы (с учётом активации) от этой доли
+/// до 1 и гаснет на [`GUARD_NEAR`] pt от хита клетки: поправка (доли
+/// пикселя) не прыгает ни на границе клеток, ни когда сила лупы доходит до 1.
+const GUARD_FROM: f32 = 0.9;
+const GUARD_NEAR: f32 = 1.0;
+
+/// Евклидово расстояние от точки `p` до шестигранника «острием вверх» `c, s`
+/// (`s` — радиус описанной окружности); внутри — 0. Мусор — бесконечность.
+/// Формула — расстояние до правильного шестигранника со сменой осей (у
+/// «острием вверх» вертикальные рёбра — `|x| = s·cos30`).
+#[must_use]
+pub(crate) fn hex_distance(p: Pos2, c: Pos2, s: f32) -> f32 {
+    let d = p - c;
+    if !(d.x.is_finite() && d.y.is_finite() && s.is_finite() && s > 0.0) {
+        return f32::INFINITY;
+    }
+    // Оси меняются местами: «острием вверх» ↔ «плоским верхом».
+    const KX: f32 = -0.866_025_4;
+    const KY: f32 = 0.5;
+    const KZ: f32 = 0.577_350_3;
+    let a = s * 0.866_025_4;
+    let (mut x, mut y) = (d.y.abs(), d.x.abs());
+    let m = 2.0 * (KX * x + KY * y).min(0.0);
+    x -= m * KX;
+    y -= m * KY;
+    let x = x - x.clamp(-KZ * a, KZ * a);
+    let y = y - a;
+    if y <= 0.0 { 0.0 } else { x.hypot(y) }
+}
+
+/// Локальная активация эффектов поля (R4, B2): `w = 1 − smoothstep(z)`,
+/// `z = clamp(d / (12·k), 0, 1)`, `d` — расстояние указателя до содержимого.
+/// Внутри содержимого — 1, дальше `12·k` — ровно 0, на границах нулевая
+/// производная. Мусор — 0.
+#[must_use]
+pub(crate) fn activation(d: f32, k: f32) -> f32 {
+    if d.is_nan() || !(k.is_finite() && k > 0.0) {
+        return 0.0;
+    }
+    let z = (d / (FX_REACH * k)).clamp(0.0, 1.0);
+    1.0 - z * z * (3.0 - 2.0 * z)
+}
+
+/// Параллакс с потолком `3·k` (R4, B2): `P · min(1, 3k / |P|)`.
+#[must_use]
+pub(crate) fn cap_parallax(v: Vec2, k: f32) -> Vec2 {
+    let len = v.length();
+    let cap = PARALLAX_CAP * k.max(0.0);
+    if len.is_finite() && len > cap && len > 0.0 {
+        v * (cap / len)
+    } else if len.is_finite() {
+        v
+    } else {
+        Vec2::ZERO
+    }
+}
+
+/// Страховка R4: ближайший к `raw` центр картинки-шестигранника со стороной
+/// `sd`, содержащей точку `p` с запасом `margin` по апофеме (отрицательный —
+/// допуск: точка может быть и снаружи на столько). Допустимые центры —
+/// шестигранник той же ориентации вокруг `p` (шесть неравенств `n_j·(p − c)
+/// ≤ √3/2·sd − margin`): внутри — `raw` как есть, иначе — ближайшая точка
+/// его контура (шесть отрезков). Постоянная цена, без выделений; мусор и
+/// вырожденный допуск — `raw`.
+#[must_use]
+pub(crate) fn keep_under(raw: Pos2, p: Pos2, sd: f32, margin: f32) -> Pos2 {
+    let a = sd * 0.866_025_4 - margin;
+    let v = raw - p;
+    if !(a > 0.0 && a.is_finite() && v.x.is_finite() && v.y.is_finite()) {
+        return raw;
+    }
+    let normal = |j: usize| {
+        let ang = (60.0 * j as f32).to_radians();
+        Vec2::new(ang.cos(), ang.sin())
+    };
+    if (0..6).all(|j| v.dot(normal(j)) <= a) {
+        return raw;
+    }
+    // Вершины допустимого шестигранника (радиус `a / cos30`): между
+    // нормалями `j` и `j + 1` — под углом `30° + 60°·j`.
+    let r = a / 0.866_025_4;
+    let vert = |j: usize| {
+        let ang = (30.0 + 60.0 * j as f32).to_radians();
+        Vec2::new(ang.cos(), ang.sin()) * r
+    };
+    let mut best = v;
+    let mut best_d = f32::INFINITY;
+    for j in 0..6 {
+        let (q0, q1) = (vert(j), vert((j + 1) % 6));
+        let e = q1 - q0;
+        let t = ((v - q0).dot(e) / e.length_sq()).clamp(0.0, 1.0);
+        let q = q0 + e * t;
+        let d = (v - q).length_sq();
+        if d < best_d {
+            best_d = d;
+            best = q;
+        }
+    }
+    p + best
+}
+
+/// Эффекты поля кадра (R3, R4): указатель `at` (угасая — последний), силы
+/// лупы и параллакса `0..=1`, центр поля `origin` (со сдвигом), досягаемость
+/// `reach` (дальше от `origin` параллакс не растёт), активация `w` по
+/// расстоянию указателя до содержимого ([`activation`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FieldFx {
+    pub(crate) at: Pos2,
+    pub(crate) lens: f32,
+    pub(crate) parallax: f32,
+    pub(crate) origin: Pos2,
+    pub(crate) reach: f32,
+    pub(crate) w: f32,
+}
+
+impl FieldFx {
+    /// Ни лупы, ни параллакса.
+    pub(crate) const NONE: Self = Self {
+        at: Pos2::ZERO,
+        lens: 0.0,
+        parallax: 0.0,
+        origin: Pos2::ZERO,
+        reach: 0.0,
+        w: 0.0,
+    };
+}
+
+/// Картинка клетки поля.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Picture {
+    /// Сдвиг картинки: лупа от указателя, параллакс к нему, страховка R4.
+    pub(crate) shift: Vec2,
+    /// Масштаб: приглушение дальних (R14), снятое лупой, и лупа.
+    pub(crate) scale: f32,
+    /// Непрозрачность значка и подписи (R14, снятая лупой).
+    pub(crate) ink: f32,
+    /// Сила лупы у клетки.
+    pub(crate) g: f32,
+}
+
+/// Картинка клетки `c, s` поля (неподвижный центр со сдвигом поля, сторона
+/// клетки) — одна формула для рисования и оракула R4:
+/// - лупа силой `сила·w` (`lensed = false` — без лупы: заглушка-«дыра»);
+/// - параллакс `P = 0,07·сила·(1 − g₁)·(eye − origin)` (`g₁` — профиль лупы
+///   без силы: клетка под указателем почти не едет, `eye` — указатель, не
+///   дальше `reach`), с потолком `3·k` и множителем `w`;
+/// - приглушение дальних по расстоянию от центра квадрата `center`, снятое
+///   лупой;
+/// - страховка R4 при полной силе лупы: клетка, чей хит содержит указатель,
+///   рисуется так, что её картинка его содержит ([`keep_under`] с запасом
+///   `margin`). Поправка (доли пикселя) входит с весом — силой лупы от 0,9
+///   до 1 и близостью указателя к хиту клетки (1 pt): она не прыгает ни на
+///   границе клеток, ни когда сила лупы доходит до 1. При
+///   `lens(false)` — без неё (картинка 93 % клетки меньше хита —
+///   документированный предел).
+#[must_use]
+pub(crate) fn picture(
+    fx: &FieldFx,
+    c: Pos2,
+    s: f32,
+    k: f32,
+    center: Pos2,
+    lensed: bool,
+    margin: f32,
+) -> Picture {
+    let w = fx.w.clamp(0.0, 1.0);
+    let l = if lensed && fx.lens > 0.0 && w > 0.0 {
+        lens(c, fx.at, k, fx.lens * w)
+    } else {
+        Lens::NONE
+    };
+    let par = if fx.parallax > 0.0 && w > 0.0 {
+        let profile = lens(c, fx.at, k, 1.0).g;
+        let to = fx.at - fx.origin;
+        let len = to.length();
+        let eye = if len > fx.reach && len > 0.0 {
+            fx.origin + to * (fx.reach / len)
+        } else {
+            fx.at
+        };
+        cap_parallax(parallax(eye, fx.origin, profile, fx.parallax), k) * w
+    } else {
+        Vec2::ZERO
+    };
+    let (fs, ink) = l.lift(far((c - center).length(), k));
+    let scale = fs * l.scale;
+    let mut shift = l.offset + par;
+    let strength = ((fx.lens * w - GUARD_FROM) / (1.0 - GUARD_FROM)).clamp(0.0, 1.0);
+    if lensed && strength > 0.0 {
+        let near = (1.0 - hex_distance(fx.at, c, s) / GUARD_NEAR).clamp(0.0, 1.0);
+        if near > 0.0 {
+            let raw = c + shift;
+            let fixed = keep_under(raw, fx.at, s * HEX_DRAW * scale, margin);
+            shift += (fixed - raw) * (strength * near);
+        }
+    }
+    Picture {
+        shift,
+        scale,
+        ink,
+        g: l.g,
+    }
+}
+
+/// Активация эффектов поля по указателю `at`: расстояние до объединения
+/// хит-клеток содержимого `cells` (занятые места и свободные слоты; без лупы
+/// и параллакса — неподвижные клетки) → [`activation`]. Хит-клетки, а не
+/// картинки 93 %: между соседними занятыми сотами `w = 1` — лупа не
+/// «дышит» в зазорах, и строгая гарантия R4 при полной лупе не теряется.
+#[must_use]
+pub(crate) fn field_activation<'s>(
+    at: Pos2,
+    cells: impl IntoIterator<Item = &'s Shape>,
+    k: f32,
+) -> f32 {
+    let d = cells
+        .into_iter()
+        .map(|sh| match *sh {
+            Shape::Hex { c, s } => hex_distance(at, c, s),
+            _ => f32::INFINITY,
+        })
+        .fold(f32::INFINITY, f32::min);
+    activation(d, k)
+}
+
 /// Приглушение дальних (R14) по расстоянию `dist` центра клетки (со сдвигом)
 /// от центра квадрата: `(масштаб картинки, непрозрачность значка и подписи)`.
 /// Мусор → `(1, 1)`. Поднятую лупой соту приглушение не трогает
@@ -1120,13 +1350,61 @@ mod tests {
         assert_eq!(parallax(pt, ctr, 0.0, f32::INFINITY), Vec2::ZERO);
     }
 
-    /// Оракул R4: при любой точке внутри поля нарисованная сота клетки под
-    /// точкой (лупа, параллакс, приглушение дальних) содержит точку.
+    /// Эффекты поля как в рисовании: центр поля (невидимый хаб со сдвигом),
+    /// досягаемость по местам, активация по хит-клеткам мест.
+    fn fx_of(
+        f: &HexFieldArrangement,
+        p: &Params<'_>,
+        out: &[Slot],
+        at: Pos2,
+        ls: f32,
+        ps: f32,
+    ) -> FieldFx {
+        let decor = f.decor(p);
+        let origin = if decor.kind == HubKind::FocusOnly {
+            decor.hub.bounds().center()
+        } else {
+            p.center
+        };
+        let reach = out
+            .iter()
+            .map(|sl| {
+                let (c, s) = hex(&sl.shape);
+                (c - origin).length() + s
+            })
+            .fold(0.0, f32::max);
+        let k = p.diameter / BASE_DIAMETER;
+        FieldFx {
+            at,
+            lens: ls,
+            parallax: ps,
+            origin,
+            reach,
+            w: field_activation(at, out.iter().map(|sl| &sl.shape), k),
+        }
+    }
+
+    /// Оракул R4 (B2): при любой точке внутри поля нарисованная сота клетки
+    /// под точкой (лупа, параллакс с потолком и активацией, приглушение
+    /// дальних, страховка) — по независимым полуплоскостям:
+    /// - полная лупа (с параллаксом и без) — содержит точку с запасом;
+    /// - неполная лупа и `lens(false)` с параллаксом — зазор не больше
+    ///   разницы хита и картинки без эффектов плюс потолок параллакса
+    ///   (документированный предел: картинка 93 % клетки меньше хита).
+    ///
+    /// Диаметры 480, 220, 160, 100; сдвиг поля 0 и (60, 40).
     #[test]
     fn picture_under_pointer_contains_pointer() {
         let f = HexFieldArrangement;
         let mut out = Vec::new();
-        for d in [480.0_f32, 220.0] {
+        // (сила лупы, сила параллакса, строго).
+        let modes = [
+            (1.0, 1.0, true),
+            (1.0, 0.0, true),
+            (0.5, 1.0, false),
+            (0.0, 1.0, false),
+        ];
+        for d in [480.0_f32, 220.0, 160.0, 100.0] {
             for pan in [Vec2::ZERO, vec2(60.0, 40.0)] {
                 let k = d / 480.0;
                 let st = style(d);
@@ -1144,23 +1422,251 @@ mod tests {
                         let pt = pos2(x, y);
                         if let Some(sl) = out.iter().find(|sl| sl.shape.contains(pt)) {
                             let (c, s) = hex(&sl.shape);
-                            let l = lens(c, pt, k, 1.0);
-                            let par = parallax(pt, p.center, l.g, 1.0);
-                            let (fs, _) = l.lift(far((c - p.center).length(), k));
-                            let drawn = Shape::Hex {
-                                c: c + l.offset + par,
-                                s: s * HEX_DRAW * fs * l.scale,
-                            };
-                            assert!(drawn.contains(pt), "d={d} {pan:?} {pt:?}: {drawn:?}");
+                            for (ls, ps, strict) in modes {
+                                let fx = fx_of(&f, &p, &out, pt, ls, ps);
+                                assert_eq!(fx.w, 1.0, "в хит-клетке содержимого w = 1");
+                                let pic = picture(&fx, c, s, k, p.center, true, 0.1);
+                                let sd = s * HEX_DRAW * pic.scale;
+                                let inset = oracle(c + pic.shift, sd, pt);
+                                if strict {
+                                    assert!(
+                                        inset >= 0.05,
+                                        "d={d} {pan:?} {pt:?} лупа {ls}: {inset}"
+                                    );
+                                } else {
+                                    let (fs, _) = far((c - p.center).length(), k);
+                                    let gap = s * COS30_T * (1.0 - HEX_DRAW * fs);
+                                    assert!(
+                                        -inset <= gap + PARALLAX_CAP * k + 1e-3,
+                                        "d={d} {pan:?} {pt:?} лупа {ls}: {inset} > {gap}"
+                                    );
+                                }
+                            }
                             checked += 1;
                         }
                         x += 1.0;
                     }
                     y += 1.0;
                 }
-                assert!(checked > 10_000, "d={d}: {checked}");
+                assert!(checked > 1_000, "d={d}: {checked}");
             }
         }
+    }
+
+    /// Страховка R4 непрерывна (B2): путь указателя через всё поле мелким
+    /// шагом — сдвиг картинки любой клетки меняется на шаг не больше, чем
+    /// позволяет гладкость лупы (никаких скачков на границах клеток, где
+    /// включается и выключается поправка). Диаметры с поправкой: 100 и 160.
+    #[test]
+    fn guard_is_continuous_across_cell_borders() {
+        let f = HexFieldArrangement;
+        let mut out = Vec::new();
+        for d in [100.0_f32, 160.0, 480.0] {
+            let k = d / 480.0;
+            let st = style(d);
+            let p = params(&st, d);
+            f.layout(f.fit_capacity(&p), &p, &mut out);
+            let b = p.bounds();
+            for (a, z) in [
+                (b.left_top(), b.right_bottom()),
+                (b.left_center(), b.right_center()),
+                (b.center_top(), b.center_bottom()),
+            ] {
+                let n = 4000;
+                let mut prev: Option<Vec<Vec2>> = None;
+                for i in 0..=n {
+                    let at = a + (z - a) * (i as f32 / n as f32);
+                    let fx = fx_of(&f, &p, &out, at, 1.0, 1.0);
+                    let pics: Vec<Vec2> = out
+                        .iter()
+                        .map(|sl| {
+                            let (c, s) = hex(&sl.shape);
+                            picture(&fx, c, s, k, p.center, true, 0.1).shift
+                        })
+                        .collect();
+                    if let Some(prev) = &prev {
+                        let step = (z - a).length() / n as f32;
+                        for (u, v) in prev.iter().zip(&pics) {
+                            assert!(
+                                (*u - *v).length() <= 2.0 * step + 1e-3,
+                                "d={d} {at:?}: {u:?} → {v:?}"
+                            );
+                        }
+                    }
+                    prev = Some(pics);
+                }
+            }
+        }
+    }
+
+    /// Над пустотой поле не плывёт (B2): у редкого поля (7 мест) путь
+    /// указателя от центра клетки кольца 1 наружу — картинки всех мест меняются
+    /// непрерывно (без скачка на границе клетки и на `12·k`), а дальше `12·k`
+    /// от содержимого — ровно как без эффектов.
+    #[test]
+    fn effects_fade_out_over_void_without_jumps() {
+        let f = HexFieldArrangement;
+        let mut out = Vec::new();
+        for d in [480.0_f32, 160.0] {
+            let k = d / 480.0;
+            let st = style(d);
+            let p = params(&st, d);
+            f.layout(7, &p, &mut out);
+            let (c1, _) = hex(&out[1].shape);
+            let dir = (c1 - p.center).normalized();
+            let step = 0.05 * k;
+            let mut prev: Option<Vec<Vec2>> = None;
+            let mut t = 0.0;
+            while t <= 90.0 * k {
+                let at = c1 + dir * t;
+                let fx = fx_of(&f, &p, &out, at, 1.0, 1.0);
+                let pics: Vec<Vec2> = out
+                    .iter()
+                    .map(|sl| {
+                        let (c, s) = hex(&sl.shape);
+                        picture(&fx, c, s, k, p.center, true, 0.1).shift
+                    })
+                    .collect();
+                if let Some(prev) = &prev {
+                    for (a, b) in prev.iter().zip(&pics) {
+                        assert!((*a - *b).length() <= 0.3, "d={d} t={t}: {a:?} → {b:?}");
+                    }
+                }
+                let dist = out
+                    .iter()
+                    .map(|sl| {
+                        let (c, s) = hex(&sl.shape);
+                        hex_distance(at, c, s)
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                if dist >= FX_REACH * k {
+                    assert_eq!(fx.w, 0.0);
+                    for (sl, v) in out.iter().zip(&pics) {
+                        let (c, s) = hex(&sl.shape);
+                        let none = picture(&FieldFx::NONE, c, s, k, p.center, true, 0.1);
+                        assert_eq!(*v, none.shift, "d={d} t={t}: дальше 12k");
+                    }
+                }
+                prev = Some(pics);
+                t += step;
+            }
+        }
+    }
+
+    const COS30_T: f32 = 0.866_025_4;
+
+    /// Контрпример Codex к исходной формуле (B2): D = 160, k = 1/3,
+    /// S = 28/√3, клетка (−28; 48,49742), указатель (−28; 32,34778) у её
+    /// верхней вершины — полная лупа с прежним параллаксом без потолка
+    /// выпускала указатель на ≈ 0,0161 pt. Потолок `3·k` и страховка
+    /// [`keep_under`] его закрывают.
+    #[test]
+    fn codex_counterexample_is_closed() {
+        let k = 1.0 / 3.0;
+        let s = 28.0 / 3.0_f32.sqrt();
+        let (c, pt) = (pos2(-28.0, 48.497_42), pos2(-28.0, 32.347_78));
+        assert!(oracle(c, s, pt) > 0.0, "указатель в хит-клетке");
+        // Прежняя формула: параллакс без потолка, без страховки.
+        let l = lens(c, pt, k, 1.0);
+        let old = parallax(pt, Pos2::ZERO, l.g, 1.0);
+        let (fs, _) = l.lift(far(c.to_vec2().length(), k));
+        let sd = s * HEX_DRAW * fs * l.scale;
+        let inset = oracle(c + l.offset + old, sd, pt);
+        assert!((inset + 0.0161).abs() < 2e-3, "воспроизведение: {inset}");
+        // Страховка сама по себе закрывает его.
+        let fixed = keep_under(c + l.offset + old, pt, sd, 0.0);
+        assert!(oracle(fixed, sd, pt) >= -1e-4);
+        // Новая формула.
+        let fx = FieldFx {
+            at: pt,
+            lens: 1.0,
+            parallax: 1.0,
+            origin: Pos2::ZERO,
+            reach: 1e3,
+            w: 1.0,
+        };
+        let pic = picture(&fx, c, s, k, Pos2::ZERO, true, 0.1);
+        let inset = oracle(c + pic.shift, s * HEX_DRAW * pic.scale, pt);
+        assert!(inset >= 0.09, "новая формула: {inset}");
+    }
+
+    /// Расстояние до шестигранника — против перебора отрезков контура.
+    #[test]
+    fn hex_distance_matches_segment_oracle() {
+        let (c, s) = (pos2(10.0, -5.0), 20.0);
+        let v: [Pos2; 6] =
+            std::array::from_fn(|i| geom::polar(c.x, c.y, s, -90.0 + 60.0 * i as f32));
+        let seg = |p: Pos2, a: Pos2, b: Pos2| {
+            let e = b - a;
+            let t = ((p - a).dot(e) / e.length_sq()).clamp(0.0, 1.0);
+            (p - (a + e * t)).length()
+        };
+        for iy in -40..=40 {
+            for ix in -40..=40 {
+                let p = c + vec2(ix as f32, iy as f32);
+                let want = if oracle(c, s, p) >= 0.0 {
+                    0.0
+                } else {
+                    (0..6)
+                        .map(|i| seg(p, v[i], v[(i + 1) % 6]))
+                        .fold(f32::INFINITY, f32::min)
+                };
+                let got = hex_distance(p, c, s);
+                assert!((got - want).abs() < 1e-3, "{p:?}: {got} vs {want}");
+            }
+        }
+        assert_eq!(hex_distance(pos2(f32::NAN, 0.0), c, s), f32::INFINITY);
+        assert_eq!(hex_distance(c, c, f32::NAN), f32::INFINITY);
+    }
+
+    /// Активация: 1 внутри, 0 дальше 12·k, монотонна, гладкие края;
+    /// потолок параллакса; страховка возвращает ближайший допустимый центр.
+    #[test]
+    fn activation_cap_and_keep_under() {
+        for k in [1.0_f32, 0.5, 1.0 / 3.0] {
+            assert_eq!(activation(0.0, k), 1.0);
+            assert_eq!(activation(FX_REACH * k, k), 0.0);
+            assert_eq!(activation(1e9, k), 0.0);
+            let mut prev = 1.0;
+            for i in 0..=120 {
+                let w = activation(i as f32 * 0.1 * k, k);
+                assert!(w <= prev + 1e-6 && (0.0..=1.0).contains(&w));
+                prev = w;
+            }
+            // Нулевая производная на краях.
+            let e = 1e-3 * k;
+            assert!(1.0 - activation(e, k) < 1e-4);
+            assert!(activation(FX_REACH * k - e, k) < 1e-4);
+            let v = vec2(30.0, -40.0);
+            assert!((cap_parallax(v, k).length() - PARALLAX_CAP * k).abs() < 1e-4);
+            assert_eq!(cap_parallax(vec2(0.5, 0.0) * k, k), vec2(0.5, 0.0) * k);
+        }
+        assert_eq!(activation(f32::NAN, 1.0), 0.0);
+        assert_eq!(cap_parallax(vec2(f32::NAN, 0.0), 1.0), Vec2::ZERO);
+        // Страховка: результат допустим, и ближе него допустимого нет
+        // (перебор по сетке допустимых центров).
+        let (pt, sd) = (pos2(0.0, 0.0), 10.0);
+        for (rx, ry) in [
+            (30.0, 0.0),
+            (0.0, -25.0),
+            (12.0, 13.0),
+            (-9.0, 8.5),
+            (2.0, 1.0),
+        ] {
+            let raw = pos2(rx, ry);
+            let got = keep_under(raw, pt, sd, 0.0);
+            assert!(oracle(got, sd, pt) >= -1e-4, "{raw:?} → {got:?}");
+            let dist = (got - raw).length();
+            for iy in -60..=60 {
+                for ix in -60..=60 {
+                    let cand = pos2(ix as f32 * 0.25, iy as f32 * 0.25);
+                    if oracle(cand, sd, pt) >= 0.0 {
+                        assert!((cand - raw).length() >= dist - 1e-3, "{raw:?}: {cand:?}");
+                    }
+                }
+            }
+        }
+        assert!(keep_under(pos2(f32::NAN, 0.0), pt, sd, 0.0).x.is_nan());
     }
 
     #[test]

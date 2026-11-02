@@ -1420,6 +1420,8 @@ fn parallax_shifts_picture_toward_pointer_not_hit() {
     let limit = 0.07 * (p - C).length();
     assert!(d.x > 1.0, "сдвиг вправо: {d:?}");
     assert!(d.length() <= limit + 0.05, "сдвиг {d:?} > {limit}");
+    // Потолок параллакса — 3 pt при 480 (B2).
+    assert!(d.length() <= 3.0 + 0.05, "потолок 3k: {d:?}");
     assert!(d.y.abs() < 0.5, "по горизонтали: {d:?}");
     assert_eq!(s.hit_rect(0), hit0, "хит тот же");
 }
@@ -2186,6 +2188,53 @@ fn pan_with_parallax_keeps_field_under_hand() {
         near(p3 - p2, Vec2::ZERO, 1.0),
         "после отпускания: {:?}",
         p3 - p2
+    );
+}
+
+/// B2: над пустым местом площади тяги дальше `12·k` от содержимого поле
+/// не плывёт — ни лупа, ни параллакс (картинка та же, что без указателя), и
+/// панель стоит без кадров; у края содержимого эффект есть.
+#[test]
+fn field_does_not_float_over_void() {
+    let s = PanScene {
+        lens: true,
+        ..PanScene::new(true)
+    };
+    let rest = s.to(AWAY);
+    let rest = if rest.repaint_delay() == Duration::MAX {
+        rest
+    } else {
+        s.calm()
+    };
+    // Пустые позиции кольца 3 (занято 22 места: 0..=21): их центры дальше
+    // 12 pt от любой занятой клетки (`|центр − центр| − S`).
+    let mut far_void = Vec::new();
+    for pos in 22..37 {
+        let v = fcell(pos);
+        let gap = (0..22)
+            .map(|i| (fcell(i) - v).length() - S)
+            .fold(f32::INFINITY, f32::min);
+        if gap > 13.0 {
+            far_void.push(v);
+        }
+    }
+    assert!(!far_void.is_empty(), "есть дальняя пустота");
+    let field = |o: &FrameOutput| verts_near(o, C, 240.0);
+    for v in far_void {
+        let _ = s.to(v);
+        let out = s.calm();
+        assert!(
+            same_points(&field(&rest), &field(&out), 0.01),
+            "над пустотой {v:?} поле сдвинулось"
+        );
+        assert_eq!(s.frame(vec![]).repaint_delay(), Duration::MAX, "покой");
+    }
+    // Над содержимым (клетка 20 кольца 3) — эффект есть.
+    let _ = s.to(fcell(20));
+    let out = s.calm();
+    assert!(
+        !same_points(&field(&rest), &field(&out), 0.5),
+        "над сотой лупа есть"
     );
 }
 
