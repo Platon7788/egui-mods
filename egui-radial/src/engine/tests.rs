@@ -1165,6 +1165,70 @@ fn engine_frame_budget() {
     }
 }
 
+/// Бенч кадра движка сот (этап 2, Task 11): `Engine::run` с раскладками
+/// [`HexOrbitArrangement`] (12 позиций) и [`HexFieldArrangement`] (37) на 7,
+/// 19 и 37 узлах, свободные слоты включены, фильтр меняется каждые 3 кадра.
+/// Бюджет — p50 ≤ 300 мкс в release. Запуск:
+/// `cargo test --release -p egui-radial --lib hex_engine_frame_budget -- --ignored --nocapture`.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn hex_engine_frame_budget() {
+    use crate::arrange::{HexFieldArrangement, HexOrbitArrangement};
+    const QUERIES: [&str; 6] = ["", "у", "уз", "узе", "узел 1", "узел 12"];
+    let st = style480();
+    let p = params(&st);
+    println!("| раскладка | узлов | p50 мкс | p95 мкс | p99 мкс |");
+    let cases: [(&str, &dyn Arrangement, usize, usize); 6] = [
+        ("HexOrbit", &HexOrbitArrangement, 12, 7),
+        ("HexOrbit", &HexOrbitArrangement, 12, 12),
+        ("HexField", &HexFieldArrangement, 37, 7),
+        ("HexField", &HexFieldArrangement, 37, 19),
+        ("HexField", &HexFieldArrangement, 37, 37),
+        ("HexField", &HexFieldArrangement, 37, 128),
+    ];
+    for (name, arr, cap, n) in cases {
+        let labels: Vec<String> = (0..n).map(|i| format!("Узел {i}")).collect();
+        let mut r = Radial::new();
+        for (i, l) in labels.iter().enumerate() {
+            r.push(
+                Node::new(l.as_str(), Act::N(i))
+                    .id(("n", i))
+                    .child(Child::new("Пункт", Act::Child).id(("c", i))),
+            );
+        }
+        let mut state = RadialState::default();
+        let mut engine = Engine::default();
+        let mut ev = Vec::new();
+        let mut us = Vec::new();
+        for f in 0..3000 {
+            let fin =
+                FrameInput::new(cap, QUERIES[(f / 3) % QUERIES.len()]).with_positions(cap, true);
+            let t0 = std::time::Instant::now();
+            let _ = engine.run(arr, &p, &r, &mut state, &fin, &[], &mut ev);
+            let dt = t0.elapsed().as_secs_f64() * 1e6;
+            ev.clear();
+            if f >= 300 {
+                us.push(dt);
+            }
+        }
+        us.sort_by(f64::total_cmp);
+        let pct = |q: f64| us[((us.len() - 1) as f64 * q).round() as usize];
+        println!(
+            "| {name} | {n:>5} | {:>7.1} | {:>7.1} | {:>7.1} |",
+            pct(0.5),
+            pct(0.95),
+            pct(0.99)
+        );
+        if !cfg!(debug_assertions) {
+            assert!(
+                pct(0.5) <= 300.0,
+                "кадр движка {name} {n}: {} мкс",
+                pct(0.5)
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Позиции, свободные слоты, заглушки, хаб видов (этап 2, R10).
 // ---------------------------------------------------------------------------

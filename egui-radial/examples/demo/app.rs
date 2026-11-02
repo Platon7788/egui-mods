@@ -273,6 +273,7 @@ impl App {
             model,
             tab: match env("RADIAL_DEMO_TAB").as_deref() {
                 _ if perf.as_ref().is_some_and(Perf::wants_hud_tab) => Tab::Hud,
+                _ if perf.as_ref().is_some_and(Perf::wants_field_tab) => Tab::HexField,
                 Some("hud") => Tab::Hud,
                 Some("hexorbit") => Tab::HexOrbit,
                 Some("hexfield") => Tab::HexField,
@@ -308,11 +309,12 @@ impl App {
             palette_state: RadialState::default(),
             dock_state,
             hex_state,
-            hex_slots: flag("RADIAL_DEMO_SLOTS"),
+            hex_slots: flag("RADIAL_DEMO_SLOTS")
+                || perf.as_ref().is_some_and(Perf::wants_field_pan),
             hex_capacity: num("RADIAL_DEMO_HEX_CAPACITY", 12.0).clamp(1.0, 12.0) as usize,
             hex_class: Class::Full,
             field_state,
-            field_pan: flag("RADIAL_DEMO_PAN"),
+            field_pan: flag("RADIAL_DEMO_PAN") || perf.as_ref().is_some_and(Perf::wants_field_pan),
             field_lens: env("RADIAL_DEMO_LENS").as_deref() != Some("0"),
             field_parallax: env("RADIAL_DEMO_PARALLAX").as_deref() != Some("0"),
             field_capacity: num("RADIAL_DEMO_FIELD_CAPACITY", 37.0).clamp(1.0, 37.0) as usize,
@@ -859,7 +861,7 @@ impl App {
             .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
             .badge(egui_radial::Badge::count(self.model.downloads.max(1)))
             .progress(self.model.profiler);
-        let out = HexOrbit::new("hexorbit")
+        let view = HexOrbit::new("hexorbit")
             .style(self.style())
             .size(Size::Fit {
                 min: 160.0,
@@ -873,8 +875,10 @@ impl App {
             .backdrop(self.backdrop)
             .shortcuts(self.shortcuts)
             .slots(self.hex_slots)
-            .hub(hub)
-            .show(ui, &radial, &mut self.hex_state);
+            .hub(hub);
+        let out = timed(&mut self.perf, || {
+            view.show(ui, &radial, &mut self.hex_state)
+        });
         self.hex_class = out.class;
         self.log_events("соты", &radial, &out.events);
         self.apply_hex(&out.events);
@@ -894,7 +898,15 @@ impl App {
         let hub = egui_radial::Hub::new()
             .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
             .badge(egui_radial::Badge::count(self.model.downloads.max(1)));
-        let out = HexField::new("hexfield")
+        if self.perf.as_ref().is_some_and(|p| p.no_panel) {
+            // База замера: тот же кадр без панели.
+            if let Some(p) = &mut self.perf {
+                let d = rect.width().min(rect.height()).min(self.size_pt);
+                p.hub = Some((rect.center(), 0.3 * d));
+            }
+            return;
+        }
+        let view = HexField::new("hexfield")
             .style(self.style())
             .size(Size::Fit {
                 min: 160.0,
@@ -910,8 +922,14 @@ impl App {
             .pan(self.field_pan)
             .lens(self.field_lens)
             .parallax(self.field_parallax)
-            .hub(hub)
-            .show_in(ui, rect, &radial, &mut self.field_state);
+            .hub(hub);
+        let out = timed(&mut self.perf, || {
+            view.show_in(ui, rect, &radial, &mut self.field_state)
+        });
+        if let Some(p) = &mut self.perf {
+            let d = out.used_rect.width();
+            p.hub = Some((out.used_rect.center(), 0.3 * d));
+        }
         self.field_class = out.class;
         self.log_events("поле", &radial, &out.events);
         self.apply_field(&out.events);

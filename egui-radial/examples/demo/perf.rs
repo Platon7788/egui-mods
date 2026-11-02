@@ -11,7 +11,15 @@
 //! - `filter` — вкладка орбиты, строка фильтра меняется каждые 6 кадров;
 //! - `soak` — всё сразу для долгого прогона утечек: обход кольца указателем,
 //!   клик по хабу и по узлу под указателем (выбор, чипы, «Ещё») по очереди
-//!   каждые 2 с, фильтр каждые 6 кадров.
+//!   каждые 2 с, фильтр каждые 6 кадров;
+//! - `hexhover` — вкладка сотового поля, лупа ведётся указателем по полю
+//!   (фигура Лиссажу), кадры идут непрерывно;
+//! - `hexpan` — вкладка сотового поля с тягой: кнопка зажата 2 с, указатель
+//!   кружит (сдвиг меняется каждый кадр), 2 с покоя;
+//! - `hexsoak` — сотовое поле для долгого прогона: лупа, тяга, фильтр каждые
+//!   6 кадров, клики по клеткам и свободным слотам по очереди.
+//!
+//! Простой сот: `idle` с `RADIAL_DEMO_TAB=hexorbit` или `hexfield`.
 //!
 //! `RADIAL_DEMO_PERF_NOPANEL=1` — те же кадры без панелей (база для
 //! вычитания цены мода), `RADIAL_DEMO_PERF_SECS` — длительность (по
@@ -37,6 +45,9 @@ pub enum Scenario {
     Anim,
     Filter,
     Soak,
+    HexHover,
+    HexPan,
+    HexSoak,
 }
 
 /// Строки фильтра сценария `filter`.
@@ -74,6 +85,9 @@ impl Perf {
             "anim" => Scenario::Anim,
             "filter" => Scenario::Filter,
             "soak" => Scenario::Soak,
+            "hexhover" => Scenario::HexHover,
+            "hexpan" => Scenario::HexPan,
+            "hexsoak" => Scenario::HexSoak,
             _ => return None,
         };
         Some(Self {
@@ -101,10 +115,26 @@ impl Perf {
         self.scenario == Scenario::Hud
     }
 
-    /// Строка фильтра этого кадра (сценарий `filter`).
+    /// Вкладка сотового поля (сценарии `hex*`).
+    pub fn wants_field_tab(&self) -> bool {
+        matches!(
+            self.scenario,
+            Scenario::HexHover | Scenario::HexPan | Scenario::HexSoak
+        )
+    }
+
+    /// Поле нужно с тягой и свободными слотами (`hexpan`, `hexsoak`).
+    pub fn wants_field_pan(&self) -> bool {
+        matches!(self.scenario, Scenario::HexPan | Scenario::HexSoak)
+    }
+
+    /// Строка фильтра этого кадра (сценарии `filter`, `soak`, `hexsoak`).
     pub fn query(&self) -> Option<&'static str> {
-        matches!(self.scenario, Scenario::Filter | Scenario::Soak)
-            .then(|| QUERIES[(self.frames as usize / 6) % 6])
+        matches!(
+            self.scenario,
+            Scenario::Filter | Scenario::Soak | Scenario::HexSoak
+        )
+        .then(|| QUERIES[(self.frames as usize / 6) % 6])
     }
 
     /// Подать синтетический ввод кадра.
@@ -142,6 +172,84 @@ impl Perf {
                         pos: p,
                         button: PointerButton::Primary,
                         pressed: k.is_multiple_of(2),
+                        modifiers: m,
+                    });
+                }
+            }
+            Scenario::HexHover => {
+                // Лупа: кривая Лиссажу по полю (`ring` — радиус поля).
+                let a = (self.frames as f32 * 3.0).to_radians();
+                let p = hub + ring * egui::vec2(a.cos(), (2.0 * a).sin() * 0.8);
+                raw.events.push(Event::PointerMoved(p));
+            }
+            Scenario::HexPan => {
+                // 240 кадров кнопка зажата, указатель кружит; 240 — покой.
+                let k = self.frames % 480;
+                let origin = hub + egui::vec2(ring * 0.1, 0.0);
+                if k < 240 {
+                    let a = (k as f32 * 6.0).to_radians();
+                    let p = origin + ring * 0.5 * egui::vec2(a.cos(), a.sin());
+                    if k == 0 {
+                        raw.events.push(Event::PointerMoved(origin));
+                        raw.events.push(Event::PointerButton {
+                            pos: origin,
+                            button: PointerButton::Primary,
+                            pressed: true,
+                            modifiers: m,
+                        });
+                    }
+                    raw.events.push(Event::PointerMoved(p));
+                } else if k == 240 {
+                    raw.events.push(Event::PointerButton {
+                        pos: hub,
+                        button: PointerButton::Primary,
+                        pressed: false,
+                        modifiers: m,
+                    });
+                }
+            }
+            Scenario::HexSoak => {
+                // Круг 480 кадров: лупа (0–120), тяга (120–240), лупа
+                // (240–360), клики по клеткам и дальним слотам (360–480).
+                let k = self.frames % 480;
+                let a = (self.frames as f32 * 3.0).to_radians();
+                let origin = hub + egui::vec2(ring * 0.1, 0.0);
+                if k < 120 || (240..360).contains(&k) {
+                    let p = hub + ring * egui::vec2(a.cos(), (2.0 * a).sin() * 0.8);
+                    raw.events.push(Event::PointerMoved(p));
+                } else if k < 240 {
+                    let b = ((k - 120) as f32 * 6.0).to_radians();
+                    let p = origin + ring * 0.5 * egui::vec2(b.cos(), b.sin());
+                    if k == 120 {
+                        raw.events.push(Event::PointerMoved(origin));
+                        raw.events.push(Event::PointerButton {
+                            pos: origin,
+                            button: PointerButton::Primary,
+                            pressed: true,
+                            modifiers: m,
+                        });
+                    }
+                    raw.events.push(Event::PointerMoved(p));
+                    if k == 239 {
+                        raw.events.push(Event::PointerButton {
+                            pos: p,
+                            button: PointerButton::Primary,
+                            pressed: false,
+                            modifiers: m,
+                        });
+                    }
+                } else if k % 8 < 2 {
+                    // Каждые 8 кадров — клик (нажатие, отпускание) по
+                    // кругу вокруг поля: клетки, слоты, пустое место.
+                    let c = (k - 360) / 8;
+                    let b = (c as f32 * 47.0).to_radians();
+                    let r = ring * (0.2 + 0.1 * (c % 9) as f32);
+                    let p = hub + r * egui::vec2(b.cos(), b.sin());
+                    raw.events.push(Event::PointerMoved(p));
+                    raw.events.push(Event::PointerButton {
+                        pos: p,
+                        button: PointerButton::Primary,
+                        pressed: k.is_multiple_of(8),
                         modifiers: m,
                     });
                 }

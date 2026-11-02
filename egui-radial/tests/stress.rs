@@ -13,14 +13,22 @@
 //! страница, выбор). Все четыре размещения в каждом кадре: `show`, `show_in`,
 //! `show_hud`, `show_popup`, и пятая панель — `show_in` класса `Tiny` у
 //! угла окна (список детей в своём слое; раскрытие — случайно, детей до 40);
-//! прогон обязан показать список хотя бы в 0,5 % кадров.
+//! прогон обязан показать список хотя бы в 0,5 % кадров. Шестая и седьмая
+//! панели (этап 2) — соты: `HexOrbit::show_hud` и `HexField::show_in` в
+//! центре окна со случайными `pan`/`slots`/`lens`/`parallax`, случайным
+//! `RadialState::pan` и `RadialState::slots` (в том числе мусорными: NaN,
+//! бесконечности, 1e30, чужие и несуществующие id, длинный вектор); прогон
+//! обязан показать лупу (указатель над клеткой поля с включённой лупой) и
+//! тягу (сдвиг поля при зажатой кнопке) хотя бы в 0,5 % кадров.
 //!
 //! Проверки каждого кадра: нет паники; у каждой нарисованной фигуры все
 //! координаты, радиусы и толщины конечны; границы узлов AccessKit конечны;
 //! `used_rect` конечен. Рост памяти: глобальный аллокатор ведёт число живых
 //! байт; после разогрева среднее последней четверти прогона не больше
 //! среднего второй четверти плюс [`GROWTH_LIMIT`] — буферы `Memory` (движок,
-//! живые значения, ввод, чипы) и всё, что держит egui, ограничены.
+//! живые значения, ввод, чипы) и всё, что держит egui, ограничены. Картинка
+//! атласа шрифтов (egui растит её ступенями, пока не упрётся в потолок
+//! текстуры) из счёта вычитается.
 //!
 //! Кадров по умолчанию — [`FRAMES`] (≈ минута в debug);
 //! `RADIAL_STRESS_FRAMES` меняет число, `RADIAL_STRESS_TRACE=1` печатает время
@@ -40,8 +48,8 @@ use egui::{
     pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Badge, Child, Class, Focus, Glyph, Host, Hub, Labels, Node, Orbit, Pinning, Placement,
-    Radial, RadialEvent, RadialState, Selection, Size,
+    Anchor, Badge, Child, Class, Focus, Glyph, HexField, HexOrbit, Host, Hub, Labels, Node, Orbit,
+    Pinning, Placement, Radial, RadialEvent, RadialState, Selection, Size,
 };
 use egui_test_rig::{Rig, ev};
 
@@ -422,6 +430,49 @@ fn orbit(salt: &'static str, c: &Cfg) -> Orbit<'static> {
     o
 }
 
+/// Общие настройки ядра для вида сот (те же билдеры, что у `Orbit`).
+macro_rules! common {
+    ($view:expr, $c:expr) => {{
+        let c: &Cfg = $c;
+        let mut o = $view
+            .size(c.size)
+            .capacity(c.capacity)
+            .labels(c.labels)
+            .selection(c.selection)
+            .enabled(c.enabled)
+            .animate(c.animate)
+            .backdrop(c.backdrop)
+            .shortcuts(c.shortcuts)
+            .filter(c.filter)
+            .hub(Hub::new().badge(Badge::count(7)).progress(0.3));
+        if let Some(f) = c.focus {
+            o = o.focus(f);
+        }
+        if let Some(s) = c.speed {
+            o = o.animation_speed(s);
+        }
+        o
+    }};
+}
+
+/// Настройки видов сот (меняются редко).
+#[derive(Clone, Copy)]
+struct HexCfg {
+    pan: bool,
+    slots: bool,
+    lens: bool,
+    parallax: bool,
+}
+
+fn hex_cfg(r: &Rng) -> HexCfg {
+    HexCfg {
+        pan: r.chance(0.7),
+        slots: r.chance(0.5),
+        lens: r.chance(0.8),
+        parallax: r.chance(0.7),
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Проверка фигур
 
@@ -480,6 +531,16 @@ struct App {
     /// Пятая панель — `show_in` класса `Tiny` (190 pt): список детей в своём
     /// слое при любых настройках второй.
     tiny_state: RefCell<RadialState>,
+    /// Шестая (`HexOrbit` HUD) и седьмая (`HexField`) панели: состояния и
+    /// настройки видов.
+    hex_states: [RefCell<RadialState>; 2],
+    hex_cfgs: RefCell<[HexCfg; 2]>,
+    /// Главная кнопка зажата в этом кадре.
+    primary_down: Cell<bool>,
+    /// Кадров с лупой (указатель над клеткой поля, лупа включена, класс
+    /// `Full`) и с тягой (сдвиг поля при зажатой кнопке).
+    lens_frames: Cell<usize>,
+    pan_frames: Cell<usize>,
 }
 
 const SALTS: [&str; 4] = ["stress-show", "stress-in", "stress-hud", "stress-pop"];
@@ -502,6 +563,36 @@ impl App {
             used: RefCell::new(Vec::new()),
             tiny_open: Cell::new(0),
             tiny_state: RefCell::default(),
+            hex_states: Default::default(),
+            hex_cfgs: RefCell::new([hex_cfg(&Rng::new(seed ^ 7)), hex_cfg(&Rng::new(seed ^ 9))]),
+            primary_down: Cell::new(false),
+            lens_frames: Cell::new(0),
+            pan_frames: Cell::new(0),
+        }
+    }
+
+    /// Мусор в `pan` и `slots` сот (как из старого или чужого файла настроек).
+    fn garbage_hex(&self) {
+        let r = &self.rng;
+        let mut st = self.hex_states[r.below(2)].borrow_mut();
+        match r.below(5) {
+            0 => st.pan = vec2(r.pick(&HOSTILE), r.pick(&HOSTILE)),
+            1 => st.pan = vec2(r.f32_in(-300.0, 300.0), r.f32_in(-300.0, 300.0)),
+            2 => {
+                // Слоты: чужие, существующие и граничные id, разной длины.
+                let n = r.pick(&[0usize, 1, 5, 37, 38, 400]);
+                st.slots = (0..n)
+                    .map(|_| match r.below(5) {
+                        0 => None,
+                        1 => Some(u64::MAX),
+                        2 => Some(0),
+                        3 => Some(egui_radial::RadialId::new(("n", r.below(200) as u32)).value()),
+                        _ => Some(r.next()),
+                    })
+                    .collect();
+            }
+            3 => st.slots.clear(),
+            _ => st.pan = vec2(0.0, 0.0),
         }
     }
 
@@ -605,6 +696,24 @@ impl App {
                 .map(|id| egui_radial::RadialId::new(("n", id)));
             self.states[r.below(4)].borrow_mut().set_open(open);
         }
+        if r.chance(0.01) {
+            let i = r.below(2);
+            self.hex_cfgs.borrow_mut()[i] = hex_cfg(r);
+        }
+        if r.chance(0.01) {
+            self.garbage_hex();
+        }
+        if r.chance(0.02) {
+            // Раскрыть узел с детьми на сотах или закрыть.
+            let specs = self.specs.borrow();
+            let open = specs
+                .iter()
+                .filter(|s| !s.children.is_empty())
+                .nth(r.below(3))
+                .and_then(|s| s.id)
+                .map(|id| egui_radial::RadialId::new(("n", id)));
+            self.hex_states[r.below(2)].borrow_mut().set_open(open);
+        }
         if r.chance(0.005) {
             // Мусор в сохранённом состоянии (как из старого файла настроек).
             let mut st = self.states[r.below(4)].borrow_mut();
@@ -697,6 +806,45 @@ impl App {
         if tiny {
             self.tiny_open.set(self.tiny_open.get() + 1);
         }
+
+        // Шестая: `HexOrbit` HUD (рамка, перенос и прижим — как у третьей).
+        let hc = *self.hex_cfgs.borrow();
+        let out = common!(
+            HexOrbit::new("stress-hexorbit").slots(hc[0].slots),
+            &cfgs[2]
+        )
+        .host(self.host.get())
+        .movable(self.movable.get())
+        .show_hud(
+            &ctx,
+            Id::unique("stress-hexorbit-hud"),
+            &radial,
+            &mut self.hex_states[0].borrow_mut(),
+        );
+        handle(out.events, out.used_rect, false);
+
+        // Седьмая: `HexField` в центре окна (тяга, лупа, параллакс).
+        let at = Rect::from_center_size(screen.center(), vec2(480.0, 480.0));
+        let mut st = self.hex_states[1].borrow_mut();
+        let before = st.pan;
+        let sane = before.is_finite() && before.length() <= 92.0;
+        let out = common!(
+            HexField::new("stress-hexfield")
+                .slots(hc[1].slots)
+                .pan(hc[1].pan)
+                .lens(hc[1].lens)
+                .parallax(hc[1].parallax),
+            &cfgs[1]
+        )
+        .show_in(ui, at, &radial, &mut st);
+        if out.class == Class::Full && hc[1].lens && out.pointer_over {
+            self.lens_frames.set(self.lens_frames.get() + 1);
+        }
+        if hc[1].pan && sane && self.primary_down.get() && st.pan != before && st.pan.is_finite() {
+            self.pan_frames.set(self.pan_frames.get() + 1);
+        }
+        drop(st);
+        handle(out.events, out.used_rect, false);
     }
 }
 
@@ -705,7 +853,7 @@ impl App {
 fn events(r: &Rng, pos: &Cell<Pos2>, down: &Cell<[bool; 2]>, ak: &[NodeId]) -> Vec<Event> {
     let mut out = Vec::new();
     for _ in 0..r.below(4) {
-        match r.below(16) {
+        match r.below(18) {
             0..=4 => {
                 // Движение: случайная точка или рядом с прошлой (тяга).
                 let p = if r.chance(0.5) {
@@ -768,6 +916,22 @@ fn events(r: &Rng, pos: &Cell<Pos2>, down: &Cell<[bool; 2]>, ak: &[NodeId]) -> V
                     data: None,
                 }));
             }
+            // Начало тяги: нажатие в центре окна, где стоит поле сот (дальше
+            // тянут случайные близкие движения при зажатой кнопке).
+            16 | 17 => {
+                let p = pos2(500.0, 350.0) + vec2(r.f32_in(-180.0, 180.0), r.f32_in(-180.0, 180.0));
+                pos.set(p);
+                out.push(Event::PointerMoved(p));
+                let mut d = down.get();
+                d[0] = true;
+                down.set(d);
+                out.push(ev::pointer_button(
+                    p,
+                    PointerButton::Primary,
+                    true,
+                    Modifiers::NONE,
+                ));
+            }
             _ => out.push(Event::Text(r.pick(&["а", "1", " "]).to_owned())),
         }
     }
@@ -798,6 +962,7 @@ fn run(seed: u64, frames: usize) {
             rig.set_focused(r.chance(0.5));
         }
         let evs = events(&r, &pos, &down, &ak);
+        app.primary_down.set(down.get()[0]);
         let dt = if r.chance(0.01) {
             r.pick(&[0.0, 1.0, 5.0])
         } else {
@@ -833,14 +998,22 @@ fn run(seed: u64, frames: usize) {
         drop(out);
         if std::env::var_os("RADIAL_STRESS_TRACE").is_some() && frame % (frames / 20).max(1) == 0 {
             eprintln!(
-                "T17TRACE {frame} {:?} live={} n={}",
+                "T17TRACE {frame} {:?} live={} n={} атлас={:?}",
                 t0.elapsed(),
                 LIVE.load(Relaxed),
-                app.specs.borrow().len()
+                app.specs.borrow().len(),
+                rig.ctx().fonts_mut(|f| f.font_image_size())
             );
         }
         if frame >= warm && frame % sample_every == 0 {
-            samples.push((frame, LIVE.load(Relaxed)));
+            // Без картинки атласа шрифтов: egui удваивает её высоту, когда
+            // кончается место под новые размеры глифов (лупа и масштабы
+            // сот дают их много), — ступени по 4 МБ до потолка текстуры,
+            // дальше плато; на коротком прогоне ступень попадает в последнюю
+            // четверть и выглядит ростом.
+            let [aw, ah] = rig.ctx().fonts_mut(|f| f.font_image_size());
+            let atlas = (aw * ah * std::mem::size_of::<egui::Color32>()) as i64;
+            samples.push((frame, LIVE.load(Relaxed) - atlas));
         }
     }
 
@@ -857,6 +1030,26 @@ fn run(seed: u64, frames: usize) {
         assert!(
             app.tiny_open.get() >= frames / 200,
             "список класса Tiny почти не встречался: {} кадров из {frames}",
+            app.tiny_open.get()
+        );
+    }
+    if frames >= 2000 {
+        assert!(
+            app.lens_frames.get() >= frames / 200,
+            "лупа сот почти не встречалась: {} кадров из {frames}",
+            app.lens_frames.get()
+        );
+        assert!(
+            app.pan_frames.get() >= frames / 200,
+            "тяга сот почти не встречалась: {} кадров из {frames}",
+            app.pan_frames.get()
+        );
+    }
+    if std::env::var_os("RADIAL_STRESS_TRACE").is_some() {
+        eprintln!(
+            "T11HEX lens={} pan={} tiny={} из {frames}",
+            app.lens_frames.get(),
+            app.pan_frames.get(),
             app.tiny_open.get()
         );
     }

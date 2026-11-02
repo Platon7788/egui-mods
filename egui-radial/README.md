@@ -594,6 +594,26 @@ allocation per drawn arc. Texts are cached per instance (`Arc<Galley>` keyed by
 text, font and truncation width, reset together with egui's own galley cache),
 numbers are formatted into a reused buffer.
 
+### Cells (stage 2: `HexOrbit`, `HexField`)
+
+Same machine and method; benches: `cargo test --release -p egui-radial --test budget hex_ -- --ignored --nocapture --test-threads=1`
+and `cargo test --release -p egui-radial --lib hex_engine_frame_budget -- --ignored --nocapture`.
+Details and the full tables are in section 8 of `docs/RADIAL-PERF.md`.
+
+| What | Budget | Measured |
+|---|---|---|
+| Engine frame `Engine::run`, `HexField` 37 cells on 37 / 128 nodes (p50 / p99) | ≤ 0.3 ms | 4.0 / 8.1 µs and 8.8 / 16.7 µs |
+| Engine frame, `HexOrbit` 12 cells (p50 / p99) | ≤ 0.3 ms | 0.9 / 1.5 µs |
+| Whole egui frame, `HexField` 37 cells: rest / lens / drag / filter shift (p50) | ≤ 1 ms | 108 / 143 / 151 / 114 µs (p99 ≤ 0.52 ms in every scenario) |
+| Whole egui frame, `HexOrbit`: rest / hover / expand (p50) | ≤ 1 ms | 43 / 44 / 41 µs |
+| Panel call `show_in`, `HexField` 37: rest / lens / drag (p50) | — | 53 / 77 / 90 µs |
+| Allocations per panel call, 7 → 19 → 37 cells, every scenario | no growth | 1 → 1 → 1 |
+| Frames requested while idle on the cell tabs; CPU of the real window, % of all cores | 0; ≈ 0 | 0; 0.000–0.019 |
+| Real window, lens moved across the field: frame p50 / p95 / p99 | ≤ 1 ms | 311 / 452 / 538 µs (panel 89 / 136 / 170 µs) |
+| Real window, drag: frame p50 / p95 / p99 | ≤ 1 ms | 319 / 470 / 575 µs (panel p50 100 µs) |
+| Live memory, stress with random pan / slots / lens / parallax, 10⁶ frames | bounded | plateau (font atlas excluded) |
+| 10 minutes of lens / drag / filter / slot clicks in the real window | 0 growth | +2.2 MB working set, the demo's own timing buffers |
+
 ## Demo
 
 ```text

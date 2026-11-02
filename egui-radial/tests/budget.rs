@@ -18,7 +18,10 @@
 //! - **кадр целиком** — `ctx.run_ui` + `ctx.tessellate` с панелью минус тот
 //!   же кадр без неё (цена панели в кадре egui);
 //! - **утечки** — ускоренные циклы открытия/закрытия/фильтра/страниц: живые
-//!   байты по четвертям прогона.
+//!   байты по четвертям прогона;
+//! - **соты** (этап 2) — `hex_frame_budget`: `HexField` 7/19/37 узлов (покой,
+//!   лупа, тяга, фильтр со сдвигом) и `HexOrbit` (покой, наведение, раскрытие):
+//!   вызов панели и кадр egui целиком; выделения панели — не растут с сотами.
 //!
 //! Выделения считает глобальный аллокатор только на потоке теста, пока
 //! включён флаг (потоки каркаса libtest не мешают).
@@ -30,7 +33,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Event, Modifiers, Pos2, Rect, Sense, Ui, vec2};
 use egui_radial::{
-    Badge, Child, Glyph, Labels, Node, Orbit, Radial, RadialBuffer, RadialState, RadialStyle, Size,
+    Badge, Child, Glyph, HexField, HexOrbit, Labels, Node, Orbit, Radial, RadialBuffer,
+    RadialState, RadialStyle, Size,
 };
 use egui_test_rig::{Rig, ev};
 
@@ -448,6 +452,16 @@ fn steady_allocations_do_not_scale_with_nodes() {
         big <= small + 8,
         "выделения растут с узлами: 8 → {small}, 128 → {big}"
     );
+    // То же у сотового поля: 7, 19 и 37 узлов на 37 клетках.
+    let field: Vec<u64> = [7usize, 19, 37]
+        .iter()
+        .map(|&n| run_hex(true, HexSc::Rest, n, false).allocs_median())
+        .collect();
+    println!("выделений в покое HexField: 7 / 19 / 37 узлов — {field:?}");
+    assert!(
+        field[2] <= field[0] + 8,
+        "выделения HexField растут с сотами: {field:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -669,4 +683,211 @@ fn tiny_list_budget() {
         big <= small,
         "выделения растут со строками: 8 → {small}, 32 → {big}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Соты (этап 2, Task 11)
+
+/// Сценарий сот.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HexSc {
+    /// Указатель вне панели, хост рисует каждый кадр.
+    Rest,
+    /// `HexField`: указатель ведёт лупу по полю (фигура Лиссажу).
+    Lens,
+    /// `HexField` с `pan(true)`: кнопка зажата, указатель кружит — сдвиг
+    /// меняется каждый кадр (раскладка заново каждый кадр).
+    Pan,
+    /// `HexField`: строка фильтра меняется каждые 40 кадров, поле ездит к
+    /// первому совпадению (анимация 0,5 с).
+    Filter,
+    /// `HexOrbit`: указатель обходит клетки кольца.
+    Hover,
+    /// `HexOrbit`: клик по хабу каждые 70 кадров (раскрытие/сворачивание).
+    Expand,
+}
+
+impl HexSc {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Rest => "покой (хост рисует)",
+            Self::Lens => "лупа ведётся по полю",
+            Self::Pan => "тяга (кнопка зажата)",
+            Self::Filter => "фильтр со сдвигом",
+            Self::Hover => "наведение по клеткам",
+            Self::Expand => "раскрытие хаба",
+        }
+    }
+}
+
+const HEX_FILTERS: [&str; 4] = ["", "узел 3", "", "узел 31"];
+/// Указатель вне панели.
+const AWAY: Pos2 = Pos2::new(900.0, 620.0);
+
+/// Прогнать сценарий сот на `n` узлах. `whole = false` — статистика вызова
+/// панели (время и выделения), `true` — кадра egui целиком (`run_ui` +
+/// `tessellate` с построением модели).
+fn run_hex(field: bool, sc: HexSc, n: usize, whole: bool) -> Stats {
+    let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+    let names = labels(n);
+    let mut state = RadialState::default();
+    let mut buf = Some(RadialBuffer::<Act>::default());
+    let mut st = Stats::default();
+    let rect = Rect::from_center_size(C, vec2(D, D));
+    for f in 0..(WARMUP + FRAMES) {
+        let mut events = Vec::new();
+        let mut filter = "";
+        let ff = f as f32;
+        match sc {
+            HexSc::Rest => events.push(Event::PointerMoved(AWAY)),
+            HexSc::Lens => {
+                let a = (f % 90) as f32 / 90.0 * std::f32::consts::TAU;
+                events.push(Event::PointerMoved(
+                    C + vec2(a.cos() * 150.0, (2.0 * a).sin() * 120.0),
+                ));
+            }
+            HexSc::Pan => {
+                let origin = C + vec2(30.0, 0.0);
+                if f == 0 {
+                    events.push(Event::PointerMoved(origin));
+                    events.push(ev::pointer_button(
+                        origin,
+                        egui::PointerButton::Primary,
+                        true,
+                        M,
+                    ));
+                }
+                let a = ff * 0.15;
+                events.push(Event::PointerMoved(origin + 70.0 * vec2(a.cos(), a.sin())));
+            }
+            HexSc::Filter => {
+                events.push(Event::PointerMoved(AWAY));
+                filter = HEX_FILTERS[(f / 40) % HEX_FILTERS.len()];
+            }
+            HexSc::Hover => {
+                let a = (ff * 7.0).to_radians();
+                events.push(Event::PointerMoved(C + 140.0 * vec2(a.cos(), a.sin())));
+            }
+            HexSc::Expand => {
+                if f % 70 == 0 {
+                    events.extend(ev::click(C, M));
+                }
+            }
+        }
+        let input = rig.input_at(Some(f as f64 / 60.0), events);
+        let mut panel = (Duration::ZERO, 0u64);
+        let mut body = |ui: &mut Ui, timed: bool| {
+            let _ = ui.interact(
+                ui.max_rect(),
+                ui.scope_id().with("world"),
+                Sense::click_and_drag(),
+            );
+            let b = buf.take().unwrap_or_default();
+            let r = build(Radial::with_buffer(b), &names, 0.5, true);
+            let show = |ui: &mut Ui, state: &mut RadialState| {
+                if field {
+                    let _ = HexField::new("hex-bench")
+                        .size(Size::Fixed(D))
+                        .filter(filter)
+                        .pan(sc == HexSc::Pan)
+                        .show_in(ui, rect, &r, state);
+                } else {
+                    let _ = HexOrbit::new("hex-bench")
+                        .size(Size::Fixed(D))
+                        .filter(filter)
+                        .show_in(ui, rect, &r, state);
+                }
+            };
+            if timed {
+                let ((), dt, a) = measure(|| show(ui, &mut state));
+                panel = (dt, a);
+            } else {
+                show(ui, &mut state);
+            }
+            buf = Some(r.into_buffer());
+        };
+        let (dt, a) = if whole {
+            let (_, dt, a) = measure(|| {
+                let out = rig.ctx().run_ui(input, |ui| body(ui, false));
+                let ppp = out.pixels_per_point;
+                rig.ctx().tessellate(out.shapes, ppp)
+            });
+            (dt, a)
+        } else {
+            let _ = rig.ctx().run_ui(input, |ui| body(ui, true));
+            panel
+        };
+        if f >= WARMUP {
+            st.push(dt, a);
+        }
+    }
+    st
+}
+
+/// Сочетания «вид, сценарии, числа узлов» стенда сот.
+fn hex_cases() -> [(bool, Vec<HexSc>, Vec<usize>); 2] {
+    [
+        (
+            true,
+            vec![HexSc::Rest, HexSc::Lens, HexSc::Pan, HexSc::Filter],
+            vec![7, 19, 37],
+        ),
+        (
+            false,
+            vec![HexSc::Rest, HexSc::Hover, HexSc::Expand],
+            vec![7, 12],
+        ),
+    ]
+}
+
+/// Сценарии сот: вызов панели и кадр egui целиком; бюджет — кадр p50, p95 и
+/// p99 ≤ 1 мс (выделения панели — в `hex_allocations_do_not_scale_with_cells`).
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn hex_frame_budget() {
+    for (title, whole) in [
+        ("Соты: вызов панели show_in", false),
+        ("Соты: кадр egui целиком (run_ui + tessellate)", true),
+    ] {
+        header(title);
+        for (field, scs, counts) in hex_cases() {
+            let view = if field { "HexField" } else { "HexOrbit" };
+            for &n in &counts {
+                for &sc in &scs {
+                    let s = run_hex(field, sc, n, whole);
+                    s.row(&format!("{view} {n:>2}: {}", sc.name()));
+                    if whole && !cfg!(debug_assertions) {
+                        assert!(
+                            s.p50() <= 1000.0 && s.p95() <= 1000.0 && s.p99() <= 1000.0,
+                            "{view} {n} {sc:?}: p50/p95/p99 {:.0}/{:.0}/{:.0} мкс",
+                            s.p50(),
+                            s.p95(),
+                            s.p99()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Выделения панели сот не растут с числом узлов: 7 → 19 → 37 для каждого
+/// сценария поля (покой, лупа, тяга, фильтр) и 7 → 12 для `HexOrbit`.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn hex_allocations_do_not_scale_with_cells() {
+    for (field, scs, counts) in hex_cases() {
+        let view = if field { "HexField" } else { "HexOrbit" };
+        for &sc in &scs {
+            let a: Vec<u64> = counts
+                .iter()
+                .map(|&n| run_hex(field, sc, n, false).allocs_median())
+                .collect();
+            println!("выделений за кадр, {view} {sc:?} по {counts:?} узлов: {a:?}");
+            assert!(
+                a.last().copied().unwrap_or(0) <= a[0] + 4,
+                "выделения растут с сотами: {view} {sc:?} {a:?}"
+            );
+        }
+    }
 }
