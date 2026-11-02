@@ -1311,6 +1311,17 @@ fn hrow(
 
 fn hex_nothing(_: &HexScene) {}
 
+/// Центр подписи чипа `label` в кадре (скошенные чипы сот, волна 5).
+fn chip_at(s: &HexScene, label: &str) -> Pos2 {
+    let out = s.frame(vec![]);
+    let t = out
+        .text_hits()
+        .into_iter()
+        .find(|t| t.text == label)
+        .unwrap_or_else(|| panic!("чип «{label}»: {:?}", out.texts()));
+    t.pos + t.galley.size() * 0.5
+}
+
 fn hex_rows() -> Vec<HexRow> {
     vec![
         // --- HexOrbit.
@@ -1373,6 +1384,37 @@ fn hex_rows() -> Vec<HexRow> {
             |s| s.click(orb_pos(2)),
             |s| s.state.borrow().open.is_none(),
         ),
+        // Скошенные чипы сот (волна 5): наведение, нажатие, указатель над
+        // чипом без движения — простой.
+        hrow(
+            "orbit_chip_hover",
+            true,
+            A_NONE,
+            |s| s.click(orb_pos(2)),
+            |s| s.to(chip_at(s, "Первый")),
+            |s| s.state.borrow().open.is_some(),
+        ),
+        hrow(
+            "orbit_chip_action",
+            true,
+            A_CHIPS,
+            |s| s.click(orb_pos(2)),
+            |s| s.click(chip_at(s, "Второй")),
+            |s| s.has(|e| matches!(e, RadialEvent::Action(101))),
+        ),
+        HexRow {
+            name: "orbit_still_pointer_over_chip",
+            orbit: true,
+            anim: A_NONE,
+            still: true,
+            setup: |s| {
+                s.click(orb_pos(2));
+                let _ = s.calm();
+                s.to(chip_at(s, "Первый"));
+            },
+            trigger: hex_nothing,
+            done: |_| true,
+        },
         hrow(
             "orbit_badge_progress",
             true,
@@ -1532,6 +1574,27 @@ fn hex_rows() -> Vec<HexRow> {
             |s| s.click(field_pos(2)),
             |s| s.state.borrow().open.is_none(),
         ),
+        hrow(
+            "field_chip_action",
+            false,
+            A_CHIPS,
+            |s| s.click(field_pos(2)),
+            |s| s.click(chip_at(s, "Первый")),
+            |s| s.has(|e| matches!(e, RadialEvent::Action(100))),
+        ),
+        HexRow {
+            name: "field_still_pointer_over_chip",
+            orbit: false,
+            anim: A_NONE,
+            still: true,
+            setup: |s| {
+                s.click(field_pos(2));
+                let _ = s.calm();
+                s.to(chip_at(s, "Второй"));
+            },
+            trigger: hex_nothing,
+            done: |_| true,
+        },
         hrow(
             "field_badge_progress",
             false,

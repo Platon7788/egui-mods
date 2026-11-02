@@ -800,7 +800,7 @@ fn ghost(
     let mut rect = shape.bounds();
     if let Some(c) = engine
         .clip()
-        .filter(|_| !matches!(shape, Shape::Pill { .. }))
+        .filter(|_| !matches!(shape, Shape::Pill { .. } | Shape::Chamfer { .. }))
     {
         rect = rect.intersect(c);
     }
@@ -879,6 +879,7 @@ mod tests {
             pan: Vec2::ZERO,
             positions: &[],
             hub_class: false,
+            chip_width: None,
         };
         let (r, mut st, mut events) = (radial(), RadialState::default(), Vec::new());
         let fin = FrameInput::new(8, "");

@@ -715,6 +715,7 @@ fn params(st: &RadialStyle) -> Params<'_> {
         pan: Vec2::ZERO,
         positions: &[],
         hub_class: false,
+        chip_width: None,
     }
 }
 

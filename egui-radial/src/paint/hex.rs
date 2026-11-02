@@ -55,7 +55,7 @@ use crate::arrange::{
 use crate::engine::Engine;
 use crate::engine::frame::{Item, ItemKind, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
-use crate::geom::{Class, Shape};
+use crate::geom::{self, Class, Shape};
 use crate::model::{Badge, NodeData, NodeKind};
 use crate::view::ViewKind;
 use smallvec::SmallVec;
@@ -85,12 +85,12 @@ const LABEL_FIT_TRIES: usize = 6;
 /// Прогресс — по контуру соты: полоса 2 pt, средняя линия — внутри формы на
 /// контур (1 pt) + зазор 0,75 pt + полполосы: контур соты и фокуса (1 pt у
 /// края) с прогрессом не сливаются и не перекрываются.
-const PROGRESS_W: f32 = 2.0;
-const PROGRESS_INSET: f32 = STROKE + PROGRESS_GAP + 0.5 * PROGRESS_W;
+pub(super) const PROGRESS_W: f32 = 2.0;
+pub(super) const PROGRESS_INSET: f32 = STROKE + PROGRESS_GAP + 0.5 * PROGRESS_W;
 /// Зазор между контуром соты (фокуса) и полосой прогресса, pt.
 const PROGRESS_GAP: f32 = 0.75;
 /// Дорожка прогресса — слабый тон `line` (видна и при 0 %).
-const PROGRESS_TRACK: f32 = 0.45;
+pub(super) const PROGRESS_TRACK: f32 = 0.45;
 /// Подписи — только у сот не меньше этой стороны, pt: в мелкой соте значок
 /// и подпись не помещаются друг под другом (название есть в карточке).
 const LABEL_MIN_SIDE: f32 = 26.0;
@@ -418,36 +418,24 @@ fn cell_badge<A>(
 }
 
 /// Точка на контуре шестигранника `c, s` на доле `u` периметра: от верхней
-/// вершины по часовой стрелке (углы экрана: 0 — вправо, 90 — вниз). Рёбра
-/// равны, так что доля периметра — доля рёбер. `u` зажата в `0..=1`, NaN —
-/// 0.
-pub(super) fn hex_perimeter_point(c: Pos2, s: f32, u: f32) -> Pos2 {
+/// вершины по часовой стрелке (углы экрана: 0 — вправо, 90 — вниз) — общий
+/// контур выпуклого многоугольника [`crate::geom::point_at`] (волна 5: им же
+/// идёт прогресс скошенных чипов). `u` зажата в `0..=1`, NaN — 0.
+#[cfg(test)]
+fn hex_perimeter_point(c: Pos2, s: f32, u: f32) -> Pos2 {
     let pts = hex_pts(c, s);
     let u = if u.is_nan() { 0.0 } else { u.clamp(0.0, 1.0) };
-    let x = u * 6.0;
-    let i = (x.floor() as usize).min(5);
-    let f = x - i as f32;
-    pts[i] + (pts[(i + 1) % 6] - pts[i]) * f
+    geom::point_at(&pts, u * geom::perimeter(&pts))
 }
 
 /// Ломаная дуги контура `0..u` (от верхней вершины по часовой) в `out`:
-/// верхняя вершина, пройденные вершины, точка конца. Возвращает число точек
-/// (не больше 7; при `u = 0` — 1). Без выделений.
+/// верхняя вершина, пройденные вершины, точка конца
+/// ([`crate::geom::arc_points`]). Возвращает число точек (не больше 7; при
+/// `u = 0` — 1). Без выделений.
 fn hex_arc(c: Pos2, s: f32, u: f32, out: &mut [Pos2; 8]) -> usize {
     let pts = hex_pts(c, s);
     let u = if u.is_nan() { 0.0 } else { u.clamp(0.0, 1.0) };
-    let x = u * 6.0;
-    let whole = (x.floor() as usize).min(6);
-    let mut n = 0;
-    for i in 0..=whole {
-        out[n] = pts[i % 6];
-        n += 1;
-    }
-    if whole < 6 && x - whole as f32 > 1e-4 {
-        out[n] = hex_perimeter_point(c, s, u);
-        n += 1;
-    }
-    n
+    geom::arc_points(&pts, 0.0, u * geom::perimeter(&pts), out)
 }
 
 /// Прогресс `v` по контуру соты `c, sd` (нарисованная сторона) в меш:

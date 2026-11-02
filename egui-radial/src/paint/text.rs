@@ -456,7 +456,23 @@ pub(super) fn badge(
     a: f32,
 ) {
     let at = geom::polar(c.x, c.y, r, -45.0);
-    let ring = Stroke::new(2.0 * k, mul(st.node_bg.to_opaque(), a));
+    badge_ringed(tc, painter, at, b, st, k, a, st.node_bg.to_opaque());
+}
+
+/// Бейдж с центром `at` и кольцом-вырезом 2·`k` цвета `ring_color` (у
+/// скошенного чипа сот — цвет его заливки: бейдж лежит внутри формы).
+#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
+pub(super) fn badge_ringed(
+    tc: &TextCell,
+    painter: &Painter,
+    at: Pos2,
+    b: Badge,
+    st: &RadialStyle,
+    k: f32,
+    a: f32,
+    ring_color: Color32,
+) {
+    let ring = Stroke::new(2.0 * k, mul(ring_color, a));
     match b {
         Badge::Count(n) => {
             let h = (16.0 * k).max(12.0);

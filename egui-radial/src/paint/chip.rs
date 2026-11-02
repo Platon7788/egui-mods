@@ -2,24 +2,27 @@
 //! гашение уходящих на месте (A2); содержимое — данные ребёнка в форме
 //! пилюли. Список детей класса `Tiny` — пункты меню на одной подложке.
 
+use std::cell::RefCell;
 use std::sync::Arc;
 
-use egui::epaint::Mesh;
+use egui::epaint::tessellator::Path;
+use egui::epaint::{ColorMode, Mesh, PathStroke};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::arrange::{LIST_ROW_H, LIST_ROW_R, ListLayout};
 
 use super::text::{
-    TEXT_NO_VALUE, badge_inline, icon, sign_mark, text, text_fmt, value_text, value_text_at,
+    TEXT_NO_VALUE, TextCell, badge_inline, icon, sign_mark, text, text_fmt, value_text,
+    value_text_at,
 };
 use super::{
-    DIM, Marks, NODE_DISABLED_BG, Scene, Timing, badge_of, compose, fill_shape, focus_outline,
-    hold_of, mul, toggle_mark,
+    ArcMeshes, DIM, Marks, NODE_DISABLED_BG, Scene, Timing, badge_of, compose, fill_shape,
+    focus_outline, hold_of, mul, toggle_mark,
 };
 use crate::engine::Engine;
 use crate::engine::frame::{Flags, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
-use crate::geom::Shape;
+use crate::geom::{self, Shape};
 use crate::model::{NodeData, NodeKind};
 use crate::present::{self, Pose};
 use crate::style::RadialStyle;
@@ -510,6 +513,10 @@ fn chip<A>(
 ) {
     let (st, k, tc) = (sc.st, sc.k, sc.tc);
     let (hot, focused) = (cs.hot, cs.focused);
+    if let Shape::Chamfer { rect, cut } = pose.shape {
+        chamfer_chip(sc, pose, (rect, cut), f, cs, data);
+        return;
+    }
     let Shape::Pill { rect, r: rad } = pose.shape else {
         return;
     };
@@ -633,5 +640,483 @@ fn chip<A>(
         let ub = u * live::bump_scale(cs.live.bump, super::BUMP_AMP);
         let end = egui::pos2(rect.right() - rad, rect.center().y);
         badge_of(sc, end, rad, b, ub, a);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Скошенные чипы сот (волна 5)
+// ---------------------------------------------------------------------------
+
+/// Подпись (значение) — от контура по горизонтали на высоте своих чернил,
+/// pt при 480: как поля подписи прежней пилюли (контур 1 pt, полоса
+/// прогресса до 3,75 pt внутри и ещё не меньше 1,5 pt воздуха).
+const CH_PAD: f32 = 6.0;
+/// Значок, отметка и знаки шага — от контура на высоте своих чернил, pt.
+const CH_LEAD_PAD: f32 = 5.0;
+/// Зазор между значком и подписью, pt.
+const CH_GAP: f32 = 5.0;
+/// Бейдж: от верхней стороны (и среза у неё), pt, и зазор до подписи, pt.
+const CH_BADGE_PAD: f32 = 1.0;
+const CH_BADGE_GAP: f32 = 3.0;
+/// Полувысота чернил подписи — доля кегля (строчные с выносными).
+const CH_TEXT_E: f32 = 0.5;
+/// Полувысота чернил значка — доля его кегля (глифы Material — 0,75 кегля).
+const CH_ICON_E: f32 = 0.375;
+/// Кегль подписи чипа при масштабе `u` (полупункты; как у прежней пилюли).
+fn chip_font(u: f32) -> f32 {
+    super::text::font_size((11.5 * u).max(8.0))
+}
+
+/// Насколько контур скошенной пилюли высоты `h` со срезом `cut` отступает
+/// внутрь от вертикальной стороны на высоте `e` от средней линии, pt: 0 на
+/// прямом участке стороны, `cut.x` у верхней и нижней сторон.
+fn chamfer_side(h: f32, cut: Vec2, e: f32) -> f32 {
+    if cut.y <= 0.0 || !e.is_finite() {
+        return 0.0;
+    }
+    cut.x * ((e - (h * 0.5 - cut.y)) / cut.y).clamp(0.0, 1.0)
+}
+
+/// Что слева от подписи.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Lead {
+    None,
+    /// Отметка переключателя радиуса `r`.
+    Mark(f32),
+    /// Значок кегля `size`.
+    Icon(f32),
+}
+
+impl Lead {
+    /// Ширина и полувысота чернил.
+    fn extent(self) -> (f32, f32) {
+        match self {
+            Self::None => (0.0, 0.0),
+            Self::Mark(r) => (2.0 * r, r),
+            Self::Icon(s) => (s, s * CH_ICON_E),
+        }
+    }
+}
+
+/// Части содержимого скошенного чипа при масштабе `u`: слева (значок,
+/// отметка), ширина подписи (у индикатора — самого широкого значения), бейдж
+/// (полуразмеры с кольцом-вырезом, [`super::text::badge_half`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Parts {
+    lead: Lead,
+    text_w: f32,
+    badge: Option<Vec2>,
+    /// Шаг: ширина постоянная (`chip_w`), «−» и «+» у краёв.
+    stepper: bool,
+}
+
+/// Места содержимого в прямоугольнике `rect` со срезом `cut` (зажатым):
+/// центр слева, центр и наибольшая ширина подписи, центр бейджа. Лишняя
+/// ширина делится поровну — значок с подписью стоят группой по центру
+/// между левым краем и бейджем (правым краем); нехватка — подпись короче
+/// (многоточие). Всё — внутри срезов: не ближе [`CH_PAD`] / [`CH_LEAD_PAD`]
+/// к контуру на высоте чернил.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Placed {
+    lead: Pos2,
+    text: Pos2,
+    text_max: f32,
+    badge: Option<Pos2>,
+}
+
+/// Левая и правая части скошенного чипа вокруг подписи (pt): поля, значок и
+/// зазор слева; поля или бейдж с зазором справа.
+fn chamfer_margins(h: f32, cut: Vec2, u: f32, parts: &Parts, size_pt: f32) -> (f32, f32) {
+    let e_t = CH_TEXT_E * size_pt;
+    let left = match parts.lead {
+        Lead::None => chamfer_side(h, cut, e_t) + CH_PAD * u,
+        lead => {
+            let (w, e) = lead.extent();
+            chamfer_side(h, cut, e) + CH_LEAD_PAD * u + w + CH_GAP * u
+        }
+    };
+    let right = match parts.badge {
+        None => chamfer_side(h, cut, e_t) + CH_PAD * u,
+        Some(half) => {
+            let e_b = h * 0.5 - CH_BADGE_PAD * u;
+            chamfer_side(h, cut, e_b) + CH_BADGE_PAD * u + 2.0 * half.x + CH_BADGE_GAP * u
+        }
+    };
+    (left, right)
+}
+
+fn chamfer_place(rect: Rect, cut: Vec2, u: f32, parts: &Parts, size_pt: f32) -> Placed {
+    let h = rect.height();
+    let cut = geom::chamfer_fit(rect, cut);
+    let (ml, mr) = chamfer_margins(h, cut, u, parts, size_pt);
+    let slack = rect.width() - (ml + parts.text_w + mr);
+    let shift = slack.max(0.0) * 0.5;
+    let cy = rect.center().y;
+    let (lw, le) = parts.lead.extent();
+    let lead = egui::pos2(
+        rect.left() + chamfer_side(h, cut, le) + CH_LEAD_PAD * u + lw * 0.5 + shift,
+        cy,
+    );
+    let text_w = (parts.text_w + slack.min(0.0)).max(0.0);
+    // Помещается — без обрезки: та же галлея, что у измерения ширины.
+    let text_max = if slack >= 0.0 { f32::INFINITY } else { text_w };
+    let x0 = rect.left() + ml + shift;
+    let badge = parts.badge.map(|half| {
+        let e_b = h * 0.5 - CH_BADGE_PAD * u;
+        egui::pos2(
+            rect.right() - chamfer_side(h, cut, e_b) - CH_BADGE_PAD * u - half.x,
+            rect.top() + CH_BADGE_PAD * u + half.y,
+        )
+    });
+    Placed {
+        lead,
+        text: egui::pos2(x0 + text_w * 0.5, cy),
+        text_max,
+        badge,
+    }
+}
+
+/// Части содержимого ребёнка `d` при масштабе панели `k` и позы `scale`
+/// (кегль `size_pt`, высота чипа `h`).
+fn chamfer_parts<A>(
+    tc: &TextCell,
+    painter: &Painter,
+    st: &RadialStyle,
+    (k, scale): (f32, f32),
+    h: f32,
+    d: Option<&NodeData<'_, A>>,
+    size_pt: f32,
+) -> Parts {
+    let u = k * scale;
+    let kind = d.map(|d| d.kind());
+    let font = egui::FontId::proportional(size_pt);
+    let inf = f32::INFINITY;
+    let width = |s: &str| tc.borrow_mut().galley(painter, s, &font, inf).size().x;
+    let stepper = matches!(kind, Some(NodeKind::Stepper { .. }));
+    let lead = match kind {
+        Some(&NodeKind::Toggle { .. }) => Lead::Mark((3.0 * u).max(1.5)),
+        _ if stepper => Lead::None,
+        _ => match d.and_then(|d| d.glyph()) {
+            // Значок стиля уже в масштабе панели; не выше 0,7 чипа.
+            Some(_) => Lead::Icon((st.icon_size * scale).min(h * 0.7)),
+            None => Lead::None,
+        },
+    };
+    let text_w = match kind {
+        Some(NodeKind::Gauge { .. }) => width(PCT_WIDEST),
+        _ if stepper => 0.0,
+        _ => width(d.map_or("", |d| d.label())),
+    };
+    let badge = d
+        .and_then(|d| d.badge())
+        .map(|b| super::text::badge_half(tc, painter, b, u));
+    Parts {
+        lead,
+        text_w,
+        badge,
+        stepper,
+    }
+}
+
+/// Ширина скошенного чипа ребёнка `d` по содержимому при масштабе панели `k`
+/// (волна 5): поля и срезы, значок или отметка, подпись (у индикатора — под
+/// «100 %»), бейдж. Шаг — `chip_w` стиля (значение меняется на каждом шаге:
+/// чип не должен ездить под указателем). Раскладка зажимает результат
+/// (`arrange::chamfer_width`).
+pub(super) fn chamfer_chip_width<A>(
+    tc: &TextCell,
+    painter: &Painter,
+    st: &RadialStyle,
+    k: f32,
+    d: &NodeData<'_, A>,
+) -> f32 {
+    if matches!(d.kind(), NodeKind::Stepper { .. }) {
+        return st.chip_w;
+    }
+    let h = st.chip_h;
+    let cut = geom::chamfer_cut(h);
+    let size_pt = chip_font(k);
+    let parts = chamfer_parts(tc, painter, st, (k, 1.0), h, Some(d), size_pt);
+    let (ml, mr) = chamfer_margins(h, cut, k, &parts, size_pt);
+    (ml + parts.text_w + mr).ceil()
+}
+
+/// Замкнутый контур скошенной пилюли без совпавших вершин (вырожденный
+/// срез) в `out`; число точек.
+fn chamfer_loop(rect: Rect, cut: Vec2, out: &mut [Pos2; 8]) -> usize {
+    let pts = geom::chamfer_pts(rect, cut);
+    let mut n = 0;
+    for p in pts {
+        if n == 0 || (p - out[n - 1]).length_sq() > 1e-8 {
+            out[n] = p;
+            n += 1;
+        }
+    }
+    if n > 1 && (out[n - 1] - out[0]).length_sq() <= 1e-8 {
+        n -= 1;
+    }
+    n
+}
+
+/// Цвета тела скошенного чипа.
+#[derive(Clone, Copy, Debug)]
+struct BodyInk {
+    bg: Color32,
+    border: Color32,
+    focus: Option<Color32>,
+    /// Прогресс (или удержание): доля, дорожка и заполнение.
+    progress: Option<(f32, Color32, Color32)>,
+}
+
+/// Тело скошенного чипа одним мешем пула (B4: без выделений): заливка и
+/// контур 1 px внутри (растушёвка — внутрь формы), контур фокуса 1 px внутри
+/// поверх контура, прогресс по периметру — средняя линия на
+/// `PROGRESS_INSET` внутри края, от середины верхней стороны по часовой,
+/// дорожка слабым тоном `line`.
+fn chamfer_body(painter: &Painter, arcs: &RefCell<ArcMeshes>, rect: Rect, cut: Vec2, ink: BodyInk) {
+    if !(rect.is_finite() && rect.width() > 1.0 && rect.height() > 1.0) {
+        return;
+    }
+    let feather = 1.0 / painter.pixels_per_point().max(0.1);
+    let mut am = arcs.borrow_mut();
+    let ArcMeshes {
+        path, meshes, next, ..
+    } = &mut *am;
+    let i = *next;
+    *next += 1;
+    let Some(mesh) = super::hex::pool_mesh(meshes, i) else {
+        return;
+    };
+    let mut buf = [Pos2::ZERO; 8];
+    let (r0, c0) = geom::chamfer_inset(rect, cut, 0.5 * feather);
+    let n = chamfer_loop(r0, c0, &mut buf);
+    if n >= 3 {
+        let stroke = |c: Color32| PathStroke {
+            width: 1.0,
+            color: ColorMode::Solid(c),
+            kind: StrokeKind::Inside,
+        };
+        path.clear();
+        path.add_line_loop(&buf[..n]);
+        path.fill_and_stroke(feather, ink.bg, &stroke(ink.border), mesh);
+        if let Some(fc) = ink.focus {
+            path.clear();
+            path.add_line_loop(&buf[..n]);
+            path.stroke_closed(feather, &stroke(fc), mesh);
+        }
+    }
+    if let Some((v, track, fill)) = ink.progress {
+        chamfer_progress(path, mesh, feather, (rect, cut), v, track, fill);
+    }
+    super::hex::flush_mesh(painter, meshes, i);
+}
+
+/// Прогресс `v` по периметру скошенной пилюли (общий контур выпуклого
+/// многоугольника `geom::arc_points`): дорожка — замкнутый контур, заполнение
+/// — от середины верхней стороны по часовой, концы скруглены (у непрозрачного
+/// цвета); 100 % — замкнутый контур без шва.
+fn chamfer_progress(
+    path: &mut Path,
+    mesh: &mut Mesh,
+    feather: f32,
+    (rect, cut): (Rect, Vec2),
+    v: f32,
+    track: Color32,
+    fill: Color32,
+) {
+    use super::hex::{PROGRESS_INSET, PROGRESS_W};
+    let (rp, cp) = geom::chamfer_inset(rect, cut, PROGRESS_INSET);
+    if !(rp.width() > PROGRESS_W && rp.height() > PROGRESS_W) {
+        return;
+    }
+    let stroke = |col: Color32| PathStroke {
+        width: PROGRESS_W,
+        color: ColorMode::Solid(col),
+        kind: StrokeKind::Middle,
+    };
+    let mut ring = [Pos2::ZERO; 8];
+    let n = chamfer_loop(rp, cp, &mut ring);
+    if n < 3 {
+        return;
+    }
+    let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    let full = v >= 1.0 - 1e-4;
+    if track.a() > 0 && !(full && fill.a() == 255) {
+        path.clear();
+        path.add_line_loop(&ring[..n]);
+        path.stroke_closed(feather, &stroke(track), mesh);
+    }
+    if fill.a() == 0 || v <= 0.0 {
+        return;
+    }
+    if full {
+        path.clear();
+        path.add_line_loop(&ring[..n]);
+        path.stroke_closed(feather, &stroke(fill), mesh);
+        return;
+    }
+    let pts = geom::chamfer_pts(rp, cp);
+    // Старт — середина верхней стороны (`pts[0] → pts[1]`).
+    let s0 = (pts[1].x - pts[0].x) * 0.5;
+    let mut buf = [Pos2::ZERO; 12];
+    let k = geom::arc_points(&pts, s0, v * geom::perimeter(&pts), &mut buf);
+    if k < 2 {
+        return;
+    }
+    path.clear();
+    path.add_open_points(&buf[..k]);
+    path.stroke_open(feather, &stroke(fill), mesh);
+    if fill.a() == 255 {
+        for p in [buf[0], buf[k - 1]] {
+            path.clear();
+            path.add_circle(p, 0.5 * PROGRESS_W);
+            path.fill(feather, fill, mesh);
+        }
+    }
+}
+
+/// Скошенный чип сот (волна 5) в позе `pose`: тело ([`chamfer_body`]),
+/// значок или отметка слева, подпись (у индикатора — «NN %», у шага —
+/// значение между «−» и «+» у краёв), бейдж у верхнего правого угла внутри
+/// формы; прогресс и доля индикатора — по периметру, удержание заменяет их
+/// своим тоном (`fg_hover`). Состояния — только цветом внутри формы
+/// (композиция B1 `compose`): ничего за контуром, свечения совпадения нет.
+fn chamfer_chip<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    pose: Pose,
+    (rect, cut): (Rect, Vec2),
+    f: Flags,
+    cs: ChipState,
+    data: Option<&NodeData<'_, A>>,
+) {
+    let (st, tc) = (sc.st, sc.tc);
+    if !pose.shown() {
+        return;
+    }
+    let u = sc.k * pose.scale;
+    let bg_a = pose.chip_alpha() * sc.fade;
+    let a = bg_a * if f.dimmed { DIM } else { 1.0 };
+    let bg = if cs.hot { st.node_bg } else { st.node_bg_hover };
+    let bg = mul(
+        bg,
+        st.fill_opacity * bg_a * if f.enabled { 1.0 } else { NODE_DISABLED_BG },
+    );
+    let ink = compose(
+        st,
+        Marks {
+            selected: f.selected,
+            matched: f.matched && !f.dimmed,
+            focused: cs.focused,
+            hovered: cs.hot,
+            enabled: f.enabled,
+            checked: f.checked == Some(true),
+            progress: cs.live.ring,
+        },
+    );
+    let track = mul(st.line, super::hex::PROGRESS_TRACK * a);
+    let progress = match (cs.hold, cs.live.ring) {
+        (Some(h), _) => Some((h, track, mul(st.fg_hover, a))),
+        (None, Some(v)) => Some((v, track, mul(ink.progress, a))),
+        (None, None) => None,
+    };
+    chamfer_body(
+        sc.painter,
+        sc.arcs,
+        rect,
+        cut,
+        BodyInk {
+            bg,
+            border: mul(ink.border, a),
+            focus: ink.focus.map(|c| mul(c, bg_a)),
+            progress,
+        },
+    );
+    let size_pt = (chip_font(sc.k) * pose.scale * 2.0).round() * 0.5;
+    let ks = (sc.k, pose.scale);
+    let parts = chamfer_parts(tc, sc.painter, st, ks, rect.height(), data, size_pt);
+    let pl = chamfer_place(rect, cut, u, &parts, size_pt);
+    let fg = mul(ink.icon, a);
+    let kind = data.map(|d| d.kind());
+    let center = Align2::CENTER_CENTER;
+    match parts.lead {
+        Lead::Mark(r) => {
+            let on = matches!(kind, Some(&NodeKind::Toggle { on: true }));
+            toggle_mark(sc.painter, pl.lead, r, on, st, a);
+        }
+        Lead::Icon(isz) => {
+            let g = data.and_then(|d| d.glyph());
+            icon(tc, sc.painter, pl.lead, g, "", isz, fg);
+        }
+        Lead::None => {}
+    }
+    if let Some(&NodeKind::Stepper { value, step, .. }) = kind {
+        // Шаг: «−» и «+» у краёв места (половины формы), значение между ними.
+        let half = super::text::sign_half(u);
+        let h = rect.height();
+        let cutf = geom::chamfer_fit(rect, cut);
+        let side = chamfer_side(h, cutf, half) + CH_LEAD_PAD * u + half;
+        let minus = egui::pos2(rect.left() + side, rect.center().y);
+        let plus_x = match pl.badge.zip(parts.badge) {
+            Some((b, hb)) => b.x - hb.x - CH_BADGE_GAP * u - half,
+            None => rect.right() - side,
+        };
+        let plus = egui::pos2(plus_x, rect.center().y);
+        let dim = mul(st.fg_dim, a);
+        sign_mark(sc.painter, minus, u, false, dim);
+        sign_mark(sc.painter, plus, u, true, dim);
+        let gap = 2.0 * CH_GAP * u;
+        let mid = egui::pos2((minus.x + plus.x) * 0.5, rect.center().y);
+        let max_w = (plus.x - minus.x - 2.0 * half - gap).max(0.0);
+        value_text(tc, sc.painter, mid, (value, step), size_pt, fg, max_w);
+    } else if let Some(&NodeKind::Gauge { .. }) = kind {
+        match cs.live.ring {
+            Some(v) => {
+                let pct = v.clamp(0.0, 1.0) * 100.0;
+                let args = format_args!("{pct:.0} %");
+                text_fmt(
+                    tc,
+                    sc.painter,
+                    pl.text,
+                    center,
+                    args,
+                    size_pt,
+                    fg,
+                    pl.text_max,
+                );
+            }
+            None => {
+                let s = TEXT_NO_VALUE;
+                text(
+                    tc,
+                    sc.painter,
+                    pl.text,
+                    center,
+                    s,
+                    size_pt,
+                    None,
+                    fg,
+                    pl.text_max,
+                );
+            }
+        }
+    } else {
+        let label = data.map_or("", |d| d.label());
+        text(
+            tc,
+            sc.painter,
+            pl.text,
+            center,
+            label,
+            size_pt,
+            None,
+            fg,
+            pl.text_max,
+        );
+    }
+    if let (Some(b), Some(at)) = (data.and_then(|d| d.badge()), pl.badge) {
+        // Бейдж — внутри формы у верхнего правого угла (с учётом среза),
+        // кольцо-вырез — цветом заливки чипа (на контур бейдж не садится).
+        let ub = u * live::bump_scale(cs.live.bump, super::BUMP_AMP);
+        super::text::badge_ringed(tc, sc.painter, at, b, st, ub, a, bg.to_opaque());
     }
 }

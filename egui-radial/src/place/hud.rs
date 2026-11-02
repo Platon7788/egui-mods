@@ -264,6 +264,7 @@ fn hub_footprint(kind: ViewKind, style: &RadialStyle, d: f32) -> f32 {
         pan: Vec2::ZERO,
         positions: &[],
         hub_class: false,
+        chip_width: None,
     };
     let s = arrangement(kind).decor(&p).hub.bounds().size().max_elem();
     if s.is_finite() && s > 0.0 {
@@ -422,6 +423,7 @@ impl Ghost {
             pan: Vec2::ZERO,
             positions: &[],
             hub_class: false,
+            chip_width: None,
         };
         let arr = arrangement(kind);
         let hub = match arr.decor(&p).hub {

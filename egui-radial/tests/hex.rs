@@ -153,6 +153,8 @@ struct Cfg {
     hub: Hub<'static>,
     /// Вид `HexField` вместо `HexOrbit`.
     field: bool,
+    /// Состав [`rich_nodes`] (у узла 2 — чипы всех видов содержимого).
+    rich: bool,
 }
 
 impl Default for Cfg {
@@ -165,6 +167,7 @@ impl Default for Cfg {
             rect: square(),
             hub: Hub::new(),
             field: false,
+            rich: false,
         }
     }
 }
@@ -196,7 +199,11 @@ impl Scene {
 
     fn draw(&self, ui: &mut Ui) {
         let canvas = ui.interact(ui.max_rect(), Id::unique("world"), Sense::click_and_drag());
-        let r = nodes(self.cfg.nodes);
+        let r = if self.cfg.rich {
+            rich_nodes(self.cfg.nodes)
+        } else {
+            nodes(self.cfg.nodes)
+        };
         let st = &mut self.state.borrow_mut();
         let out = if self.cfg.field {
             HexField::new("hex")
@@ -420,12 +427,7 @@ fn hexorbit_chips_on_radius_194_stay_inside() {
         "{evs:?}"
     );
     let out = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
-    let chips: Vec<Rect> = out
-        .rects()
-        .into_iter()
-        .filter(|r| r.rect.height() <= 26.5 && r.rect.width() > 40.0 && r.fill.a() > 0)
-        .map(|r| r.rect)
-        .collect();
+    let chips = chip_bodies(&out);
     assert_eq!(chips.len(), 3, "{chips:?}");
     for r in &chips {
         let d = (r.center() - C).length();
@@ -3191,4 +3193,364 @@ fn hud_hexfield_hub_class_is_not_movable() {
         !evs.iter().any(|e| matches!(e, RadialEvent::Moved(_))),
         "{evs:?}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Скошенные чипы сот (волна 5, спека §9.2): форма, попадание, содержимое
+// внутри срезов, прогресс по периметру, фокус внутри.
+
+/// `n` узлов `Сота i`; у узла 2 — дети всех видов содержимого: короткая и
+/// длинная подписи, значок с бейджем, шаг, индикатор, прогресс,
+/// переключатель, выключенный.
+fn rich_nodes(n: u32) -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    for i in 0..n {
+        let mut node = Node::new(format!("Сота {i}"), i).id(("h", i));
+        if i == 2 {
+            node = node
+                .child(Child::new("Да", 100).id("r.short"))
+                .child(Child::new("Очень длинная подпись действия", 101).id("r.long"))
+                .child(
+                    Child::new("Почта", 102)
+                        .id("r.mail")
+                        .glyph(Glyph::new("M"))
+                        .badge(Badge::count(12)),
+                )
+                .child(Child::stepper("Шаг", 1.0, 0.0..=5.0, 0.5).id("r.step"))
+                .child(Child::gauge("Заряд", 0.42).id("r.gauge"))
+                .child(Child::new("Загрузка", 103).id("r.prog").progress(0.6))
+                .child(Child::toggle("Звук", true).id("r.toggle"))
+                .child(Child::new("Нельзя", 104).id("r.off").enabled(false));
+        }
+        r.push(node);
+    }
+    r
+}
+
+/// Тела скошенных чипов: меши высотой с чип (20–30 pt) шире 40 pt.
+fn chip_bodies(out: &FrameOutput) -> Vec<Rect> {
+    meshes(out)
+        .iter()
+        .map(Mesh::calc_bounds)
+        .filter(|b| (20.0..30.0).contains(&b.height()) && b.width() > 40.0)
+        .collect()
+}
+
+/// Меш тела чипа, накрывающий точку `c`.
+fn chip_mesh_at(out: &FrameOutput, c: Pos2) -> Mesh {
+    meshes(out)
+        .into_iter()
+        .filter(|m| {
+            let b = m.calc_bounds();
+            b.contains(c) && (20.0..30.0).contains(&b.height())
+        })
+        .min_by(|a, b| a.calc_bounds().area().total_cmp(&b.calc_bounds().area()))
+        .expect("меш тела чипа")
+}
+
+/// Ограничивающий прямоугольник тела чипа под точкой `c` и катеты среза —
+/// по вершинам меша, независимо от кода формы: горизонтальный — от левого
+/// края до ближайшей вершины верхней стороны, вертикальный — от верха до
+/// ближайшей вершины левой стороны (внешний край растушёвки — край формы).
+fn chip_geom_at(out: &FrameOutput, c: Pos2) -> (Rect, Vec2) {
+    let m = chip_mesh_at(out, c);
+    let b = m.calc_bounds();
+    let min = |it: &mut dyn Iterator<Item = f32>| it.fold(f32::INFINITY, f32::min);
+    let cx = min(&mut m
+        .vertices
+        .iter()
+        .filter(|v| (v.pos.y - b.top()).abs() < 0.3)
+        .map(|v| v.pos.x - b.left()));
+    let cy = min(&mut m
+        .vertices
+        .iter()
+        .filter(|v| (v.pos.x - b.left()).abs() < 0.3)
+        .map(|v| v.pos.y - b.top()));
+    (b, vec2(cx, cy))
+}
+
+fn chip_geom(out: &FrameOutput, label: &str) -> (Rect, Vec2) {
+    // Карточка хаба называет наведённый или фокусный чип — не он.
+    let hub = hub_rect();
+    let t: Vec<Rect> = text_rects(out, label)
+        .into_iter()
+        .filter(|r| !hub.contains(r.center()))
+        .collect();
+    assert_eq!(t.len(), 1, "{label}: {:?}", out.texts());
+    chip_geom_at(out, t[0].center())
+}
+
+/// Независимый оракул скошенной пилюли: знаковое расстояние до контура
+/// (внутри > 0) по восьми рёбрам из прямоугольника и катетов.
+fn chamfer_dist(r: Rect, cut: Vec2, p: Pos2) -> f32 {
+    let (l, t, rr, b) = (r.left(), r.top(), r.right(), r.bottom());
+    let v = [
+        Pos2::new(l, t + cut.y),
+        Pos2::new(l + cut.x, t),
+        Pos2::new(rr - cut.x, t),
+        Pos2::new(rr, t + cut.y),
+        Pos2::new(rr, b - cut.y),
+        Pos2::new(rr - cut.x, b),
+        Pos2::new(l + cut.x, b),
+        Pos2::new(l, b - cut.y),
+    ];
+    let mut inside = false;
+    let mut dist = f32::INFINITY;
+    for i in 0..8 {
+        let (a, c) = (v[i], v[(i + 1) % 8]);
+        if (a.y > p.y) != (c.y > p.y) {
+            let x = a.x + (p.y - a.y) / (c.y - a.y) * (c.x - a.x);
+            if p.x < x {
+                inside = !inside;
+            }
+        }
+        let e = c - a;
+        let len2 = e.length_sq();
+        let tt = if len2 > 0.0 {
+            ((p - a).dot(e) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        dist = dist.min((p - (a + e * tt)).length());
+    }
+    if inside { dist } else { -dist }
+}
+
+/// Открыть узел 2 и вернуть кадр без указателя над панелью.
+fn open_node2(s: &Scene) -> FrameOutput {
+    s.state
+        .borrow_mut()
+        .set_open(Some(egui_radial::RadialId::new(("h", 2u32))));
+    s.frame(vec![]);
+    s.frame(vec![egui::Event::PointerMoved(AWAY)])
+}
+
+/// Клик в точке `p` при раскрытом узле 2: действия клика.
+fn click_open(s: &Scene, p: Pos2) -> Vec<u32> {
+    open_node2(s);
+    actions(&s.click(p))
+}
+
+/// Попадание по форме, а не по прямоугольнику: центр, у вертикальной
+/// стороны, у верхней стороны и на 1,5 pt внутри середины среза — чип;
+/// угол прямоугольника и 1,5 pt снаружи среза — не чип (у `HexOrbit` там
+/// пусто: нажатие поглощается без действия, как угол квадрата круга).
+#[test]
+fn chamfer_chips_hit_by_shape_not_bbox() {
+    for field in [false, true] {
+        let s = Scene::new(Cfg {
+            field,
+            ..Cfg::default()
+        });
+        s.frame(vec![]);
+        let out = open_node2(&s);
+        let (r, cut) = chip_geom(&out, "Второй");
+        assert!(
+            (r.height() - 26.0).abs() < 0.6,
+            "высота как у пилюли: {r:?}"
+        );
+        assert!(cut.x > 3.0 && cut.y > 3.0, "срез есть: {cut:?}");
+        let cy = r.center().y;
+        // Середина левого верхнего среза и внутренняя нормаль к нему.
+        let m = Pos2::new(r.left() + cut.x * 0.5, r.top() + cut.y * 0.5);
+        let n = vec2(cut.y, cut.x).normalized();
+        let inside = [
+            r.center(),
+            Pos2::new(r.left() + 1.5, cy),
+            Pos2::new(r.right() - 1.5, cy),
+            Pos2::new(r.center().x, r.top() + 1.5),
+            Pos2::new(r.center().x, r.bottom() - 1.5),
+            m + n * 1.5,
+        ];
+        for p in inside {
+            assert!(chamfer_dist(r, cut, p) > 0.5, "оракул: {p:?} внутри");
+            assert_eq!(click_open(&s, p), [101], "поле {field}: {p:?} — чип");
+        }
+        let outside = [
+            r.left_top() + vec2(0.75, 0.75),
+            r.right_top() + vec2(-0.75, 0.75),
+            r.left_bottom() + vec2(0.75, -0.75),
+            r.right_bottom() + vec2(-0.75, -0.75),
+            m - n * 1.5,
+        ];
+        for p in outside {
+            assert!(chamfer_dist(r, cut, p) < -0.5, "оракул: {p:?} снаружи");
+            let got = click_open(&s, p);
+            assert!(!got.contains(&101), "поле {field}: угол {p:?} поймал чип");
+            if !field {
+                assert!(got.is_empty(), "угол над пустотой — без действия: {got:?}");
+            }
+        }
+    }
+}
+
+/// Ширина — по тексту, высота — как у пилюли, срез постоянный; соседние
+/// чипы не перекрываются; подписи, значок, знаки и «NN %» — внутри срезов
+/// (чернила не ближе 1,5 pt к контуру), бейдж — внутри формы у верхнего
+/// правого угла.
+#[test]
+fn chamfer_chip_contents_inside_cuts_and_width_by_text() {
+    for field in [false, true] {
+        let s = Scene::new(Cfg {
+            field,
+            rich: true,
+            ..Cfg::default()
+        });
+        s.frame(vec![]);
+        let out = open_node2(&s);
+        let bodies = chip_bodies(&out);
+        assert_eq!(bodies.len(), 8, "поле {field}: {bodies:?}");
+        for (i, a) in bodies.iter().enumerate() {
+            for b in &bodies[i + 1..] {
+                assert!(!a.intersects(*b), "поле {field}: {a:?} и {b:?} перекрыты");
+            }
+        }
+        let (short, cut_s) = chip_geom(&out, "Да");
+        let (long, cut_l) = chip_geom(&out, "Очень длинная подпись действия");
+        assert!(long.width() > short.width() + 40.0, "ширина по тексту");
+        assert!(short.width() >= 2.5 * 26.0 - 0.5, "не обрубок: {short:?}");
+        assert!((cut_s - cut_l).length() < 0.6, "срез постоянный");
+        for label in ["Да", "Почта", "Загрузка", "Звук", "Нельзя", "42 %", "1.0"]
+        {
+            let t = text_rects(&out, label);
+            assert_eq!(t.len(), 1, "поле {field}: «{label}» {:?}", out.texts());
+            let t = t[0];
+            let (r, cut) = chip_geom_at(&out, t.center());
+            // Чернила — полоса ±0,5 кегля (11,5) по высоте строки.
+            let cy = t.center().y;
+            for p in [
+                Pos2::new(t.left(), cy - 5.75),
+                Pos2::new(t.left(), cy + 5.75),
+                Pos2::new(t.right(), cy - 5.75),
+                Pos2::new(t.right(), cy + 5.75),
+            ] {
+                let d = chamfer_dist(r, cut, p);
+                assert!(d >= 1.5, "поле {field}: «{label}» {p:?} у контура ({d:.2})");
+            }
+        }
+        // Знаки «−» и «+» шага — отрезки внутри срезов (концы не ближе 1,5 pt
+        // к контуру).
+        let (step, cut) = chip_geom(&out, "1.0");
+        let signs: Vec<[Pos2; 2]> = out
+            .flat()
+            .into_iter()
+            .filter_map(|sh| match sh {
+                Shape::LineSegment { points, stroke }
+                    if step.contains(points[0]) && stroke.color == style().fg_dim =>
+                {
+                    Some(points)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(signs.len(), 3, "«−» и «+»: {signs:?}");
+        for p in signs.iter().flatten() {
+            let d = chamfer_dist(step, cut, *p);
+            assert!(d >= 1.5, "поле {field}: знак {p:?} у контура ({d:.2})");
+        }
+        // Длинная подпись — с многоточием внутри своего чипа.
+        let t = text_rects(&out, "Очень длинная подпись действия")[0];
+        assert!(
+            long.contains_rect(t.shrink2(vec2(0.0, 2.0))),
+            "{t:?} в {long:?}"
+        );
+        // Бейдж «12» — прямоугольник цвета `warn` внутри формы чипа «Почта».
+        let (mail, cut) = chip_geom(&out, "Почта");
+        let warn = style().warn;
+        let badge: Vec<Rect> = out
+            .rects()
+            .into_iter()
+            .filter(|r| r.fill == warn && mail.intersects(r.rect))
+            .map(|r| r.rect)
+            .collect();
+        assert_eq!(badge.len(), 1, "бейдж: {badge:?}");
+        let b = badge[0];
+        for p in [
+            b.left_top(),
+            b.right_top(),
+            b.left_bottom(),
+            b.right_bottom(),
+        ] {
+            assert!(
+                chamfer_dist(mail, cut, p) >= 0.5,
+                "угол бейджа {p:?} за формой"
+            );
+        }
+        assert!(b.center().x > mail.center().x && b.center().y < mail.center().y + 1.0);
+    }
+}
+
+/// Прогресс — по периметру внутри формы: вершины полосы цвета акцента не
+/// ближе 1,25 pt к краю (контур 1 pt и зазор), старт у середины верхней
+/// стороны, по часовой; 60 % не доходят до левой верхней четверти.
+#[test]
+fn chamfer_progress_runs_along_perimeter_inside() {
+    let s = Scene::new(Cfg {
+        rich: true,
+        ..Cfg::default()
+    });
+    s.frame(vec![]);
+    let out = open_node2(&s);
+    let (r, cut) = chip_geom(&out, "Загрузка");
+    let m = chip_mesh_at(&out, r.center());
+    let acc = style().accent;
+    let fill: Vec<Pos2> = m
+        .vertices
+        .iter()
+        .filter(|v| v.color == acc)
+        .map(|v| v.pos)
+        .collect();
+    assert!(fill.len() > 10, "полоса прогресса в меше тела");
+    for p in &fill {
+        let d = chamfer_dist(r, cut, *p);
+        assert!(d >= 1.2, "{p:?} у края ({d:.2})");
+    }
+    let top_mid = Pos2::new(r.center().x, r.top() + 2.75);
+    assert!(
+        fill.iter().any(|p| (*p - top_mid).length() < 2.0),
+        "старт — середина верха"
+    );
+    assert!(
+        fill.iter().any(|p| p.x > r.right() - 4.0),
+        "идёт по правой стороне"
+    );
+    let late = fill
+        .iter()
+        .filter(|p| p.x < r.center().x - 4.0 && p.y < r.center().y - 4.0)
+        .count();
+    assert_eq!(late, 0, "левый верх — последние 40 %: не заполнен");
+}
+
+/// Фокус чипа — контур 1 px внутри формы: Tab, Tab, → → → (узел 2), Enter
+/// (roving — первый чип).
+#[test]
+fn chamfer_chip_focus_ring_inside() {
+    let s = Scene::new(Cfg::default());
+    s.frame(vec![]);
+    for k in [
+        egui::Key::Tab,
+        egui::Key::Tab,
+        egui::Key::ArrowRight,
+        egui::Key::ArrowRight,
+        egui::Key::ArrowRight,
+        egui::Key::Enter,
+    ] {
+        s.frame(ev::key(k, M));
+        s.frame(vec![]);
+    }
+    let out = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
+    assert!(s.seen.borrow().focused, "панель в фокусе");
+    let (r, cut) = chip_geom(&out, "Первый");
+    let m = chip_mesh_at(&out, r.center());
+    let ring: Vec<Pos2> = m
+        .vertices
+        .iter()
+        .filter(|v| v.color == FOCUS_RING)
+        .map(|v| v.pos)
+        .collect();
+    assert!(!ring.is_empty(), "контур фокуса у первого чипа");
+    for p in &ring {
+        let d = chamfer_dist(r, cut, *p);
+        assert!((-0.01..=1.6).contains(&d), "{p:?}: {d:.2} от края");
+    }
 }

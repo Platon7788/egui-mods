@@ -124,6 +124,11 @@ pub(crate) enum Shape {
     },
     /// Скруглённый прямоугольник (чип); радиус зажимается половиной меньшей стороны.
     Pill { rect: Rect, r: f32 },
+    /// Скошенная пилюля (чип сот, волна 5): прямоугольник `rect`, у которого
+    /// четыре угла срезаны прямыми — катет `cut.x` по горизонтали и `cut.y`
+    /// по вертикали (зажимаются половинами сторон, мусор → 0). Выпуклый
+    /// восьмиугольник [`chamfer_pts`]; стороны слева и справа — вертикальные.
+    Chamfer { rect: Rect, cut: Vec2 },
 }
 
 impl Shape {
@@ -166,6 +171,7 @@ impl Shape {
                 let dy = (inner.min.y - p.y).max(p.y - inner.max.y).max(0.0);
                 dx * dx + dy * dy <= r * r
             }
+            Self::Chamfer { rect, cut } => chamfer_contains(rect, cut, p),
         }
     }
 
@@ -176,9 +182,205 @@ impl Shape {
             Self::Circle { c, r } => Rect::from_center_size(c, Vec2::splat(2.0 * r)),
             Self::Hex { c, s } => Rect::from_center_size(c, vec2(SQRT_3 * s, 2.0 * s)),
             Self::Sector { c, r1, .. } => Rect::from_center_size(c, Vec2::splat(2.0 * r1)),
-            Self::Pill { rect, .. } => rect,
+            Self::Pill { rect, .. } | Self::Chamfer { rect, .. } => rect,
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Скошенная пилюля (волна 5)
+// ---------------------------------------------------------------------------
+
+/// Вертикальный катет среза чипа сот — доля высоты чипа (постоянный при
+/// любой ширине: срез не растёт с подписью).
+const CHAMFER_DY_K: f32 = 0.3;
+/// Горизонтальный катет среза на единицу вертикального: срез 45°. Ruling
+/// волны 5: сравнивался и наклон грани соты (`√3`, 30° к горизонтали) —
+/// у чипа высотой 26 pt его вертикальная сторона всего 10 pt (концы почти
+/// острые), срезы съедают 27 pt ширины против 16 и при 100 % рисуются
+/// лесенкой 2 : 1; 45° — ровная диагональ пикселей и «кнопка» наброска.
+const CHAMFER_SLOPE: f32 = 1.0;
+
+/// Катеты среза чипа сот высоты `h`: `(CHAMFER_SLOPE·dy, dy)`, `dy =
+/// 0,3·h`. Мусор → нулевой срез.
+#[must_use]
+pub(crate) fn chamfer_cut(h: f32) -> Vec2 {
+    let dy = non_negative_or(h, 0.0) * CHAMFER_DY_K;
+    vec2(dy * CHAMFER_SLOPE, dy)
+}
+
+/// Срез, приведённый к прямоугольнику `rect`: не конечный или
+/// отрицательный катет → 0, катеты не больше половин сторон. Отношение
+/// катетов (угол среза) при зажиме сохраняется: зажимается общий множитель.
+#[must_use]
+pub(crate) fn chamfer_fit(rect: Rect, cut: Vec2) -> Vec2 {
+    let (cx, cy) = (non_negative_or(cut.x, 0.0), non_negative_or(cut.y, 0.0));
+    let (hw, hh) = (
+        non_negative_or(rect.width(), 0.0) * 0.5,
+        non_negative_or(rect.height(), 0.0) * 0.5,
+    );
+    if cx <= 0.0 || cy <= 0.0 {
+        return Vec2::ZERO;
+    }
+    let f = (hw / cx).min(hh / cy).min(1.0);
+    vec2(cx * f, cy * f)
+}
+
+/// Вершины скошенной пилюли по часовой стрелке на экране, от левого конца
+/// верхней стороны: верх (2), правый срез, правая сторона (2), низ (2),
+/// левая сторона (2). Срез зажат ([`chamfer_fit`]); при нулевом срезе
+/// соседние вершины совпадают (вырожденные рёбра нулевой длины допустимы).
+#[must_use]
+pub(crate) fn chamfer_pts(rect: Rect, cut: Vec2) -> [Pos2; 8] {
+    let c = chamfer_fit(rect, cut);
+    let (l, t, r, b) = (rect.min.x, rect.min.y, rect.max.x, rect.max.y);
+    [
+        pos2(l + c.x, t),
+        pos2(r - c.x, t),
+        pos2(r, t + c.y),
+        pos2(r, b - c.y),
+        pos2(r - c.x, b),
+        pos2(l + c.x, b),
+        pos2(l, b - c.y),
+        pos2(l, t + c.y),
+    ]
+}
+
+/// Точка внутри скошенной пилюли (граница включена): полуплоскости —
+/// вертикальная и горизонтальная полосы и срезанный угол
+/// `cy·(|dx| − (hw − cx)) + cx·(|dy| − (hh − cy)) ≤ cx·cy` (симметрия по
+/// осям). Не конечные координаты — мимо.
+#[must_use]
+fn chamfer_contains(rect: Rect, cut: Vec2, p: Pos2) -> bool {
+    if !(rect.is_finite() && rect.width() >= 0.0 && rect.height() >= 0.0) {
+        return false;
+    }
+    let c = chamfer_fit(rect, cut);
+    let d = p - rect.center();
+    let (ax, ay) = (d.x.abs(), d.y.abs());
+    let (hw, hh) = (rect.width() * 0.5, rect.height() * 0.5);
+    if ax > hw || ay > hh {
+        return false;
+    }
+    c.y * (ax - (hw - c.x)) + c.x * (ay - (hh - c.y)) <= c.x * c.y
+}
+
+/// Скошенная пилюля, сдвинутая внутрь на `d` по нормали каждой стороны (тот
+/// же угол среза): прямоугольник `shrink(d)`, катеты — с множителем
+/// `1 + d·(|n| − 1/cx − 1/cy)`, `|n| = √(1/cx² + 1/cy²)` (смещённая
+/// прямая среза в новых координатах угла). Контур фокуса, полоса прогресса
+/// и растушёвка ложатся внутрь формы. Слишком большое `d` — пустой
+/// прямоугольник в центре.
+#[must_use]
+pub(crate) fn chamfer_inset(rect: Rect, cut: Vec2, d: f32) -> (Rect, Vec2) {
+    let d = finite_or(d, 0.0);
+    let c = chamfer_fit(rect, cut);
+    let half = vec2(rect.width(), rect.height()) * 0.5 - Vec2::splat(d);
+    let inner = Rect::from_center_size(rect.center(), (half * 2.0).max(Vec2::ZERO));
+    if c.x <= 0.0 || c.y <= 0.0 {
+        return (inner, Vec2::ZERO);
+    }
+    let n = (1.0 / (c.x * c.x) + 1.0 / (c.y * c.y)).sqrt();
+    let f = (1.0 + d * (n - 1.0 / c.x - 1.0 / c.y)).max(0.0);
+    (inner, c * f)
+}
+
+// ---------------------------------------------------------------------------
+// Контур выпуклого многоугольника (прогресс по периметру)
+// ---------------------------------------------------------------------------
+
+/// Длина замкнутого контура `pts` (рёбра `pts[i] → pts[i+1]` и последнее —
+/// к первой). Пустой — 0.
+#[must_use]
+pub(crate) fn perimeter(pts: &[Pos2]) -> f32 {
+    let n = pts.len();
+    (0..n).map(|i| (pts[(i + 1) % n] - pts[i]).length()).sum()
+}
+
+/// Точка контура `pts` на длине `s` от `pts[0]` по обходу (по модулю
+/// периметра; `s < 0` — назад). Нулевой периметр или NaN — `pts[0]`;
+/// пустой — начало координат.
+#[must_use]
+pub(crate) fn point_at(pts: &[Pos2], s: f32) -> Pos2 {
+    let Some(&first) = pts.first() else {
+        return Pos2::ZERO;
+    };
+    let total = perimeter(pts);
+    if !(total > 0.0 && total.is_finite() && s.is_finite()) {
+        return first;
+    }
+    let mut s = s.rem_euclid(total);
+    let n = pts.len();
+    for i in 0..n {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        let len = (b - a).length();
+        if s <= len {
+            return if len > 0.0 {
+                a + (b - a) * (s / len)
+            } else {
+                a
+            };
+        }
+        s -= len;
+    }
+    first
+}
+
+/// Ломаная контура `pts` от длины `s0` (от `pts[0]` по обходу) на длину
+/// `len` (зажимается в `0..=периметр`) в `out`: начальная точка, пройденные
+/// вершины, конечная. Возвращает число точек (не больше `out.len()`; при
+/// `len = 0` — 1). Без выделений.
+pub(crate) fn arc_points(pts: &[Pos2], s0: f32, len: f32, out: &mut [Pos2]) -> usize {
+    let n = pts.len();
+    let total = perimeter(pts);
+    if n == 0 || out.is_empty() || !(total > 0.0 && total.is_finite()) {
+        if let (Some(o), Some(&p)) = (out.first_mut(), pts.first()) {
+            *o = p;
+            return 1;
+        }
+        return 0;
+    }
+    let s0 = finite_or(s0, 0.0).rem_euclid(total);
+    let len = if len.is_nan() {
+        0.0
+    } else {
+        len.clamp(0.0, total)
+    };
+    let mut k = 0;
+    out[k] = point_at(pts, s0);
+    k += 1;
+    // Ребро, на котором лежит начало, и остаток пути по нему.
+    let mut i = 0;
+    let mut acc = 0.0;
+    while i < n {
+        let e = (pts[(i + 1) % n] - pts[i]).length();
+        if s0 < acc + e || i == n - 1 {
+            break;
+        }
+        acc += e;
+        i += 1;
+    }
+    let mut left = len;
+    let mut to_vertex = acc + (pts[(i + 1) % n] - pts[i]).length() - s0;
+    for _ in 0..=n {
+        if left <= to_vertex || k >= out.len() {
+            break;
+        }
+        left -= to_vertex;
+        i = (i + 1) % n;
+        // Совпавшие вершины (вырожденное ребро) — одной точкой: у ломаной
+        // тесселятора нулевых отрезков нет.
+        if (pts[i] - out[k - 1]).length_sq() > 1e-8 {
+            out[k] = pts[i];
+            k += 1;
+        }
+        to_vertex = (pts[(i + 1) % n] - pts[i]).length();
+    }
+    if left > 1e-4 && k < out.len() {
+        out[k] = point_at(pts, s0 + len);
+        k += 1;
+    }
+    k
 }
 
 /// Прижать чип размера `size` с центром `center` к `bounds`, оставив `margin`
@@ -572,6 +774,250 @@ mod tests {
                 -(outside + inside - rr)
             });
         }
+    }
+
+    /// Независимый оракул скошенной пилюли: вершины — из прямоугольника и
+    /// катетов (свой зажим), знак — чётность пересечений луча вправо (point in
+    /// polygon), модуль — расстояние до ближайшего ребра.
+    fn chamfer_oracle(rect: Rect, cut: Vec2) -> impl Fn(Pos2) -> f32 {
+        let f = (rect.width() * 0.5 / cut.x)
+            .min(rect.height() * 0.5 / cut.y)
+            .min(1.0);
+        let (cx, cy) = (cut.x * f, cut.y * f);
+        let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+        let v = [
+            pos2(l, t + cy),
+            pos2(l + cx, t),
+            pos2(r - cx, t),
+            pos2(r, t + cy),
+            pos2(r, b - cy),
+            pos2(r - cx, b),
+            pos2(l + cx, b),
+            pos2(l, b - cy),
+        ];
+        move |p: Pos2| {
+            let n = v.len();
+            let mut inside = false;
+            let mut dist = f32::INFINITY;
+            for i in 0..n {
+                let (a, c) = (v[i], v[(i + 1) % n]);
+                if (a.y > p.y) != (c.y > p.y) {
+                    let x = a.x + (p.y - a.y) / (c.y - a.y) * (c.x - a.x);
+                    if p.x < x {
+                        inside = !inside;
+                    }
+                }
+                let e = c - a;
+                let len2 = e.length_sq();
+                let tt = if len2 > 0.0 {
+                    ((p - a).dot(e) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                dist = dist.min((p - (a + e * tt)).length());
+            }
+            if inside { dist } else { -dist }
+        }
+    }
+
+    #[test]
+    fn chamfer_contains_matches_polygon_oracle_on_dense_grid() {
+        let rect = Rect::from_min_size(pos2(-30.5, 4.25), vec2(96.0, 26.0));
+        for cut in [
+            vec2(7.8, 7.8),
+            vec2(7.8 * SQRT_3, 7.8),
+            vec2(3.0, 9.0),
+            vec2(13.0, 13.0),
+        ] {
+            let sh = Shape::Chamfer { rect, cut };
+            let inside = scan(sh, &chamfer_oracle(rect, cut));
+            // Площадь — прямоугольник без четырёх треугольников среза.
+            let area = inside as f32 * STEP * STEP;
+            let c = chamfer_fit(rect, cut);
+            let want = rect.area() - 2.0 * c.x * c.y;
+            assert!(
+                (area - want).abs() / want < 0.02,
+                "{cut:?}: {area} vs {want}"
+            );
+        }
+    }
+
+    #[test]
+    fn chamfer_bbox_corners_are_outside() {
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(90.0, 26.0));
+        let sh = Shape::Chamfer {
+            rect,
+            cut: chamfer_cut(26.0),
+        };
+        for corner in [
+            rect.left_top(),
+            rect.right_top(),
+            rect.left_bottom(),
+            rect.right_bottom(),
+        ] {
+            // Угол ограничивающего прямоугольника и точка в 2 pt от него
+            // внутрь по диагонали — вне формы (клик уходит миру/соседу).
+            let inward = (rect.center() - corner).normalized() * 2.0;
+            assert!(!sh.contains(corner), "{corner:?}");
+            assert!(!sh.contains(corner + inward), "{corner:?}");
+        }
+        // Середины сторон и центр — внутри.
+        for p in [
+            rect.center(),
+            rect.center_top(),
+            rect.center_bottom(),
+            rect.left_center(),
+            rect.right_center(),
+        ] {
+            assert!(sh.contains(p), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn chamfer_degenerate_sizes_are_safe() {
+        let cut = chamfer_cut(26.0);
+        // Уже двух срезов: срез ужимается с тем же углом, форма — по оракулу.
+        for w in [2.0_f32, 8.0, 15.6, 15.7] {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 26.0));
+            scan(Shape::Chamfer { rect, cut }, &chamfer_oracle(rect, cut));
+            let c = chamfer_fit(rect, cut);
+            assert!(c.x <= w * 0.5 + 1e-5 && (c.x / c.y - cut.x / cut.y).abs() < 1e-4);
+        }
+        // Нулевая ширина: только отрезок оси, без паники.
+        let zero = Shape::Chamfer {
+            rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(0.0, 26.0)),
+            cut,
+        };
+        assert!(zero.contains(pos2(0.0, 13.0)));
+        assert!(!zero.contains(pos2(0.1, 13.0)));
+        // NaN и ∞ — мимо, без паники; огромная ширина — срез тот же.
+        for bad in [f32::NAN, f32::INFINITY, -5.0] {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(bad, 26.0));
+            let sh = Shape::Chamfer { rect, cut };
+            assert!(!sh.contains(pos2(1.0, 13.0)), "{bad}");
+            let _ = chamfer_pts(rect, cut);
+            let _ = chamfer_inset(rect, cut, 1.0);
+            let _ = sh.bounds();
+        }
+        for bad_cut in [
+            vec2(f32::NAN, 3.0),
+            vec2(-1.0, 3.0),
+            vec2(f32::INFINITY, 1.0),
+        ] {
+            let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(80.0, 26.0));
+            let sh = Shape::Chamfer { rect, cut: bad_cut };
+            assert!(sh.contains(pos2(40.0, 13.0)));
+        }
+        let huge = Rect::from_min_size(pos2(0.0, 0.0), vec2(1e7, 26.0));
+        assert_eq!(chamfer_fit(huge, cut), cut);
+        let sh = Shape::Chamfer { rect: huge, cut };
+        assert!(!sh.contains(pos2(0.5, 0.5)));
+        assert!(sh.contains(pos2(5e6, 13.0)));
+        assert_eq!(chamfer_cut(f32::NAN), Vec2::ZERO);
+    }
+
+    #[test]
+    fn chamfer_pts_are_convex_clockwise_with_vertical_sides() {
+        let rect = Rect::from_min_size(pos2(5.0, 5.0), vec2(80.0, 26.0));
+        let p = chamfer_pts(rect, chamfer_cut(26.0));
+        let n = p.len();
+        for i in 0..n {
+            let (a, b, c) = (p[i], p[(i + 1) % n], p[(i + 2) % n]);
+            let cross = (b - a).x * (c - b).y - (b - a).y * (c - b).x;
+            // По часовой на экране (ось y вниз) — поворот вправо: cross ≥ 0.
+            assert!(cross >= -1e-4, "i={i} cross={cross}");
+        }
+        assert_eq!(p[2].x, p[3].x);
+        assert_eq!(p[6].x, p[7].x);
+        assert_eq!(p[0].y, p[1].y);
+        assert_eq!(p[0].y, rect.top());
+        // Срез — постоянный при любой ширине.
+        let wide = chamfer_pts(rect.expand2(vec2(60.0, 0.0)), chamfer_cut(26.0));
+        assert!(((wide[1] - wide[2]) - (p[1] - p[2])).length() < 1e-4);
+    }
+
+    #[test]
+    fn chamfer_inset_moves_every_edge_by_d() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(90.0, 26.0));
+        for cut in [chamfer_cut(26.0), vec2(7.8 * SQRT_3, 7.8)] {
+            let outer = chamfer_pts(rect, cut);
+            for d in [0.5_f32, 1.0, 2.75] {
+                let (r2, c2) = chamfer_inset(rect, cut, d);
+                let inner = chamfer_pts(r2, c2);
+                // Каждое внутреннее ребро — на расстоянии d от своего внешнего.
+                for i in 0..8 {
+                    let (a, b) = (outer[i], outer[(i + 1) % 8]);
+                    let e = b - a;
+                    if e.length() < 1e-3 {
+                        continue;
+                    }
+                    let nrm = vec2(-e.y, e.x).normalized();
+                    for q in [inner[i], inner[(i + 1) % 8]] {
+                        let dist = (q - a).dot(nrm).abs();
+                        assert!((dist - d).abs() < 1e-3, "cut={cut:?} d={d} i={i}: {dist}");
+                    }
+                }
+                // Угол среза тот же.
+                assert!((c2.x / c2.y - cut.x / cut.y).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn perimeter_point_and_arc_match_dense_walk() {
+        let rect = Rect::from_min_size(pos2(3.0, -4.0), vec2(80.0, 26.0));
+        let pts = chamfer_pts(rect, chamfer_cut(26.0));
+        let total = perimeter(&pts);
+        // Оракул: шаги по 0,01 pt вдоль рёбер.
+        let mut walk = Vec::new();
+        for i in 0..8 {
+            let (a, b) = (pts[i], pts[(i + 1) % 8]);
+            let len = (b - a).length();
+            let m = (len / 0.01).ceil() as usize;
+            for j in 0..m {
+                walk.push(a + (b - a) * (j as f32 / m as f32));
+            }
+        }
+        let c = chamfer_cut(26.0);
+        let want_total = 2.0 * (80.0 - 2.0 * c.x) + 2.0 * (26.0 - 2.0 * c.y) + 4.0 * c.length();
+        assert!((total - want_total).abs() < 1e-3, "{total} vs {want_total}");
+        for i in 0..200 {
+            let s = total * i as f32 / 200.0;
+            let p = point_at(&pts, s);
+            let near = walk
+                .iter()
+                .map(|w| (*w - p).length())
+                .fold(f32::INFINITY, f32::min);
+            assert!(near < 0.02, "s={s}: {p:?} не на контуре");
+            // Длина ломаной `arc_points` от начала — ровно s, конец — point_at.
+            let mut buf = [Pos2::ZERO; 12];
+            let s0 = (pts[1].x - pts[0].x) * 0.5;
+            let k = arc_points(&pts, s0, s, &mut buf);
+            let len: f32 = buf[..k].windows(2).map(|w| (w[1] - w[0]).length()).sum();
+            assert!((len - s).abs() < 1e-2, "s={s}: длина {len}");
+            assert!((buf[k - 1] - point_at(&pts, s0 + s)).length() < 1e-3);
+            assert!((buf[0] - point_at(&pts, s0)).length() < 1e-4);
+        }
+        // Старт — середина верхней стороны; полный круг возвращается к нему.
+        let mut buf = [Pos2::ZERO; 12];
+        let s0 = (pts[1].x - pts[0].x) * 0.5;
+        assert!((point_at(&pts, s0) - rect.center_top()).length() < 1e-4);
+        let k = arc_points(&pts, s0, total, &mut buf);
+        assert_eq!(k, 10, "начало, 8 вершин, конец");
+        assert!((buf[k - 1] - buf[0]).length() < 1e-3);
+        // Мусор — без паники.
+        assert_eq!(point_at(&[], 1.0), Pos2::ZERO);
+        assert_eq!(point_at(&pts, f32::NAN), pts[0]);
+        assert_eq!(arc_points(&pts, 0.0, f32::NAN, &mut buf), 1);
+        assert_eq!(arc_points(&[], 0.0, 1.0, &mut buf), 0);
+        // Вырожденный срез — без нулевых отрезков в ломаной.
+        let flat = chamfer_pts(rect, Vec2::ZERO);
+        let k = arc_points(&flat, 0.0, perimeter(&flat), &mut buf);
+        assert!(
+            buf[..k].windows(2).all(|w| (w[1] - w[0]).length() > 1e-4),
+            "{:?}",
+            &buf[..k]
+        );
     }
 
     #[test]

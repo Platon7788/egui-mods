@@ -184,6 +184,37 @@ pub(crate) struct PaintInput<'s, 'h> {
     pub(crate) pan_rest: bool,
 }
 
+/// Кэш текстов кадра для измерения (волна 5): размещение берёт кэш
+/// экземпляра на время раскладки и возвращает его до [`paint`].
+pub(crate) type Texts = TextCell;
+
+impl PaintMemory {
+    /// Забрать кэш галлей (измерение ширин скошенных чипов до рисования).
+    pub(crate) fn take_texts(&mut self) -> Texts {
+        TextCell::new(std::mem::take(&mut self.texts))
+    }
+
+    /// Вернуть кэш галлей, взятый [`Self::take_texts`].
+    pub(crate) fn put_texts(&mut self, texts: &Texts) {
+        self.texts = texts.take();
+    }
+}
+
+/// Ширина скошенного чипа сот ребёнка `d` по содержимому (волна 5) при
+/// диаметре панели `diameter` и стиле `st` (уже в масштабе диаметра) — для
+/// раскладки (`arrange::Params::chip_width`); галлеи — из кэша `texts`, те
+/// же, что нарисует чип.
+#[must_use]
+pub(crate) fn chamfer_chip_width<A>(
+    texts: &Texts,
+    painter: &Painter,
+    st: &RadialStyle,
+    diameter: f32,
+    d: &NodeData<'_, A>,
+) -> f32 {
+    chip::chamfer_chip_width(texts, painter, st, scale_of(diameter), d)
+}
+
 /// Радиус подложки площади: вписанный круг квадрата (под ним кольцо, подписи
 /// и строка состояния — popup над пёстрым миром читается целиком), но не
 /// меньше кольца с узлами.
@@ -266,6 +297,13 @@ fn fill_shape(painter: &Painter, shape: Shape, fill: Color32, line: Color32) {
             // Сдвиг вершины на 0,5 / cos 30° — контур целиком внутри.
             let inset = 0.5 / (30.0_f32).to_radians().cos();
             let pts = hex_points(c, (s - inset).max(0.0));
+            painter.add(PathShape::convex_polygon(pts, fill, stroke));
+        }
+        Shape::Chamfer { rect, cut } => {
+            // Средняя линия контура — на 0,5 внутри каждой стороны. Чипы сот
+            // рисуются мешем пула (`chip::chamfer_body`); здесь — общий путь.
+            let (r, c) = geom::chamfer_inset(rect, cut, 0.5);
+            let pts = geom::chamfer_pts(r, c).to_vec();
             painter.add(PathShape::convex_polygon(pts, fill, stroke));
         }
         // TODO(этап 4): кольцевой сектор колеса; пока — ограничивающий

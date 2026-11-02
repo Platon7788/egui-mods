@@ -188,6 +188,21 @@ pub(crate) struct Params<'s> {
     /// невидимой остановки Tab (R9). Ставит размещение из класса; орбиты его
     /// не читают.
     pub(crate) hub_class: bool,
+    /// Ширина скошенного чипа сот по содержимому (волна 5): `(узел, ребёнок)`
+    /// модели → ширина, pt (измеряет размещение текстом кадра). `None` —
+    /// `chip_w` стиля (тесты раскладок). Раскладки с круглыми чипами её не
+    /// читают.
+    pub(crate) chip_width: Option<ChipWidth<'s>>,
+}
+
+/// Измеритель ширины скошенного чипа: `(node_index, child_index)` → pt.
+#[derive(Clone, Copy)]
+pub(crate) struct ChipWidth<'s>(pub(crate) &'s dyn Fn(usize, usize) -> f32);
+
+impl std::fmt::Debug for ChipWidth<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ChipWidth(..)")
+    }
 }
 
 impl Params<'_> {
@@ -239,6 +254,13 @@ pub(crate) trait Arrangement {
     /// панели: сдвинутое поле уходит за край.
     fn clip(&self, _p: &Params<'_>) -> Option<Rect> {
         None
+    }
+
+    /// Чипы раскрытого узла — скошенные пилюли с шириной по содержимому
+    /// ([`layout_chamfer_chips`], волна 5) вместо овальных пилюль одной
+    /// ширины. Соты — да, орбита — нет.
+    fn chamfer_chips(&self) -> bool {
+        false
     }
 }
 
@@ -302,6 +324,134 @@ pub(crate) fn layout_chips(
             rect: Rect::from_center_size(c, size),
             r: style.chip_h * 0.5,
         });
+    }
+}
+
+/// Скошенный чип: ширина не меньше стольких высот (короткая подпись не
+/// превращает чип в «обрубок»)…
+const CHAMFER_MIN_ASPECT: f32 = 2.5;
+/// …и не больше стольких (длинная подпись — с многоточием, полное имя — в
+/// строке состояния).
+const CHAMFER_MAX_ASPECT: f32 = 6.0;
+/// Зазор между соседними скошенными чипами веера — доля высоты чипа.
+const CHAMFER_GAP_K: f32 = 0.15;
+/// Наибольший угловой шаг веера скошенных чипов, градусы (малый радиус дуги:
+/// чипы не обходят узел по кругу).
+const CHAMFER_MAX_STEP: f32 = 60.0;
+
+/// Ширина скошенного чипа: измеренная `w` (мусор → `chip_w`), зажатая в
+/// `[2,5; 6]·chip_h`.
+#[must_use]
+pub(crate) fn chamfer_width(w: f32, style: &RadialStyle) -> f32 {
+    let h = style.chip_h;
+    egui_mods_core::sanitize::finite_or(w, style.chip_w)
+        .clamp(CHAMFER_MIN_ASPECT * h, CHAMFER_MAX_ASPECT * h)
+}
+
+/// Чипы с центрами `a`, `b` и ширинами `wa`, `wb` (высота `h`) разведены
+/// зазором `g`: по горизонтали **или** по вертикали (прямоугольники
+/// чипов не пересекаются).
+fn chips_apart(a: Pos2, b: Pos2, (wa, wb): (f32, f32), h: f32, g: f32) -> bool {
+    const EPS: f32 = 1e-3;
+    (a.x - b.x).abs() >= (wa + wb) * 0.5 + g - EPS || (a.y - b.y).abs() >= h + g - EPS
+}
+
+/// Угловой шаг от чипа под углом `a` (ширина `wa`) к следующему (ширина
+/// `wb`) на дуге `c, r`, градусы: наименьший не меньше `spread`, при котором
+/// их прямоугольники разведены ([`chips_apart`]) — грубый проход по 2°,
+/// затем деление пополам; не нашёлся — [`CHAMFER_MAX_STEP`].
+fn chamfer_step(c: Pos2, r: f32, a: f32, (wa, wb): (f32, f32), h: f32, g: f32, spread: f32) -> f32 {
+    let max = CHAMFER_MAX_STEP.max(spread);
+    if !(r > 0.0 && r.is_finite() && a.is_finite()) {
+        return spread;
+    }
+    let pa = geom::polar(c.x, c.y, r, a);
+    let ok = |d: f32| chips_apart(pa, geom::polar(c.x, c.y, r, a + d), (wa, wb), h, g);
+    if ok(spread) {
+        return spread;
+    }
+    let mut lo = spread;
+    let mut hi = None;
+    let mut d = spread;
+    while d < max {
+        d = (d + 2.0).min(max);
+        if ok(d) {
+            hi = Some(d);
+            break;
+        }
+        lo = d;
+    }
+    let Some(mut hi) = hi else {
+        return max;
+    };
+    for _ in 0..12 {
+        let mid = (lo + hi) * 0.5;
+        if ok(mid) {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
+/// Скошенные чипы сот (волна 5, спека §9.2): высота `chip_h`, ширина —
+/// `width(j)` ([`chamfer_width`]), срез [`geom::chamfer_cut`]. Веер по дуге
+/// якоря вокруг угла узла: каждый следующий чип — на наименьшем шаге не
+/// меньше `chip_spread_deg`, при котором он не задевает предыдущего
+/// ([`chamfer_step`]: широкие чипы у верха и низа расходятся сильнее, у боков
+/// — как прежде); середина веера — на угле узла (три прохода: размах веера
+/// зависит от его начала). Каждый чип прижат к `bounds`. Без выделений:
+/// ширины — в `out`.
+pub(crate) fn layout_chamfer_chips(
+    anchor: ChipAnchor,
+    count: usize,
+    width: &dyn Fn(usize) -> f32,
+    style: &RadialStyle,
+    bounds: Rect,
+    out: &mut Vec<Shape>,
+) {
+    out.clear();
+    let h = style.chip_h;
+    let cut = geom::chamfer_cut(h);
+    for j in 0..count {
+        let w = chamfer_width(width(j), style);
+        out.push(Shape::Chamfer {
+            rect: Rect::from_center_size(Pos2::ZERO, vec2(w, h)),
+            cut,
+        });
+    }
+    let w_of = |out: &[Shape], j: usize| out[j].bounds().width();
+    let g = CHAMFER_GAP_K * h;
+    let (c, r) = (anchor.center, anchor.radius);
+    let step = |out: &[Shape], a: f32, j: usize| {
+        let w = (w_of(out, j - 1), w_of(out, j));
+        chamfer_step(c, r, a, w, h, g, style.chip_spread_deg)
+    };
+    // Размах веера от начала `a0`.
+    let span = |out: &[Shape], a0: f32| {
+        let mut a = a0;
+        for j in 1..count {
+            a += step(out, a, j);
+        }
+        a - a0
+    };
+    let mut a0 = anchor.angle - span(out, anchor.angle) * 0.5;
+    for _ in 0..2 {
+        a0 = anchor.angle - span(out, a0) * 0.5;
+    }
+    let mut a = a0;
+    for j in 0..count {
+        if j > 0 {
+            a += step(out, a, j);
+        }
+        let size = out[j].bounds().size();
+        let p = geom::polar(c.x, c.y, r, a);
+        let p = geom::clamp_chip(p, size, bounds, CHIP_MARGIN);
+        out[j] = Shape::Chamfer {
+            rect: Rect::from_center_size(p, size),
+            cut,
+        };
     }
 }
 
@@ -669,6 +819,7 @@ mod tests {
             pan: Vec2::ZERO,
             positions: &[],
             hub_class: false,
+            chip_width: None,
         }
     }
 
@@ -1028,5 +1179,73 @@ mod tests {
         };
         let l = layout_list(junk, 5, f32::INFINITY, &mut out);
         assert!(l.card.is_finite() && out.iter().all(|s| s.bounds().is_finite()));
+    }
+
+    /// Скошенные чипы (волна 5): ширина по содержимому в `[2,5; 6]·h`, высота
+    /// `chip_h`, центры на дуге якоря, веер симметричен вокруг угла узла,
+    /// соседи не перекрываются при любом угле узла и любых ширинах (без
+    /// прижима); мусорные ширины и радиус — без паники.
+    #[test]
+    fn chamfer_chips_fan_without_overlap_and_width_by_content() {
+        let st = style(480.0);
+        let far = Rect::from_center_size(pos2(0.0, 0.0), Vec2::splat(1e5));
+        let widths = [
+            40.0_f32, 210.0, 90.0, 130.0, 65.0, 180.0, 70.0, 100.0, 150.0,
+        ];
+        let mut out = Vec::new();
+        for deg in (0..360).step_by(15) {
+            for count in 1..=6 {
+                let anchor = ChipAnchor {
+                    center: pos2(0.0, 0.0),
+                    radius: 194.0,
+                    angle: deg as f32,
+                };
+                let w = |j: usize| widths[(j + deg as usize / 15) % widths.len()];
+                layout_chamfer_chips(anchor, count, &w, &st, far, &mut out);
+                assert_eq!(out.len(), count);
+                for (j, s) in out.iter().enumerate() {
+                    let Shape::Chamfer { rect, cut } = *s else {
+                        panic!("не скошенный: {s:?}");
+                    };
+                    assert!((rect.height() - st.chip_h).abs() < 1e-3);
+                    assert!((rect.width() - chamfer_width(w(j), &st)).abs() < 1e-3);
+                    assert_eq!(cut, geom::chamfer_cut(st.chip_h));
+                    let r = (rect.center() - anchor.center).length();
+                    assert!((r - 194.0).abs() < 1e-2, "deg {deg}: радиус {r}");
+                }
+                for (i, a) in out.iter().enumerate() {
+                    for b in &out[i + 1..] {
+                        let (a, b) = (a.bounds(), b.bounds());
+                        assert!(
+                            !a.shrink(0.5).intersects(b.shrink(0.5)),
+                            "deg {deg} n {count}: {a:?} и {b:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // Равные ширины: веер симметричен вокруг угла узла.
+        let anchor = ChipAnchor {
+            center: pos2(0.0, 0.0),
+            radius: 194.0,
+            angle: -90.0,
+        };
+        layout_chamfer_chips(anchor, 3, &|_| 80.0, &st, far, &mut out);
+        let c: Vec<Pos2> = out.iter().map(|s| s.bounds().center()).collect();
+        assert!(c[1].x.abs() < 0.5 && (c[0].x + c[2].x).abs() < 0.5, "{c:?}");
+        // Зажим ширины и мусор.
+        assert_eq!(chamfer_width(1.0, &st), 2.5 * st.chip_h);
+        assert_eq!(chamfer_width(1e9, &st), 6.0 * st.chip_h);
+        assert_eq!(chamfer_width(f32::NAN, &st), st.chip_w);
+        for r in [0.0, f32::NAN, f32::INFINITY, -5.0] {
+            let a = ChipAnchor {
+                radius: r,
+                ..anchor
+            };
+            layout_chamfer_chips(a, 4, &|_| f32::NAN, &st, far, &mut out);
+            assert!(out.iter().all(|s| s.bounds().is_finite()), "r {r}: {out:?}");
+        }
+        layout_chamfer_chips(anchor, 0, &|_| 80.0, &st, far, &mut out);
+        assert!(out.is_empty());
     }
 }

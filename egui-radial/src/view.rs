@@ -557,6 +557,7 @@ mod tests {
             pan: Vec2::ZERO,
             positions: &[],
             hub_class: false,
+            chip_width: None,
         };
         let n = |k: ViewKind| arrangement(k).positions(&p);
         assert_eq!(

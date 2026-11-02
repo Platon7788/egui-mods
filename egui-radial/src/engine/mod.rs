@@ -278,6 +278,23 @@ impl Engine {
                 self.list_anchor = Some(a);
                 self.relayout_list();
             }
+            Some(s) if arr.chamfer_chips() => {
+                // Скошенные чипы сот (волна 5): ширина — по содержимому.
+                let chips = &self.frame.chips;
+                let style = params.style;
+                let width = |j: usize| match (params.chip_width, chips.get(j)) {
+                    (Some(m), Some(c)) => (m.0)(c.node_index, c.child_index),
+                    _ => style.chip_w,
+                };
+                arrange::layout_chamfer_chips(
+                    s.chip,
+                    chips.len(),
+                    &width,
+                    style,
+                    params.chip_bounds,
+                    &mut self.chip_shapes,
+                );
+            }
             Some(s) => arrange::layout_chips(
                 s.chip,
                 self.frame.chips.len(),

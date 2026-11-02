@@ -313,6 +313,10 @@ pub(crate) fn placed(shape: Shape, pos: Pos2, scale: f32) -> Shape {
             rect: Rect::from_center_size(pos, rect.size() * scale),
             r: r * scale,
         },
+        Shape::Chamfer { rect, cut } => Shape::Chamfer {
+            rect: Rect::from_center_size(pos, rect.size() * scale),
+            cut: cut * scale,
+        },
         sector @ Shape::Sector { .. } => sector,
     }
 }
@@ -352,6 +356,16 @@ pub(crate) fn chip_pose(p: f32, from: Pos2, shape: Shape, square: Rect, spring: 
             Shape::Pill {
                 rect: Rect::from_center_size(c, size),
                 r: (r * scale).min(size.y * 0.5),
+            }
+        }
+        // Скошенная пилюля сот (волна 5) — так же, срез — с масштабом.
+        Shape::Chamfer { rect, cut } => {
+            let size: Vec2 = rect.size() * scale;
+            let c = from + (rect.center() - from) * q;
+            let c = geom::clamp_chip(c, size, square, CHIP_CLAMP_MARGIN);
+            Shape::Chamfer {
+                rect: Rect::from_center_size(c, size),
+                cut: cut * scale,
             }
         }
         other => other,
@@ -452,6 +466,15 @@ fn blend(a: Pose, b: Pose, e: f32) -> Pose {
             ),
             r: lerp(rra, rrb),
         },
+        (Shape::Chamfer { rect: ra, cut: ca }, Shape::Chamfer { rect: rb, cut: cb }) => {
+            Shape::Chamfer {
+                rect: Rect::from_center_size(
+                    ra.center().lerp(rb.center(), e),
+                    ra.size() + (rb.size() - ra.size()) * e,
+                ),
+                cut: ca + (cb - ca) * e,
+            }
+        }
         (_, s) => s,
     };
     Pose {

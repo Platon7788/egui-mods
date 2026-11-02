@@ -538,6 +538,21 @@ pub(crate) fn panel<A: Clone>(
         state.pan
     };
     let k = arrange::scale_k(d);
+    // Ширины скошенных чипов сот (волна 5) — по содержимому, текстом кадра:
+    // кэш галлей экземпляра взят на время раскладки (до рисования вернётся),
+    // попадание кэша — без выделений.
+    let texts = inst.paint.take_texts();
+    let measure_painter = ui.painter().clone();
+    let measure = |node: usize, child: usize| {
+        radial
+            .nodes_slice()
+            .get(node)
+            .and_then(|n| n.children().get(child))
+            .map_or(style.chip_w, |c| {
+                paint::chamfer_chip_width(&texts, &measure_painter, &style, d, c.data())
+            })
+    };
+    let chamfer = matches!(opts.kind, ViewKind::HexOrbit | ViewKind::HexField);
     let params = Params {
         center: square.center(),
         diameter: d,
@@ -548,6 +563,7 @@ pub(crate) fn panel<A: Clone>(
         pan: shown,
         positions: &[],
         hub_class: class == Class::Hub,
+        chip_width: chamfer.then_some(arrange::ChipWidth(&measure)),
     };
     let arr = arrangement(opts.kind);
     // Системы координат (A8): слой панели, слой списка (экранное меню у
@@ -853,6 +869,7 @@ pub(crate) fn panel<A: Clone>(
         pan_rest: arrange::clamp_pan(state.pan).length() < PAN_REST,
         ..pin_base
     };
+    inst.paint.put_texts(&texts);
     extra.expand = paint::paint(
         &pui,
         list_painter.as_ref(),

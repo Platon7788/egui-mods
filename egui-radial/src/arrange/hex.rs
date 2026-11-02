@@ -644,6 +644,10 @@ impl Arrangement for HexOrbitArrangement {
         HEX_ORBIT_CELLS.len()
     }
 
+    fn chamfer_chips(&self) -> bool {
+        true
+    }
+
     fn positions(&self, _p: &Params<'_>) -> usize {
         HEX_ORBIT_CELLS.len()
     }
@@ -706,6 +710,10 @@ impl HexFieldArrangement {
 }
 
 impl Arrangement for HexFieldArrangement {
+    fn chamfer_chips(&self) -> bool {
+        true
+    }
+
     fn fit_capacity(&self, p: &Params<'_>) -> usize {
         field_cells(sane_diameter(p.diameter), Self::side(p))
     }
@@ -810,6 +818,7 @@ mod tests {
             pan: Vec2::ZERO,
             positions: &[],
             hub_class: false,
+            chip_width: None,
         }
     }
 
@@ -1058,6 +1067,7 @@ mod tests {
         assert_eq!(hex(&dec.hub), (p.center, s));
         let hub = f.decor(&Params {
             hub_class: true,
+            chip_width: None,
             pan: vec2(30.0, 0.0),
             ..p
         });

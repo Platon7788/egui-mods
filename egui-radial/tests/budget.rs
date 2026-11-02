@@ -762,6 +762,9 @@ enum HexSc {
     Hover,
     /// `HexOrbit`: клик по хабу каждые 70 кадров (раскрытие/сворачивание).
     Expand,
+    /// Раскрыт узел 0 со скошенными чипами (волна 5: все виды содержимого),
+    /// указатель кружит по чипам.
+    Chips,
 }
 
 impl HexSc {
@@ -773,6 +776,7 @@ impl HexSc {
             Self::Filter => "фильтр со сдвигом",
             Self::Hover => "наведение по клеткам",
             Self::Expand => "раскрытие хаба",
+            Self::Chips => "чипы раскрыты, наведение",
         }
     }
 }
@@ -785,9 +789,39 @@ const AWAY: Pos2 = Pos2::new(900.0, 620.0);
 /// панели (время и выделения), `true` — кадра egui целиком (`run_ui` +
 /// `tessellate` с построением модели).
 fn run_hex(field: bool, sc: HexSc, n: usize, whole: bool) -> Stats {
+    run_hex_chips(field, sc, n, whole, 8)
+}
+
+/// Дети узла 0 в сценарии [`HexSc::Chips`]: `k` чипов по кругу видов
+/// содержимого (подпись, значок с бейджем, шаг, индикатор, прогресс,
+/// переключатель, выключенный, длинная подпись).
+fn chip_children<'a>(mut node: Node<'a, Act>, k: usize, v: f32) -> Node<'a, Act> {
+    for j in 0..k {
+        let c = match j % 8 {
+            0 => Child::new("Пункт", Act(2000 + j)),
+            1 => Child::new("Почта", Act(2000 + j))
+                .glyph(Glyph::new("★"))
+                .badge(Badge::count(12)),
+            2 => Child::stepper("Шаг", v, 0.0..=1.0, 0.05),
+            3 => Child::gauge("Уровень", v),
+            4 => Child::new("Загрузка", Act(2000 + j)).progress(v),
+            5 => Child::toggle("Звук", true),
+            6 => Child::new("Нельзя", Act(2000 + j)).enabled(false),
+            _ => Child::new("Очень длинная подпись", Act(2000 + j)),
+        };
+        node = node.child(c.id(("chip", j)));
+    }
+    node
+}
+
+/// Как [`run_hex`], у узла 0 в сценарии [`HexSc::Chips`] — `chips` детей.
+fn run_hex_chips(field: bool, sc: HexSc, n: usize, whole: bool, chips: usize) -> Stats {
     let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
     let names = labels(n);
     let mut state = RadialState::default();
+    if sc == HexSc::Chips {
+        state.set_open(Some(egui_radial::RadialId::new(("n", 0usize))));
+    }
     let mut buf = Some(RadialBuffer::<Act>::default());
     let mut st = Stats::default();
     let rect = Rect::from_center_size(C, vec2(D, D));
@@ -830,6 +864,12 @@ fn run_hex(field: bool, sc: HexSc, n: usize, whole: bool) -> Stats {
                     events.extend(ev::click(C, M));
                 }
             }
+            HexSc::Chips => {
+                // Дуга чипов `HexOrbit` (194 pt) и поля: кольцо 150–200 pt.
+                let a = (ff * 5.0).to_radians();
+                let r = 175.0 + 25.0 * (ff * 0.05).sin();
+                events.push(Event::PointerMoved(C + r * vec2(a.cos(), a.sin())));
+            }
         }
         let input = rig.input_at(Some(f as f64 / 60.0), events);
         let mut panel = (Duration::ZERO, 0u64);
@@ -840,7 +880,17 @@ fn run_hex(field: bool, sc: HexSc, n: usize, whole: bool) -> Stats {
                 Sense::click_and_drag(),
             );
             let b = buf.take().unwrap_or_default();
-            let r = build(Radial::with_buffer(b), &names, 0.5, true);
+            let r = if sc == HexSc::Chips {
+                // Узел 0 — с `chips` детьми, остальные — как в `build`.
+                let mut r = Radial::with_buffer(b);
+                let first = Node::new(names[0].as_str(), Act(0))
+                    .id(("n", 0usize))
+                    .glyph(Glyph::new("★"));
+                r.push(chip_children(first, chips, 0.5));
+                build(r, &names[1..], 0.5, false)
+            } else {
+                build(Radial::with_buffer(b), &names, 0.5, true)
+            };
             let show = |ui: &mut Ui, state: &mut RadialState| {
                 if field {
                     let _ = HexField::new("hex-bench")
@@ -886,12 +936,18 @@ fn hex_cases() -> [(bool, Vec<HexSc>, Vec<usize>); 2] {
     [
         (
             true,
-            vec![HexSc::Rest, HexSc::Lens, HexSc::Pan, HexSc::Filter],
+            vec![
+                HexSc::Rest,
+                HexSc::Lens,
+                HexSc::Pan,
+                HexSc::Filter,
+                HexSc::Chips,
+            ],
             vec![7, 19, 37],
         ),
         (
             false,
-            vec![HexSc::Rest, HexSc::Hover, HexSc::Expand],
+            vec![HexSc::Rest, HexSc::Hover, HexSc::Expand, HexSc::Chips],
             vec![7, 12],
         ),
     ]
@@ -946,5 +1002,22 @@ fn hex_allocations_do_not_scale_with_cells() {
                 "выделения растут с сотами: {view} {sc:?} {a:?}"
             );
         }
+    }
+}
+
+/// Скошенные чипы сот (волна 5) не выделяют памяти на чип: раскрыт узел с
+/// 2 и с 8 детьми всех видов содержимого — выделений панели за кадр поровну
+/// (меши тел — из пула, галлеи — из кэша, ширины — без буферов).
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn hex_chip_allocations_do_not_scale_with_chips() {
+    for field in [true, false] {
+        let a: Vec<u64> = [2usize, 8]
+            .iter()
+            .map(|&k| run_hex_chips(field, HexSc::Chips, 19, false, k).allocs_median())
+            .collect();
+        let view = if field { "HexField" } else { "HexOrbit" };
+        println!("выделений за кадр, {view}, чипов 2 → 8: {a:?}");
+        assert!(a[1] <= a[0], "выделения растут с чипами: {view} {a:?}");
     }
 }
