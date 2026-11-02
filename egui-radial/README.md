@@ -221,11 +221,18 @@ cell of the field, the picture of the cells near the pointer grows by up to
 55 % and is pushed away from the pointer, nearby cells show their labels, the
 dimming of far cells is lifted for the raised ones, and the whole field leans
 slightly towards the pointer (parallax: 7 % of the pointer's offset from the
-field centre; the cell under the pointer barely moves). Lens and parallax fade
-in and out in 0.2 s, ask for frames only while that runs (a still pointer over
-the field costs 0 frames) and **never change hit-testing**: a click always goes
-to the cell under the point by its resting shape, and at full strength the drawn
-cell under the pointer contains the pointer. `lens(false)` and `parallax(false)`
+field centre, capped at 3 pt at 480; the cell under the pointer barely moves).
+Both effects are local: their strength is multiplied by `w = 1 − smoothstep(d /
+12 pt)` (at 480), where `d` is the distance from the pointer to the nearest
+content cell (a node, the cycling node, a free slot with `slots(true)`). Over
+content `w = 1`; over empty pan area farther than 12 pt from content the field
+does not float at all. Lens and parallax fade in and out in 0.2 s, ask for
+frames only while that runs (a still pointer over the field costs 0 frames) and
+**never change hit-testing**: a click always goes to the cell under the point by
+its resting shape, and at full strength the drawn cell under the pointer
+contains the pointer (near a cell edge the picture is nudged, by a fraction of a
+pixel, to the nearest centre that keeps the pointer inside). `lens(false)` and
+`parallax(false)`
 switch them off independently (parallax keeps the lens strength as its
 envelope). There is no lens over chips, the hub, the `Tiny` list, another layer
 covering the field, or in a disabled panel.
@@ -283,7 +290,24 @@ replaces it while holding. Far cells (more than ~150 pt from the centre at 480)
 are smaller and paler in glyph and label, but keep fill and outline. Chips of a
 `HexOrbit` open on an arc of radius 194 pt (at 480) around the centre; chips of a
 `HexField` on a circle of `|c| + 80` around the shifted field centre, and move
-with the field. The progress ring of round `Orbit` nodes follows the same speed
+with the field.
+
+**Selection, progress and focus.** Progress (or a gauge) above zero is the only
+accent line of a node, cell or chip: a selected or filter-matched one then shows
+the accent glyph and a calm neutral outline (`line` mixed with `fg` at 35 %);
+without progress the selection is the accent outline as before. Focus is always
+its own 1 px ring at the edge; the progress ring of round nodes and of the hub
+sits 1.75 pt inside the edge (like the cells), so outline and focus stay
+visible and nothing is drawn outside the shape. Stepper signs are strokes
+(half length `max(3, 4.5k)` pt, width `max(1 px, 1.25k)` rounded to pixels), the
+value is at least 10 pt; when it does not fit between the signs the signs are
+left out and the value uses the whole shape (long values are shortened, the
+full value is in the status line). The `Tiny` list fades its overflowing edge
+with one gradient (`0.92 → 0` over `min(20, H/4)` pt). The field's status line
+moves to the top when cells cover its bottom band and back once they are 2 pt
+(at 480, at least 1 px) clear of it, or when the field is back at rest.
+
+The progress ring of round `Orbit` nodes follows the same speed
 law since stage 2: the fill speed is constant, so the duration is proportional
 to the change (about 1.2 s for a full circle, clamped to 0.12..1.2 s) and a new
 target continues from the value currently shown.
@@ -782,7 +806,7 @@ and `cargo test --release -p egui-radial --lib engine_frame_budget -- --ignored 
 | Allocations while building the model | 0 per node | 0 |
 | Engine frame `Engine::run` (p50 / p99) | ≤ 0.3 ms | 5.1 µs / 15 µs |
 | Panel frame `show_in`, expand animation (p50 / p95) | — | 9.6 µs / 11.8 µs |
-| Allocations per panel frame, steady state | 0 per node | 4–5 per frame, independent of node count ¹ |
+| Allocations per panel frame, steady state | 0 per node | 1 per frame, independent of node and arc count ¹ |
 | Whole egui frame with the panel, animating (`run_ui` + `tessellate`, p50) | ≤ 1 ms | 75 µs |
 | Frames requested while idle | 0 | 0 |
 | Idle CPU of the real window, % of all cores | ≈ 0 | 0.000 |
@@ -792,8 +816,10 @@ and `cargo test --release -p egui-radial --lib engine_frame_budget -- --ignored 
 | Panel allocations with the list open, 8 vs 32 rows | 0 per row | 2 vs 2 |
 | `ctx.data` entries after 10 000 distinct ids in a row | bounded | ≤ 300 (TTL 16 passes) |
 
-¹ Progress and gauge arcs: egui's `PathShape` owns its point vector, one
-allocation per drawn arc. Texts are cached per instance (`Arc<Galley>` keyed by
+¹ The remaining one is egui's `Ui::new_child` (`Arc<UiStack>` of the panel's
+child `Ui` carrying the AccessKit role). Progress, gauge and hold arcs are
+tessellated into pooled meshes (one connected stroke per arc, reused buffers),
+so they no longer allocate. Texts are cached per instance (`Arc<Galley>` keyed by
 text, font and truncation width, reset together with egui's own galley cache),
 numbers are formatted into a reused buffer.
 
