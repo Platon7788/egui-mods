@@ -26,10 +26,11 @@ const TEXT_MATCHES_ELSEWHERE: &str = "совпадений на других с�
 /// (pt при 480; типичная подпись, а не вся ширина квадрата).
 const STATUS_HALF_W: f32 = 80.0;
 
-/// Зазор гистерезиса строки состояния поля, pt при 480: вверху она
-/// остаётся, пока соты не отойдут от нижней полосы на столько (без дрожи
-/// туда-обратно, когда тяга ведёт поле у самой границы).
-const STATUS_HYSTERESIS: f32 = 6.0;
+/// Зазор триггера Шмитта строки состояния поля (B3), pt при 480: вверх —
+/// когда соты легли на нижнюю полосу, вниз — когда отошли от неё не меньше
+/// чем на `max(1 px, 2·k)` (без дрожи у самой границы, но и без «залипания»
+/// наверху на 6·k, как было).
+const STATUS_CLEARANCE: f32 = 2.0;
 /// √3: ширина шестигранника острием вверх — `√3·S`.
 const SQRT_3: f32 = 1.732_050_8;
 
@@ -105,16 +106,42 @@ fn field_status_top<A>(
     }
     let hit =
         |up: bool, margin: f32| cells_hit(sc.slots, cells, status_band(sc, small, big, up, margin));
-    let bottom_busy = hit(false, 0.0);
-    let top_busy = hit(true, 0.0);
-    *top = if *top {
-        // Вверху: вниз — когда нижняя полоса свободна с запасом или верх
-        // занят, а низ — нет.
-        !(!hit(false, STATUS_HYSTERESIS * sc.k) || (top_busy && !bottom_busy))
-    } else {
-        bottom_busy && !top_busy
+    let clearance = (STATUS_CLEARANCE * sc.k).max(1.0 / sc.painter.pixels_per_point().max(0.1));
+    let bands = Bands {
+        bottom_busy: hit(false, 0.0),
+        bottom_clear: !hit(false, clearance),
+        top_busy: hit(true, 0.0),
+        pan_rest: sc.inp.pan_rest,
     };
+    *top = schmitt(*top, bands);
     *top
+}
+
+/// Что лежит на полосах строки состояния поля.
+#[derive(Clone, Copy, Debug)]
+struct Bands {
+    /// Соты заходят в нижнюю полосу.
+    bottom_busy: bool,
+    /// Нижняя полоса свободна с зазором триггера.
+    bottom_clear: bool,
+    /// Соты заходят в верхнюю полосу.
+    top_busy: bool,
+    /// Сдвиг поля — ноль.
+    pan_rest: bool,
+}
+
+/// Триггер Шмитта строки состояния поля (B3): `top` — решение прошлого
+/// кадра. Внизу → вверх: нижняя полоса занята, верхняя свободна. Вверху →
+/// вниз: нижняя свободна с зазором, или верх занят, а низ нет, или поле в
+/// покое (сдвиг ноль) и низ не занят — память сбрасывается.
+fn schmitt(top: bool, b: Bands) -> bool {
+    if top {
+        let down =
+            b.bottom_clear || (b.top_busy && !b.bottom_busy) || (b.pan_rest && !b.bottom_busy);
+        !down
+    } else {
+        b.bottom_busy && !b.top_busy
+    }
 }
 
 /// Строка состояния внизу квадрата (название и живая часть); если её
@@ -249,6 +276,46 @@ impl fmt::Display for LiveText<'_> {
             Self::Value(v) => v.fmt(f),
             Self::Percent(v) => write!(f, "{:.0} %", v * 100.0),
             Self::Matches(n) => write!(f, "{TEXT_MATCHES_ELSEWHERE}{n}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// B3: триггер Шмитта строки состояния — вверх только при занятом низе и
+    /// свободном верхе; вниз — при зазоре, при занятом верхе и свободном низе
+    /// и при покое поля без столкновения; иначе держит прошлое решение.
+    #[test]
+    fn schmitt_table() {
+        for bits in 0..32u32 {
+            let b = |i: u32| bits & (1 << i) != 0;
+            let top = b(0);
+            let bands = Bands {
+                bottom_busy: b(1),
+                bottom_clear: b(2) && !b(1),
+                top_busy: b(3),
+                pan_rest: b(4),
+            };
+            let got = schmitt(top, bands);
+            let want = if top {
+                !(bands.bottom_clear
+                    || (bands.top_busy && !bands.bottom_busy)
+                    || (bands.pan_rest && !bands.bottom_busy))
+            } else {
+                bands.bottom_busy && !bands.top_busy
+            };
+            assert_eq!(got, want, "{top} {bands:?}");
+            // Без столкновения в покое — всегда внизу.
+            if bands.pan_rest && !bands.bottom_busy {
+                assert!(!got, "{top} {bands:?}: сброс в покое");
+            }
+            // Между порогами (низ не занят, но и не свободен с зазором) —
+            // держит прошлое решение, если поле сдвинуто и верх свободен.
+            if !bands.bottom_busy && !bands.bottom_clear && !bands.pan_rest && !bands.top_busy {
+                assert_eq!(got, top, "{bands:?}: держит");
+            }
         }
     }
 }

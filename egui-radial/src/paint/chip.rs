@@ -2,13 +2,15 @@
 //! гашение уходящих на месте (A2); содержимое — данные ребёнка в форме
 //! пилюли. Список детей класса `Tiny` — пункты меню на одной подложке.
 
+use std::sync::Arc;
+
+use egui::epaint::Mesh;
 use egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::arrange::{LIST_ROW_H, LIST_ROW_R, ListLayout};
 
 use super::text::{
-    TEXT_MINUS, TEXT_NO_VALUE, TEXT_PLUS, badge_inline, icon, text, text_fmt, value_text,
-    value_text_at,
+    TEXT_NO_VALUE, badge_inline, icon, sign_mark, text, text_fmt, value_text, value_text_at,
 };
 use super::{
     DIM, Marks, NODE_DISABLED_BG, Scene, Timing, badge_of, compose, fill_shape, focus_outline,
@@ -101,11 +103,10 @@ const SCROLL_W: f32 = 3.0;
 const SCROLL_INSET: f32 = 2.5;
 const SCROLL_ALPHA: f32 = 0.3;
 const SCROLL_ALPHA_HOT: f32 = 0.6;
-/// Затухание у края со скрытыми строками: высота, pt, и число полос (полосы
-/// — прямоугольники без выделений памяти, не сетка с градиентом).
+/// Затухание у края со скрытыми строками: высота, pt (не больше четверти
+/// видимой части), и непрозрачность у самого края — градиент
+/// `α(y) = 0,92·(1 − y/h)` одним четырёхугольником на край (B3).
 const FADE_H: f32 = 20.0;
-const FADE_STEPS: usize = 7;
-/// Непрозрачность первой (у края) полосы затухания.
 const FADE_ALPHA: f32 = 0.92;
 /// Слабый тон заполнения удержания (доля непрозрачности `fg`).
 const HOLD_TONE: f32 = 0.14;
@@ -130,6 +131,7 @@ pub(super) fn paint_list<A>(
     lm: &mut LiveMemory,
     lt: LiveTimes,
     t: Timing,
+    fade: &mut Vec<Arc<Mesh>>,
 ) {
     let st = sc.inp.list_style.unwrap_or(sc.st);
     // Подложка — сразу целиком (меню появляется в кадре открытия, без
@@ -209,8 +211,11 @@ pub(super) fn paint_list<A>(
         let top = (l.scroll / FADE_H).clamp(0.0, 1.0);
         let bottom = ((l.max_scroll - l.scroll) / FADE_H).clamp(0.0, 1.0);
         let fill = st.fill_opacity * a;
-        fade_edge(&rows, v, true, mul(st.bg, fill * top));
-        fade_edge(&rows, v, false, mul(st.bg, fill * bottom));
+        if let Some(mesh) = super::hex::pool_mesh(fade, 0) {
+            fade_edge(mesh, v, true, mul(st.bg, fill * top));
+            fade_edge(mesh, v, false, mul(st.bg, fill * bottom));
+        }
+        super::hex::flush_mesh(&rows, fade, 0);
         // Ползунок — поверх строк у правого края, ярче под указателем.
         let content = v.height() + l.max_scroll;
         let len = (v.height() * v.height() / content)
@@ -225,25 +230,29 @@ pub(super) fn paint_list<A>(
     }
 }
 
-/// Затухание у края `v` (верхнего при `top`): полосы цвета `color` от
-/// непрозрачности [`FADE_ALPHA`] у края к нулю (`color` — с уже учтённой
-/// долей проявления).
-fn fade_edge(painter: &Painter, v: Rect, top: bool, color: Color32) {
-    if color.a() == 0 {
+/// Затухание у края `v` (верхнего при `top`) в меш: четырёхугольник с
+/// градиентом цвета `color` от непрозрачности [`FADE_ALPHA`] у края к нулю
+/// на высоте `h = min(20, H/4)` (`color` — с уже учтённой долей проявления).
+/// Вершинные цвета интерполирует растеризатор — плавно, без полос; меш —
+/// из пула, без выделений.
+fn fade_edge(mesh: &mut Mesh, v: Rect, top: bool, color: Color32) {
+    let h = FADE_H.min(v.height() * 0.25);
+    if color.a() == 0 || !(h > 0.0 && v.is_finite()) {
         return;
     }
-    let h = FADE_H.min(v.height() * 0.25) / FADE_STEPS as f32;
-    for i in 0..FADE_STEPS {
-        let f = FADE_ALPHA * (1.0 - i as f32 / FADE_STEPS as f32);
-        let d = i as f32 * h;
-        let (y0, y1) = if top {
-            (v.top() + d, v.top() + d + h)
-        } else {
-            (v.bottom() - d - h, v.bottom() - d)
-        };
-        let r = Rect::from_x_y_ranges(v.x_range(), y0..=y1);
-        painter.rect_filled(r, 0.0, mul(color, f));
-    }
+    let (edge, inner) = if top {
+        (v.top(), v.top() + h)
+    } else {
+        (v.bottom(), v.bottom() - h)
+    };
+    let solid = mul(color, FADE_ALPHA);
+    let i = u32::try_from(mesh.vertices.len()).unwrap_or(u32::MAX);
+    mesh.colored_vertex(egui::pos2(v.left(), edge), solid);
+    mesh.colored_vertex(egui::pos2(v.right(), edge), solid);
+    mesh.colored_vertex(egui::pos2(v.right(), inner), Color32::TRANSPARENT);
+    mesh.colored_vertex(egui::pos2(v.left(), inner), Color32::TRANSPARENT);
+    mesh.add_triangle(i, i + 1, i + 2);
+    mesh.add_triangle(i, i + 2, i + 3);
 }
 
 /// Строка списка в кадре.
@@ -326,7 +335,7 @@ fn list_row<A>(
     let label_x = rect.left() + ROW_PAD_X + if row.col { ICON_COL + ROW_GAP_X } else { 0.0 };
     let mut right = rect.right() - ROW_PAD_X;
     let inf = f32::INFINITY;
-    let (center, right_c) = (Align2::CENTER_CENTER, Align2::RIGHT_CENTER);
+    let right_c = Align2::RIGHT_CENTER;
     match kind {
         Some(&NodeKind::Toggle { on }) => check_box(painter, col_c, on, st, a, f.enabled),
         Some(&NodeKind::Stepper { value, step, .. }) => {
@@ -342,29 +351,10 @@ fn list_row<A>(
                 mul(c, a)
             };
             let s = ROW_FONT;
-            text(
-                tc,
-                painter,
-                col_c,
-                center,
-                TEXT_MINUS,
-                s,
-                None,
-                sign(true),
-                inf,
-            );
+            // Знаки — отрезками (B3), строка списка — в масштабе 1.
+            sign_mark(painter, col_c, 1.0, false, sign(true));
             let plus = egui::pos2(right - ICON_COL * 0.5, cy);
-            text(
-                tc,
-                painter,
-                plus,
-                center,
-                TEXT_PLUS,
-                s,
-                None,
-                sign(false),
-                inf,
-            );
+            sign_mark(painter, plus, 1.0, true, sign(false));
             right -= ICON_COL + ROW_GAP_X * 0.5;
             let at = egui::pos2(right, cy);
             let max_w = rect.width() * 0.4;
@@ -601,14 +591,10 @@ fn chip<A>(
             mul(fg, a),
             rect.width() - 4.0 * inset,
         );
-        let inf = f32::INFINITY;
-        for (x, sign) in [
-            (rect.left() + inset, TEXT_MINUS),
-            (rect.right() - inset, TEXT_PLUS),
-        ] {
-            let at = egui::pos2(x, rect.center().y);
-            let dim = mul(st.fg_dim, a);
-            text(tc, sc.painter, at, center, sign, size_pt, None, dim, inf);
+        // Знаки — отрезками (B3).
+        let dim = mul(st.fg_dim, a);
+        for (x, plus) in [(rect.left() + inset, false), (rect.right() - inset, true)] {
+            sign_mark(sc.painter, egui::pos2(x, rect.center().y), u, plus, dim);
         }
     } else if let Some(&NodeKind::Gauge { .. }) = kind {
         // Индикатор-чип: значение вместо подписи (подпись — в строке

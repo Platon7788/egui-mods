@@ -453,6 +453,10 @@ fn first_match_cell<A>(
     (c.x.is_finite() && c.y.is_finite() && k > 0.0).then_some((id, c))
 }
 
+/// Сдвиг поля сот короче этого (pt при 480) — покой: строка состояния без
+/// столкновения возвращается вниз (B3).
+const PAN_REST: f32 = 0.5;
+
 /// Кадр панели в квадрате `place.square`: движок, клавиатура и AccessKit,
 /// ввод указателя, команды, рисование. Ничего не выделяет (это дело `show`).
 ///
@@ -672,6 +676,7 @@ pub(crate) fn panel<A: Clone>(
         lens_on: opts.lens,
         parallax_on: opts.parallax,
         speed,
+        pan_rest: false,
     };
     let mut io = input::Interactions::default();
     let mut focused = false;
@@ -845,6 +850,7 @@ pub(crate) fn panel<A: Clone>(
         hold: inst.controls.hold_progress(),
         lens,
         pan_hold,
+        pan_rest: arrange::clamp_pan(state.pan).length() < PAN_REST,
         ..pin_base
     };
     extra.expand = paint::paint(

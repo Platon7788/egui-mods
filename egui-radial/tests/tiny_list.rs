@@ -846,3 +846,65 @@ fn hidden_focus_off_hud_list_keeps_world_keyboard() {
     s.open_list();
     assert!(!s.rig.ctx().egui_wants_keyboard_input());
 }
+
+/// B3: затухание у края со скрытыми строками — один четырёхугольник с
+/// градиентом на край (вершины цвета подложки ×0,92 у края и прозрачные на
+/// глубине `min(20, H/4)`), без полос-прямоугольников; прокручен к концу —
+/// затухание сверху, в начале — снизу.
+#[test]
+fn list_fade_is_one_gradient_quad_per_edge() {
+    let s = Scene::new(Model::Plain(32));
+    s.open_list();
+    let solid = LIST_BG.gamma_multiply(0.92);
+    let quads = |out: &FrameOutput| -> Vec<(f32, f32)> {
+        // (y края, y прозрачной кромки) каждого четырёхугольника.
+        out.flat()
+            .into_iter()
+            .filter_map(|sh| match sh {
+                egui::Shape::Mesh(m) => Some(m),
+                _ => None,
+            })
+            .flat_map(|m| {
+                m.vertices
+                    .chunks(4)
+                    .filter(|q| {
+                        q.len() == 4
+                            && q[0].color == solid
+                            && q[1].color == solid
+                            && q[2].color == Color32::TRANSPARENT
+                            && q[3].color == Color32::TRANSPARENT
+                    })
+                    .map(|q| (q[0].pos.y, q[2].pos.y))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let stripes = |out: &FrameOutput| {
+        out.flat()
+            .into_iter()
+            .filter(|sh| {
+                matches!(sh, egui::Shape::Rect(r)
+                    if r.fill.a() < 255 && r.fill.a() > 0 && r.fill.to_opaque() != Color32::BLACK
+                        && r.corner_radius == egui::CornerRadius::ZERO)
+            })
+            .count()
+    };
+    let out = s.idle();
+    let card = card(&out).expect("подложка");
+    let q = quads(&out);
+    assert_eq!(q.len(), 1, "в начале — затухание только снизу: {q:?}");
+    let (edge, inner) = q[0];
+    assert!(edge > inner, "снизу: край ниже кромки");
+    assert!((edge - inner - 20.0).abs() < 0.01, "глубина 20: {q:?}");
+    assert!(edge <= card.bottom() + 0.01);
+    assert_eq!(stripes(&out), 0, "полос нет");
+    // К концу — затухание сверху.
+    let r0 = rect_of(&out, "Пункт 0");
+    let _ = s.frame(vec![Event::PointerMoved(r0.center())]);
+    let _ = s.frame(vec![ev::wheel(vec2(0.0, -10_000.0), M)]);
+    let out = s.idle();
+    let q = quads(&out);
+    assert_eq!(q.len(), 1, "в конце — только сверху: {q:?}");
+    assert!(q[0].0 < q[0].1, "сверху: край выше кромки");
+    assert_eq!(stripes(&out), 0);
+}

@@ -129,8 +129,10 @@ pub(crate) struct PaintMemory {
     texts: TextCache,
     /// Сотовые виды: переиспользуемый путь тесселятора (R15).
     hex: hex::HexPaint,
-    /// Строка состояния поля сот — вверху (гистерезис, `paint::status`).
+    /// Строка состояния поля сот — вверху (триггер Шмитта, `paint::status`).
     status_top: bool,
+    /// Меш затухания краёв списка `Tiny` (пул на один меш, B3).
+    fade: Vec<std::sync::Arc<egui::epaint::Mesh>>,
 }
 
 /// Вход рисования.
@@ -173,6 +175,9 @@ pub(crate) struct PaintInput<'s, 'h> {
     /// Скорость анимаций (времена стиля уже поделены на неё; время лупы —
     /// константа `LENS_SECS`, делится здесь).
     pub(crate) speed: f32,
+    /// Сдвиг поля сот (`RadialState::pan`, приведённый) — ноль: строка
+    /// состояния без столкновения возвращается вниз (B3).
+    pub(crate) pan_rest: bool,
 }
 
 /// Радиус подложки площади: вписанный круг квадрата (под ним кольцо, подписи
@@ -511,7 +516,8 @@ pub(crate) fn paint<A>(
     if !hub_class {
         match (engine.list(), list) {
             (Some(l), Some(lp)) if !sc.frame.collapsed => {
-                chip::paint_list(ctx, &sc, lp, l, engine, &mut mem.live, lt, t);
+                let fade = &mut mem.fade;
+                chip::paint_list(ctx, &sc, lp, l, engine, &mut mem.live, lt, t, fade);
             }
             // Список свёрнутой панели не рисуется.
             (Some(_), _) => {}

@@ -530,9 +530,6 @@ pub(super) fn badge_half(tc: &TextCell, painter: &Painter, b: Badge, k: f32) -> 
     }
 }
 
-/// Знаки половин шага.
-pub(super) const TEXT_MINUS: &str = "−";
-pub(super) const TEXT_PLUS: &str = "+";
 /// Значения нет.
 pub(super) const TEXT_NO_VALUE: &str = "—";
 
@@ -665,7 +662,10 @@ pub(super) fn badge_inline(
 /// Лицо шага в круге `c, rr`: значение по центру, «−» слева и «+» справа
 /// (половины формы — уменьшить/увеличить). Неизвестное значение — «—».
 /// `signs` — непрозрачность знаков (`0` — без них: их накрыла соседняя
-/// сота).
+/// сота). Знаки — отрезками ([`sign_mark`]), значение — кеглем
+/// [`stepper_value_size`] между знаками; между знаками не помещается —
+/// знаков нет, значение во всю форму (длинное — с многоточием; полное — в
+/// строке состояния).
 #[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
 pub(super) fn stepper_face(
     tc: &TextCell,
@@ -677,34 +677,92 @@ pub(super) fn stepper_face(
     (fg, dim): (Color32, Color32),
     signs: f32,
 ) {
-    let size = stepper_sign_size(u);
-    value_text(tc, painter, c, value, size, fg, rr * 1.1);
-    let inf = f32::INFINITY;
     let side = rr * STEPPER_SIDE;
-    if signs <= 0.0 {
+    let half = sign_half(u);
+    let size = stepper_value_size(u);
+    // Ширина значения целиком (кэш галлей).
+    let font = FontId::proportional(size);
+    let inf = f32::INFINITY;
+    let w = match value {
+        (Some(v), step) => {
+            tc.borrow_mut()
+                .galley_fmt(
+                    painter,
+                    format_args!("{}", ValueText { v, step }),
+                    &font,
+                    inf,
+                )
+                .size()
+                .x
+        }
+        (None, _) => {
+            tc.borrow_mut()
+                .galley(painter, TEXT_NO_VALUE, &font, inf)
+                .size()
+                .x
+        }
+    };
+    // Между внутренними концами знаков и зазор `2·u` с каждой стороны. Не
+    // помещается — важнее значение: знаки не рисуются (половины формы
+    // по-прежнему уменьшают/увеличивают, имя и значение — в строке
+    // состояния), значение — во всю ширину формы, длинное — с многоточием.
+    let between = 2.0 * (side - half - 2.0 * u.max(0.5));
+    let with_signs = signs > 0.0 && w <= between;
+    let max_w = if with_signs { between } else { 2.0 * rr * 0.85 };
+    value_text(tc, painter, c, value, size, fg, max_w);
+    if !with_signs {
         return;
     }
-    for (dx, sign) in [(-side, TEXT_MINUS), (side, TEXT_PLUS)] {
-        text(
-            tc,
-            painter,
-            c + vec2(dx, 0.0),
-            Align2::CENTER_CENTER,
-            sign,
-            size,
-            None,
-            dim.gamma_multiply(signs.min(1.0)),
-            inf,
-        );
-    }
+    let dim = dim.gamma_multiply(signs.min(1.0));
+    sign_mark(painter, c - vec2(side, 0.0), u, false, dim);
+    sign_mark(painter, c + vec2(side, 0.0), u, true, dim);
 }
 
 /// Знаки «−»/«+» шага — на такой доле радиуса формы от центра.
 pub(super) const STEPPER_SIDE: f32 = 0.72;
 
-/// Кегль значения и знаков шага при масштабе `u` (полупункты).
-pub(super) fn stepper_sign_size(u: f32) -> f32 {
-    ((11.0 * u).max(6.0) * 2.0).round() * 0.5
+/// Кегль значения шага при масштабе `u`: `max(10; 11·u)` pt (B3; полупункты)
+/// — основное значение читается и у мелкой панели.
+pub(super) fn stepper_value_size(u: f32) -> f32 {
+    font_size((11.0 * u).max(10.0))
+}
+
+/// Полудлина знака «−»/«+» при масштабе `u`: `max(3; 4,5·u)` pt (B3).
+pub(super) fn sign_half(u: f32) -> f32 {
+    let u = if u.is_finite() { u } else { 1.0 };
+    (4.5 * u).max(3.0)
+}
+
+/// Знак «−» (`plus = false`) или «+» с центром `c` — отрезками, не глифом
+/// (B3): размер не зависит от метрик шрифта. Полудлина [`sign_half`],
+/// толщина `max(1/ppp; 1,25·u)`, округлённая до целых физических пикселей,
+/// центр — на сетке пикселей: штрих чёткий при любом масштабе экрана. Без
+/// выделений (`Shape::LineSegment`).
+pub(super) fn sign_mark(painter: &Painter, c: Pos2, u: f32, plus: bool, color: Color32) {
+    if color.a() == 0 || !c.is_finite() {
+        return;
+    }
+    let ppp = painter.pixels_per_point().max(0.1);
+    let u = if u.is_finite() { u.max(0.0) } else { 1.0 };
+    let px = (1.25 * u * ppp).round().max(1.0);
+    let w = px / ppp;
+    let half = sign_half(u);
+    // Нечётная толщина в пикселях — центр в середине пикселя, чётная — на
+    // границе: края штриха на сетке.
+    let snap = |v: f32| {
+        if px as i32 % 2 == 1 {
+            ((v * ppp).floor() + 0.5) / ppp
+        } else {
+            (v * ppp).round() / ppp
+        }
+    };
+    let c = Pos2::new(snap(c.x), snap(c.y));
+    let half = (half * ppp).round() / ppp;
+    let s = Stroke::new(w, color);
+    painter.line_segment([c - vec2(half, 0.0), c + vec2(half, 0.0)], s);
+    if plus {
+        painter.line_segment([c - vec2(0.0, half), c + vec2(0.0, half)], s);
+    }
 }
 
 #[cfg(test)]
@@ -760,5 +818,47 @@ mod tests {
                 let _ = tc.galley(p, "", &font, w);
             }
         });
+    }
+
+    /// B3: знаки шага — отрезки: полудлина `max(3; 4,5·u)`, толщина
+    /// `max(1/ppp; 1,25·u)` до целых пикселей, «+» — два отрезка, центр на
+    /// сетке пикселей; кегль значения не меньше 10.
+    #[test]
+    fn sign_marks_are_geometric() {
+        for ppp in [1.0_f32, 1.25, 2.0] {
+            for u in [1.0_f32, 0.46, 0.2, 2.0] {
+                let rig = Rig::new([200.0, 200.0]);
+                rig.ctx().set_pixels_per_point(ppp);
+                let c = Pos2::new(100.3, 50.7);
+                let _ = rig.frame(vec![], |_| {});
+                let out = rig.frame(vec![], |ui| {
+                    sign_mark(ui.painter(), c, u, false, Color32::RED);
+                    sign_mark(ui.painter(), c + vec2(40.0, 0.0), u, true, Color32::RED);
+                });
+                let segs: Vec<([Pos2; 2], f32)> = out
+                    .flat()
+                    .into_iter()
+                    .filter_map(|s| match s {
+                        egui::Shape::LineSegment { points, stroke } => Some((points, stroke.width)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(segs.len(), 3, "ppp={ppp} u={u}: «−» и «+»");
+                let half = (4.5 * u).max(3.0);
+                let want_w = ((1.25 * u * ppp).round().max(1.0)) / ppp;
+                for (p, w) in &segs {
+                    let len = (p[1] - p[0]).length();
+                    assert!((len - 2.0 * half).abs() <= 1.0 / ppp + 1e-3, "длина {len}");
+                    assert!((w - want_w).abs() < 1e-4, "толщина {w}");
+                    assert!(*w >= 1.0 / ppp - 1e-4);
+                    let m = p[0] + (p[1] - p[0]) * 0.5;
+                    assert!((m - c).length() < 1.0 || (m - c - vec2(40.0, 0.0)).length() < 1.0);
+                }
+            }
+        }
+        assert_eq!(stepper_value_size(0.2), 10.0);
+        assert_eq!(stepper_value_size(1.0), 11.0);
+        assert_eq!(stepper_value_size(2.0), 22.0);
+        assert_eq!(sign_half(f32::NAN), 4.5);
     }
 }

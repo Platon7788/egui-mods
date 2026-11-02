@@ -2796,22 +2796,26 @@ fn status_line_moves_up_when_field_shifted_down() {
             "{pan:?}: сота под строкой"
         );
     }
-    // Гистерезис: тяга вниз-вверх около границы — одно переключение.
+    // Триггер Шмитта (B3): тяга вниз-вверх около границы — одно
+    // переключение; вниз — только с зазором 2 pt (при 480), без залипания.
     s.state.borrow_mut().pan = Vec2::ZERO;
     let _ = s.calm();
     let _ = s.to(AREA);
     let _ = s.press(AREA);
     let mut ys = Vec::new();
     // Граница — около сдвига 7,6 вниз (низ сот 153 + 31,6 у полосы 192,2);
-    // вниз-вверх около неё.
-    for dy in [0.0, 9.0, 6.0, 9.5, 5.5, 9.0, 6.0, 10.0, 5.0] {
+    // вниз-вверх около неё в пределах зазора (шум ±1 pt).
+    for dy in [0.0, 9.0, 6.6, 8.6, 6.0, 9.0, 6.4, 10.0, 6.0] {
         let out = s.to(AREA + vec2(CLICK_DIST + 4.0, dy));
         ys.push(status_y(&out) < mid);
     }
-    let _ = s.release(AREA + vec2(CLICK_DIST + 4.0, 5.0));
     let flips = ys.windows(2).filter(|w| w[0] != w[1]).count();
     assert!(ys[1], "сдвиг 9 вниз — наверх: {ys:?}");
     assert!(flips <= 1, "строка дрожит: {ys:?}");
+    // Отошли дальше зазора — строка вернулась вниз (раньше держалась до 6·k).
+    let out = s.to(AREA + vec2(CLICK_DIST + 4.0, 5.0));
+    assert!(status_y(&out) > mid, "зазор 2,6 — вниз");
+    let _ = s.release(AREA + vec2(CLICK_DIST + 4.0, 5.0));
 }
 
 /// Клавиатура увела roving на клетку за краем квадрата — поле подвинулось

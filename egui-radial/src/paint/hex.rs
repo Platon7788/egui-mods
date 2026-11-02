@@ -41,8 +41,8 @@ use egui::{Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec
 
 use super::status::status_texts;
 use super::text::{
-    STEPPER_SIDE, badge, badge_half, font_size, icon_galley, icon_ink, icon_ink_galley,
-    stepper_face, stepper_sign_size,
+    STEPPER_SIDE, badge, badge_half, font_size, icon_galley, icon_ink, icon_ink_galley, sign_half,
+    stepper_face,
 };
 use super::{
     BUMP_AMP, DIM, Labels, NODE_DISABLED_BG, PaintInput, Scene, TEXT_BACK, TEXT_MORE, Timing,
@@ -174,7 +174,7 @@ pub(crate) struct HexPaint {
 
 /// Меш `i` пула, пустой и с прежней ёмкостью (см. [`HexPaint::meshes`]).
 /// `Mesh::clear` в epaint 0.37 освобождает вершины — чистим поля сами.
-fn pool_mesh(pool: &mut Vec<Arc<Mesh>>, i: usize) -> Option<&mut Mesh> {
+pub(super) fn pool_mesh(pool: &mut Vec<Arc<Mesh>>, i: usize) -> Option<&mut Mesh> {
     while pool.len() <= i {
         pool.push(Arc::new(Mesh::default()));
     }
@@ -190,7 +190,7 @@ fn pool_mesh(pool: &mut Vec<Arc<Mesh>>, i: usize) -> Option<&mut Mesh> {
 }
 
 /// Отдать меш `i` пула рисовальщику (непустой).
-fn flush_mesh(painter: &Painter, pool: &[Arc<Mesh>], i: usize) {
+pub(super) fn flush_mesh(painter: &Painter, pool: &[Arc<Mesh>], i: usize) {
     if let Some(m) = pool.get(i).filter(|m| !m.is_empty()) {
         painter.add(egui::Shape::Mesh(Arc::clone(m)));
     }
@@ -1555,7 +1555,7 @@ fn paint_cell_face<A>(
                     // Знаки у краёв: под поднятой соседней сотой гаснут — оба
                     // сразу (один «−» читался бы знаком числа).
                     let sign = |dx: f32| {
-                        let size = Vec2::splat(stepper_sign_size(u) * 1.2);
+                        let size = Vec2::splat(2.0 * sign_half(u) + 2.0);
                         cover_fade(Rect::from_center_size(ic + vec2(dx, 0.0), size), above)
                     };
                     let signs = sign(-STEPPER_SIDE * rr).min(sign(STEPPER_SIDE * rr));
