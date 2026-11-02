@@ -1658,3 +1658,300 @@ fn wheel_frames_are_eguis_own() {
     let (list, world) = (frames_after(true), frames_after(false));
     assert!(list <= world, "над списком {list}, над миром {world}");
 }
+
+// ---------------------------------------------------------------------------
+// Мусор в состоянии (A7): приложение каждый кадр заново пишет в
+// `RadialState` недопустимые значения — разные, но с **одним** каноническим
+// видом после приведения. Панель синхронизирует один раз, дальше своих
+// кадров не просит: «вход ≠ канонический» сам по себе не источник кадров.
+
+/// Запросы перерисовки из кода крейта за прошлый кадр
+/// (`Context::repaint_causes`): задержка не годится — egui сам делает лишний
+/// кадр после своего же запроса.
+fn our_requests(ui: &Ui) -> usize {
+    ui.ctx()
+        .repaint_causes()
+        .iter()
+        .filter(|c| c.file.contains("egui-radial"))
+        .count()
+}
+
+/// Кадры (номера) с собственными запросами крейта за `frames` кадров без
+/// событий; перед каждым кадром приложение пишет `junk(i)` в состояние.
+/// Первые `sync` кадров (синхронизация) не считаются.
+fn junk_requests(
+    frames: usize,
+    sync: usize,
+    junk: impl Fn(usize, &mut RadialState),
+    draw: impl Fn(&mut Ui, &mut RadialState),
+) -> Vec<usize> {
+    let rig = Rig::new(WIDE).warmed_up();
+    let state = RefCell::new(RadialState::default());
+    let mut bad = Vec::new();
+    for i in 0..=frames {
+        let n = Cell::new(0);
+        let _ = rig.frame(vec![], |ui| {
+            n.set(our_requests(ui));
+            let mut st = state.borrow_mut();
+            junk(i, &mut st);
+            draw(ui, &mut st);
+        });
+        // Причины кадра `i - 1` видны в кадре `i`.
+        if i > sync && n.get() > 0 {
+            bad.push(i - 1);
+        }
+    }
+    bad
+}
+
+/// NaN с полезной нагрузкой `p` (разные биты — один смысл).
+fn nan(p: usize) -> f32 {
+    f32::from_bits(0x7fc0_0000 | (p as u32 & 0x003f_ffff))
+}
+
+fn junk_radial() -> Radial<'static, u32> {
+    let mut r = Radial::new()
+        .node(Node::new("А", 1).id("a"))
+        .node(Node::toggle("Т", false).id("t"))
+        .node(
+            Node::container("М")
+                .id("m")
+                .child(Child::new("Ч", 2).id("c")),
+        );
+    for i in 0..8u32 {
+        r.push(Node::new(format!("Н{i}"), 10 + i).id(("n", i)));
+    }
+    r
+}
+
+/// Мусор выбора/раскрытия/страницы: неизвестные id, не-действие в выборе,
+/// ребёнок и узел без детей в раскрытии, страница за краем. Канонический вид
+/// один: ничего не выбрано и не раскрыто, последняя страница.
+fn junk_core(i: usize, s: &mut RadialState) {
+    let id = |k: &str| RadialId::new(k).0;
+    s.selected = match i % 4 {
+        0 => Some(0xdead_0000 + i as u64),
+        1 => Some(id("t")),
+        2 => Some(id("m")),
+        _ => None,
+    };
+    s.open = match i % 3 {
+        0 => Some(0xbeef_0000 + i as u64),
+        1 => Some(id("c")),
+        _ => Some(id("a")),
+    };
+    s.page = usize::MAX - i;
+}
+
+/// Первые восемь номеров для сообщения.
+fn head(v: &[usize]) -> &[usize] {
+    &v[..v.len().min(8)]
+}
+
+#[test]
+fn garbage_state_rewritten_every_frame_settles() {
+    const N: usize = 10_000;
+    let square = |d: f32| Rect::from_center_size(C, vec2(d, d));
+    // `Orbit`: сдвиг не читается — мусор в нём тоже не источник кадров.
+    let bad = junk_requests(
+        N,
+        1,
+        |i, s| {
+            junk_core(i, s);
+            s.pan = vec2(nan(i), f32::NEG_INFINITY);
+        },
+        |ui, s| {
+            let _ = Orbit::new("junk-orbit").capacity(SLOTS).show_in(
+                ui,
+                square(480.0),
+                &junk_radial(),
+                s,
+            );
+        },
+    );
+    assert!(
+        bad.is_empty(),
+        "Orbit: свои кадры на мусоре {:?}",
+        head(&bad)
+    );
+
+    let field = |ui: &mut Ui, s: &mut RadialState| {
+        let _ = egui_radial::HexField::new("junk-field")
+            .size(Size::Fixed(300.0))
+            .pan(true)
+            .show_in(ui, square(300.0), &junk_radial(), s);
+    };
+    // `HexField`, канонический сдвиг — ноль: NaN с разной нагрузкой, ±∞,
+    // −0,0 и честный ноль.
+    let bad = junk_requests(
+        N,
+        1,
+        |i, s| {
+            junk_core(i, s);
+            s.pan = match i % 5 {
+                0 => vec2(nan(i), nan(i * 7 + 3)),
+                1 => vec2(f32::INFINITY, f32::NEG_INFINITY),
+                2 => vec2(-0.0, -0.0),
+                3 => vec2(nan(i), -0.0),
+                _ => vec2(0.0, 0.0),
+            };
+        },
+        field,
+    );
+    assert!(
+        bad.is_empty(),
+        "HexField (ноль): свои кадры {:?}",
+        head(&bad)
+    );
+    // `HexField`, канонический сдвиг — на пределе 92 по оси x: разные длины
+    // одного направления, −0,0 по y.
+    let bad = junk_requests(
+        N,
+        1,
+        |i, s| {
+            junk_core(i, s);
+            s.pan = match i % 4 {
+                0 => vec2(1000.0 + i as f32, 0.0),
+                1 => vec2(f32::MAX, -0.0),
+                2 => vec2(92.0, 0.0),
+                _ => vec2(1.0e30, -0.0),
+            };
+        },
+        field,
+    );
+    assert!(
+        bad.is_empty(),
+        "HexField (предел): свои кадры {:?}",
+        head(&bad)
+    );
+    // По диагонали: зажим за кадр дважды (вход и итог) обязан совпасть по
+    // битам — иначе «панель сама сдвинула» каждый кадр.
+    let bad = junk_requests(
+        N,
+        1,
+        |i, s| {
+            junk_core(i, s);
+            // Множитель — степень двойки: направление то же до бита.
+            let m = (1u32 << (i % 4)) as f32;
+            s.pan = vec2(917_754_624.0, 397_147_904.0) * m;
+        },
+        field,
+    );
+    assert!(
+        bad.is_empty(),
+        "HexField (диагональ): свои кадры {:?}",
+        head(&bad)
+    );
+}
+
+/// Один раз записанный мусор, меняющий **итог** (был выбор — стал «нет»),
+/// синхронизируется одним кадром: приложение, нарисованное до панели,
+/// видело старое. Смена допустимого состояния самим приложением — его дело:
+/// панель кадров не просит.
+#[test]
+fn garbage_once_changing_effective_state_requests_one_frame() {
+    let rig = Rig::new(WIDE).warmed_up();
+    let state = RefCell::new(RadialState::default());
+    state.borrow_mut().select(RadialId::new("a"));
+    let n = Cell::new(0);
+    let draw = |ui: &mut Ui| {
+        n.set(n.get() + our_requests(ui));
+        let _ = Orbit::new("junk-once").capacity(SLOTS).show_in(
+            ui,
+            Rect::from_center_size(C, vec2(480.0, 480.0)),
+            &junk_radial(),
+            &mut state.borrow_mut(),
+        );
+    };
+    let _ = rig.settle(4, &draw);
+    n.set(0);
+    state.borrow_mut().selected = Some(0xdead_beef);
+    for _ in 0..6 {
+        let _ = rig.frame(vec![], &draw);
+    }
+    assert_eq!(state.borrow().selected, None);
+    assert_eq!(n.get(), 1, "ровно один синхронизирующий кадр");
+
+    n.set(0);
+    state.borrow_mut().select(RadialId::new("a"));
+    for _ in 0..6 {
+        let _ = rig.frame(vec![], &draw);
+    }
+    assert_eq!(
+        n.get(),
+        0,
+        "допустимое состояние приложения — без кадров панели"
+    );
+}
+
+/// Событие для приложения просит кадр и тогда, когда состояние панели не
+/// изменилось (переключатель: `Toggled`, выбора нет): приложение,
+/// нарисованное до панели, увидит новое значение без движения мыши.
+#[test]
+fn semantic_event_without_state_change_requests_frame() {
+    let rig = Rig::new(WIDE).warmed_up();
+    let state = RefCell::new(RadialState::default());
+    let on = Cell::new(false);
+    let n = Cell::new(0);
+    let draw = |ui: &mut Ui| {
+        n.set(n.get() + our_requests(ui));
+        let r = Radial::new()
+            .node(Node::new("А", 1).id("a"))
+            .node(Node::toggle("Т", on.get()).id("t"));
+        let out = Orbit::new("junk-toggle").show_in(
+            ui,
+            Rect::from_center_size(C, vec2(480.0, 480.0)),
+            &r,
+            &mut state.borrow_mut(),
+        );
+        for e in out.events {
+            if let RadialEvent::Toggled { on: v, .. } = e {
+                on.set(v);
+            }
+        }
+    };
+    let _ = rig.settle(4, &draw);
+    // Узел «Т» — второй из двух: внизу кольца.
+    let p = C + vec2(0.0, RING);
+    let _ = rig.frame(vec![Event::PointerMoved(p)], &draw);
+    n.set(0);
+    let _ = rig.frame(ev::click(p, M), &draw);
+    for _ in 0..4 {
+        let _ = rig.frame(vec![], &draw);
+    }
+    assert!(on.get(), "переключатель нажат");
+    assert_eq!(n.get(), 1, "событие — один кадр панели");
+}
+
+/// Панель сама меняет состояние без события (чипы закрыты кликом мимо):
+/// кадр — один, приложение до панели видело чипы открытыми.
+#[test]
+fn own_change_without_event_requests_frame() {
+    let rig = Rig::new(WIDE).warmed_up();
+    let state = RefCell::new(RadialState::default());
+    state.borrow_mut().set_open(Some(RadialId::new("m")));
+    let n = Cell::new(0);
+    let draw = |ui: &mut Ui| {
+        n.set(n.get() + our_requests(ui));
+        let _ = Orbit::new("junk-close")
+            .capacity(SLOTS)
+            .animate(false)
+            .show_in(
+                ui,
+                Rect::from_center_size(C, vec2(480.0, 480.0)),
+                &junk_radial(),
+                &mut state.borrow_mut(),
+            );
+    };
+    let _ = rig.settle(4, &draw);
+    assert!(state.borrow().open.is_some());
+    let p = pos2(900.0, 560.0);
+    let _ = rig.frame(vec![Event::PointerMoved(p)], &draw);
+    n.set(0);
+    let _ = rig.frame(ev::click(p, M), &draw);
+    for _ in 0..4 {
+        let _ = rig.frame(vec![], &draw);
+    }
+    assert_eq!(state.borrow().open, None, "клик мимо закрыл чипы");
+    assert_eq!(n.get(), 1, "своя смена без события — один кадр панели");
+}

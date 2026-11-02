@@ -110,6 +110,65 @@ struct Instance {
     pass: Option<u64>,
     /// Отметки показа для уборки памяти (`registry`).
     seen: registry::Seen,
+    /// Итоговое эффективное состояние прошлого кадра (A7): с ним сравнивается
+    /// приведённый вход, чтобы повторный ремонт того же мусора не просил кадр.
+    effective: Option<Effective>,
+}
+
+/// Эффективное состояние панели — то, что видит приложение после кадра:
+/// выбор, раскрытие, страница, свёрнутость и сдвиг поля (у поля сот). Сдвиг —
+/// битами с единым нулём (`-0.0` → `0.0`); NaN сюда не попадает — сдвиг поля
+/// уже зажат (`clamp_pan`), а у остальных видов он не читается и не
+/// сравнивается. Сравнение битов не паникует (`Vec2 ==` с NaN в debug
+/// паникует, emath) и строго: «то же» — значит ровно то же.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Effective {
+    selected: Option<u64>,
+    open: Option<u64>,
+    page: usize,
+    collapsed: bool,
+    pan: [u32; 2],
+}
+
+impl Effective {
+    fn of(s: &RadialState, field: bool) -> Self {
+        // `+ 0.0` даёт `0.0` из `-0.0`, остальное не меняет.
+        let bits = |v: f32| (v + 0.0).to_bits();
+        Self {
+            selected: s.selected,
+            open: s.open,
+            page: s.page,
+            collapsed: s.collapsed,
+            pan: if field {
+                [bits(s.pan.x), bits(s.pan.y)]
+            } else {
+                [0, 0]
+            },
+        }
+    }
+}
+
+/// Просить ли кадр по итогу кадра панели (A7). Кадр нужен, если приложение,
+/// нарисованное до панели, видело не то, что получилось:
+/// - событие для приложения (`Toggled`, `Stepped`, `Action`…) — даже без
+///   смены состояния;
+/// - панель сама изменила состояние (команды ввода, тяга, возврат, фильтр):
+///   `fin != norm`;
+/// - приведение исправило вход **и** дало новый итог (`norm != last`).
+///   Повторный ремонт с тем же итогом кадра не просит: иначе приложение,
+///   каждый кадр пишущее один и тот же (или разный, но равносильный) мусор,
+///   держало бы панель в вечной перерисовке.
+///
+/// Смена **допустимого** состояния самим приложением (`raw == norm`) кадра
+/// не просит: приложение знает, что записало.
+fn wake(
+    events: bool,
+    raw: Effective,
+    norm: Effective,
+    fin: Effective,
+    last: Option<Effective>,
+) -> bool {
+    events || fin != norm || (norm != raw && last != Some(norm))
 }
 
 /// Анимация разрешена: билдер `animate(true)` и `anim_secs` не нулевой.
@@ -435,6 +494,9 @@ pub(crate) fn panel<A: Clone>(
         );
     }
     inst.pass = Some(pass_nr);
+    let field = opts.kind == ViewKind::HexField;
+    // Вход приложения как есть (до сброса popup и приведения).
+    let raw = Effective::of(state, field);
     if place.reset {
         state.open = None;
         inst.keys.set_roving(None);
@@ -458,13 +520,11 @@ pub(crate) fn panel<A: Clone>(
     style.stagger_ms /= speed;
     // Сдвиг поля сот (R7): в состоянии — зажатый (мусор → 0), в раскладке —
     // показанный (анимация возврата); во время тяги — сразу.
-    let field = opts.kind == ViewKind::HexField;
     let pan_secs = if animation_on(core, &base) {
         arrange::PAN_SECS / speed
     } else {
         0.0
     };
-    let pan_before = state.pan;
     let prev_shown = inst.pan.shown;
     let shown = if field {
         state.pan = arrange::clamp_pan(state.pan);
@@ -511,9 +571,12 @@ pub(crate) fn panel<A: Clone>(
         // Колесо над списком прошлого кадра — прокрутка до раскладки этого.
         list::wheel(&ctx, &mut inst.engine, instance, radial, core.wheel_step);
     }
-    let mut changed = inst
+    // Приведение к составу (и автопереход фильтра) — без команд; кадр о
+    // нём решает `wake` в конце по эффективным состояниям.
+    let _ = inst
         .engine
         .run(arr, &params, radial, state, &fin, &[], &mut out.events);
+    let norm = Effective::of(state, field);
     if place.reset {
         // Чипы прошлого показа не доигрываются.
         inst.engine.end_closing();
@@ -544,7 +607,7 @@ pub(crate) fn panel<A: Clone>(
         // Esc во время удержания — только отмена (до клавиш панели).
         controls::escape(&ctx, &mut inst.controls, &mut out.events);
         extra.escaped = p.keyboard(&mut inst, &kin, &mut cmds);
-        changed |= p.run(&mut inst, state, &cmds, &mut out);
+        let _ = p.run(&mut inst, state, &cmds, &mut out);
     }
     kin.hub_only = p.hub_only(&inst.engine);
     keys::fix_roving(&mut inst.keys, inst.engine.frame(), radial, kin.hub_only);
@@ -647,7 +710,7 @@ pub(crate) fn panel<A: Clone>(
             // Кадры — только пока идёт удержание (и один после его конца).
             ctx.request_repaint();
         }
-        changed |= p.run(&mut inst, state, &io.cmds, &mut out);
+        let _ = p.run(&mut inst, state, &io.cmds, &mut out);
         // Строка списка — в своём слое (его состояние — подложка списка).
         extra.hot_rect = io
             .hovered
@@ -697,14 +760,13 @@ pub(crate) fn panel<A: Clone>(
         };
         fp.run(&ctx, &mut inst, state, &io, home, focused, roving_at_start);
     }
-    // Сдвиг изменён панелью (тяга, возврат, фильтр) — приложению кадр.
-    // По битам: `Vec2 ==` с NaN в debug паникует (emath).
-    changed |= state.pan.x.to_bits() != pan_before.x.to_bits()
-        || state.pan.y.to_bits() != pan_before.y.to_bits();
-    if changed {
-        // Ровно один кадр: приложение до панели видело старое состояние.
+    // Итог кадра (команды, тяга, возврат, фильтр) против входа и прошлого
+    // итога: кадр — ровно один, если приложение до панели видело не то.
+    let fin = Effective::of(state, field);
+    if wake(!out.events.is_empty(), raw, norm, fin, inst.effective) {
         ctx.request_repaint();
     }
+    inst.effective = Some(fin);
 
     // Список детей класса `Tiny` — в масштабе 1 (читается как меню при любом
     // диаметре панели), со временами анимаций панели.

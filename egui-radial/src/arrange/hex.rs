@@ -244,7 +244,9 @@ pub(crate) fn clamp_pan(pan: Vec2) -> Vec2 {
     }
     let u = pan / m;
     let len_u = u.length();
-    if m * len_u > PAN_LIMIT {
+    // Допуск ~8 ULP: зажатый результат длиной «92 плюс ошибка округления»
+    // повторно не перемасштабируется — зажим идемпотентен по битам (A7).
+    if m * len_u > PAN_LIMIT * (1.0 + 1e-6) {
         u * (PAN_LIMIT / len_u)
     } else {
         pan
@@ -1180,6 +1182,22 @@ mod tests {
         assert!((clamp_pan(vec2(3e30, 0.0)).length() - PAN_LIMIT).abs() < 1e-3);
         assert_eq!(clamp_pan(vec2(30.0, -40.0)), vec2(30.0, -40.0));
         assert_eq!(clamp_pan(Vec2::ZERO), Vec2::ZERO);
+        // Идемпотентность по битам (A7): панель зажимает сдвиг дважды за кадр
+        // (вход и итог), итог сравнивается с приведённым входом — разница в
+        // последнем бите давала бы кадр каждый кадр.
+        for i in 0..3600u32 {
+            let a = (i as f32 * 0.1).to_radians();
+            for len in [50.0f32, 92.0, 92.000_01, 93.0, 1e3, 1e9, 3e30] {
+                let p = vec2(a.cos(), a.sin()) * len;
+                let once = clamp_pan(p);
+                let twice = clamp_pan(once);
+                assert_eq!(
+                    (once.x.to_bits(), once.y.to_bits()),
+                    (twice.x.to_bits(), twice.y.to_bits()),
+                    "{p:?}"
+                );
+            }
+        }
         for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             assert_eq!(clamp_pan(vec2(bad, 1.0)), Vec2::ZERO);
             assert_eq!(clamp_pan(vec2(1.0, bad)), Vec2::ZERO);
