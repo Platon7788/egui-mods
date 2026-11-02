@@ -1020,3 +1020,201 @@ fn collapse_in_corner_glides_hub_without_jump() {
         assert!(frames > 10 && frames <= 60, "кадров {frames}");
     }
 }
+
+// ---------------------------------------------------------------------------
+// A9: форма призрака — от раскладки вида.
+
+/// Контур призрака: центр, внешний край (радиус до внешней кромки
+/// сглаживания), число вершин (0 — круг), ширина линии, «горячий».
+#[derive(Clone, Copy, Debug)]
+struct Outline {
+    c: Pos2,
+    reach: f32,
+    sides: usize,
+    width: f32,
+}
+
+/// Контуры призраков кадра. Круг — `CircleShape` без заливки; шестигранник —
+/// замкнутый `PathShape` из шести точек без заливки. Внешний край — осевая
+/// линия плюс `b/2 + f/2` (у шестигранника по описанной окружности — делить
+/// на `cos 30°`).
+fn ghost_outlines(out: &FrameOutput, ppp: f32) -> Vec<Outline> {
+    let cold = LINE.gamma_multiply(0.35);
+    let ours = |c: Color32| c == cold || c == HOT;
+    let f = 1.0 / ppp;
+    let cos30 = 30f32.to_radians().cos();
+    let mut v = Vec::new();
+    for s in out.flat() {
+        match s {
+            Shape::Circle(c) if c.fill == Color32::TRANSPARENT && ours(c.stroke.color) => {
+                let w = c.stroke.width;
+                v.push(Outline {
+                    c: c.center,
+                    reach: c.radius + 0.5 * (w + f),
+                    sides: 0,
+                    width: w,
+                });
+            }
+            Shape::Path(p)
+                if p.closed
+                    && p.fill == Color32::TRANSPARENT
+                    && p.points.len() == 6
+                    && matches!(p.stroke.color, egui::epaint::ColorMode::Solid(col) if ours(col)) =>
+            {
+                let c = (p.points.iter().fold(Vec2::ZERO, |a, q| a + q.to_vec2()) / 6.0).to_pos2();
+                let r = p.points.iter().map(|q| q.distance(c)).fold(0.0, f32::max);
+                let w = p.stroke.width;
+                v.push(Outline {
+                    c,
+                    reach: r + 0.5 * (w + f) / cos30,
+                    sides: 6,
+                    width: w,
+                });
+            }
+            _ => {}
+        }
+    }
+    v
+}
+
+/// Апофема шестигранника «гранью вверх», описанного около 12 нарисованных
+/// клеток `HexOrbit` (`ring(2)`, сторона клетки `s`): `max(n·c) + s_d` по
+/// нормалям 30° + 60°·k (у клетки «острием вверх» это направления вершин).
+fn hexorbit_envelope_apothem(s: f32) -> f32 {
+    let sd = s * 0.93;
+    let sq3 = 3f32.sqrt();
+    let cells = [
+        (1, -2),
+        (2, -2),
+        (2, -1),
+        (2, 0),
+        (1, 1),
+        (0, 2),
+        (-1, 2),
+        (-2, 2),
+        (-2, 1),
+        (-2, 0),
+        (-1, -1),
+        (0, -2),
+    ];
+    let mut apo: f32 = 0.0;
+    for k in 0..6 {
+        let a = (30.0 + 60.0 * k as f32).to_radians();
+        let n = vec2(a.cos(), a.sin());
+        for &(q, r) in &cells {
+            let (q, r) = (q as f32, r as f32);
+            let c = vec2(s * sq3 * (q + r * 0.5), 1.5 * s * r);
+            apo = apo.max(n.dot(c) + sd);
+        }
+    }
+    apo
+}
+
+/// Призрак повторяет хаб и занятое вида (A9): `Orbit` — круг хаба (в
+/// раскрытом — и внешний круг), `HexOrbit` — шестигранник нарисованной
+/// карточки (0,93 клетки) «острием вверх», в раскрытом — внешний
+/// шестигранник «гранью вверх», описанный около 12 нарисованных клеток.
+/// Контур — 1 физический пиксель, внешняя кромка сглаживания — ровно край
+/// формы; призраки у всех девяти якорей по занятому (свёрнутая — хаб), в
+/// экране и в уменьшенной рамке.
+#[test]
+fn ghost_outline_follows_view_hub_and_footprint() {
+    use egui_radial::HexOrbit;
+    let cos30 = 30f32.to_radians().cos();
+    let small = Rect::from_min_max(pos2(150.0, 120.0), pos2(650.0, 520.0));
+    let cases = [
+        (1.0, Host::Screen),
+        (2.0, Host::Screen),
+        (1.5, Host::Rect(small)),
+    ];
+    for hex in [false, true] {
+        for collapsed in [true, false] {
+            for (ppp, host) in cases {
+                let case = format!("hex={hex} collapsed={collapsed} ppp={ppp} {host:?}");
+                let rig = rig();
+                rig.ctx().set_pixels_per_point(ppp);
+                let host_rect = pin::host_rect(host, screen());
+                let st = RefCell::new(RadialState::default());
+                st.borrow_mut().collapsed = collapsed;
+                let used = Cell::new(Rect::NOTHING);
+                let start = host_rect.center();
+                let mut f = |ui: &mut Ui| {
+                    let ctx = ui.ctx().clone();
+                    let st = &mut st.borrow_mut();
+                    let id = Id::unique("ghost-hud");
+                    let out = if hex {
+                        HexOrbit::new("g")
+                            .style(style())
+                            .size(Size::Fixed(D))
+                            .anchor(start)
+                            .host(host)
+                            .movable(true)
+                            .pinning(Pinning::snap())
+                            .animate(false)
+                            .show_hud(&ctx, id, &radial(), st)
+                    } else {
+                        Orbit::new("g")
+                            .style(style())
+                            .size(Size::Fixed(D))
+                            .anchor(start)
+                            .host(host)
+                            .movable(true)
+                            .pinning(Pinning::snap())
+                            .animate(false)
+                            .show_hud(&ctx, id, &radial(), st)
+                    };
+                    used.set(out.used_rect);
+                };
+                rig.settle(3, &mut f);
+                // Занятое: свёрнутая — хаб вида, раскрытая — квадрат.
+                let fd = used.get().size().max_elem();
+                let c0 = used.get().center();
+                rig.frame(ev::press(c0, M), &mut f);
+                let _ = mv(&rig, c0 + vec2(-40.0, -30.0), &mut f);
+                let out = mv(&rig, c0 + vec2(-41.0, -30.0), &mut f);
+                let g = ghost_outlines(&out, ppp);
+                rig.frame(ev::release(c0 + vec2(-41.0, -30.0), M), &mut f);
+
+                let per = if collapsed { 1 } else { 2 };
+                assert_eq!(g.len(), 9 * per, "{case}: только призраки якорей: {g:?}");
+                for &a in Anchor::ALL.iter() {
+                    let w = pin::anchor_point(a, host_rect, fd, MARGIN);
+                    let at: Vec<Outline> = g
+                        .iter()
+                        .copied()
+                        .filter(|o| o.c.distance(w) < 0.01)
+                        .collect();
+                    assert_eq!(at.len(), per, "{case}: призрак у {a:?} {w:?}: {g:?}");
+                    for o in &at {
+                        assert!((o.width - 1.0 / ppp).abs() < 1e-4, "{case}: 1 px: {o:?}");
+                        assert_eq!(o.sides, if hex { 6 } else { 0 }, "{case}: форма: {o:?}");
+                        assert!(o.reach <= fd * 0.5 + 0.01, "{case}: в занятом: {o:?}");
+                    }
+                    let hub = at.iter().map(|o| o.reach).fold(f32::INFINITY, f32::min);
+                    if collapsed {
+                        // Свёрнутая: занятое — хаб; у карточки — высота 2·s.
+                        let want = if hex { 0.5 * fd * 0.93 } else { 0.5 * fd };
+                        assert!((hub - want).abs() < 0.01, "{case}: хаб {hub} ≠ {want}");
+                    }
+                    if !collapsed && hex {
+                        let outer = at.iter().map(|o| o.reach).fold(0.0, f32::max);
+                        let s = hub / 0.93 / 1.75;
+                        let want = hexorbit_envelope_apothem(s) / cos30;
+                        assert!(
+                            (outer - want).abs() < 0.05,
+                            "{case}: внешний {outer} ≠ {want}"
+                        );
+                        // «Гранью вверх»: вершина строго справа от центра.
+                        let right = out.flat().into_iter().any(|s| match s {
+                            Shape::Path(p) => p.points.iter().any(|q| {
+                                (q.y - w.y).abs() < 1e-3 && (q.x - w.x - (outer - 0.5)).abs() < 1.5
+                            }),
+                            _ => false,
+                        });
+                        assert!(right, "{case}: вершина внешнего справа");
+                    }
+                }
+            }
+        }
+    }
+}

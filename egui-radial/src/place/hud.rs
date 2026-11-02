@@ -170,11 +170,9 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
             margin, anchors, ..
         } = pinning
     {
-        // Призраки — под панелью, только во время тяги.
-        let ghost = Ghost {
-            style: scaled,
-            hub_only: collapsed,
-        };
+        // Призраки — под панелью, только во время тяги; форма — от раскладки
+        // вида (A9).
+        let ghost = Ghost::new(kind, &scaled, d, collapsed);
         for &a in anchors.list() {
             let c = pin::anchor_point(a, host, fd, margin);
             ghost.paint(ui.painter(), c, drag.magnet == Some(a));
@@ -348,29 +346,132 @@ fn drag(
 /// бледнее трека самой панели, чтобы призрак не путался с панелью.
 const GHOST_ALPHA: f32 = 0.35;
 
-/// Призрак панели у якоря: контур 1 px внутри формы, состояние — цветом.
+/// Контур призрака относительно центра — **нарисованный** размер (у
+/// карточки сот — 0,93 клетки, как рисует панель).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Outline {
+    /// Круг радиуса `r`.
+    Circle(f32),
+    /// Шестигранник радиуса описанной окружности `s`: «острием вверх»
+    /// (карточка) или «гранью вверх» (`flat`, огибающая кольца сот).
+    Hex { s: f32, flat: bool },
+}
+
+/// Призрак панели у якоря (A9): форма — от раскладки вида (хаб — из
+/// `Arrangement::decor`, как занятое свёрнутой `hub_footprint`; у раскрытой
+/// ещё огибающая мест), контур 1 физический пиксель внутри формы, внешняя
+/// кромка сглаживания — ровно край формы; состояние — цветом.
+#[derive(Clone, Copy, Debug)]
 struct Ghost {
-    /// Стиль, масштабированный под диаметр панели.
-    style: RadialStyle,
-    /// Панель свёрнута: призрак — только хаб.
-    hub_only: bool,
+    line: egui::Color32,
+    hot: egui::Color32,
+    hub: Outline,
+    /// Огибающая мест раскрытой панели (`None` — свёрнута).
+    outer: Option<Outline>,
 }
 
 impl Ghost {
-    fn paint(&self, painter: &Painter, c: Pos2, hot: bool) {
-        let s = &self.style;
-        let color = if hot {
-            s.focus_ring
-        } else {
-            s.line.gamma_multiply(GHOST_ALPHA)
+    /// Призрак вида `kind` диаметра `d` со стилем `style` (уже под `d`).
+    fn new(kind: ViewKind, style: &RadialStyle, d: f32, collapsed: bool) -> Self {
+        let r = Rect::from_center_size(Pos2::ZERO, Vec2::splat(d));
+        let p = arrange::Params {
+            center: Pos2::ZERO,
+            diameter: d,
+            style,
+            collapsed,
+            chip_bounds: r,
+            list_bounds: r,
+            pan: Vec2::ZERO,
+            positions: &[],
+            hub_class: false,
         };
-        let stroke = Stroke::new(1.0, color);
-        let hub = s.hub_size * 0.5;
-        // Радиус круга минус половина толщины — линия внутри формы.
-        painter.circle_stroke(c, (hub - 0.5).max(0.5), stroke);
-        if !self.hub_only {
-            let outer = s.ring_radius + s.node_size * 0.5;
-            painter.circle_stroke(c, (outer - 0.5).max(0.5), stroke);
+        let arr = arrangement(kind);
+        let hub = match arr.decor(&p).hub {
+            crate::geom::Shape::Hex { s, .. } => Outline::Hex {
+                s: s * arrange::HEX_DRAW,
+                flat: false,
+            },
+            other => Outline::Circle(other.bounds().size().max_elem() * 0.5),
+        };
+        let outer = (!collapsed).then(|| {
+            // Места с позициями (соты) — огибающая «гранью вверх» около всех
+            // нарисованных клеток; кольцо — внешний круг мест.
+            let mut cells = Vec::new();
+            if arr.positions(&p) > 0 {
+                arr.placeholders(&[], usize::MAX, &p, &mut cells);
+            }
+            envelope(&cells).unwrap_or(Outline::Circle(style.ring_radius + style.node_size * 0.5))
+        });
+        Self {
+            line: style.line.gamma_multiply(GHOST_ALPHA),
+            hot: style.focus_ring,
+            hub,
+            outer,
+        }
+    }
+
+    fn paint(&self, painter: &Painter, c: Pos2, hot: bool) {
+        let color = if hot { self.hot } else { self.line };
+        // Контур — 1 физический пиксель; сглаживание egui — ещё ±f/2 вокруг
+        // кромок: осевая линия на `b/2 + f/2` внутри края формы.
+        let b = 1.0 / painter.pixels_per_point().max(0.1);
+        // Ширина растушёвки egui — тоже один физический пиксель.
+        let f = b;
+        let stroke = Stroke::new(b, color);
+        let inset = 0.5 * (b + f);
+        for o in std::iter::once(self.hub).chain(self.outer) {
+            outline(painter, c, o, inset, stroke);
+        }
+    }
+}
+
+/// Огибающая шестигранников «острием вверх» `cells` (центры относительно
+/// нуля): шестигранник «гранью вверх» с апофемой `max(n·c) + s_d` по
+/// нормалям 30° + 60°·k — у клетки «острием вверх» это направления вершин,
+/// опорная функция — её радиус. `None` — клеток нет или они не соты.
+fn envelope(cells: &[crate::geom::Shape]) -> Option<Outline> {
+    let cos30 = 30f32.to_radians().cos();
+    let mut apo = None::<f32>;
+    for k in 0..6 {
+        let a = (30.0 + 60.0 * k as f32).to_radians();
+        let n = Vec2::new(a.cos(), a.sin());
+        for cell in cells {
+            let crate::geom::Shape::Hex { c, s } = *cell else {
+                return None;
+            };
+            let v = n.dot(c.to_vec2()) + s * arrange::HEX_DRAW;
+            apo = Some(apo.map_or(v, |m| m.max(v)));
+        }
+    }
+    apo.filter(|a| a.is_finite() && *a > 0.0)
+        .map(|a| Outline::Hex {
+            s: a / cos30,
+            flat: true,
+        })
+}
+
+/// Обвести контур `o` у центра `c` с осевой линией на `inset` внутри края.
+fn outline(painter: &Painter, c: Pos2, o: Outline, inset: f32, stroke: Stroke) {
+    match o {
+        Outline::Circle(r) => {
+            if r - inset > 0.0 {
+                painter.circle_stroke(c, r - inset, stroke);
+            }
+        }
+        Outline::Hex { s, flat } => {
+            // Отступ по нормали ребра → по описанной окружности `/cos 30°`.
+            let s = s - inset / 30f32.to_radians().cos();
+            if !(s > 0.0 && c.is_finite()) {
+                return;
+            }
+            let start = if flat { 0.0 } else { -90.0 };
+            let pts = (0..6)
+                .map(|i| {
+                    let a = (start + 60.0 * i as f32).to_radians();
+                    c + s * Vec2::new(a.cos(), a.sin())
+                })
+                .collect();
+            painter.add(egui::epaint::PathShape::closed_line(pts, stroke));
         }
     }
 }
