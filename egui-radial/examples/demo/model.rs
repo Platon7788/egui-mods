@@ -298,6 +298,49 @@ impl Model {
             )
     }
 
+    /// Витрина скошенных чипов сот (волна 5): дети всех видов содержимого —
+    /// короткая и длинная подписи, значок с бейджем, шаг, индикатор,
+    /// прогресс, переключатель, выключенный, удержание. Id детей —
+    /// `«prefix».вид`, узла — `«prefix».showcase`.
+    fn showcase(&self, prefix: &'static str) -> Node<'static, Act> {
+        Node::container("Витрина")
+            .id(format!("{prefix}.showcase"))
+            .glyph(glyph(ICON_STAR))
+            .hint("Все виды чипов")
+            .child(Child::new("Да", Act::Summary).id(format!("{prefix}.short")))
+            .child(
+                Child::new("Очень длинная подпись действия", Act::Journal)
+                    .id(format!("{prefix}.long")),
+            )
+            .child(
+                Child::new("Чат", Act::Chat)
+                    .id(format!("{prefix}.chat"))
+                    .glyph(glyph(ICON_CHAT))
+                    .badge(Badge::count(12)),
+            )
+            .child(
+                Child::stepper("Масштаб", self.zoom_step, 0.5..=2.0, 0.25)
+                    .id(format!("{prefix}.step")),
+            )
+            .child(Child::gauge("Заряд", 0.42).id(format!("{prefix}.gauge")))
+            .child(
+                Child::new("Загрузка", Act::Downloads)
+                    .id(format!("{prefix}.progress"))
+                    .progress(self.profiler),
+            )
+            .child(Child::toggle("Звук", self.sound).id(format!("{prefix}.toggle")))
+            .child(
+                Child::new("Нельзя", Act::Debug)
+                    .id(format!("{prefix}.off"))
+                    .enabled(false),
+            )
+            .child(
+                Child::new("Сброс", Act::Snapshots)
+                    .id(format!("{prefix}.hold"))
+                    .hold_to_confirm(Duration::from_millis(1500)),
+            )
+    }
+
     /// Орбита из сот: 9 узлов на 12 позициях — с детьми, бейджем,
     /// прогрессом, переключатель, шаг, выключенный; узлы, добавленные в
     /// свободные слоты, — в конце (позицию ставит `RadialState::slots`).
@@ -370,7 +413,8 @@ impl Model {
                     .glyph(glyph(ICON_BUG_REPORT))
                     .enabled(false)
                     .hint("Нет процесса"),
-            );
+            )
+            .node(self.showcase("hex"));
         for &k in &self.hex_added {
             r.push(
                 Node::new("Новый", Act::Slot(k))
@@ -470,7 +514,8 @@ impl Model {
             ))
             .node(plain("Зелье", Act::Potion, "field.potion", ICON_HEALING))
             .node(plain("Настройки", Act::Overview, "field.tune", ICON_TUNE))
-            .node(plain("Рядом", Act::Mark, "field.near", ICON_MY_LOCATION));
+            .node(plain("Рядом", Act::Mark, "field.near", ICON_MY_LOCATION))
+            .node(self.showcase("field"));
         for &k in &self.field_added {
             r.push(
                 Node::new("Новый", Act::Slot(k))
