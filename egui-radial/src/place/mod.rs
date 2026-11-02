@@ -292,6 +292,9 @@ struct Pass<'p, 'a, 'r, A> {
     params: &'p Params<'p>,
     fin: &'p FrameInput<'p>,
     class: Class,
+    /// Преобразование слоя панели или списка недопустимо (A8): ввод
+    /// указателя не исполняется.
+    refused: bool,
 }
 
 impl<A: Clone> Pass<'_, '_, '_, A> {
@@ -368,12 +371,13 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
         let roving = inst.keys.roving();
         let opts = InputOptions {
             hub_only: kin.hub_only,
-            enabled: kin.enabled,
+            enabled: kin.enabled && !self.refused,
             hub_focusable,
             roving,
             backdrop,
             pan,
             pass: ctx.cumulative_pass_nr(),
+            list_layer: lui.as_ref().map(|u| u.layer_id()),
         };
         let describer = a11y::Describer {
             radial: self.radial,
@@ -542,6 +546,22 @@ pub(crate) fn panel<A: Clone>(
         hub_class: class == Class::Hub,
     };
     let arr = arrangement(opts.kind);
+    // Системы координат (A8): слой панели, слой списка (экранное меню у
+    // преобразованного якоря), окно в координатах списка.
+    let list_layer = list::layer(instance);
+    let refused = !input::layer_ok(&ctx, ui.layer_id()) || !input::layer_ok(&ctx, list_layer);
+    {
+        let to_h = ctx.layer_transform_to_global(ui.layer_id());
+        let from_l = ctx.layer_transform_from_global(list_layer);
+        let ident = egui::emath::TSTransform::IDENTITY;
+        let (space, clip) = if refused {
+            (ident, Rect::EVERYTHING)
+        } else {
+            let from_l = from_l.unwrap_or(ident);
+            (from_l * to_h.unwrap_or(ident), from_l * ctx.content_rect())
+        };
+        inst.engine.set_surfaces(ui.layer_id(), space, clip);
+    }
     // Свободные слоты — у видов с позициями и `slots(true)` (R10).
     let fin = FrameInput::new(core.capacity, core.filter)
         .with_selection(core.selection)
@@ -559,6 +579,7 @@ pub(crate) fn panel<A: Clone>(
         params: &params,
         fin: &fin,
         class,
+        refused,
     };
 
     let mut out = RadialOutput::default();
@@ -571,7 +592,7 @@ pub(crate) fn panel<A: Clone>(
             instance,
             radial,
             core.wheel_step,
-            pass_nr,
+            (pass_nr, ui.layer_id()),
         );
     }
     // Приведение к составу (и автопереход фильтра) — без команд; кадр о
@@ -672,7 +693,11 @@ pub(crate) fn panel<A: Clone>(
             .filter(|_| !kin.hub_only)
             .map(|l| list::ui(&ctx, instance, l, parent));
         // Площадь тяги — квадрат поля (∩ обрезка) при `pan(true)` (R5).
-        let pan_rect = pan_area(field && opts.pan && !kin.hub_only, &inst.engine, square);
+        let pan_rect = pan_area(
+            field && opts.pan && !kin.hub_only && !refused,
+            &inst.engine,
+            square,
+        );
         // Позы целей этого кадра (A1) — тем же вычислителем, что рисование:
         // виджеты регистрируются той формой, что будет нарисована (по ней
         // egui решит попадание следующего прохода).
@@ -712,14 +737,17 @@ pub(crate) fn panel<A: Clone>(
                 .retain(|c| !matches!(c, Command::HubPress | Command::Activate(TargetKey::Hub)));
             extra.hub_pressed = io.cmds.len() != before;
         }
+        let list_ui = lui.as_ref().map(|u| u.layer_id());
         let cin = ControlsInput {
-            enabled,
+            enabled: enabled && !refused,
             hub_only: kin.hub_only,
             focused,
             roving: inst.keys.roving(),
             pressed: inst.input.pressed_target(),
             wheel_step: core.wheel_step,
-            pointer: input::layer_pointer(&pui),
+            pointer: ctx
+                .input(|i| i.pointer.hover_pos())
+                .and_then(|g| input::surface_points(&ctx, pui.layer_id(), list_ui, g)),
             panning: io.panning,
             pass: pass_nr,
         };
@@ -836,6 +864,7 @@ pub(crate) fn panel<A: Clone>(
 
     out.first_match = inst.engine.frame().first_match;
     out.pointer_over = io.pointer_over();
+    out.bad_transform = refused;
     out.used_rect = square;
     out.class = class;
     out.focused = focused;

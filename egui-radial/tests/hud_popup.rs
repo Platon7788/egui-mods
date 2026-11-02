@@ -1160,3 +1160,330 @@ fn escape_in_first_focus_frame_closes_chips_and_keeps_focus() {
     rig.settle(1, &mut f);
     assert!(focused.get(), "фокус вернулся хабу");
 }
+
+// ---------------------------------------------------------------------------
+// A8: HUD под `TSTransform` слоя — явные системы координат.
+//
+// Экран 800 × 600, HUD 480 pt с центром (400, 300) в координатах слоя;
+// преобразование слоя `T(p) = s·p + t` (масштаб вокруг центра и сдвиг).
+// Оракул — экранные точки, посчитанные независимо: `T(локальная)`.
+// Матрица: плотность пикселей 1 / 1,25 / 1,5 / 2 × масштаб 0,5 / 1 / 1,25 /
+// 1,5 / 2, сдвиг (37, −21).
+
+const A8_PPP: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+const A8_SCALE: [f32; 5] = [0.5, 1.0, 1.25, 1.5, 2.0];
+
+fn a8_t(s: f32, shift: Vec2) -> egui::emath::TSTransform {
+    egui::emath::TSTransform::new(C.to_vec2() * (1.0 - s) + shift, s)
+}
+
+fn a8_hud_layer(id: Id) -> LayerId {
+    LayerId::new(egui::Order::Foreground, id)
+}
+
+/// Стенд с плотностью `ppp` (родная плотность окна) и своими часами.
+struct A8Rig {
+    rig: Rig,
+    ppp: f32,
+    time: Cell<f64>,
+}
+
+impl A8Rig {
+    fn new(ppp: f32) -> Self {
+        Self {
+            rig: rig(),
+            ppp,
+            time: Cell::new(0.0),
+        }
+    }
+
+    fn frame(&self, events: Vec<Event>, f: impl FnMut(&mut Ui)) -> FrameOutput {
+        self.time.set(self.time.get() + 1.0 / 60.0);
+        let mut input = self.rig.input_at(Some(self.time.get()), events);
+        if let Some(v) = input.viewports.get_mut(&egui::ViewportId::ROOT) {
+            v.native_pixels_per_point = Some(self.ppp);
+        }
+        self.rig.run(input, f)
+    }
+}
+
+/// HUD-сцена A8: мир-холст, HUD `movable` под преобразованием `t`.
+struct A8Hud<'a> {
+    radial: Radial<'a, u32>,
+    size: f32,
+    anchor: Pos2,
+    t: Cell<egui::emath::TSTransform>,
+    state: RefCell<RadialState>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    out: RefCell<Option<RadialOutput<u32>>>,
+    world: Cell<bool>,
+}
+
+impl<'a> A8Hud<'a> {
+    fn new(radial: Radial<'a, u32>, size: f32, anchor: Pos2, t: egui::emath::TSTransform) -> Self {
+        Self {
+            radial,
+            size,
+            anchor,
+            t: Cell::new(t),
+            state: RefCell::default(),
+            events: RefCell::default(),
+            out: RefCell::default(),
+            world: Cell::new(false),
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let w = ui.interact(
+            ui.max_rect(),
+            Id::unique("a8-world"),
+            Sense::click_and_drag(),
+        );
+        self.world.set(self.world.get() | w.clicked());
+        let ctx = ui.ctx().clone();
+        let id = Id::unique("a8-hud");
+        ctx.set_transform_layer(a8_hud_layer(id), self.t.get());
+        let mut st = style(FILL_A);
+        st.node_bg_hover = FILL_POP;
+        let out = Orbit::new("a8")
+            .style(st)
+            .size(Size::Fixed(self.size))
+            .anchor(self.anchor)
+            .movable(true)
+            .selection(Selection::Momentary)
+            .show_hud(&ctx, id, &self.radial, &mut self.state.borrow_mut());
+        self.events.borrow_mut().extend(out.events.iter().cloned());
+        *self.out.borrow_mut() = Some(out);
+    }
+
+    fn take(&self) -> Vec<RadialEvent<u32>> {
+        std::mem::take(&mut self.events.borrow_mut())
+    }
+
+    /// Центр квадрата панели (координаты слоя).
+    fn center(&self) -> Pos2 {
+        self.out.borrow().as_ref().expect("кадр").used_rect.center()
+    }
+}
+
+/// Клик по узлу и перенос хаба под преобразованием слоя: точка захвата
+/// остаётся под указателем (`grab_l = T⁻¹·p_нажатия − c`, `c = T⁻¹·p − grab_l`
+/// на каждом кадре), без двойного обращения `interact_pointer_pos`; смена
+/// преобразования посреди тяги — по новому `T`; `Moved` — в координатах
+/// рамки.
+#[test]
+fn a8_hud_click_and_drag_follow_layer_transform_matrix() {
+    for ppp in A8_PPP {
+        for s in A8_SCALE {
+            let t = a8_t(s, vec2(37.0, -21.0));
+            let h = A8Hud::new(radial(0), 480.0, C, t);
+            let r = A8Rig::new(ppp);
+            for _ in 0..3 {
+                let _ = r.frame(vec![], |ui| h.draw(ui));
+            }
+            let ctx = format!("ppp {ppp}, масштаб {s}");
+            // Клик по узлу «Два» (справа) — по его экранной точке.
+            let p = t * node(1);
+            let _ = r.frame(vec![Event::PointerMoved(p)], |ui| h.draw(ui));
+            let _ = r.frame(ev::click(p, M), |ui| h.draw(ui));
+            assert_eq!(actions(&h.take()), [2], "{ctx}: клик по узлу");
+            // Тяга хаба: захват в (10, 5) от центра в координатах слоя.
+            let grab_l = vec2(10.0, 5.0);
+            let p0 = t * (C + grab_l);
+            let _ = r.frame(vec![Event::PointerMoved(p0)], |ui| h.draw(ui));
+            let _ = r.frame(ev::press(p0, M), |ui| h.draw(ui));
+            let mut p = p0;
+            for k in 1..=4 {
+                p = p0 + vec2(8.0, 5.0) * k as f32;
+                let _ = r.frame(vec![Event::PointerMoved(p)], |ui| h.draw(ui));
+                let want = t.inverse() * p - grab_l;
+                assert!(
+                    h.center().distance(want) < 1e-2,
+                    "{ctx}, шаг {k}: центр {:?}, ждали {want:?}",
+                    h.center()
+                );
+            }
+            // Смена преобразования посреди тяги: центр — по новому `T`.
+            let t2 = a8_t(s * 1.2, vec2(-15.0, 9.0));
+            h.t.set(t2);
+            p += vec2(6.0, 4.0);
+            let _ = r.frame(vec![Event::PointerMoved(p)], |ui| h.draw(ui));
+            let _ = r.frame(vec![], |ui| h.draw(ui));
+            let want = t2.inverse() * p - grab_l;
+            assert!(
+                h.center().distance(want) < 1e-2,
+                "{ctx}: после смены T центр {:?}, ждали {want:?}",
+                h.center()
+            );
+            let _ = r.frame(ev::release(p, M), |ui| h.draw(ui));
+            let moved: Vec<Pos2> = h
+                .take()
+                .iter()
+                .filter_map(|e| match e {
+                    RadialEvent::Moved(m) => Some(*m),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(moved.len(), 1, "{ctx}: один Moved");
+            assert!(moved[0].distance(want) < 1e-2, "{ctx}: Moved {moved:?}");
+            assert!(!h.world.get(), "{ctx}: миру ни клика, ни тяги");
+        }
+    }
+}
+
+/// Узел-список класса `Tiny` (три ребёнка) и пустой узел.
+fn a8_tiny() -> Radial<'static, u32> {
+    Radial::new()
+        .node(
+            Node::container("Список")
+                .id("a8-list")
+                .child(Child::new("Раз", 10))
+                .child(Child::new("Два", 11))
+                .child(Child::new("Три", 12)),
+        )
+        .node(Node::new("Пусто", 1))
+}
+
+/// Экранный прямоугольник текста `s` кадра.
+fn a8_text(out: &FrameOutput, s: &str) -> Option<Rect> {
+    out.flat().into_iter().find_map(|sh| match sh {
+        Shape::Text(t) if t.galley.text() == s => Some(t.visual_bounding_rect()),
+        _ => None,
+    })
+}
+
+/// Список детей класса `Tiny` под преобразованным HUD — экранное меню
+/// неизменного кегля у преобразованного узла: строки одной высоты при любом
+/// масштабе, меню рядом с узлом на экране и целиком на экране (узел у края —
+/// меню по другую сторону или прижато), клик и наведение строки — по её
+/// экранной точке.
+#[test]
+fn a8_tiny_list_is_screen_menu_at_transformed_anchor() {
+    for ppp in [1.0, 1.5] {
+        // Высота строки — общая для всех масштабов при этой плотности.
+        let mut row_h = None;
+        for s in A8_SCALE {
+            // Якорь — точка экрана (центр и у правого края) в координатах слоя.
+            for at in [C, pos2(700.0, 300.0)] {
+                let t = a8_t(s, vec2(37.0, -21.0));
+                let anchor = t.inverse() * at;
+                let h = A8Hud::new(a8_tiny(), 180.0, anchor, t);
+                let r = A8Rig::new(ppp);
+                let mut out = r.frame(vec![], |ui| h.draw(ui));
+                for _ in 0..3 {
+                    out = r.frame(vec![], |ui| h.draw(ui));
+                }
+                let ctx = format!("ppp {ppp}, масштаб {s}, якорь {anchor:?}");
+                assert_eq!(h.out.borrow().as_ref().map(|o| o.class), Some(Class::Tiny));
+                // Узел «Список» — первый круг узла на экране (не в центре хаба).
+                let hub = t * h.center();
+                let node = out
+                    .flat()
+                    .into_iter()
+                    .filter_map(|sh| match sh {
+                        Shape::Circle(c) if c.center.distance(hub) > 5.0 && c.fill.a() > 0 => {
+                            Some(c)
+                        }
+                        _ => None,
+                    })
+                    .min_by(|a, b| a.center.y.total_cmp(&b.center.y))
+                    .expect("узел");
+                let _ = r.frame(vec![Event::PointerMoved(node.center)], |ui| h.draw(ui));
+                let _ = r.frame(ev::click(node.center, M), |ui| h.draw(ui));
+                for _ in 0..40 {
+                    out = r.frame(vec![], |ui| h.draw(ui));
+                }
+                assert_eq!(
+                    h.state.borrow().open,
+                    Some(egui_radial::RadialId::new("a8-list").value()),
+                    "{ctx}: список открыт"
+                );
+                let row = a8_text(&out, "Два").expect("строка «Два»");
+                // Кегль меню не зависит от масштаба слоя.
+                let hgt = *row_h.get_or_insert(row.height());
+                assert!(
+                    (row.height() - hgt).abs() < 0.6,
+                    "{ctx}: высота строки {}",
+                    row.height()
+                );
+                // Меню на экране и рядом с узлом (по вертикали — в его полосе
+                // с запасом строк, по горизонтали — не дальше квадрата).
+                let shown = screen().shrink(1.0);
+                assert!(shown.contains_rect(row), "{ctx}: строка на экране {row:?}");
+                let node_scr = Rect::from_center_size(node.center, Vec2::splat(2.0 * node.radius));
+                // Меню — за краем экранного квадрата панели (полуширина 90·s),
+                // строка — не дальше ширины меню (~200 pt) за ним.
+                let near = (row.center().y - node_scr.center().y).abs() < 80.0
+                    && (row.center().x - node_scr.center().x).abs() < 90.0 * s + 240.0;
+                assert!(near, "{ctx}: строка {row:?} у узла {node_scr:?}");
+                // Наведение — строка под указателем подсвечена.
+                let _ = r.frame(vec![Event::PointerMoved(row.center())], |ui| h.draw(ui));
+                let out = r.frame(vec![], |ui| h.draw(ui));
+                assert!(
+                    out.rects_with_fill(FILL_POP)
+                        .iter()
+                        .any(|rr| rr.rect.contains(row.center())),
+                    "{ctx}: наведённая строка подсвечена"
+                );
+                // Клик по строке — действие ребёнка.
+                h.take();
+                let _ = r.frame(ev::click(row.center(), M), |ui| h.draw(ui));
+                assert_eq!(actions(&h.take()), [11], "{ctx}: клик по строке");
+            }
+        }
+    }
+}
+
+/// Недопустимое преобразование слоя (нулевой, отрицательный или не
+/// конечный масштаб, бесконечный сдвиг по любой оси) — безопасный отказ:
+/// ни паники, ни действий, `RadialOutput::bad_transform`; допустимое снова
+/// — ввод вернулся. Сдвиг NaN сюда не доходит: `set_transform_layer` egui
+/// 0.37 в отладочной сборке сам паникует на сравнении NaN-вектора (проверка
+/// обеих осей — модульный тест `valid_transform_checks_both_axes`).
+#[test]
+fn a8_invalid_layer_transform_refuses_input_safely() {
+    use egui::emath::TSTransform;
+    let bad = [
+        TSTransform::new(vec2(0.0, 0.0), 0.0),
+        TSTransform::new(vec2(0.0, 0.0), -1.0),
+        TSTransform::new(vec2(0.0, 0.0), f32::NAN),
+        TSTransform::new(vec2(0.0, 0.0), f32::INFINITY),
+        TSTransform::new(vec2(f32::INFINITY, 0.0), 1.0),
+        TSTransform::new(vec2(0.0, f32::INFINITY), 1.0),
+        TSTransform::new(vec2(0.0, f32::NEG_INFINITY), 1.0),
+    ];
+    for t in bad {
+        let h = A8Hud::new(radial(0), 480.0, C, TSTransform::IDENTITY);
+        let r = A8Rig::new(1.0);
+        for _ in 0..2 {
+            let _ = r.frame(vec![], |ui| h.draw(ui));
+        }
+        h.t.set(t);
+        for p in [node(1), C] {
+            let _ = r.frame(vec![Event::PointerMoved(p)], |ui| h.draw(ui));
+            let _ = r.frame(ev::click(p, M), |ui| h.draw(ui));
+        }
+        let _ = r.frame(ev::press(C, M), |ui| h.draw(ui));
+        let _ = r.frame(vec![Event::PointerMoved(C + vec2(40.0, 0.0))], |ui| {
+            h.draw(ui)
+        });
+        let _ = r.frame(ev::release(C + vec2(40.0, 0.0), M), |ui| h.draw(ui));
+        let evs = h.take();
+        assert!(
+            !evs.iter().any(|e| matches!(
+                e,
+                RadialEvent::Action(_) | RadialEvent::Collapsed(_) | RadialEvent::Moved(_)
+            )),
+            "{t:?}: {evs:?}"
+        );
+        assert!(
+            h.out.borrow().as_ref().expect("кадр").bad_transform,
+            "{t:?}"
+        );
+        h.t.set(TSTransform::IDENTITY);
+        let _ = r.frame(vec![Event::PointerMoved(node(1))], |ui| h.draw(ui));
+        let _ = r.frame(ev::click(node(1), M), |ui| h.draw(ui));
+        assert_eq!(actions(&h.take()), [2], "{t:?}: ввод вернулся");
+        assert!(!h.out.borrow().as_ref().expect("кадр").bad_transform);
+    }
+}

@@ -29,7 +29,7 @@ pub(crate) fn show<'a, V: View<'a>, A: Clone>(
     let d = core.size.diameter(avail.size());
     let square = place_square(avail, d, core.align);
     let _ = ui.allocate_rect(square, Sense::hover());
-    let place = Place::inline(core, square, ui.ctx().content_rect());
+    let place = Place::inline(core, square, window_in_layer(ui));
     panel(core, v.opts(), ui, instance, &place, radial, state).0
 }
 
@@ -46,6 +46,17 @@ pub(crate) fn show_in<'a, V: View<'a>, A: Clone>(
     let instance = ui.scope_id().with_salt(core.salt);
     let d = core.size.diameter(rect.size());
     let square = place_square(rect, d, core.align);
-    let place = Place::inline(core, square, ui.ctx().content_rect());
+    let place = Place::inline(core, square, window_in_layer(ui));
     panel(core, v.opts(), ui, instance, &place, radial, state).0
+}
+
+/// Окно (`content_rect`) в координатах слоя `ui` — рамка списка детей
+/// класса `Tiny` задаётся в координатах панели (A8); недопустимое
+/// преобразование слоя — окно как есть (ввод панель всё равно отклонит).
+fn window_in_layer(ui: &Ui) -> Rect {
+    let screen = ui.ctx().content_rect();
+    match ui.ctx().layer_transform_to_global(ui.layer_id()) {
+        Some(t) if crate::engine::input::valid_transform(t) => t.inverse() * screen,
+        _ => screen,
+    }
 }

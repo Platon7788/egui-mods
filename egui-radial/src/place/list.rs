@@ -25,7 +25,7 @@ use egui::{Context, Event, Id, LayerId, MouseWheelUnit, Order, Rect, Ui, UiBuild
 
 use crate::arrange::{LIST_ROW_GAP, LIST_ROW_H, ListLayout};
 use crate::engine::Engine;
-use crate::engine::controls;
+use crate::engine::{controls, input};
 use crate::model::Radial;
 
 /// Сдвиг списка на одну строку колеса мыши (`MouseWheelUnit::Line`), pt.
@@ -45,20 +45,24 @@ pub(crate) fn wheel<A>(
     instance: Id,
     radial: &Radial<'_, A>,
     wheel_step: bool,
-    pass: u64,
+    (pass, panel): (u64, LayerId),
 ) {
     let Some(l) = engine.list().copied() else {
         return;
     };
-    let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else {
+    let Some(g) = ctx.input(|i| i.pointer.hover_pos()) else {
         return;
     };
-    if !l.card.contains(p) || ctx.layer_id_at(p) != Some(layer(instance)) {
+    // Подложка — в координатах слоя списка (A8).
+    let Some((p, lp)) = input::surface_points(ctx, panel, Some(layer(instance)), g) else {
+        return;
+    };
+    if !l.card.contains(lp) || ctx.layer_id_at(g) != Some(layer(instance)) {
         return;
     }
     let frame = engine.frame();
     // Строка под указателем — по показанному (A1).
-    let stepper = engine.resolve_seen(pass, p).is_some_and(|k| {
+    let stepper = engine.resolve_seen(pass, p, lp).is_some_and(|k| {
         controls::is_stepper(frame, radial, k)
             && frame
                 .resolve_key(k)

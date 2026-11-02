@@ -179,8 +179,9 @@ pub(crate) struct ControlsInput {
     pub(crate) pressed: Option<TargetKey>,
     /// `wheel_step` панели (узел может переопределить).
     pub(crate) wheel_step: bool,
-    /// Указатель в координатах слоя панели (`input::layer_pointer`).
-    pub(crate) pointer: Option<egui::Pos2>,
+    /// Указатель в координатах слоя панели и слоя списка
+    /// (`input::surface_points`, A8).
+    pub(crate) pointer: Option<(egui::Pos2, egui::Pos2)>,
     /// Идёт тяга поля (`HexField::pan`): удержание мышью отменяется — поле
     /// едет за рукой, и указатель из формы узла не выходит.
     pub(crate) panning: bool,
@@ -284,7 +285,10 @@ fn advance<A>(
     });
     let (hard_cancel, released) = match h.source {
         Source::Pointer => {
-            let inside = inp.pointer.and_then(|p| engine.resolve_seen(inp.pass, p)) == Some(h.key);
+            let inside = inp
+                .pointer
+                .and_then(|(p, l)| engine.resolve_seen(inp.pass, p, l))
+                == Some(h.key);
             (gone || !inside || inp.panning, !primary_down)
         }
         Source::Key(k) => {

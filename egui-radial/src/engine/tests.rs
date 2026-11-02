@@ -1513,6 +1513,7 @@ fn free_slot_click_on_disabled_panel_is_swallowed() {
             backdrop: None,
             pan: None,
             pass: 0,
+            list_layer: None,
         };
         let square = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 480.0));
         let mut io = Vec::new();

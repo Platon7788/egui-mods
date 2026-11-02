@@ -101,6 +101,12 @@ pub struct RadialOutput<A> {
     /// [`crate::Orbit::forget`]. У встроенных — `ui.scope_id().with_salt(..)`,
     /// у HUD — `hud_id`, у popup — `Id::NULL.with_salt(..)`.
     pub instance: Id,
+    /// Ввод указателя отклонён: преобразование слоя панели или списка
+    /// (`Context::set_transform_layer`) недопустимо — не конечный сдвиг по
+    /// любой оси, нулевой, отрицательный или не конечный масштаб. Панель
+    /// рисуется, нажатия поглощает без действий, перенос HUD не идёт;
+    /// клавиатура работает.
+    pub bad_transform: bool,
 }
 
 impl<A> Default for RadialOutput<A> {
@@ -114,6 +120,7 @@ impl<A> Default for RadialOutput<A> {
             focused: false,
             layer: None,
             instance: Id::NULL,
+            bad_transform: false,
         }
     }
 }

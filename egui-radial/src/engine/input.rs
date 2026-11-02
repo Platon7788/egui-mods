@@ -36,10 +36,15 @@
 //! - Доступность: каждая цель описывается для AccessKit **тем же** виджетом
 //!   (обратный вызов `describe` сразу после `interact`); чипы — в дочернем
 //!   `Ui` с ролью `Group` и родителем-узлом (только при включённом AccessKit).
-//! - Координаты: указатель `InputState` экранный, раскладка — в координатах
-//!   слоя панели; точки указателя переводятся `layer_transform_from_global`
-//!   слоя (HUD под `TSTransform`, спайк С8). `Response::interact_pointer_pos`
-//!   уже в координатах слоя.
+//! - Координаты (A8): указатель `InputState` экранный; места, чипы и хаб —
+//!   в координатах слоя панели, строки списка класса `Tiny` — в координатах
+//!   **своего** слоя (экранное меню). Экранная точка переводится обратным
+//!   преобразованием каждого слоя отдельно (`p_слоя = T⁻¹·p`, спайк С8);
+//!   `Response::interact_pointer_pos` уже в координатах слоя виджета —
+//!   повторно не переводится. Недопустимое преобразование слоя (не конечный
+//!   сдвиг по любой оси, нулевой, отрицательный или не конечный масштаб) —
+//!   безопасный отказ: точки нет, ввод указателя панель не исполняет
+//!   (`RadialOutput::bad_transform`).
 //! - Тяга поля сот (`HexField::pan`, R5, спайк С1–С3, С7, С9): площадь
 //!   `CLICK | DRAG` на квадрат поля — первой, ниже всех целей. Тяга
 //!   начинается с площади, соты, циклического узла или свободного слота
@@ -54,7 +59,7 @@
 
 use egui::accesskit::{Action, Role};
 use egui::emath::TSTransform;
-use egui::{Id, PointerButton, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
+use egui::{Context, Id, LayerId, PointerButton, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
 
 use crate::arrange::HubKind;
 use crate::geom::Shape;
@@ -103,18 +108,58 @@ pub(crate) fn pan_area_id(instance: Id) -> Id {
     instance.with("egui-radial.pan")
 }
 
-/// Перевод экранной точки в координаты слоя `ui` (`None` — слой без
-/// преобразования).
-fn from_global(ui: &Ui) -> Option<TSTransform> {
-    ui.ctx().layer_transform_from_global(ui.layer_id())
+/// Преобразование допустимо: сдвиг конечен по **обеим** осям, масштаб
+/// конечен и положителен (`TSTransform::is_valid` egui 0.37 не смотрит
+/// `translation.y`; отрицательный масштаб — зеркало, не поддерживается).
+#[must_use]
+pub(crate) fn valid_transform(t: TSTransform) -> bool {
+    t.translation.x.is_finite()
+        && t.translation.y.is_finite()
+        && t.scaling.is_finite()
+        && t.scaling > 0.0
+}
+
+/// Преобразование слоя `layer` в экран допустимо (или его нет).
+#[must_use]
+pub(crate) fn layer_ok(ctx: &Context, layer: LayerId) -> bool {
+    ctx.layer_transform_to_global(layer)
+        .is_none_or(valid_transform)
+}
+
+/// Экранная точка `p` в координатах слоя `layer`; `None` — преобразование
+/// слоя недопустимо (безопасный отказ) или точка не конечна.
+#[must_use]
+pub(crate) fn to_layer(ctx: &Context, layer: LayerId, p: Pos2) -> Option<Pos2> {
+    let p = match ctx.layer_transform_to_global(layer) {
+        None => p,
+        Some(t) if valid_transform(t) => t.inverse() * p,
+        Some(_) => return None,
+    };
+    p.is_finite().then_some(p)
 }
 
 /// Указатель (`InputState::pointer::hover_pos`) в координатах слоя `ui`.
 #[must_use]
 pub(crate) fn layer_pointer(ui: &Ui) -> Option<Pos2> {
     let p = ui.input(|i| i.pointer.hover_pos())?;
-    let p = from_global(ui).map_or(p, |t| t * p);
-    p.is_finite().then_some(p)
+    to_layer(ui.ctx(), ui.layer_id(), p)
+}
+
+/// Экранная точка в координатах обеих поверхностей: слоя панели `panel` и
+/// слоя списка `list` (`None` у списка — списка нет, точка панели).
+#[must_use]
+pub(crate) fn surface_points(
+    ctx: &Context,
+    panel: LayerId,
+    list: Option<LayerId>,
+    g: Pos2,
+) -> Option<(Pos2, Pos2)> {
+    let p = to_layer(ctx, panel, g)?;
+    let l = match list {
+        Some(l) => to_layer(ctx, l, g)?,
+        None => p,
+    };
+    Some((p, l))
 }
 
 /// Закреплённое нажатие: виджет, его прямоугольник и цель `resolve` в точке
@@ -188,6 +233,8 @@ pub(crate) struct InputOptions {
     /// Номер этого прохода (`Context::cumulative_pass_nr`): цели нажатия и
     /// наведения — по снимку изображения прошлого прохода.
     pub(crate) pass: u64,
+    /// Слой списка детей класса `Tiny` (своя система координат, A8).
+    pub(crate) list_layer: Option<LayerId>,
 }
 
 /// Итог ввода кадра.
@@ -296,9 +343,9 @@ pub(crate) fn register(
     opts: &InputOptions,
     describe: &mut Describe<'_>,
 ) -> Interactions {
-    let hover = layer_pointer(ui)
-        .and_then(|p| engine.resolve_seen(opts.pass, p))
-        .filter(|&k| !opts.hub_only || k == TargetKey::Hub);
+    let hover = ui
+        .input(|i| i.pointer.hover_pos())
+        .and_then(|g| resolve_global(ui, engine, opts, g));
     let shown = engine.presentation();
     let covered = cover(ui, engine, opts, hover);
     let mut pass = Pass {
@@ -489,7 +536,7 @@ fn cover(ui: &Ui, engine: &Engine, opts: &InputOptions, hover: Option<TargetKey>
 /// Закрепить нажатие этого кадра на виджете `widget`.
 fn press_of(ui: &Ui, widget: Id, rect: Rect, target: Option<TargetKey>, pannable: bool) -> Press {
     let origin_screen = ui.input(|i| i.pointer.press_origin());
-    let origin = origin_screen.map(|p| from_global(ui).map_or(p, |t| t * p));
+    let origin = origin_screen.and_then(|p| to_layer(ui.ctx(), ui.layer_id(), p));
     Press {
         widget,
         rect,
@@ -521,9 +568,15 @@ fn pan(ui: &Ui, mem: &mut InputMemory, pass: &mut Pass) {
         p.target = None;
     }
     if p.panning {
-        let scale = from_global(ui).map_or(1.0, |t| t.scaling);
+        // Сдвиг в координатах слоя: точка под рукой сейчас минус точка
+        // нажатия (обе — по преобразованию своего кадра: смена преобразования
+        // посреди тяги держит под рукой ту же точку поля).
+        let now = latest.and_then(|g| to_layer(ui.ctx(), ui.layer_id(), g));
         pass.out.panning = true;
-        pass.out.pan_delta = moved * scale;
+        pass.out.pan_delta = match (now, p.origin) {
+            (Some(a), Some(b)) => a - b,
+            _ => Vec2::ZERO,
+        };
     }
 }
 
@@ -610,7 +663,9 @@ fn target(
             TargetKey::Node(_) | TargetKey::Nav | TargetKey::Free(_)
         );
         let mut press = press_of(ui, id, rect, None, pannable);
-        press.target = resolve_at(engine, opts, press.origin);
+        press.target = press
+            .origin_screen
+            .and_then(|g| resolve_global(ui, engine, opts, g));
         mem.press = Some(press);
         // Закреплённый этим кадром виджет уже зарегистрирован: повторно (в
         // корне панели) его не регистрировать — у строки списка другой слой.
@@ -634,8 +689,11 @@ fn target(
         let (t, at) = match mem.press.take() {
             Some(p) => (p.target, p.origin),
             None => {
+                // `interact_pointer_pos` уже в координатах слоя виджета
+                // (половина шага); цель — по экранной точке.
                 let at = r.interact_pointer_pos();
-                (resolve_at(engine, opts, at), at)
+                let g = ui.input(|i| i.pointer.interact_pos());
+                (g.and_then(|g| resolve_global(ui, engine, opts, g)), at)
             }
         };
         if let (Some(t), Some(at)) = (t, at) {
@@ -668,10 +726,15 @@ fn target(
     }
 }
 
-/// Цель нажатия по точной форме в точке `p` (координаты слоя) с учётом
-/// «только хаб» — по изображению прошлого прохода (A1, спайк С7).
-fn resolve_at(engine: &Engine, opts: &InputOptions, p: Option<Pos2>) -> Option<TargetKey> {
-    p.and_then(|p| engine.resolve_seen(opts.pass, p))
+/// Цель в экранной точке `g` по точным формам изображения прошлого прохода
+/// (A1, спайк С7) с учётом «только хаб»: места и хаб — в координатах слоя
+/// панели (`ui`), строки списка — своего слоя (A8).
+fn resolve_global(ui: &Ui, engine: &Engine, opts: &InputOptions, g: Pos2) -> Option<TargetKey> {
+    // Слой корня панели: у строк списка `ui` — слой списка, не панели.
+    let panel = engine.panel_layer().unwrap_or(ui.layer_id());
+    let (p, l) = surface_points(ui.ctx(), panel, opts.list_layer, g)?;
+    engine
+        .resolve_seen(opts.pass, p, l)
         .filter(|&k| !opts.hub_only || k == TargetKey::Hub)
 }
 
@@ -742,6 +805,7 @@ mod tests {
             backdrop: None,
             pan: None,
             pass,
+            list_layer: None,
         };
         // Без рисования: позы у цели, снимок «нарисованного» — после.
         engine.present(&Timing::settled(), square, false);
@@ -794,6 +858,30 @@ mod tests {
 
     fn inst() -> Id {
         Id::unique("egui-radial.input-tests")
+    }
+
+    /// Проверка преобразования — обе оси сдвига, конечный положительный
+    /// масштаб (`TSTransform::is_valid` egui 0.37 `translation.y` не смотрит).
+    #[test]
+    fn valid_transform_checks_both_axes() {
+        let ok = TSTransform::new(vec2(3.0, -4.0), 1.5);
+        assert!(valid_transform(ok));
+        for bad in [
+            TSTransform::new(vec2(f32::NAN, 0.0), 1.0),
+            TSTransform::new(vec2(0.0, f32::NAN), 1.0),
+            TSTransform::new(vec2(0.0, f32::INFINITY), 1.0),
+            TSTransform::new(vec2(f32::NEG_INFINITY, 0.0), 1.0),
+            TSTransform::new(Vec2::ZERO, 0.0),
+            TSTransform::new(Vec2::ZERO, -2.0),
+            TSTransform::new(Vec2::ZERO, f32::NAN),
+            TSTransform::new(Vec2::ZERO, f32::INFINITY),
+        ] {
+            assert!(!valid_transform(bad), "{bad:?}");
+        }
+        assert!(
+            TSTransform::new(vec2(0.0, f32::NAN), 1.0).is_valid(),
+            "egui 0.37 is_valid не видит NaN по y — проверка своя"
+        );
     }
 
     /// Enter на хабе в фокусе: без roving-узла — нажатие хаба, с ним — выбор

@@ -39,7 +39,8 @@ pub(crate) mod pan;
 #[cfg(test)]
 mod tests;
 
-use egui::{Pos2, Rect, Vec2};
+use egui::emath::TSTransform;
+use egui::{LayerId, Pos2, Rect, Vec2};
 
 use crate::anim;
 
@@ -101,6 +102,13 @@ pub(crate) struct Engine {
     /// Снимок показанного изображения (по нему — нажатие, наведение,
     /// удержание следующего прохода).
     seen: Seen,
+    /// Координаты слоя панели → координаты слоя списка класса `Tiny` (A8:
+    /// список — экранное меню у преобразованного якоря) и рамка списка в его
+    /// координатах (окно).
+    list_space: TSTransform,
+    list_clip: Rect,
+    /// Слой корня панели последнего кадра (цели мест и хаба).
+    panel_layer: Option<LayerId>,
 }
 
 impl Default for Engine {
@@ -130,6 +138,9 @@ impl Default for Engine {
             clip: None,
             shown: Presentation::default(),
             seen: Seen::default(),
+            list_space: TSTransform::IDENTITY,
+            list_clip: Rect::EVERYTHING,
+            panel_layer: None,
         }
     }
 }
@@ -290,11 +301,16 @@ impl Engine {
         self.list_anchor = None;
         match self.frame.open_slot.and_then(|i| self.slots.get(i)) {
             Some(s) if self.class == Class::Tiny && !self.frame.chips.is_empty() => {
+                // Якорь и рамка — в координатах слоя списка (A8): узел,
+                // центр и квадрат панели переводятся преобразованием слоёв,
+                // строки — экранного кегля.
+                let sp = self.list_space;
+                let panel = Rect::from_center_size(params.center, Vec2::splat(params.diameter));
                 let a = ListAnchor {
-                    node: s.shape.bounds(),
-                    center: params.center,
-                    panel: Rect::from_center_size(params.center, Vec2::splat(params.diameter)),
-                    bounds: params.list_bounds,
+                    node: sp * s.shape.bounds(),
+                    center: sp * params.center,
+                    panel: sp * panel,
+                    bounds: (sp * params.list_bounds).intersect(self.list_clip),
                 };
                 self.list_anchor = Some(a);
                 self.relayout_list();
@@ -465,6 +481,29 @@ impl Engine {
         }
     }
 
+    /// Системы координат кадра (A8): слой корня панели `panel`,
+    /// преобразование из координат панели в координаты слоя списка `space`
+    /// и окно в координатах списка `clip` (рамка списка не выходит за него).
+    /// Зовётся до [`Self::run`].
+    pub(crate) fn set_surfaces(&mut self, panel: LayerId, space: TSTransform, clip: Rect) {
+        self.panel_layer = Some(panel);
+        self.list_space = if valid_space(space) {
+            space
+        } else {
+            TSTransform::IDENTITY
+        };
+        self.list_clip = if clip.is_finite() && clip.is_positive() {
+            clip
+        } else {
+            Rect::EVERYTHING
+        };
+    }
+
+    /// Слой корня панели (`None` — кадра ещё не было).
+    pub(crate) fn panel_layer(&self) -> Option<LayerId> {
+        self.panel_layer
+    }
+
     /// Позы целей последнего [`Self::present`].
     pub(crate) fn presentation(&self) -> &Presentation {
         &self.shown
@@ -510,11 +549,12 @@ impl Engine {
         }
     }
 
-    /// Цель в точке `p` (координаты слоя) по изображению прошлого прохода
-    /// (`pass` — текущий): то, что пользователь видел, нажимая.
+    /// Цель по изображению прошлого прохода (`pass` — текущий): то, что
+    /// пользователь видел, нажимая. `p` — точка в координатах слоя панели,
+    /// `list` — она же в координатах слоя списка (A8).
     #[must_use]
-    pub(crate) fn resolve_seen(&self, pass: u64, p: Pos2) -> Option<TargetKey> {
-        self.seen.resolve(pass, p)
+    pub(crate) fn resolve_seen(&self, pass: u64, p: Pos2, list: Pos2) -> Option<TargetKey> {
+        self.seen.resolve(pass, p, list)
     }
 
     /// Показанная в прошлом проходе форма цели `key`.
@@ -557,4 +597,9 @@ impl Engine {
         let i = self.slots.iter().position(|s| s.shape.contains(p))?;
         Target::Slot(i).key(&self.frame)
     }
+}
+
+/// Преобразование слоёв допустимо (`input::valid_transform`).
+fn valid_space(t: TSTransform) -> bool {
+    input::valid_transform(t)
 }

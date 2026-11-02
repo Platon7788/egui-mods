@@ -468,23 +468,27 @@ impl Seen {
     /// список (подложка закрывает то, что под ней; строка — только в видимой
     /// части), чипы, хаб, места (обрезка раскладки, R12). Свёрнутая панель и
     /// класс `Hub` — только хаб.
+    ///
+    /// `p` — координаты слоя панели, `l` — та же точка в координатах слоя
+    /// списка (A8: у списка своя система; без списка — `p`).
     #[must_use]
-    pub(crate) fn resolve(&self, pass: u64, p: Pos2) -> Option<TargetKey> {
+    pub(crate) fn resolve(&self, pass: u64, p: Pos2, l: Pos2) -> Option<TargetKey> {
         if !self.current(pass) {
             return None;
         }
-        let find =
-            |v: &[(TargetKey, Shape)]| v.iter().find(|(_, s)| s.contains(p)).map(|&(k, _)| k);
+        let find = |v: &[(TargetKey, Shape)], p: Pos2| {
+            v.iter().find(|(_, s)| s.contains(p)).map(|&(k, _)| k)
+        };
         if !self.hub_only {
             if let Some((card, viewport)) = self.list {
-                if card.contains(p) {
-                    return if viewport.contains(p) {
-                        find(&self.chips)
+                if card.contains(l) {
+                    return if viewport.contains(l) {
+                        find(&self.chips, l)
                     } else {
                         None
                     };
                 }
-            } else if let Some(k) = find(&self.chips) {
+            } else if let Some(k) = find(&self.chips, p) {
                 return Some(k);
             }
         }
@@ -494,7 +498,7 @@ impl Seen {
         if self.hub_only || self.clip.is_some_and(|c| !c.contains(p)) {
             return None;
         }
-        find(&self.slots)
+        find(&self.slots, p)
     }
 
     /// Показанная форма цели `key` в прошлом проходе.
@@ -561,9 +565,10 @@ mod tests {
         };
         s.begin(7, false, None, None, None);
         s.push_slot(TargetKey::Nav, shape);
-        assert_eq!(s.resolve(8, pos2(10.0, 10.0)), Some(TargetKey::Nav));
-        assert_eq!(s.resolve(9, pos2(10.0, 10.0)), None);
-        assert_eq!(s.resolve(7, pos2(10.0, 10.0)), None);
+        let p = pos2(10.0, 10.0);
+        assert_eq!(s.resolve(8, p, p), Some(TargetKey::Nav));
+        assert_eq!(s.resolve(9, p, p), None);
+        assert_eq!(s.resolve(7, p, p), None);
         assert_eq!(s.shape_of(8, TargetKey::Nav), Some(shape));
     }
 }

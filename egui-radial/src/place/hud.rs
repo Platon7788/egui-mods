@@ -153,9 +153,25 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         events_before.push(RadialEvent::DockRequested);
     }
 
-    // Перенос — до раскладки: панель рисуется сразу под указателем.
+    // Перенос — до раскладки: панель рисуется сразу под указателем. Точки
+    // указателя — в координатах слоя (A8: `T⁻¹·p` по преобразованию этого
+    // кадра); недопустимое преобразование — переноса нет.
     let pinning = core.pinning.sanitized();
-    let drag = drag(movable, ctx, &mut hm, state, pinning, host, fd, rest);
+    let from = match ctx.layer_transform_to_global(layer) {
+        None => Some(egui::emath::TSTransform::IDENTITY),
+        Some(t) if crate::engine::input::valid_transform(t) => Some(t.inverse()),
+        Some(_) => None,
+    };
+    let drag = drag(
+        movable && from.is_some(),
+        ctx,
+        &mut hm,
+        state,
+        pinning,
+        (host, from.unwrap_or_default()),
+        fd,
+        rest,
+    );
     let center = drag.center;
     if drag.unpinned {
         events_before.push(RadialEvent::Unpinned);
@@ -184,9 +200,11 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
     if movable
         && hm.grab.is_none()
         && extra.pressing_hub
+        && let Some(t) = from
         && let Some(origin) = ctx.input(|i| i.pointer.press_origin())
     {
-        hm.grab = Some(origin - center);
+        // Захват — в координатах слоя: `grab_l = T⁻¹·p_нажатия − c`.
+        hm.grab = Some(t * origin - center).filter(|g| g.is_finite());
     }
     let hot = extra
         .hot_rect
@@ -239,7 +257,9 @@ fn hub_footprint(kind: ViewKind, style: &RadialStyle, d: f32) -> f32 {
 
 /// Тяга хаба за кадр: центр, магнит, закрепление и открепление.
 /// `rest` — центр покоя (из положения); `d` — сторона занятого (у
-/// свёрнутой — хаб); состояние пишется сразу.
+/// свёрнутой — хаб); `host` и центр — в координатах слоя, `from` — экран →
+/// слой этого кадра (каждая точка указателя переводится им, A8); состояние
+/// пишется сразу.
 #[expect(
     clippy::too_many_arguments,
     reason = "вход тяги — плоские данные кадра"
@@ -250,7 +270,7 @@ fn drag(
     hm: &mut HudMemory,
     state: &mut RadialState,
     pinning: Pinning<'_>,
-    host: Rect,
+    (host, from): (Rect, egui::emath::TSTransform),
     d: f32,
     rest: Pos2,
 ) -> Drag {
@@ -270,7 +290,7 @@ fn drag(
         )
     });
     if (deciding || hm.moving || hm.dragging)
-        && let Some(p) = pos
+        && let Some(p) = pos.map(|p| from * p).filter(|p| p.is_finite())
     {
         hm.dragging = true;
         out.active = down;

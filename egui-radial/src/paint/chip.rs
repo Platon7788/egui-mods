@@ -182,7 +182,10 @@ pub(super) fn paint_list<A>(
         .chips
         .iter()
         .any(|ch| data_of(ch.node_index, ch.child_index).is_some_and(|d| needs_icon_col(d)));
-    let ptr = ctx.input(|i| i.pointer.hover_pos());
+    // Указатель — в координатах слоя списка (A8).
+    let ptr = ctx
+        .input(|i| i.pointer.hover_pos())
+        .and_then(|g| crate::engine::input::to_layer(ctx, lp.layer_id(), g));
     // Доля строки — поза движка (A1): видимые строки проявляются ступенькой.
     for (pose, ch) in engine.presentation().chips.iter().zip(&frame.chips) {
         let rect = pose.shape.bounds();
