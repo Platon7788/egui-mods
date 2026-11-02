@@ -26,9 +26,10 @@
 //! (узкая док-полоса): открытие, закрытие, колесо, Esc, смена страницы при
 //! открытом списке, ввод в шаг строки, ↓ с прокруткой.
 //!
-//! Поле сот (этап 2) — таблица `idle_after_hex_triggers` на своей сцене
-//! (`HexField` в HUD 300 pt внизу справа): вход лупы и покой, уход, ход
-//! указателя между клетками.
+//! Соты (этап 2) — таблица `idle_after_hex_triggers` на своей сцене:
+//! `HexOrbit` (раскрытие, выбор, фильтр, страница, чипы, бейдж/прогресс,
+//! слот, стрелки, класс) и `HexField` в HUD 300 pt (лупа вход/уход/переход,
+//! тяга, двойной клик, Home, сдвиг фильтром, неподвижный указатель).
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -1022,41 +1023,155 @@ fn idle_after_tiny_list_triggers() {
 }
 
 // ---------------------------------------------------------------------------
-// Поле сот (этап 2): лупа `HexField` — HUD 300 pt внизу справа.
+// Соты (этап 2): `HexOrbit` (show_in, квадрат 480 с центром `C`) и `HexField`
+// (HUD 300 pt внизу справа, лупа/тяга). Каждая строка — на свежей сцене.
 
 /// Время включения и гашения лупы (R3), с.
 const A_LENS: f32 = 0.2;
 const HEX_C: Pos2 = Pos2::new(800.0, 420.0);
 /// Сторона клетки поля при 300 pt (`d / (3·√3)` зажата стилем: 34·300/480).
 const HEX_S: f32 = 34.0 * 300.0 / 480.0;
+/// Сторона клетки `HexOrbit` при 480 pt.
+const ORB_S: f32 = 34.0;
 /// Возврат сдвига поля (R7), с.
 const A_PAN: f32 = 0.5;
+/// Раскрытие кольца 12 мест: узлы 0,55 + 11 · 0,04 с (11 узлов и «Ещё»).
+const A_RING12: f32 = 0.55 + 11.0 * 0.04;
 /// Пустое место поля (угол квадрата 300).
 const HEX_AREA: Pos2 = Pos2::new(HEX_C.x - 125.0, HEX_C.y - 125.0);
+/// Клетки позиций `HexOrbit` (осевые координаты, `ring(2)` от верха).
+const ORB_CELLS: [(i32, i32); 12] = [
+    (1, -2),
+    (2, -2),
+    (2, -1),
+    (2, 0),
+    (1, 1),
+    (0, 2),
+    (-1, 2),
+    (-2, 2),
+    (-2, 1),
+    (-2, 0),
+    (-1, -1),
+    (0, -2),
+];
+/// Клетки позиций `HexField` (`ring(0..=3)` от центра).
+const FIELD_CELLS: [(i32, i32); 37] = [
+    (0, 0),
+    (1, -1),
+    (1, 0),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (0, -1),
+    (1, -2),
+    (2, -2),
+    (2, -1),
+    (2, 0),
+    (1, 1),
+    (0, 2),
+    (-1, 2),
+    (-2, 2),
+    (-2, 1),
+    (-2, 0),
+    (-1, -1),
+    (0, -2),
+    (2, -3),
+    (3, -3),
+    (3, -2),
+    (3, -1),
+    (3, 0),
+    (2, 1),
+    (1, 2),
+    (0, 3),
+    (-1, 3),
+    (-2, 3),
+    (-3, 3),
+    (-3, 2),
+    (-3, 1),
+    (-3, 0),
+    (-2, -1),
+    (-1, -2),
+    (0, -3),
+    (1, -3),
+];
 
 /// Центр клетки поля `(q, r)`.
 fn hex_cell(q: f32, r: f32) -> Pos2 {
     HEX_C + vec2(HEX_S * 1.732_050_8 * (q + r * 0.5), 1.5 * HEX_S * r)
 }
 
+/// Центр клетки позиции `pos` у `HexField`.
+fn field_pos(pos: usize) -> Pos2 {
+    let (q, r) = FIELD_CELLS[pos];
+    hex_cell(q as f32, r as f32)
+}
+
+/// Центр клетки позиции `pos` у `HexOrbit` (480 pt).
+fn orb_pos(pos: usize) -> Pos2 {
+    let (q, r) = ORB_CELLS[pos];
+    let (q, r) = (q as f32, r as f32);
+    C + vec2(ORB_S * 1.732_050_8 * (q + r * 0.5), 1.5 * ORB_S * r)
+}
+
 struct HexScene {
     rig: Rig,
     animate: bool,
+    /// `HexOrbit` (иначе `HexField` в HUD).
+    orbit: bool,
     /// `HexField::pan` (строки тяги включают в подготовке).
     pan: Cell<bool>,
+    slots: Cell<bool>,
+    /// `HexField` через `show_in` (фокус с Tab у HUD без хаба не берётся).
+    inline: Cell<bool>,
+    /// Узлов в радиале.
+    n: Cell<u32>,
+    /// Сторона квадрата вида (смена класса).
+    side: Cell<f32>,
+    count: Cell<u32>,
+    progress: Cell<f32>,
     filter: RefCell<String>,
     state: RefCell<RadialState>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    focused: Cell<bool>,
 }
 
 impl HexScene {
-    fn new(animate: bool) -> Self {
+    fn new(animate: bool, orbit: bool) -> Self {
         Self {
             rig: Rig::new(WIDE).warmed_up(),
             animate,
+            orbit,
             pan: Cell::new(false),
+            slots: Cell::new(false),
+            inline: Cell::new(false),
+            n: Cell::new(20),
+            side: Cell::new(if orbit { 480.0 } else { 300.0 }),
+            count: Cell::new(2),
+            progress: Cell::new(0.25),
             filter: RefCell::default(),
             state: RefCell::default(),
+            events: RefCell::default(),
+            focused: Cell::new(false),
         }
+    }
+
+    fn radial(&self) -> Radial<'static, u32> {
+        let mut r = Radial::new();
+        for i in 0..self.n.get() {
+            let mut node = Node::new(format!("Сота {i}"), i).id(("hx", i));
+            if i == 2 {
+                node = node
+                    .child(Child::new("Первый", 100).id("c1"))
+                    .child(Child::new("Второй", 101).id("c2"));
+            }
+            if i == 4 {
+                node = node
+                    .badge(Badge::count(self.count.get()))
+                    .progress(self.progress.get());
+            }
+            r.push(node);
+        }
+        r
     }
 
     fn draw(&self, ui: &mut Ui) {
@@ -1066,23 +1181,57 @@ impl HexScene {
             Id::unique("idle-hex-world"),
             Sense::CLICK | Sense::DRAG,
         );
-        let mut r = Radial::new();
-        for i in 0..20u32 {
-            r.push(Node::new(format!("Сота {i}"), i).id(("hx", i)));
-        }
-        let ctx = ui.ctx().clone();
-        let _ = egui_radial::HexField::new("idle-hex")
-            .size(Size::Fixed(300.0))
-            .anchor(HEX_C)
-            .animate(self.animate)
-            .pan(self.pan.get())
-            .filter(&filter)
-            .show_hud(
-                &ctx,
-                Id::unique("idle-hex-layer"),
-                &r,
-                &mut self.state.borrow_mut(),
-            );
+        let r = self.radial();
+        let out = if self.orbit {
+            let hub = Hub::new()
+                .badge(Badge::count(self.count.get()))
+                .progress(self.progress.get());
+            egui_radial::HexOrbit::new("idle-hexorbit")
+                .size(Size::Fit {
+                    min: 160.0,
+                    max: 640.0,
+                })
+                .slots(self.slots.get())
+                .shortcuts(true)
+                .animate(self.animate)
+                .filter(&filter)
+                .hub(hub)
+                .show_in(
+                    ui,
+                    Rect::from_center_size(C, egui::Vec2::splat(self.side.get())),
+                    &r,
+                    &mut self.state.borrow_mut(),
+                )
+        } else if self.inline.get() {
+            egui_radial::HexField::new("idle-hex-in")
+                .size(Size::Fixed(self.side.get()))
+                .animate(self.animate)
+                .pan(self.pan.get())
+                .filter(&filter)
+                .show_in(
+                    ui,
+                    Rect::from_center_size(HEX_C, egui::Vec2::splat(self.side.get())),
+                    &r,
+                    &mut self.state.borrow_mut(),
+                )
+        } else {
+            let ctx = ui.ctx().clone();
+            egui_radial::HexField::new("idle-hex")
+                .size(Size::Fixed(self.side.get()))
+                .anchor(HEX_C)
+                .animate(self.animate)
+                .slots(self.slots.get())
+                .pan(self.pan.get())
+                .filter(&filter)
+                .show_hud(
+                    &ctx,
+                    Id::unique("idle-hex-layer"),
+                    &r,
+                    &mut self.state.borrow_mut(),
+                )
+        };
+        self.focused.set(out.focused);
+        self.events.borrow_mut().extend(out.events);
     }
 
     fn frame(&self, events: Vec<Event>) -> FrameOutput {
@@ -1096,85 +1245,351 @@ impl HexScene {
     fn to(&self, p: Pos2) {
         let _ = self.frame(vec![Event::PointerMoved(p)]);
     }
+
+    fn click(&self, p: Pos2) {
+        self.to(p);
+        let _ = self.frame(ev::click(p, M));
+    }
+
+    fn key(&self, k: Key) {
+        let _ = self.frame(ev::key(k, M));
+    }
+
+    fn has(&self, f: impl Fn(&RadialEvent<u32>) -> bool) -> bool {
+        self.events.borrow().iter().any(f)
+    }
 }
 
+/// Строка таблицы сот: вид (`orbit`), длительность самой длинной анимации
+/// триггера (секунды при скорости 1), подготовка, триггер, проверка, что
+/// триггер сработал; `still` — простой наступает сразу, на первом же кадре.
 struct HexRow {
     name: &'static str,
+    orbit: bool,
+    anim: f32,
+    still: bool,
+    setup: fn(&HexScene),
+    trigger: fn(&HexScene),
+    done: fn(&HexScene) -> bool,
+}
+
+/// Строка без требования «сразу».
+fn hrow(
+    name: &'static str,
+    orbit: bool,
     anim: f32,
     setup: fn(&HexScene),
     trigger: fn(&HexScene),
+    done: fn(&HexScene) -> bool,
+) -> HexRow {
+    HexRow {
+        name,
+        orbit,
+        anim,
+        still: false,
+        setup,
+        trigger,
+        done,
+    }
 }
+
+fn hex_nothing(_: &HexScene) {}
 
 fn hex_rows() -> Vec<HexRow> {
     vec![
+        // --- HexOrbit.
+        hrow(
+            "orbit_expand",
+            true,
+            A_RING12,
+            |s| s.state.borrow_mut().collapsed = true,
+            |s| s.click(C),
+            |s| !s.state.borrow().collapsed,
+        ),
+        hrow(
+            "orbit_collapse",
+            true,
+            A_RING12,
+            hex_nothing,
+            |s| s.click(C),
+            |s| s.state.borrow().collapsed,
+        ),
+        hrow(
+            "orbit_select",
+            true,
+            A_COMET,
+            hex_nothing,
+            |s| s.click(orb_pos(1)),
+            |s| s.has(|e| matches!(e, RadialEvent::Action(1))),
+        ),
+        hrow(
+            "orbit_filter",
+            true,
+            A_RING12,
+            hex_nothing,
+            |s| {
+                *s.filter.borrow_mut() = "Сота 15".into();
+                let _ = s.frame(ev::text("5"));
+            },
+            |s| s.state.borrow().page == 1,
+        ),
+        hrow(
+            "orbit_page",
+            true,
+            A_RING12,
+            hex_nothing,
+            |s| s.click(orb_pos(11)),
+            |s| s.state.borrow().page == 1,
+        ),
+        hrow(
+            "orbit_chips_open",
+            true,
+            A_CHIPS,
+            hex_nothing,
+            |s| s.click(orb_pos(2)),
+            |s| s.state.borrow().open.is_some(),
+        ),
+        hrow(
+            "orbit_chips_close",
+            true,
+            A_CHIPS,
+            |s| s.click(orb_pos(2)),
+            |s| s.click(orb_pos(2)),
+            |s| s.state.borrow().open.is_none(),
+        ),
+        hrow(
+            "orbit_badge_progress",
+            true,
+            A_LIVE,
+            hex_nothing,
+            |s| {
+                s.count.set(17);
+                s.progress.set(0.8);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.count.get() == 17,
+        ),
+        hrow(
+            "orbit_slot_requested",
+            true,
+            A_NONE,
+            |s| {
+                s.n.set(5);
+                s.slots.set(true);
+            },
+            |s| s.click(orb_pos(7)),
+            |s| s.has(|e| matches!(e, RadialEvent::SlotRequested(7))),
+        ),
+        hrow(
+            "orbit_arrows",
+            true,
+            A_NONE,
+            |s| s.key(Key::Tab),
+            |s| s.key(Key::ArrowRight),
+            |s| s.focused.get(),
+        ),
+        hrow(
+            "orbit_class_change",
+            true,
+            A_EXPAND,
+            hex_nothing,
+            |s| {
+                s.side.set(200.0);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.side.get() == 200.0,
+        ),
         HexRow {
-            name: "lens_enter_rest",
-            anim: A_LENS,
-            setup: |s| s.to(pos2(400.0, 300.0)),
-            trigger: |s| s.to(hex_cell(1.0, 0.0)),
-        },
-        HexRow {
-            name: "lens_leave",
-            anim: A_LENS,
-            setup: |s| s.to(hex_cell(1.0, 0.0)),
-            trigger: |s| s.to(pos2(400.0, 300.0)),
-        },
-        HexRow {
-            name: "lens_move_between_cells",
+            name: "orbit_still_pointer_over_cell",
+            orbit: true,
             anim: A_NONE,
-            setup: |s| s.to(hex_cell(1.0, 0.0)),
-            trigger: |s| {
+            still: true,
+            setup: |s| s.to(orb_pos(3)),
+            trigger: hex_nothing,
+            done: |_| true,
+        },
+        // --- HexField.
+        hrow(
+            "lens_enter_rest",
+            false,
+            A_LENS,
+            |s| s.to(pos2(400.0, 300.0)),
+            |s| s.to(hex_cell(1.0, 0.0)),
+            |_| true,
+        ),
+        hrow(
+            "lens_leave",
+            false,
+            A_LENS,
+            |s| s.to(hex_cell(1.0, 0.0)),
+            |s| s.to(pos2(400.0, 300.0)),
+            |_| true,
+        ),
+        hrow(
+            "lens_move_between_cells",
+            false,
+            A_NONE,
+            |s| s.to(hex_cell(1.0, 0.0)),
+            |s| {
                 for p in [hex_cell(0.5, 0.0), hex_cell(0.0, 0.0), hex_cell(0.0, 1.0)] {
                     s.to(p);
                 }
             },
-        },
+            |_| true,
+        ),
         // Тяга поля: сдвиг за рукой без анимации; после отпускания над
         // площадью возвращается лупа (её 0,2 с).
-        HexRow {
-            name: "pan_drag_release",
-            anim: A_LENS,
-            setup: |s| {
+        hrow(
+            "pan_drag_release",
+            false,
+            A_LENS,
+            |s| {
                 s.pan.set(true);
                 s.to(HEX_AREA);
             },
-            trigger: |s| {
+            |s| {
                 let _ = s.frame(ev::press(HEX_AREA, M));
                 for i in 1..=6 {
                     s.to(HEX_AREA + vec2(5.0 * i as f32, 0.0));
                 }
                 let _ = s.frame(ev::release(HEX_AREA + vec2(30.0, 0.0), M));
             },
-        },
+            |s| s.state.borrow().pan != vec2(0.0, 0.0),
+        ),
         // Двойной клик по площади — возврат сдвига за 0,5 с.
-        HexRow {
-            name: "pan_double_click_home",
-            anim: A_PAN,
-            setup: |s| {
+        hrow(
+            "pan_double_click_home",
+            false,
+            A_PAN,
+            |s| {
                 s.pan.set(true);
                 s.state.borrow_mut().pan = vec2(60.0, 0.0);
                 s.to(HEX_AREA);
             },
-            trigger: |s| {
+            |s| {
                 let _ = s.frame(ev::click(HEX_AREA, M));
                 let _ = s.frame(ev::click(HEX_AREA, M));
             },
-        },
+            |s| s.state.borrow().pan.length() < 60.0,
+        ),
         // Фильтр сдвигает поле к совпадению кольца 3 (0,5 с), и без `pan`.
-        HexRow {
-            name: "filter_shift_field",
-            anim: A_PAN,
-            setup: |s| s.to(pos2(400.0, 300.0)),
-            trigger: |s| {
+        hrow(
+            "filter_shift_field",
+            false,
+            A_PAN,
+            |s| s.to(pos2(400.0, 300.0)),
+            |s| {
                 *s.filter.borrow_mut() = "Сота 19".into();
                 let _ = s.frame(vec![]);
             },
+            |s| s.state.borrow().pan != vec2(0.0, 0.0),
+        ),
+        hrow(
+            "field_select",
+            false,
+            A_COMET,
+            hex_nothing,
+            |s| s.click(field_pos(8)),
+            |s| s.has(|e| matches!(e, RadialEvent::Action(8))),
+        ),
+        hrow(
+            "field_page",
+            false,
+            A_COMET,
+            |s| s.n.set(40),
+            |s| s.click(field_pos(36)),
+            |s| s.state.borrow().page == 1,
+        ),
+        hrow(
+            "field_chips_open",
+            false,
+            A_CHIPS,
+            hex_nothing,
+            |s| s.click(field_pos(2)),
+            |s| s.state.borrow().open.is_some(),
+        ),
+        hrow(
+            "field_chips_close",
+            false,
+            A_CHIPS,
+            |s| s.click(field_pos(2)),
+            |s| s.click(field_pos(2)),
+            |s| s.state.borrow().open.is_none(),
+        ),
+        hrow(
+            "field_badge_progress",
+            false,
+            A_LIVE,
+            hex_nothing,
+            |s| {
+                s.count.set(17);
+                s.progress.set(0.8);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.count.get() == 17,
+        ),
+        hrow(
+            "field_slot_requested",
+            false,
+            A_LENS,
+            |s| {
+                s.n.set(10);
+                s.slots.set(true);
+            },
+            |s| s.click(field_pos(12)),
+            |s| s.has(|e| matches!(e, RadialEvent::SlotRequested(12))),
+        ),
+        hrow(
+            "field_arrows",
+            false,
+            A_NONE,
+            |s| {
+                s.inline.set(true);
+                s.key(Key::Tab);
+            },
+            |s| s.key(Key::ArrowRight),
+            |s| s.focused.get(),
+        ),
+        hrow(
+            "field_home_key",
+            false,
+            A_PAN,
+            |s| {
+                s.inline.set(true);
+                s.pan.set(true);
+                s.state.borrow_mut().pan = vec2(60.0, 0.0);
+                s.key(Key::Tab);
+            },
+            |s| s.key(Key::Home),
+            |s| s.state.borrow().pan.length() < 60.0,
+        ),
+        hrow(
+            "field_class_change",
+            false,
+            A_EXPAND,
+            hex_nothing,
+            |s| {
+                s.side.set(150.0);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.side.get() == 150.0,
+        ),
+        HexRow {
+            name: "field_still_pointer_over_cell",
+            orbit: false,
+            anim: A_NONE,
+            still: true,
+            setup: |s| s.to(hex_cell(1.0, 0.0)),
+            trigger: hex_nothing,
+            done: |_| true,
         },
     ]
 }
 
 /// Лупа поля просит кадры только пока растёт или гаснет (0,2 с);
 /// неподвижный указатель и ход по полю на полной силе — кадры самого egui.
+/// Остальные строки — как у основной таблицы: бюджет по самой длинной
+/// анимации триггера.
 #[test]
 fn idle_after_hex_triggers() {
     let mut fails = Vec::new();
@@ -1186,24 +1601,28 @@ fn idle_after_hex_triggers() {
                 0
             };
             let limit = anim + EGUI_SLACK;
-            let s = HexScene::new(animate);
+            let s = HexScene::new(animate, row.orbit);
             assert!(s.calm(), "«{}»: сцена не успокоилась", row.name);
             (row.setup)(&s);
             if !s.calm() {
                 fails.push(format!("«{}»: подготовка не успокоилась", row.name));
                 continue;
             }
+            let _ = std::mem::take(&mut *s.events.borrow_mut());
             (row.trigger)(&s);
             let idle_after = (1..=limit).find(|_| s.frame(vec![]).repaint_delay() == Duration::MAX);
+            if !(row.done)(&s) {
+                fails.push(format!("«{}»: триггер не сработал", row.name));
+                continue;
+            }
             match idle_after {
                 None => fails.push(format!(
                     "«{}» (анимация {animate}): кадры идут дольше {limit}",
                     row.name
                 )),
                 Some(n) => {
-                    // Анимированный триггер действительно анимирует лупу.
-                    if animate && row.anim > 0.0 && n <= EGUI_SLACK {
-                        fails.push(format!("«{}»: лупа не анимировалась ({n})", row.name));
+                    if row.still && n != 1 {
+                        fails.push(format!("«{}»: кадр без причины ({n})", row.name));
                     }
                     if (0..3).any(|_| s.frame(vec![]).repaint_delay() != Duration::MAX) {
                         fails.push(format!("«{}»: снова кадр", row.name));

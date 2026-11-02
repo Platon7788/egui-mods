@@ -622,3 +622,256 @@ fn state_change_requests_exactly_one_repaint() {
     assert_eq!(requests_after(EMPTY), 0, "клик мимо — ни одного запроса");
     assert_eq!(requests_after(node(0, 4)), 1, "выбор — ровно один запрос");
 }
+
+// ---------------------------------------------------------------------------
+// Соты (этап 2): `HexOrbit` / `HexField` над миром — HUD и `show_in`.
+//
+// Сцена: экран 600 × 600, мир — `ScrollArea` с кликабельным холстом на весь
+// экран; панель (300 pt, стиль масштабируется: сторона клетки
+// `34 · 300 / 480`) стоит с центром (300, 300).
+
+/// Сторона клетки при 300 pt.
+const HEX_S: f32 = 34.0 * 300.0 / 480.0;
+/// Угол квадрата панели: вне хаба и клеток.
+const HEX_CORNER: Pos2 = Pos2::new(300.0 - 140.0, 300.0 - 140.0);
+
+#[derive(Clone, Copy, PartialEq)]
+enum Host {
+    OrbitHud,
+    OrbitIn,
+    FieldHud,
+    FieldIn,
+}
+
+/// Центр клетки `(q, r)` при стороне `HEX_S` от центра `C`.
+fn hex_at(q: f32, r: f32) -> Pos2 {
+    C + vec2(HEX_S * 1.732_050_8 * (q + r * 0.5), 1.5 * HEX_S * r)
+}
+
+struct HexFix {
+    rig: Rig,
+    host: Host,
+    n: u32,
+    slots: bool,
+    pan: bool,
+    /// Мир — `ScrollArea` (иначе холст без выделения места: корневой `Ui`
+    /// остаётся свободным, и `is_pointer_over_egui` не истинна над миром).
+    scroll: bool,
+    state: RefCell<RadialState>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    world_clicked: Cell<bool>,
+    offset: Cell<f32>,
+    pointer_over: Cell<bool>,
+    over_egui: Cell<bool>,
+}
+
+impl HexFix {
+    fn new(host: Host, n: u32) -> Self {
+        Self {
+            rig: rig(),
+            host,
+            n,
+            slots: false,
+            pan: false,
+            scroll: true,
+            state: RefCell::default(),
+            events: RefCell::default(),
+            world_clicked: Cell::new(false),
+            offset: Cell::new(0.0),
+            pointer_over: Cell::new(false),
+            over_egui: Cell::new(false),
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        if self.scroll {
+            let so = egui::ScrollArea::vertical()
+                .id_salt("hex-world")
+                .max_height(600.0)
+                .show(ui, |ui| {
+                    let (_, canvas) = ui.allocate_exact_size(vec2(590.0, 3000.0), Sense::click());
+                    self.world_clicked
+                        .set(self.world_clicked.get() | canvas.clicked());
+                });
+            self.offset.set(so.state.clamped_offset().y);
+        } else {
+            let canvas = ui.interact(ui.max_rect(), Id::unique("hex-canvas"), Sense::click());
+            self.world_clicked
+                .set(self.world_clicked.get() | canvas.clicked());
+        }
+        let mut r = Radial::new();
+        for i in 0..self.n {
+            r.push(Node::new(format!("Сота {i}"), i).id(("hp", i)));
+        }
+        let ctx = ui.ctx().clone();
+        let rect = Rect::from_center_size(C, Vec2::splat(300.0));
+        let st = &mut self.state.borrow_mut();
+        let layer = Id::unique("hex-pass-layer");
+        let out = match self.host {
+            Host::OrbitHud => egui_radial::HexOrbit::new("pass-ho")
+                .size(Size::Fixed(300.0))
+                .anchor(C)
+                .slots(self.slots)
+                .animate(false)
+                .show_hud(&ctx, layer, &r, st),
+            Host::OrbitIn => egui_radial::HexOrbit::new("pass-ho")
+                .size(Size::Fixed(300.0))
+                .slots(self.slots)
+                .animate(false)
+                .show_in(ui, rect, &r, st),
+            Host::FieldHud => egui_radial::HexField::new("pass-hf")
+                .size(Size::Fixed(300.0))
+                .anchor(C)
+                .slots(self.slots)
+                .pan(self.pan)
+                .animate(false)
+                .show_hud(&ctx, layer, &r, st),
+            Host::FieldIn => egui_radial::HexField::new("pass-hf")
+                .size(Size::Fixed(300.0))
+                .slots(self.slots)
+                .pan(self.pan)
+                .animate(false)
+                .show_in(ui, rect, &r, st),
+        };
+        self.pointer_over.set(out.pointer_over);
+        self.over_egui.set(ctx.is_pointer_over_egui());
+        self.events.borrow_mut().extend(out.events);
+    }
+
+    fn frame(&self, events: Vec<Event>) -> egui_test_rig::FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    /// Указатель в `p` и ещё кадр: ответы виджетов успевают обновиться.
+    fn to(&self, p: Pos2) {
+        let _ = self.frame(vec![Event::PointerMoved(p)]);
+        let _ = self.frame(vec![]);
+    }
+
+    /// Клик в `p`: событий панели и «миру пришёл клик».
+    fn click(&self, p: Pos2) -> (Vec<RadialEvent<u32>>, bool) {
+        self.to(p);
+        self.events.borrow_mut().clear();
+        self.world_clicked.set(false);
+        let _ = self.frame(ev::click(p, M));
+        let _ = self.frame(vec![]);
+        (
+            std::mem::take(&mut self.events.borrow_mut()),
+            self.world_clicked.get(),
+        )
+    }
+
+    /// Колесо над `p`: на сколько точек прокрутился мир.
+    fn wheel(&self, p: Pos2) -> f32 {
+        self.to(p);
+        let before = self.offset.get();
+        let _ = self.frame(vec![ev::wheel(vec2(0.0, -80.0), M)]);
+        for _ in 0..30 {
+            let _ = self.frame(vec![]);
+        }
+        self.offset.get() - before
+    }
+}
+
+/// Пустое место `HexOrbit` (угол квадрата, свободная клетка без `slots`)
+/// отдаёт миру клик и колесо; хаб и занятая клетка — поглощают.
+#[test]
+fn hud_hexorbit_empty_space_passes_click_and_wheel() {
+    // Свободная клетка: узлов 3, позиция 5 — клетка (0, 2).
+    let free = hex_at(0.0, 2.0);
+    for p in [HEX_CORNER, free] {
+        let s = HexFix::new(Host::OrbitHud, 3);
+        let _ = s.frame(vec![]);
+        let (evs, world) = s.click(p);
+        assert!(evs.is_empty(), "{p:?}: {evs:?}");
+        assert!(world, "{p:?}: клик ушёл миру");
+        assert!(!s.pointer_over.get(), "{p:?}: панель не занята");
+        let s = HexFix::new(Host::OrbitHud, 3);
+        let _ = s.frame(vec![]);
+        assert!(s.wheel(p) > 1.0, "{p:?}: колесо крутит мир");
+    }
+    // Контроль: занятая клетка поглощает колесо и клик.
+    let s = HexFix::new(Host::OrbitHud, 3);
+    let _ = s.frame(vec![]);
+    let (evs, world) = s.click(hex_at(1.0, -2.0));
+    assert_eq!(actions(&evs), [0]);
+    assert!(!world, "узел поглотил клик");
+}
+
+/// `HexField` без `slots` и `pan`: свободная клетка и пустое место
+/// пропускают клик и колесо миру; со `slots` — клетка-цель поглощает.
+#[test]
+fn hud_hexfield_free_cell_passes_without_slots_and_pan() {
+    // Узлов 10: позиция 15 — клетка (-2, 1) свободна.
+    let free = hex_at(-2.0, 1.0);
+    for p in [HEX_CORNER, free] {
+        let s = HexFix::new(Host::FieldHud, 10);
+        let _ = s.frame(vec![]);
+        let (evs, world) = s.click(p);
+        assert!(evs.is_empty(), "{p:?}: {evs:?}");
+        assert!(world, "{p:?}: клик ушёл миру");
+        let s = HexFix::new(Host::FieldHud, 10);
+        let _ = s.frame(vec![]);
+        assert!(s.wheel(p) > 1.0, "{p:?}: колесо крутит мир");
+    }
+    // `slots`: свободная клетка — цель и мир клика не получает.
+    let mut s = HexFix::new(Host::FieldHud, 10);
+    s.slots = true;
+    let _ = s.frame(vec![]);
+    let (evs, world) = s.click(free);
+    assert_eq!(evs, [RadialEvent::SlotRequested(15)]);
+    assert!(!world, "цель слота поглотила клик");
+    // `pan`: пустое место поля — площадь тяги, мир клика не получает.
+    let mut s = HexFix::new(Host::FieldHud, 10);
+    s.pan = true;
+    let _ = s.frame(vec![]);
+    let (_, world) = s.click(HEX_CORNER);
+    assert!(!world, "площадь тяги поглотила клик");
+}
+
+/// Карточка хаба `HexOrbit` поглощает клик (сворачивание) — мир его не
+/// получает ни в HUD, ни во встроенной панели.
+#[test]
+fn hexorbit_hub_card_absorbs_click_without_world() {
+    for host in [Host::OrbitHud, Host::OrbitIn] {
+        let s = HexFix::new(host, 5);
+        let _ = s.frame(vec![]);
+        let (_, world) = s.click(C);
+        assert!(!world, "карточка хаба — нарисованное, миру клик не идёт");
+        assert!(s.state.borrow().collapsed, "клик по хабу свернул панель");
+    }
+}
+
+/// `ctx.is_pointer_over_egui()` и `RadialOutput::pointer_over`: над клеткой
+/// и карточкой — истина, над свободной клеткой и пустым местом — ложь.
+#[test]
+fn is_pointer_over_egui_over_cell_true_over_free_false() {
+    for (host, node_at, free_at) in [
+        (Host::OrbitHud, hex_at(1.0, -2.0), hex_at(0.0, 2.0)),
+        (Host::OrbitIn, hex_at(1.0, -2.0), hex_at(0.0, 2.0)),
+        (Host::FieldHud, hex_at(1.0, 0.0), hex_at(-2.0, 1.0)),
+        (Host::FieldIn, hex_at(1.0, 0.0), hex_at(-2.0, 1.0)),
+    ] {
+        let n = if matches!(host, Host::OrbitHud | Host::OrbitIn) {
+            3
+        } else {
+            10
+        };
+        let mut s = HexFix::new(host, n);
+        s.scroll = false;
+        let _ = s.frame(vec![]);
+        // Встроенная панель живёт в корневом слое: egui над ним «не egui»,
+        // и `is_pointer_over_egui` там ложна всегда; слои HUD — истинны над
+        // нарисованным.
+        let hud = matches!(host, Host::OrbitHud | Host::FieldHud);
+        s.to(node_at);
+        assert!(s.pointer_over.get(), "над клеткой: pointer_over");
+        assert_eq!(s.over_egui.get(), hud, "над клеткой: is_pointer_over_egui");
+        s.to(free_at);
+        assert!(!s.pointer_over.get(), "над свободной: pointer_over");
+        assert!(!s.over_egui.get(), "над свободной: is_pointer_over_egui");
+        s.to(HEX_CORNER);
+        assert!(!s.pointer_over.get(), "над углом: pointer_over");
+        assert!(!s.over_egui.get(), "над углом: is_pointer_over_egui");
+    }
+}
