@@ -33,7 +33,7 @@
 use egui::{Context, EventFilter, Id, Key, KeyboardShortcut, Modifiers};
 use egui_mods_core::shortcut;
 
-use crate::arrange::{Arrangement, Dir, Nav};
+use crate::arrange::{Arrangement, Dir, Nav, NavHint};
 use crate::model::{Focus, Radial, RadialId};
 
 use super::Engine;
@@ -365,7 +365,7 @@ fn step(
             Dir::Left | Dir::Up | Dir::End => slot_at_order(n - 1),
             Dir::Right | Dir::Down | Dir::Home => slot_at_order(0),
         },
-        Some(Target::Slot(i)) => match arr.neighbor(&slots[..n], i, dir) {
+        Some(Target::Slot(i)) => match arr.neighbor(&slots[..n], i, dir, NavHint::default()) {
             Nav::Slot(j) => Target::Slot(j).key(frame).or(roving),
             Nav::IntoChips => Target::Chip(0).key(frame).or(roving),
             Nav::OutOfChips | Nav::None => roving,

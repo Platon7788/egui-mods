@@ -2,8 +2,12 @@
 //!
 //! Кадр строится из `Radial` + `RadialState` + строки фильтра и не знает ни
 //! `Ui`, ни геометрии: место `i` раскладки — это `items[i]` (узлы текущей
-//! страницы и, если страниц больше одной, последним — циклический узел).
+//! страницы и, если страниц больше одной, последним — циклический узел; у
+//! раскладок с позициями при `free_slots` за ними — свободные слоты по
+//! возрастанию позиции). Позицию в сетке раскладки несёт `Item::pos` (R10).
 //! Буферы кадра живут между кадрами (у движка в `Memory`) и переиспользуются.
+
+use smallvec::SmallVec;
 
 use crate::geom::{self, Class, Pages};
 use crate::model::{NodeData, NodeKind, Radial, RadialId, Selection};
@@ -24,6 +28,15 @@ pub(crate) struct FrameInput<'q> {
     pub(crate) selection: Selection,
     /// Класс размера (хаб в классе `Hub` шлёт `HubClicked`).
     pub(crate) class: Class,
+    /// Фиксированных позиций у раскладки (`Arrangement::positions`; `0` —
+    /// кольцо без позиций). `Engine::run` ставит его по раскладке сам.
+    pub(crate) positions: usize,
+    /// Свободные позиции `< capacity` — цели `ItemKind::Free` (`slots(true)`
+    /// у сот, R10); без позиций не действует.
+    pub(crate) free_slots: bool,
+    /// Панель сворачивается (`HexField` — нет, R9): иначе
+    /// `RadialState::collapsed` игнорируется.
+    pub(crate) collapsible: bool,
 }
 
 impl<'q> FrameInput<'q> {
@@ -35,7 +48,26 @@ impl<'q> FrameInput<'q> {
             query,
             selection: Selection::Persistent,
             class: Class::Full,
+            positions: 0,
+            free_slots: false,
+            collapsible: true,
         }
+    }
+
+    /// Позиции раскладки и свободные слоты (R10).
+    #[must_use]
+    pub(crate) fn with_positions(mut self, n: usize, free_slots: bool) -> Self {
+        self.positions = n;
+        self.free_slots = free_slots;
+        self
+    }
+
+    /// Сворачивается ли панель (по умолчанию — да).
+    #[cfg_attr(not(test), expect(dead_code, reason = "HexField — Task 7"))]
+    #[must_use]
+    pub(crate) fn with_collapsible(mut self, on: bool) -> Self {
+        self.collapsible = on;
+        self
     }
 
     #[must_use]
@@ -88,15 +120,33 @@ pub(crate) enum ItemKind {
         back_to_start: bool,
         matches_elsewhere: usize,
     },
+    /// Свободный слот (R10): незанятая позиция `< capacity` при
+    /// `free_slots`. Нажатие — `RadialEvent::SlotRequested(pos)`; не
+    /// выбирается, не раскрывается, с фильтром не совпадает.
+    Free { pos: u16 },
 }
 
 /// Место кольца.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Item {
     pub(crate) kind: ItemKind,
-    /// Id узла (`None` у циклического).
+    /// Id узла (`None` у циклического и свободного слота).
     pub(crate) id: Option<RadialId>,
     pub(crate) flags: Flags,
+    /// Позиция в сетке раскладки (R10); без позиций — индекс элемента.
+    pub(crate) pos: u16,
+}
+
+impl Item {
+    /// Устойчивый ключ элемента.
+    #[must_use]
+    pub(crate) fn key(&self) -> TargetKey {
+        match (self.kind, self.id) {
+            (ItemKind::Free { pos }, _) => TargetKey::Free(pos),
+            (_, Some(id)) => TargetKey::Node(id),
+            (_, None) => TargetKey::Nav,
+        }
+    }
 }
 
 /// Чип раскрытого узла.
@@ -131,6 +181,8 @@ pub(crate) enum TargetKey {
     Nav,
     /// Хаб.
     Hub,
+    /// Свободный слот: позиция (R10).
+    Free(u16),
 }
 
 impl Target {
@@ -138,10 +190,7 @@ impl Target {
     #[must_use]
     pub(crate) fn key(self, frame: &Frame) -> Option<TargetKey> {
         match self {
-            Self::Slot(i) => {
-                let it = frame.items.get(i)?;
-                Some(it.id.map_or(TargetKey::Nav, TargetKey::Node))
-            }
+            Self::Slot(i) => frame.items.get(i).map(Item::key),
             Self::Chip(j) => frame.chips.get(j).map(|c| TargetKey::Chip(c.id)),
             Self::Hub => Some(TargetKey::Hub),
         }
@@ -195,6 +244,8 @@ pub(crate) struct Frame {
     pub(crate) first_match: Option<RadialId>,
     /// Фильтр задан и ничего не совпало — «Ничего не найдено».
     pub(crate) nothing_found: bool,
+    /// Занятые позиции страницы (буфер [`assign_positions`]).
+    used: SmallVec<[bool; 64]>,
     /// На странице прошлого кадра было совпадение фильтра (автопереход при
     /// смене состава).
     page_had_match: bool,
@@ -219,6 +270,7 @@ impl Default for Frame {
             first_match: None,
             nothing_found: false,
             page_had_match: false,
+            used: SmallVec::new(),
             filter: FilterCache::default(),
             node_match: Vec::new(),
         }
@@ -288,8 +340,10 @@ impl Frame {
         {
             state.open = None;
         }
-        // Свёрнутая панель чипов не показывает.
-        if state.collapsed {
+        // Свёрнутая панель чипов не показывает (несворачиваемая
+        // `RadialState::collapsed` не читает).
+        let collapsed = state.collapsed && input.collapsible;
+        if collapsed {
             state.open = None;
         }
 
@@ -333,7 +387,7 @@ impl Frame {
             }
         }
         self.page = state.page;
-        self.collapsed = state.collapsed;
+        self.collapsed = collapsed;
 
         // Раскрытый узел должен стоять на текущей странице.
         let range = self.pages.range(self.page);
@@ -374,6 +428,7 @@ impl Frame {
                         .any(|c| sel == Some(c.data().id().value())),
                     open: state.open == Some(n.data().id().value()),
                 },
+                pos: 0,
             });
         }
         if self.pages.has_nav() {
@@ -397,7 +452,36 @@ impl Frame {
                     dimmed: self.filter_active && elsewhere == 0,
                     ..Flags::default()
                 },
+                pos: 0,
             });
+        }
+
+        // Позиции (R10) и свободные слоты.
+        if input.positions == 0 {
+            for (i, it) in self.items.iter_mut().enumerate() {
+                it.pos = u16::try_from(i).unwrap_or(u16::MAX);
+            }
+        } else {
+            let cap = input.capacity.min(input.positions);
+            let nav = self.pages.has_nav();
+            assign_positions(&mut self.items, &state.slots, cap, nav, &mut self.used);
+            if input.free_slots {
+                for k in 0..cap {
+                    if self.used.get(k).is_some_and(|&u| !u) {
+                        let pos = u16::try_from(k).unwrap_or(u16::MAX);
+                        self.items.push(Item {
+                            kind: ItemKind::Free { pos },
+                            id: None,
+                            flags: Flags {
+                                enabled: true,
+                                dimmed: self.filter_active,
+                                ..Flags::default()
+                            },
+                            pos,
+                        });
+                    }
+                }
+            }
         }
 
         // Чипы раскрытого узла.
@@ -490,7 +574,68 @@ impl Frame {
                 .position(|it| matches!(it.kind, ItemKind::Nav { .. }))
                 .map(Target::Slot),
             TargetKey::Hub => Some(Target::Hub),
+            TargetKey::Free(pos) => self
+                .items
+                .iter()
+                .position(|it| it.kind == ItemKind::Free { pos })
+                .map(Target::Slot),
         }
+    }
+}
+
+/// Распределить позиции страницы (R10): циклический узел (последний элемент
+/// при `nav`) — позиция `capacity − 1`; узел с `pins[k] == Some(id)` (`k <
+/// capacity`, не позиция циклического, позиция свободна, узел ещё не
+/// поставлен — из двух слотов на один id действует меньший) — позиция `k`;
+/// остальные — свободные позиции по возрастанию. Узел другой страницы,
+/// скрытый или неизвестный пина не получает (его нет в `items`). `used` —
+/// занятые позиции на выходе (длина — не меньше `capacity`). Если элементов
+/// больше `capacity` (вырожденная вместимость), лишние получают позиции
+/// `capacity..` по порядку — раскладка их всё равно кладёт.
+pub(crate) fn assign_positions(
+    items: &mut [Item],
+    pins: &[Option<u64>],
+    capacity: usize,
+    nav: bool,
+    used: &mut SmallVec<[bool; 64]>,
+) {
+    let n = items.len();
+    let cap = capacity.max(n);
+    used.clear();
+    used.resize(cap, false);
+    // `u16::MAX` — метка «позиции ещё нет».
+    for it in items.iter_mut() {
+        it.pos = u16::MAX;
+    }
+    let to_u16 = |k: usize| u16::try_from(k).unwrap_or(u16::MAX - 1);
+    let nodes = if nav { n.saturating_sub(1) } else { n };
+    if nav && let Some(last) = items.last_mut() {
+        let nav_pos = cap - 1;
+        last.pos = to_u16(nav_pos);
+        used[nav_pos] = true;
+    }
+    for (k, pin) in pins.iter().enumerate().take(capacity) {
+        let Some(id) = *pin else {
+            continue;
+        };
+        if used[k] {
+            continue;
+        }
+        if let Some(it) = items[..nodes]
+            .iter_mut()
+            .find(|it| it.pos == u16::MAX && it.id.is_some_and(|i| i.value() == id))
+        {
+            it.pos = to_u16(k);
+            used[k] = true;
+        }
+    }
+    let mut next = 0;
+    for it in items[..nodes].iter_mut().filter(|it| it.pos == u16::MAX) {
+        while used[next] {
+            next += 1;
+        }
+        it.pos = to_u16(next);
+        used[next] = true;
     }
 }
 
@@ -508,6 +653,8 @@ pub(crate) enum StatusTitle<'r> {
     BackToStart {
         matches: usize,
     },
+    /// Свободный слот (R10).
+    FreeSlot,
 }
 
 /// Живая часть строки состояния (форматирует рисование: локализация и
@@ -552,23 +699,24 @@ pub(crate) fn status<'r, A>(
         live: StatusLive::None,
         hint: None,
     };
-    let nav = focus.and_then(|t| match t {
+    let special = focus.and_then(|t| match t {
         Target::Slot(i) => match frame.items.get(i)?.kind {
             ItemKind::Nav {
-                back_to_start,
-                matches_elsewhere,
+                back_to_start: true,
+                matches_elsewhere: matches,
                 ..
-            } => Some((back_to_start, matches_elsewhere)),
+            } => Some(StatusTitle::BackToStart { matches }),
+            ItemKind::Nav {
+                matches_elsewhere: matches,
+                ..
+            } => Some(StatusTitle::More { matches }),
+            ItemKind::Free { .. } => Some(StatusTitle::FreeSlot),
             ItemKind::Node { .. } => None,
         },
         Target::Chip(_) | Target::Hub => None,
     });
-    if let Some((back, matches)) = nav {
-        s.title = if back {
-            StatusTitle::BackToStart { matches }
-        } else {
-            StatusTitle::More { matches }
-        };
+    if let Some(title) = special {
+        s.title = title;
     } else {
         // Без наведения — выбранный, затем раскрытый узел (видимые). При
         // активном фильтре выбранный с другой страницы уступает первому

@@ -29,6 +29,7 @@
 use egui::accesskit::{Action, Role};
 use egui::{Id, PointerButton, Pos2, Rect, Sense, Ui, UiBuilder};
 
+use crate::arrange::HubKind;
 use crate::geom::Shape;
 
 use super::Engine;
@@ -65,6 +66,7 @@ pub(crate) fn widget_id(instance: Id, key: TargetKey) -> Id {
         TargetKey::Node(id) | TargetKey::Chip(id) => id.egui_id(instance),
         TargetKey::Nav => instance.with("egui-radial.nav"),
         TargetKey::Hub => instance.with("egui-radial.hub"),
+        TargetKey::Free(k) => instance.with(("egui-radial.free", k)),
     }
 }
 
@@ -217,17 +219,22 @@ pub(crate) fn register(
         pass.out.press_hit |= got_press(&r);
     }
 
-    let hub = engine.decor().hub;
-    target(
-        ui,
-        engine,
-        mem,
-        opts,
-        &mut pass,
-        TargetKey::Hub,
-        hub,
-        describe,
-    );
+    // Хаб — ниже мест. Невидимый хаб `HubKind::FocusOnly` (R9) — только
+    // остановка Tab: без фокусируемости его нет вовсе; клетка под ним
+    // зарегистрирована позже (выше), клик мышью достаётся ей.
+    let decor = engine.decor();
+    if decor.kind != HubKind::FocusOnly || opts.hub_focusable {
+        target(
+            ui,
+            engine,
+            mem,
+            opts,
+            &mut pass,
+            TargetKey::Hub,
+            decor.hub,
+            describe,
+        );
+    }
     if !opts.hub_only {
         let frame = engine.frame();
         for (i, slot) in engine.slots().iter().enumerate() {
@@ -369,9 +376,13 @@ fn target(
     } else if r.clicked() {
         // AccessKit `Click` или Enter/Space на хабе в фокусе — без точки.
         // Enter/Space при текущей roving-цели относится к ней, не к хабу.
+        // Невидимый хаб (R9) сам ничего не делает: без roving-цели (и для
+        // AccessKit) клик пропадает.
         let accesskit = ui.input(|i| i.has_accesskit_action_request(id, Action::Click));
+        let focus_only = engine.decor().kind == HubKind::FocusOnly;
         match (key, opts.roving) {
             (TargetKey::Hub, Some(t)) if !accesskit => Some(t),
+            (TargetKey::Hub, _) if focus_only => None,
             _ => {
                 if accesskit && key != TargetKey::Hub {
                     pass.out.ak_clicks.push(key);
@@ -404,7 +415,7 @@ mod tests {
     use egui_test_rig::{Rig, ev};
 
     use super::*;
-    use crate::arrange::{OrbitArrangement, Params, scaled_style};
+    use crate::arrange::{Arrangement, HexRing, OrbitArrangement, Params, scaled_style};
     use crate::engine::frame::FrameInput;
     use crate::model::{Node, Radial, RadialId};
     use crate::state::RadialState;
@@ -427,6 +438,18 @@ mod tests {
         mem: &mut InputMemory,
         roving: Option<TargetKey>,
     ) -> Interactions {
+        run_on(ui, &OrbitArrangement, engine, mem, roving, true)
+    }
+
+    /// То же на раскладке `arr` с заданной фокусируемостью хаба.
+    fn run_on(
+        ui: &mut Ui,
+        arr: &dyn Arrangement,
+        engine: &mut Engine,
+        mem: &mut InputMemory,
+        roving: Option<TargetKey>,
+        hub_focusable: bool,
+    ) -> Interactions {
         let style = scaled_style(&RadialStyle::from_visuals(&Visuals::dark()), 480.0);
         let square = Rect::from_center_size(C, Vec2::splat(480.0));
         let params = Params {
@@ -437,26 +460,52 @@ mod tests {
             chip_bounds: square,
             list_bounds: square,
             pan: Vec2::ZERO,
+            positions: &[],
         };
         let (r, mut st, mut events) = (radial(), RadialState::default(), Vec::new());
         let fin = FrameInput::new(8, "");
-        let _ = engine.run(
-            &OrbitArrangement,
-            &params,
-            &r,
-            &mut st,
-            &fin,
-            &[],
-            &mut events,
-        );
+        let _ = engine.run(arr, &params, &r, &mut st, &fin, &[], &mut events);
         let opts = InputOptions {
             hub_only: false,
             enabled: true,
-            hub_focusable: true,
+            hub_focusable,
             roving,
             backdrop: None,
         };
         register(ui, None, engine, mem, inst(), &opts, &mut |_, _, _, _| {})
+    }
+
+    /// Невидимый хаб (R9): без фокусируемости не регистрируется; Enter на нём
+    /// в фокусе — к roving-цели, без неё — ничего (не `HubPress`).
+    #[test]
+    fn focus_only_hub_registers_when_focusable_and_forwards_enter() {
+        let hub_id = widget_id(inst(), TargetKey::Hub);
+        let fo = HexRing::focus_only();
+        // Нефокусируемый — виджета хаба нет.
+        let rig = Rig::new([600.0, 600.0]).warmed_up();
+        let (mut engine, mut mem) = (Engine::default(), InputMemory::default());
+        for _ in 0..2 {
+            let _ = rig.frame(vec![], |ui| {
+                let _ = run_on(ui, &fo, &mut engine, &mut mem, None, false);
+            });
+        }
+        assert!(rig.ctx().read_response(hub_id).is_none());
+
+        let b = TargetKey::Node(RadialId::new("b"));
+        for (roving, want) in [(None, vec![]), (Some(b), vec![Command::Activate(b)])] {
+            let rig = Rig::new([600.0, 600.0]).warmed_up();
+            let (mut engine, mut mem) = (Engine::default(), InputMemory::default());
+            let _ = rig.frame(vec![], |ui| {
+                let _ = run_on(ui, &fo, &mut engine, &mut mem, roving, true);
+                ui.memory_mut(|m| m.request_focus(hub_id));
+            });
+            assert!(rig.ctx().read_response(hub_id).is_some());
+            let mut got = Interactions::default();
+            let _ = rig.frame(ev::key(Key::Enter, Modifiers::NONE), |ui| {
+                got = run_on(ui, &fo, &mut engine, &mut mem, roving, true);
+            });
+            assert_eq!(got.cmds, want, "roving {roving:?}");
+        }
     }
 
     fn inst() -> Id {

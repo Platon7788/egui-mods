@@ -20,7 +20,7 @@ use egui::{Align2, Context, Id, Rect, Ui, UiBuilder, Vec2, vec2};
 use egui_mods_core::sanitize::{finite_or, non_negative_or, positive_or};
 
 use crate::RadialOutput;
-use crate::arrange::{self, Arrangement, Params};
+use crate::arrange::{self, Arrangement, HubKind, Params};
 use crate::engine::Engine;
 use crate::engine::a11y::{self, PanelRole};
 use crate::engine::command::Command;
@@ -322,6 +322,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
             hub_badge: self.core.hub.badge,
             hub_progress: self.core.hub.progress,
             list: inst.engine.list().is_some(),
+            focus_only_hub: inst.engine.decor().kind == HubKind::FocusOnly,
         };
         let io = input::register(
             pui,
@@ -408,11 +409,14 @@ pub(crate) fn panel<A: Clone>(
         chip_bounds: place.chip_bounds,
         list_bounds: place.list_bounds,
         pan: state.pan,
+        positions: &[],
     };
+    let arr = arrangement(opts.kind);
+    // Свободные слоты — у видов с позициями и `slots(true)` (R10).
     let fin = FrameInput::new(core.capacity, core.filter)
         .with_selection(core.selection)
-        .with_class(class);
-    let arr = arrangement(opts.kind);
+        .with_class(class)
+        .with_positions(arr.positions(&params), opts.slots);
     let p = Pass {
         ctx: &ctx,
         core,

@@ -18,7 +18,8 @@ use super::frame::{Frame, FrameInput, ItemKind, Target, TargetKey};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Command {
     /// Выбрать цель (клик, Enter/Space, AccessKit `Click`, конец удержания).
-    /// `Activate(TargetKey::Hub)` — то же, что [`Command::HubPress`].
+    /// `Activate(TargetKey::Hub)` — то же, что [`Command::HubPress`];
+    /// `Activate(TargetKey::Free(k))` — `RadialEvent::SlotRequested(k)`.
     Activate(TargetKey),
     /// Шаг значения на `delta` шагов (←/→, колесо при `wheel_step`, AccessKit
     /// Increment/Decrement).
@@ -79,6 +80,13 @@ pub(crate) fn apply<A: Clone>(
     let n0 = events.len();
     match cmd {
         Command::Activate(TargetKey::Hub) | Command::HubPress => hub_press(state, input, events),
+        // Свободный слот — только просьба приложению (R10): состояние не
+        // меняется; ключа нет в кадре (слот заняли) — ничего.
+        Command::Activate(key @ TargetKey::Free(pos)) => {
+            if frame.resolve_key(key).is_some() {
+                events.push(RadialEvent::SlotRequested(usize::from(pos)));
+            }
+        }
         Command::Activate(key) => {
             if let Some(t) = frame.resolve_key(key) {
                 activate(t, radial, frame, state, input.selection, events);

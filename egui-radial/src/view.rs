@@ -101,7 +101,7 @@ pub(crate) enum ViewKind {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViewOpts {
     pub(crate) kind: ViewKind,
-    #[expect(dead_code, reason = "читает кадр сотовых видов (следующие задачи)")]
+    /// Свободные слоты (`slots(true)` у сот, R10).
     pub(crate) slots: bool,
     #[expect(dead_code, reason = "читает кадр сотовых видов (следующие задачи)")]
     pub(crate) pan: bool,

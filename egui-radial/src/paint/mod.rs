@@ -92,6 +92,8 @@ const LABEL_MAX_W: f32 = 140.0;
 /// Тексты панели. Локализация — дело следующих этапов (Task 16 документирует).
 const TEXT_MORE: &str = "Ещё";
 const TEXT_BACK: &str = "К началу";
+/// Свободный слот сот (R10): строка состояния и подпись AccessKit.
+pub(crate) const TEXT_FREE_SLOT: &str = "Свободный слот";
 
 /// Комета: угол «откуда» и «куда» (накопленные, градусы) текущего перелёта.
 #[derive(Clone, Copy, Debug)]
@@ -718,7 +720,11 @@ fn paint_nodes<A>(
         if p <= 0.0 {
             continue;
         }
-        let key = item.id.map_or(TargetKey::Nav, TargetKey::Node);
+        // Свободные слоты — заглушки сотовых видов, не узлы кольца.
+        if matches!(item.kind, ItemKind::Free { .. }) {
+            continue;
+        }
+        let key = item.key();
         let f = item.flags;
         let on = matches!(item.kind, ItemKind::Nav { .. }) || f.enabled;
         let q = anim::spring_overshoot_with(p, t.spring);
@@ -727,7 +733,7 @@ fn paint_nodes<A>(
         let (c, _) = circle_of(slot.shape);
         let data = match item.kind {
             ItemKind::Node { index } => nodes.get(index).map(|nd| nd.data()),
-            ItemKind::Nav { .. } => None,
+            ItemKind::Nav { .. } | ItemKind::Free { .. } => None,
         };
         let live = match data {
             Some(d) => lm.see(
@@ -825,6 +831,8 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
                 badge_of(sc, pos, rr, Badge::Count(count), u, a);
             }
         }
+        // Не рисуется кольцом (см. `paint_nodes`).
+        ItemKind::Free { .. } => {}
         ItemKind::Node { .. } => {
             let Some(d) = np.data else {
                 return;
@@ -901,6 +909,7 @@ fn paint_label<A>(
                 TEXT_MORE
             }
         }
+        (ItemKind::Free { .. }, _) => TEXT_FREE_SLOT,
         (_, Some(d)) => d.label(),
         _ => "",
     };

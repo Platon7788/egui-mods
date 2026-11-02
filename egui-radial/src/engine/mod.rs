@@ -38,14 +38,14 @@ mod tests;
 
 use egui::{Pos2, Rect, Vec2};
 
-use crate::arrange::{self, Arrangement, Decor, ListAnchor, ListLayout, Params, Slot};
+use crate::arrange::{self, Arrangement, Decor, HubKind, ListAnchor, ListLayout, Params, Slot};
 use crate::geom::{Class, Shape};
 use crate::model::{Radial, RadialId};
 use crate::state::RadialState;
 
 use command::{Command, apply, snapshot};
 use events::RadialEvent;
-use frame::{Flags, Frame, FrameInput, Target, TargetKey};
+use frame::{Flags, Frame, FrameInput, ItemKind, Target, TargetKey};
 
 /// Чип, оставленный для анимации закрытия: id ребёнка (данные рисование
 /// берёт из модели по id — индексы могли сдвинуться), форма и признаки
@@ -77,6 +77,17 @@ pub(crate) struct Engine {
     list_scroll: f32,
     /// Узел, для которого ведётся прокрутка.
     list_parent: Option<RadialId>,
+    /// Позиции мест последней раскладки (`Item::pos` кадра) у раскладок с
+    /// позициями; пусто — место `i` в позиции `i`. Сначала узлы и циклический
+    /// узел, затем свободные слоты.
+    positions: Vec<u16>,
+    /// Заглушки незанятых позиций (`Arrangement::placeholders`).
+    placeholders: Vec<Shape>,
+    /// Класс размера последнего [`Self::run`] (список детей `Tiny` при
+    /// [`Self::relayout`]).
+    class: Class,
+    /// Вместимость страницы последнего [`Self::run`] (заглушки).
+    capacity: usize,
 }
 
 impl Default for Engine {
@@ -90,6 +101,7 @@ impl Default for Engine {
                     c: Pos2::ZERO,
                     r: 0.0,
                 },
+                kind: HubKind::Button,
             },
             closing: Vec::new(),
             closing_parent: None,
@@ -98,6 +110,10 @@ impl Default for Engine {
             list_anchor: None,
             list_scroll: 0.0,
             list_parent: None,
+            positions: Vec::new(),
+            placeholders: Vec::new(),
+            class: Class::Full,
+            capacity: 0,
         }
     }
 }
@@ -158,8 +174,16 @@ impl Engine {
         events: &mut Vec<RadialEvent<A>>,
     ) -> bool {
         let before = snapshot(state);
+        // Позиции — по раскладке (вход их не задаёт); вместимость не больше
+        // числа позиций.
+        let positions = arr.positions(params).min(usize::from(u16::MAX));
+        let mut capacity = input.capacity.min(arr.fit_capacity(params));
+        if positions > 0 {
+            capacity = capacity.min(positions);
+        }
         let input = FrameInput {
-            capacity: input.capacity.min(arr.fit_capacity(params)).max(1),
+            capacity: capacity.max(1),
+            positions,
             ..*input
         };
 
@@ -206,17 +230,48 @@ impl Engine {
             self.list_scroll = 0.0;
         }
 
-        // Раскладка по итоговому состоянию (свёрнутость — из кадра).
+        self.class = input.class;
+        self.capacity = input.capacity;
+        self.relayout(arr, params);
+        snapshot(state) != before
+    }
+
+    /// Разложить места, декор, заглушки и чипы (или список) по кадру
+    /// последнего [`Self::run`] — без сборки кадра и команд. Хвост
+    /// [`Self::run`]; тяга поля зовёт его сама со свежим сдвигом в том же
+    /// кадре (R7). Свёрнутость — из кадра.
+    pub(crate) fn relayout(&mut self, arr: &dyn Arrangement, params: &Params<'_>) {
+        self.positions.clear();
+        if arr.positions(params) > 0 {
+            self.positions
+                .extend(self.frame.items.iter().map(|it| it.pos));
+        }
+        // Занятые позиции — узлы и циклический (свободные слоты — в конце).
+        let used = self
+            .frame
+            .items
+            .iter()
+            .take_while(|it| !matches!(it.kind, ItemKind::Free { .. }))
+            .count()
+            .min(self.positions.len());
+        let capacity = self.capacity;
         let params = &Params {
             collapsed: self.frame.collapsed,
+            positions: &self.positions,
             ..*params
         };
         arr.layout(self.frame.items.len(), params, &mut self.slots);
         self.decor = arr.decor(params);
+        arr.placeholders(
+            &self.positions[..used],
+            capacity,
+            params,
+            &mut self.placeholders,
+        );
         self.list = None;
         self.list_anchor = None;
         match self.frame.open_slot.and_then(|i| self.slots.get(i)) {
-            Some(s) if input.class == Class::Tiny && !self.frame.chips.is_empty() => {
+            Some(s) if self.class == Class::Tiny && !self.frame.chips.is_empty() => {
                 let a = ListAnchor {
                     node: s.shape.bounds(),
                     center: params.center,
@@ -235,7 +290,6 @@ impl Engine {
             ),
             None => self.chip_shapes.clear(),
         }
-        snapshot(state) != before
     }
 
     /// Кадр последнего [`Self::run`].
@@ -255,6 +309,12 @@ impl Engine {
 
     pub(crate) fn decor(&self) -> &Decor {
         &self.decor
+    }
+
+    /// Заглушки незанятых позиций последней раскладки (пунктир сот).
+    #[cfg_attr(not(test), expect(dead_code, reason = "рисование сот — Task 6"))]
+    pub(crate) fn placeholders(&self) -> &[Shape] {
+        &self.placeholders
     }
 
     /// Чипы, закрывающиеся анимацией (после закрытия, сворачивания, смены
@@ -319,8 +379,9 @@ impl Engine {
     }
 
     /// Цель в точке `p` по точным формам: чипы (сверху), затем хаб, затем места
-    /// кольца. Свёрнутая панель отвечает только хабом; закрывающиеся чипы не
-    /// интерактивны.
+    /// кольца (свободные слоты — только те, что в кадре; заглушки — нет).
+    /// Свёрнутая панель отвечает только хабом; закрывающиеся чипы не
+    /// интерактивны. Хаб `HubKind::FocusOnly` не цель указателя (R9).
     #[must_use]
     pub(crate) fn resolve(&self, p: Pos2) -> Option<TargetKey> {
         let collapsed = self.frame.collapsed;
@@ -337,7 +398,7 @@ impl Engine {
         } else if !collapsed && let Some(j) = self.chip_shapes.iter().position(|s| s.contains(p)) {
             return Target::Chip(j).key(&self.frame);
         }
-        if self.decor.hub.contains(p) {
+        if self.decor.kind != HubKind::FocusOnly && self.decor.hub.contains(p) {
             return Some(TargetKey::Hub);
         }
         if collapsed {

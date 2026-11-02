@@ -18,11 +18,13 @@
 //! | с детьми | как вид | `expanded` | + Expand / Collapse |
 //! | с удержанием | как вид | после первого `Click` — описание «подтвердите» | `Click` дважды за 3 с |
 //! | циклический | `MenuItem` / `Button` | — | Click, Focus |
+//! | свободный слот | `Button` «Свободный слот» | — | Click, Focus |
 //! | хаб | `Button` | `expanded`, `active_descendant`, описание — статус (бейдж, прогресс) | Click (+ Focus) |
 //! | хаб popup | `Button` «Закрыть» | `active_descendant` (без `expanded`) | Click (+ Focus) |
+//! | невидимый хаб `HexField` (R9) | `Group` | `active_descendant` | Focus |
 //!
-//! «k из n» — `position_in_set` / `size_of_set` (кольцо — места страницы,
-//! чипы — дети раскрытого). `Focus` к узлу egui игнорирует (узел не
+//! «k из n» — `position_in_set` / `size_of_set` (кольцо — узлы и циклический
+//! узел страницы, без свободных слотов; чипы — дети раскрытого). `Focus` к узлу egui игнорирует (узел не
 //! `FOCUSABLE`): движок сам переводит roving и отдаёт фокус хабу; `Click`
 //! приходит как `Response::clicked` того же виджета.
 //!
@@ -33,6 +35,7 @@ use egui::accesskit::{Action, Node, Rect as AkRect, Role, Toggled};
 use egui::{Context, Event, Id, Rect, Ui};
 
 use crate::model::{Badge, Focus, NodeKind, Radial};
+use crate::paint::TEXT_FREE_SLOT;
 
 use super::Engine;
 use super::command::Command;
@@ -101,6 +104,9 @@ pub(crate) struct Describer<'r, 'a, A> {
     /// Дети раскрытого узла — списком класса `Tiny` (роль `Menu`, пункты
     /// меню).
     pub(crate) list: bool,
+    /// Хаб — невидимая остановка Tab (`HubKind::FocusOnly`, R9): роль
+    /// `Group` без `Click`.
+    pub(crate) focus_only_hub: bool,
 }
 
 /// Описание статуса хаба: «Счётчик: 3, Прогресс: 45 %»; `None` — статуса нет.
@@ -147,6 +153,16 @@ impl<A> Describer<'_, '_, A> {
             self.panel == PanelRole::Menu || (self.list && matches!(key, TargetKey::Chip(_)));
         let frame = self.frame;
         let item_role = if menu { Role::MenuItem } else { Role::Button };
+        if key == TargetKey::Hub && self.focus_only_hub {
+            n.set_role(Role::Group);
+            if self.hub_focusable {
+                n.add_action(Action::Focus);
+            }
+            if let Some(a) = self.active {
+                n.set_active_descendant(a.accesskit_id());
+            }
+            return;
+        }
         if key == TargetKey::Hub {
             n.set_role(Role::Button);
             if menu && !self.hub_only {
@@ -178,8 +194,20 @@ impl<A> Describer<'_, '_, A> {
         n.add_action(Action::Focus);
         match t {
             Target::Slot(i) => {
+                if let Some(ItemKind::Free { .. }) = frame.items.get(i).map(|it| it.kind) {
+                    n.set_role(Role::Button);
+                    n.set_label(TEXT_FREE_SLOT);
+                    n.add_action(Action::Click);
+                    return;
+                }
+                // Свободные слоты — в конце кадра и в «k из n» не входят.
+                let set = frame
+                    .items
+                    .iter()
+                    .filter(|it| !matches!(it.kind, ItemKind::Free { .. }))
+                    .count();
                 n.set_position_in_set(i + 1);
-                n.set_size_of_set(frame.items.len());
+                n.set_size_of_set(set);
             }
             Target::Chip(j) => {
                 n.set_position_in_set(j + 1);

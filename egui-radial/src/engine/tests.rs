@@ -713,6 +713,7 @@ fn params(st: &RadialStyle) -> Params<'_> {
         chip_bounds: Rect::from_min_size(Pos2::ZERO, Vec2::splat(480.0)),
         list_bounds: Rect::from_min_size(Pos2::ZERO, Vec2::splat(480.0)),
         pan: Vec2::ZERO,
+        positions: &[],
     }
 }
 
@@ -1161,4 +1162,470 @@ fn engine_frame_budget() {
             assert!(pct(0.5) <= 300.0, "кадр движка 64: {} мкс", pct(0.5));
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Позиции, свободные слоты, заглушки, хаб видов (этап 2, R10).
+// ---------------------------------------------------------------------------
+
+use crate::arrange::HubKind;
+
+/// `n` узлов-действий с id `n0..`.
+fn nodes(n: usize) -> Radial<'static, Act> {
+    let mut r = Radial::new();
+    for i in 0..n {
+        r.push(Node::new("узел", Act::N(i)).id(("n", i)));
+    }
+    r
+}
+
+fn positions(f: &Frame) -> Vec<u16> {
+    f.items.iter().map(|it| it.pos).collect()
+}
+
+/// Кадр движка с явным входом и параметрами.
+fn run_fin(
+    e: &mut Engine,
+    arr: &dyn Arrangement,
+    p: &Params<'_>,
+    r: &Radial<'_, Act>,
+    st: &mut RadialState,
+    fin: &FrameInput<'_>,
+    cmds: &[Command],
+) -> Vec<RadialEvent<Act>> {
+    let mut ev = Vec::new();
+    let _ = e.run(arr, p, r, st, fin, cmds, &mut ev);
+    ev
+}
+
+#[test]
+fn positions_fill_from_zero_and_nav_takes_last() {
+    let style = style480();
+    let p = params(&style);
+    let hex = HexRing::new();
+    assert_eq!(hex.positions(&p), 12);
+    let fin = FrameInput::new(12, "");
+    let mut e = Engine::default();
+
+    let mut st = RadialState::default();
+    run_fin(&mut e, &hex, &p, &nodes(5), &mut st, &fin, &[]);
+    assert_eq!(positions(e.frame()), [0, 1, 2, 3, 4]);
+    // Место `i` раскладки — клетка позиции элемента `i`.
+    assert_eq!(e.slots().len(), 5);
+
+    let mut st = RadialState::default();
+    run_fin(&mut e, &hex, &p, &nodes(20), &mut st, &fin, &[]);
+    let f = e.frame();
+    assert_eq!(f.items.len(), 12);
+    assert_eq!(positions(f), (0..12).collect::<Vec<u16>>());
+    assert!(matches!(f.items[11].kind, ItemKind::Nav { .. }));
+    assert!(
+        f.items[..11]
+            .iter()
+            .all(|it| matches!(it.kind, ItemKind::Node { .. }))
+    );
+
+    // Орбита позиций не знает: место `i` у элемента `i`, свободных нет.
+    let mut st = RadialState::default();
+    let orbit = FrameInput::new(8, "").with_positions(0, true);
+    run_fin(
+        &mut e,
+        &OrbitArrangement,
+        &p,
+        &nodes(5),
+        &mut st,
+        &orbit,
+        &[],
+    );
+    assert_eq!(OrbitArrangement.positions(&p), 0);
+    assert_eq!(positions(e.frame()), [0, 1, 2, 3, 4]);
+    assert_eq!(e.frame().items.len(), 5);
+    assert!(e.placeholders().is_empty());
+}
+
+#[test]
+fn slot_pins_place_node_on_requested_position() {
+    let r = ten();
+    let mut st = RadialState {
+        slots: vec![None, None, None, Some(nid(2).value())],
+        ..RadialState::default()
+    };
+    let mut f = Frame::default();
+    let mut ev = Vec::new();
+    let fin = FrameInput::new(12, "").with_positions(12, false);
+    f.build(&r, &mut st, &fin, &mut ev);
+    let at = |id: RadialId| f.items.iter().find(|it| it.id == Some(id)).map(|it| it.pos);
+    assert_eq!(at(nid(2)), Some(3));
+    assert_eq!(at(nid(0)), Some(0));
+    assert_eq!(at(nid(1)), Some(1));
+    assert_eq!(at(nid(3)), Some(2));
+    assert_eq!(at(nid(4)), Some(4));
+    assert_eq!(at(nid(9)), Some(9));
+    // Порядок элементов кадра — порядок видимости (не позиций).
+    assert_eq!(f.items[2].id, Some(nid(2)));
+    assert!(ev.is_empty());
+}
+
+#[test]
+fn slot_pins_survive_hostile_state() {
+    // 15 узлов, n5 скрыт: видимых 14, вместимость 12 → страница 0 — 11 узлов
+    // и циклический на позиции 11.
+    let mut r = Radial::new();
+    for i in 0..15 {
+        r.push(Node::new("узел", Act::N(i)).id(("n", i)).visible(i != 5));
+    }
+    let v = |i: usize| Some(nid(i).value());
+    let mut slots = vec![None; 21];
+    slots[0] = v(13); // узел другой страницы — игнор
+    slots[1] = v(5); // скрытый — игнор
+    slots[2] = v(7); // два слота на один id — меньший индекс
+    slots[6] = v(7);
+    slots[4] = Some(RadialId::new("нет такого").value()); // неизвестный → None
+    slots[11] = v(8); // позиция циклического — игнор
+    slots[20] = v(9); // ≥ capacity — игнор
+    let mut st = RadialState {
+        slots,
+        ..RadialState::default()
+    };
+    let mut f = Frame::default();
+    let mut ev = Vec::new();
+    let fin = FrameInput::new(12, "").with_positions(12, true);
+    f.build(&r, &mut st, &fin, &mut ev);
+    assert_eq!(st.slots[4], None, "clamp_to чистит неизвестный id");
+    assert_eq!(st.slots.len(), 21);
+    let got: Vec<(Option<RadialId>, u16)> = f
+        .items
+        .iter()
+        .filter(|it| !matches!(it.kind, ItemKind::Free { .. }))
+        .map(|it| (it.id, it.pos))
+        .collect();
+    let want = [
+        (Some(nid(0)), 0),
+        (Some(nid(1)), 1),
+        (Some(nid(2)), 3),
+        (Some(nid(3)), 4),
+        (Some(nid(4)), 5),
+        (Some(nid(6)), 6),
+        (Some(nid(7)), 2),
+        (Some(nid(8)), 7),
+        (Some(nid(9)), 8),
+        (Some(nid(10)), 9),
+        (Some(nid(11)), 10),
+        (None, 11),
+    ];
+    assert_eq!(got, want);
+    // Позиции уникальны и меньше вместимости (вместе со свободными).
+    let mut seen = [false; 12];
+    for it in &f.items {
+        let k = usize::from(it.pos);
+        assert!(k < 12, "{it:?}");
+        assert!(!seen[k], "повтор позиции {k}");
+        seen[k] = true;
+    }
+
+    // Меньшая вместимость: пины за её краем не действуют, мусорная длина
+    // `slots` не паникует.
+    let mut st = RadialState {
+        slots: vec![v(3); 1000],
+        ..RadialState::default()
+    };
+    let fin = FrameInput::new(5, "").with_positions(12, true);
+    f.build(&r, &mut st, &fin, &mut ev);
+    assert_eq!(positions(&f)[..5], [1, 2, 3, 0, 4], "n3 — на позиции 0");
+    assert!(f.items.iter().all(|it| it.pos < 5));
+}
+
+#[test]
+fn free_items_only_with_free_slots_and_emit_slot_requested() {
+    let style = style480();
+    let p = params(&style);
+    let hex = HexRing::new();
+    let r = nodes(5);
+    let mut e = Engine::default();
+
+    let mut st = RadialState::default();
+    let off = FrameInput::new(12, "");
+    run_fin(&mut e, &hex, &p, &r, &mut st, &off, &[]);
+    assert!(
+        e.frame()
+            .items
+            .iter()
+            .all(|it| !matches!(it.kind, ItemKind::Free { .. }))
+    );
+    assert_eq!(e.frame().resolve_key(TargetKey::Free(7)), None);
+
+    let on = FrameInput::new(12, "").with_positions(12, true);
+    run_fin(&mut e, &hex, &p, &r, &mut st, &on, &[]);
+    let f = e.frame();
+    let free: Vec<u16> = f
+        .items
+        .iter()
+        .filter_map(|it| match it.kind {
+            ItemKind::Free { pos } => {
+                assert_eq!(pos, it.pos);
+                assert_eq!(it.id, None);
+                Some(pos)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(free, (5..12).collect::<Vec<u16>>());
+    // Свободные — после узлов, у каждого своё место раскладки и ключ.
+    assert_eq!(e.slots().len(), 12);
+    assert_eq!(Target::Slot(7).key(f), Some(TargetKey::Free(7)));
+    assert_eq!(f.resolve_key(TargetKey::Free(7)), Some(Target::Slot(7)));
+    let c7 = e.slots()[7].shape.bounds().center();
+    assert_eq!(e.resolve(c7), Some(TargetKey::Free(7)));
+
+    let before = st.clone();
+    let ev = run_fin(
+        &mut e,
+        &hex,
+        &p,
+        &r,
+        &mut st,
+        &on,
+        &[Command::Activate(TargetKey::Free(7))],
+    );
+    assert_eq!(ev, [RadialEvent::SlotRequested(7)]);
+    assert_eq!(st, before, "состояние не меняется");
+    // Занятая позиция — не свободный слот: ключ пропадает без события.
+    let ev = run_fin(
+        &mut e,
+        &hex,
+        &p,
+        &r,
+        &mut st,
+        &on,
+        &[Command::Activate(TargetKey::Free(2))],
+    );
+    assert!(ev.is_empty());
+    // Шаг и раскрытие по свободному — ничего.
+    let ev = run_fin(
+        &mut e,
+        &hex,
+        &p,
+        &r,
+        &mut st,
+        &on,
+        &[
+            Command::Step {
+                target: TargetKey::Free(7),
+                delta: 1,
+            },
+            Command::Expand(TargetKey::Free(7)),
+        ],
+    );
+    assert!(ev.is_empty());
+    assert_eq!(st, before);
+}
+
+/// Выключенная панель: нажатие на свободный слот поглощается без команды.
+#[test]
+fn free_slot_click_on_disabled_panel_is_swallowed() {
+    use super::input::{InputMemory, InputOptions, register};
+    use egui::Modifiers;
+    use egui_test_rig::{Rig, ev};
+
+    let style = style480();
+    let p = params(&style);
+    let hex = HexRing::new();
+    let r = nodes(5);
+    let inst = egui::Id::unique("egui-radial.free-tests");
+    for enabled in [true, false] {
+        let rig = Rig::new([480.0, 480.0]).warmed_up();
+        let mut e = Engine::default();
+        let mut mem = InputMemory::default();
+        let mut st = RadialState::default();
+        let on = FrameInput::new(12, "").with_positions(12, true);
+        run_fin(&mut e, &hex, &p, &r, &mut st, &on, &[]);
+        let c7 = e.slots()[7].shape.bounds().center();
+        let opts = InputOptions {
+            hub_only: false,
+            enabled,
+            hub_focusable: false,
+            roving: None,
+            backdrop: None,
+        };
+        let mut io = Vec::new();
+        let mut hit = false;
+        for events in [vec![], ev::click(c7, Modifiers::NONE), vec![]] {
+            let _ = rig.frame(events, |ui| {
+                let got = register(ui, None, &e, &mut mem, inst, &opts, &mut |_, _, _, _| {});
+                io.extend(got.cmds);
+                hit |= got.press_hit;
+            });
+        }
+        assert!(hit, "нажатие поглощено панелью");
+        if enabled {
+            assert_eq!(io, [Command::Activate(TargetKey::Free(7))]);
+        } else {
+            assert!(io.is_empty(), "{io:?}");
+        }
+    }
+}
+
+#[test]
+fn free_items_ignore_filter_selection_and_first_match() {
+    let style = style480();
+    let p = params(&style);
+    let hex = HexRing::new();
+    let r = ten();
+    let mut e = Engine::default();
+    let mut st = RadialState::default();
+    // «Цель» — n7; страница одна (10 узлов, 12 позиций), свободные 10 и 11.
+    let fin = FrameInput::new(12, "цель").with_positions(12, true);
+    run_fin(&mut e, &hex, &p, &r, &mut st, &fin, &[]);
+    let f = e.frame();
+    assert_eq!(f.first_match, Some(nid(7)));
+    assert_eq!(f.match_count, 1);
+    let free: Vec<_> = f
+        .items
+        .iter()
+        .filter(|it| matches!(it.kind, ItemKind::Free { .. }))
+        .collect();
+    assert_eq!(free.len(), 2);
+    assert!(free.iter().all(|it| it.flags.dimmed && !it.flags.matched));
+    assert!(
+        free.iter()
+            .all(|it| !it.flags.selected && !it.flags.has_children)
+    );
+
+    // Без фильтра — не приглушены; выбор не меняется.
+    let fin = FrameInput::new(12, "")
+        .with_positions(12, true)
+        .with_selection(Selection::Persistent);
+    run_fin(&mut e, &hex, &p, &r, &mut st, &fin, &[]);
+    assert!(
+        e.frame()
+            .items
+            .iter()
+            .filter(|it| matches!(it.kind, ItemKind::Free { .. }))
+            .all(|it| !it.flags.dimmed)
+    );
+    st.select(nid(1));
+    let ev = run_fin(
+        &mut e,
+        &hex,
+        &p,
+        &r,
+        &mut st,
+        &fin,
+        &[Command::Activate(TargetKey::Free(10))],
+    );
+    assert_eq!(ev, [RadialEvent::SlotRequested(10)]);
+    assert_eq!(st.selected_id(), Some(nid(1)));
+    assert_eq!(st.open, None);
+    // Строка состояния свободного слота — своя подпись, без данных узла.
+    let f = e.frame();
+    let free_slot = f.resolve_key(TargetKey::Free(10));
+    assert_eq!(status(&r, f, free_slot).title, StatusTitle::FreeSlot);
+}
+
+#[test]
+fn placeholders_cover_unused_positions() {
+    let style = style480();
+    let p = params(&style);
+    let hex = HexRing::new();
+    let r = nodes(5);
+    let mut e = Engine::default();
+    let mut st = RadialState::default();
+    for free in [false, true] {
+        let fin = FrameInput::new(12, "").with_positions(12, free);
+        run_fin(&mut e, &hex, &p, &r, &mut st, &fin, &[]);
+        assert_eq!(e.placeholders().len(), 7, "free={free}");
+        // Заглушки — не на местах узлов.
+        for ph in e.placeholders() {
+            let c = ph.bounds().center();
+            for (it, s) in e.frame().items.iter().zip(e.slots()) {
+                if matches!(it.kind, ItemKind::Node { .. }) {
+                    assert!((s.shape.bounds().center() - c).length() > 1.0);
+                }
+            }
+        }
+    }
+
+    // `relayout` с другим сдвигом двигает места и заглушки, кадр тот же.
+    let items = e.frame().items.clone();
+    let slots0: Vec<Pos2> = e
+        .slots()
+        .iter()
+        .map(|s| s.shape.bounds().center())
+        .collect();
+    let ph0: Vec<Pos2> = e
+        .placeholders()
+        .iter()
+        .map(|s| s.bounds().center())
+        .collect();
+    let pan = vec2(30.0, -20.0);
+    let moved = Params { pan, ..p };
+    e.relayout(&hex, &moved);
+    assert_eq!(e.frame().items, items);
+    assert_eq!(e.slots().len(), slots0.len());
+    for (s, c0) in e.slots().iter().zip(&slots0) {
+        let d = s.shape.bounds().center() - *c0;
+        assert!((d - pan).length() < 1e-3, "{d:?}");
+    }
+    assert_eq!(e.placeholders().len(), ph0.len());
+    for (s, c0) in e.placeholders().iter().zip(&ph0) {
+        assert!((s.bounds().center() - *c0 - pan).length() < 1e-3);
+    }
+}
+
+#[test]
+fn not_collapsible_ignores_state_collapsed() {
+    let rb = with_box();
+    let mut st = RadialState {
+        collapsed: true,
+        ..RadialState::default()
+    };
+    st.set_open(Some(RadialId::new("box")));
+    let mut f = Frame::default();
+    let mut ev = Vec::new();
+    let fin = FrameInput::new(8, "").with_collapsible(false);
+    f.build(&rb, &mut st, &fin, &mut ev);
+    assert!(!f.collapsed);
+    assert_eq!(f.open, Some(RadialId::new("box")), "чипы не закрыты");
+    assert!(st.collapsed, "состояние приложения не трогается");
+    // По умолчанию сворачиваемая.
+    f.build(&rb, &mut st, &FrameInput::new(8, ""), &mut ev);
+    assert!(f.collapsed);
+}
+
+#[test]
+fn focus_only_hub_is_not_resolved() {
+    let style = style480();
+    let p = params(&style);
+    let r = nodes(5);
+    let center = p.center;
+    let mut e = Engine::default();
+    let mut st = RadialState::default();
+    let fin = FrameInput::new(12, "");
+    run_fin(&mut e, &HexRing::new(), &p, &r, &mut st, &fin, &[]);
+    assert_eq!(e.decor().kind, HubKind::Button);
+    assert_eq!(e.resolve(center), Some(TargetKey::Hub));
+
+    let fo = HexRing::focus_only();
+    run_fin(&mut e, &fo, &p, &r, &mut st, &fin, &[]);
+    assert_eq!(e.decor().kind, HubKind::FocusOnly);
+    let got = e.resolve(center);
+    assert!(
+        matches!(got, None | Some(TargetKey::Node(_) | TargetKey::Free(_))),
+        "{got:?}"
+    );
+    for q in grid(4.1) {
+        assert_ne!(e.resolve(q), Some(TargetKey::Hub), "{q:?}");
+    }
+    // Свёрнутая — тоже не хаб.
+    run_fin(
+        &mut e,
+        &fo,
+        &p,
+        &r,
+        &mut st,
+        &fin,
+        &[Command::ToggleCollapse],
+    );
+    assert!(e.frame().collapsed);
+    assert_eq!(e.resolve(center), None);
 }

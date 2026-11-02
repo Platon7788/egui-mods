@@ -6,7 +6,7 @@ use std::fmt;
 use egui::{Align2, Rect};
 
 use super::text::{TEXT_NO_VALUE, text, text_fmt};
-use super::{EDGE, Scene, TEXT_BACK, TEXT_MORE, mul};
+use super::{EDGE, Scene, TEXT_BACK, TEXT_FREE_SLOT, TEXT_MORE, mul};
 use crate::engine::controls::ValueText;
 use crate::engine::frame::{StatusLive, StatusTitle, status};
 use crate::geom::{Class, Shape};
@@ -58,6 +58,7 @@ pub(super) fn paint_status<A>(sc: &Scene<'_, '_, '_, '_, A>, chips: &[Shape], ex
         StatusTitle::Label(l) => l,
         StatusTitle::More { .. } => TEXT_MORE,
         StatusTitle::BackToStart { .. } => TEXT_BACK,
+        StatusTitle::FreeSlot => TEXT_FREE_SLOT,
         StatusTitle::None => TEXT_PICK,
     };
     let live = LiveText::of(&s.live, s.title, s.hint);

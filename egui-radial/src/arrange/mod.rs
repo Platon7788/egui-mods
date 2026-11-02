@@ -113,12 +113,37 @@ pub(crate) struct Slot {
     pub(crate) cell: Option<(i32, i32)>,
 }
 
-/// Декор раскладки: хаб. Трек кольца рисует `paint::paint_ring` сам (по
-/// радиусу кольца и стилю); трек сотовых раскладок появится вместе с ними
-/// (этап 2).
+/// Чем хаб раскладки является для ввода и рисования.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HubKind {
+    /// Кнопка (`Orbit`; кнопка-хаб `HexField` в классе `Hub`): нажатие
+    /// сворачивает панель или шлёт `HubClicked`.
+    Button,
+    /// Карточка `HexOrbit`: нажимается, как кнопка, и показывает строку
+    /// состояния.
+    #[expect(dead_code, reason = "раскладка HexOrbit — Task 4")]
+    Card,
+    /// Невидимая остановка Tab `HexField` (R9) на прямоугольнике центральной
+    /// клетки: не цель указателя (`Engine::resolve` её не отдаёт, клетка
+    /// зарегистрирована выше), регистрируется только фокусируемой; клик с
+    /// клавиатуры относится к roving-цели, без неё — ничего.
+    FocusOnly,
+}
+
+/// Декор раскладки: хаб и его вид. Трек кольца рисует `paint::paint_ring`
+/// сам (по радиусу кольца и стилю); треки сотовых видов — их рисование.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Decor {
     pub(crate) hub: Shape,
+    pub(crate) kind: HubKind,
+}
+
+/// Подсказка стрелкам от клавиатуры (память между нажатиями).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct NavHint {
+    /// «Столбец» ↑/↓ у поля сот (R11): x центра, с которого начали ходить
+    /// по вертикали, в координатах поля без сдвига.
+    pub(crate) column_x: Option<f32>,
 }
 
 /// Вход раскладки.
@@ -142,9 +167,17 @@ pub(crate) struct Params<'s> {
     /// `show`/`show_in`/popup, `Host` у HUD — список не обрезается узкой
     /// панелью и не выходит за рамку.
     pub(crate) list_bounds: Rect,
-    /// Сдвиг поля (`HexField`; `Orbit` и `HexRing` не используют).
-    #[expect(dead_code, reason = "HexField — этап 2")]
+    /// Сдвиг поля (`HexField`, тестовая `HexRing`; `Orbit` не использует).
+    #[cfg_attr(not(test), expect(dead_code, reason = "раскладка HexField — Task 4"))]
     pub(crate) pan: Vec2,
+    /// Позиции мест у раскладок с фиксированной сеткой
+    /// ([`Arrangement::positions`] > 0): место `i` стоит в клетке
+    /// `positions[i]`. Пусто — место `i` в позиции `i` (кольцо орбиты).
+    /// Позиция может оказаться вне сетки (мест больше, чем клеток, —
+    /// вырожденный диаметр): такое место раскладка кладёт как сочтёт нужным,
+    /// но кладёт (место `i` ↔ элемент кадра `i`).
+    #[cfg_attr(not(test), expect(dead_code, reason = "раскладки сот — Task 4"))]
+    pub(crate) positions: &'s [u16],
 }
 
 impl Params<'_> {
@@ -170,11 +203,37 @@ pub(crate) trait Arrangement {
     /// Хаб.
     fn decor(&self, p: &Params<'_>) -> Decor;
 
+    /// Число фиксированных позиций (клеток сетки, R10); `0` — кольцо без
+    /// позиций (место `i` — элемент кадра `i`, свободных слотов нет).
+    fn positions(&self, _p: &Params<'_>) -> usize {
+        0
+    }
+
+    /// Заглушки (пунктир) незанятых позиций: `used` — позиции узлов и
+    /// циклического узла, `capacity` — вместимость страницы. Какие позиции
+    /// показывать (все или `< capacity`), решает вид. `out` очищается.
+    fn placeholders(&self, _used: &[u16], _capacity: usize, _p: &Params<'_>, out: &mut Vec<Shape>) {
+        out.clear();
+    }
+
     /// Куда ведёт стрелка `dir` от места `i`. По умолчанию — кольцо в порядке
     /// обхода: ←/↑ назад, →/↓ вперёд (по кругу), Home/End — края; чипов
-    /// стрелки не касаются (`IntoChips`/`OutOfChips` — у колеса).
-    fn neighbor(&self, slots: &[Slot], i: usize, dir: Dir) -> Nav {
+    /// стрелки не касаются (`IntoChips`/`OutOfChips` — у колеса). `hint` —
+    /// память клавиатуры (столбец ↑/↓ у поля сот); кольцо её не читает.
+    fn neighbor(&self, slots: &[Slot], i: usize, dir: Dir, _hint: NavHint) -> Nav {
         ring_neighbor(slots, i, dir).map_or(Nav::None, Nav::Slot)
+    }
+}
+
+/// Порядок обхода места `i` по позициям: ранг `positions[i]` среди
+/// `positions[..n]` (перестановка `0..n` при уникальных позициях). Пустые
+/// позиции — порядок `i`.
+#[cfg_attr(not(test), expect(dead_code, reason = "раскладки сот — Task 4"))]
+#[must_use]
+pub(crate) fn order_by_position(positions: &[u16], n: usize, i: usize) -> usize {
+    match positions.get(i) {
+        Some(&p) => positions.iter().take(n).filter(|&&q| q < p).count(),
+        None => i,
     }
 }
 
@@ -466,16 +525,19 @@ impl Arrangement for OrbitArrangement {
                 c: p.center,
                 r: p.style.hub_size * 0.5,
             },
+            kind: HubKind::Button,
         }
     }
 }
 
-/// Тестовая раскладка: соты на кольце `ring(2)` (12 мест), хаб —
-/// шестигранник `1.75·S`. Проверяет, что движок не завязан на круг.
+/// Тестовая раскладка: соты на кольце `ring(2)` (12 мест и 12 позиций), хаб
+/// — шестигранник `1.75·S` (кнопка или невидимая остановка Tab). Проверяет,
+/// что движок не завязан на круг; сдвиг `pan` двигает всё.
 #[cfg(test)]
 #[derive(Clone, Debug)]
 pub(crate) struct HexRing {
     cells: Vec<(i32, i32)>,
+    hub: HubKind,
 }
 
 #[cfg(test)]
@@ -483,7 +545,24 @@ impl HexRing {
     pub(crate) fn new() -> Self {
         Self {
             cells: geom::ring(2),
+            hub: HubKind::Button,
         }
+    }
+
+    /// Хаб — невидимая остановка Tab (как у `HexField`).
+    pub(crate) fn focus_only() -> Self {
+        Self {
+            hub: HubKind::FocusOnly,
+            ..Self::new()
+        }
+    }
+
+    fn hex(&self, pos: usize, p: &Params<'_>) -> Option<(Pos2, (i32, i32))> {
+        let &(q, r) = self.cells.get(pos)?;
+        Some((
+            p.center + p.pan + geom::axial_to_px(q, r, p.style.hex_size),
+            (q, r),
+        ))
     }
 }
 
@@ -493,12 +572,21 @@ impl Arrangement for HexRing {
         self.cells.len()
     }
 
+    fn positions(&self, _p: &Params<'_>) -> usize {
+        self.cells.len()
+    }
+
     fn layout(&self, n: usize, p: &Params<'_>, out: &mut Vec<Slot>) {
         out.clear();
         let s = p.style.hex_size;
-        for (i, &(q, r)) in self.cells.iter().take(n).enumerate() {
-            let off = geom::axial_to_px(q, r, s);
-            let c = p.center + off;
+        let center = p.center + p.pan;
+        for i in 0..n {
+            let pos = p.positions.get(i).map_or(i, |&k| usize::from(k));
+            // Конечная раскладка: позиции вне кольца не кладутся (мест меньше).
+            let Some((c, cell)) = self.hex(pos, p) else {
+                break;
+            };
+            let off = c - center;
             let angle = off.y.atan2(off.x).to_degrees();
             out.push(Slot {
                 shape: Shape::Hex { c, s },
@@ -508,12 +596,12 @@ impl Arrangement for HexRing {
                     align: Align2::CENTER_TOP,
                 },
                 chip: ChipAnchor {
-                    center: p.center,
+                    center,
                     radius: p.style.chip_radius,
                     angle,
                 },
-                order: i,
-                cell: Some((q, r)),
+                order: order_by_position(p.positions, n, i),
+                cell: Some(cell),
             });
         }
     }
@@ -522,9 +610,23 @@ impl Arrangement for HexRing {
         let s = p.style.hex_size;
         Decor {
             hub: Shape::Hex {
-                c: p.center,
+                c: p.center + p.pan,
                 s: 1.75 * s,
             },
+            kind: self.hub,
+        }
+    }
+
+    fn placeholders(&self, used: &[u16], _capacity: usize, p: &Params<'_>, out: &mut Vec<Shape>) {
+        out.clear();
+        let s = p.style.hex_size;
+        for pos in 0..self.cells.len() {
+            if used.iter().any(|&u| usize::from(u) == pos) {
+                continue;
+            }
+            if let Some((c, _)) = self.hex(pos, p) {
+                out.push(Shape::Hex { c, s });
+            }
         }
     }
 }
@@ -549,6 +651,7 @@ mod tests {
             chip_bounds: Rect::from_center_size(pos2(300.0, 200.0), Vec2::splat(d)),
             list_bounds: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)),
             pan: Vec2::ZERO,
+            positions: &[],
         }
     }
 
@@ -708,22 +811,40 @@ mod tests {
                 let mut i = 0;
                 for _ in 0..n {
                     seen[i] = true;
-                    let next = match a.neighbor(&out, i, Dir::Right) {
+                    let next = match a.neighbor(&out, i, Dir::Right, NavHint::default()) {
                         Nav::Slot(s) => s,
                         other => panic!("{other:?}"),
                     };
-                    assert_eq!(a.neighbor(&out, next, Dir::Left), Nav::Slot(i));
-                    assert_eq!(a.neighbor(&out, i, Dir::Down), Nav::Slot(next));
+                    assert_eq!(
+                        a.neighbor(&out, next, Dir::Left, NavHint::default()),
+                        Nav::Slot(i)
+                    );
+                    assert_eq!(
+                        a.neighbor(&out, i, Dir::Down, NavHint::default()),
+                        Nav::Slot(next)
+                    );
                     i = next;
                 }
                 assert_eq!(i, 0, "n={n}: круг замкнулся");
                 assert!(seen.iter().all(|&s| s), "n={n}: обойдены все");
-                assert_eq!(a.neighbor(&out, n / 2, Dir::Home), Nav::Slot(0));
-                assert_eq!(a.neighbor(&out, 0, Dir::End), Nav::Slot(n - 1));
-                assert_eq!(a.neighbor(&out, 0, Dir::Up), Nav::Slot(n - 1));
-                assert_eq!(a.neighbor(&out, n, Dir::Right), Nav::None);
+                assert_eq!(
+                    a.neighbor(&out, n / 2, Dir::Home, NavHint::default()),
+                    Nav::Slot(0)
+                );
+                assert_eq!(
+                    a.neighbor(&out, 0, Dir::End, NavHint::default()),
+                    Nav::Slot(n - 1)
+                );
+                assert_eq!(
+                    a.neighbor(&out, 0, Dir::Up, NavHint::default()),
+                    Nav::Slot(n - 1)
+                );
+                assert_eq!(
+                    a.neighbor(&out, n, Dir::Right, NavHint::default()),
+                    Nav::None
+                );
             }
-            assert_eq!(a.neighbor(&[], 0, Dir::Home), Nav::None);
+            assert_eq!(a.neighbor(&[], 0, Dir::Home, NavHint::default()), Nav::None);
         }
     }
 
