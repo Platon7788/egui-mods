@@ -292,6 +292,25 @@ are smaller and paler in glyph and label, but keep fill and outline. Chips of a
 `HexField` on a circle of `|c| + 80` around the shifted field centre, and move
 with the field.
 
+**Chamfered chips.** Chips of both honeycomb views are chamfered pills: a
+rectangle as tall as the `Orbit` pill (`chip_h`) whose four corners are cut at
+45° (each leg 0.3 of the height, the same cut at any width), with straight
+vertical ends. The width follows the content - label (an indicator is sized for
+"100 %"), glyph or switch mark, badge - between 2.5 and 6 heights; a longer label
+gets an ellipsis and its full title stays in the status line or hub card. A
+stepper keeps the fixed `chip_w` (its value changes on every step, the chip must
+not move under the pointer). Neighbours on the arc never overlap: each next chip
+takes the smallest step of at least `chip_spread_deg` that clears the previous
+one, so wide chips at the top and bottom of the arc spread further apart.
+Everything stays inside the cuts (ink at least 1.5 pt from the outline); the
+badge sits inside the top-right corner; progress, the indicator value and
+`hold_to_confirm` run along the outline (from the middle of the top edge,
+clockwise, 2.75 pt inside the edge, like the cells); focus is a 1 px ring inside;
+nothing - no filter halo either - is drawn outside the shape. The hit area is the
+exact shape: the cut corners of the bounding box do not trigger the chip (a cell
+under them gets the press, empty space absorbs it, as the corners of a round
+node's square do). Chips of `Orbit` and the `Tiny` list rows are unchanged.
+
 **Selection, progress and focus.** Progress (or a gauge) above zero is the only
 accent line of a node, cell or chip: a selected or filter-matched one then shows
 the accent glyph and a calm neutral outline (`line` mixed with `fg` at 35 %);
@@ -619,8 +638,9 @@ first one arms it and the description asks for confirmation).
 
 `Node::hold_to_confirm(duration)` (off by default): a click or a shortcut does
 not run the action; holding the mouse button, or Enter/Space on the roving node,
-does. A ring (a bar for a chip) fills inside the shape; `HoldProgress` is sent in
-steps of 1/20, and at the end `HoldProgress { t: 1.0 }` and the action. It is
+does. A ring (a bar for an `Orbit` chip, the outline for a honeycomb chip) fills
+inside the shape; `HoldProgress` is sent in steps of 1/20, and at the end
+`HoldProgress { t: 1.0 }` and the action. It is
 cancelled (`HoldCancelled`) by release (checked before the time runs out: a
 button released in the frame the time is up does not fire), window focus loss,
 the pointer leaving the window or the shape, Esc, disabling, collapsing, a page

@@ -897,6 +897,11 @@ fn run_hex_chips(field: bool, sc: HexSc, n: usize, whole: bool, chips: usize) ->
                         .size(Size::Fixed(D))
                         .filter(filter)
                         .pan(sc == HexSc::Pan)
+                        // Чипы — без лупы: указатель ходит между чипами и сотами,
+                        // лупа то растёт, то гаснет, и подписи сот промежуточных
+                        // кеглей не попадают в кэш галлей (предел лупы, не чипов;
+                        // RADIAL-PERF §12) — здесь меряется цена самих чипов.
+                        .lens(sc != HexSc::Chips)
                         .show_in(ui, rect, &r, state);
                 } else {
                     let _ = HexOrbit::new("hex-bench")
