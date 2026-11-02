@@ -3,8 +3,9 @@
 //! регистрации виджетов, разрешения нажатия, удержания и AccessKit.
 //!
 //! - [`timing`] — доли анимаций кадра из `animate_*` контекста (раскрытие —
-//!   `animate_bool`, страница и чипы — свои значения с перезапуском при
-//!   смене страницы или раскрытого узла). Кадр размещения зовёт её дважды:
+//!   `animate_bool`, страница — своё значение с перезапуском при смене
+//!   страницы; открытие чипов — локальный переход `anim::Tween`, A2).
+//!   Кадр размещения зовёт её дважды:
 //!   до регистрации (кадр движка до команд указателя) и в рисовании (после
 //!   них); перезапуск, уже сделанный в этом проходе, второй вызов не
 //!   повторяет и значение не перечитывает — оба вызова видят одно время.
@@ -13,6 +14,9 @@
 //!   масштаб `0,2 + 0,8·q` у узла), доля появления `p`. Цель **показана**,
 //!   пока `p > 0` (полупрозрачная видимая — тоже: она поглощает ввод);
 //!   нулевая — не видна и указателю не цель.
+//! - [`ChipFx`] — переходы чипов по ключу (A2): уходящий гаснет на месте с
+//!   показанной в момент перехвата позы, вернувшийся ключ — та же запись,
+//!   не больше [`MAX_EXITS`] уходящих.
 //! - [`Presentation`] — позы целей кадра (буфер движка, без выделений в
 //!   простое); [`Seen`] — снимок показанного изображения прошлого прохода
 //!   (ключ цели и форма): по нему разрешаются нажатие, наведение и удержание
@@ -26,8 +30,9 @@ use egui::{Id, Pos2, Rect, Vec2};
 
 use crate::anim;
 use crate::arrange::{LIST_ROW_GAP, LIST_ROW_H, ListLayout};
-use crate::engine::frame::{Frame, TargetKey};
+use crate::engine::frame::{Flags, Frame, TargetKey};
 use crate::geom::{self, Class, Shape};
+use crate::model::RadialId;
 use crate::style::RadialStyle;
 use crate::view::ViewKind;
 
@@ -36,6 +41,14 @@ use crate::view::ViewKind;
 const RING_K: f32 = 0.9 / 0.55;
 const CHIP_K: f32 = 0.45 / 0.55;
 const CHIP_STAGGER_K: f32 = 45.0 / 40.0;
+/// Гашение уходящего (и возврат вернувшегося) чипа — 0,18 с при 0,55 с у
+/// узлов (A2; параметр вида, не измеренный оптимум).
+const EXIT_K: f32 = 0.18 / 0.55;
+/// Непрозрачность чипа по доле появления: `min(1, 2,5·p)`.
+pub(crate) const CHIP_ALPHA_K: f32 = 2.5;
+/// Наибольшее число одновременно уходящих чипов экземпляра (A2): при
+/// переполнении старейшие уходы завершаются досрочно.
+pub(crate) const MAX_EXITS: usize = 64;
 /// Ступенька вылета сот поля — доля ступеньки узлов (макет `V.field`: 14 мс
 /// на клетку при 40 мс у орбиты).
 const FIELD_STAGGER_K: f32 = 14.0 / 40.0;
@@ -62,11 +75,17 @@ pub(crate) struct Timing {
     /// Открытие чипов 0..=1 и доля одного чипа.
     pub(crate) chips: f32,
     pub(crate) chip_per: f32,
-    /// Закрытие прошлых чипов (1 → 0) и доля одного чипа.
-    pub(crate) closing: f32,
-    pub(crate) closing_per: f32,
     /// Сила пружины чипов.
     pub(crate) chip_spring: f32,
+    /// Значение перехода чипов, действовавшего до этого вызова, в момент
+    /// [`Self::now`] (по его длительности): поза уходящих чипов в момент
+    /// перехвата (A2). Без смены раскрытого — то же, что `chips`.
+    pub(crate) depart: f32,
+    /// Время кадра (`InputState::time`).
+    pub(crate) now: f64,
+    /// Гашение уходящего и возврат вернувшегося чипа, с (`0` — без
+    /// анимации: сразу).
+    pub(crate) exit_secs: f32,
 }
 
 impl Timing {
@@ -84,9 +103,10 @@ impl Timing {
             spring: 1.0,
             chips: 1.0,
             chip_per: 1.0,
-            closing: 0.0,
-            closing_per: 1.0,
             chip_spring: 1.0,
+            depart: 1.0,
+            now: 0.0,
+            exit_secs: 0.0,
         }
     }
 }
@@ -108,18 +128,19 @@ pub(crate) struct TimingInput<'s> {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct TimingMemory {
     /// Раскрытый узел, для которого запущено открытие чипов.
-    chip_parent: Option<crate::model::RadialId>,
-    /// Узел, чьи чипы закрываются (повторное раскрытие продолжает с их доли).
-    closing_parent: Option<crate::model::RadialId>,
-    /// Доля открытия чипов, показанная в прошлом вызове.
-    chip_shown: f32,
+    chip_parent: Option<RadialId>,
+    /// Открытие чипов раскрытого узла (A2: локальный переход — значение
+    /// прежнего перехода нужно в момент перехвата) и его длительность в
+    /// прошлом вызове.
+    chips: anim::Tween,
+    chips_secs: f32,
     /// Страница, для которой запущен вылет узлов.
     page: Option<usize>,
     /// Значения, уже прочитанные (или перезапущенные) в этом проходе.
     /// Повторный вызов в том же проходе берёт их, а не перечитывает анимацию:
     /// `animate_value` сразу после перезапуска дал бы долю на полкадра
     /// дальше — раскладка регистрации и рисования разошлись бы; перезапуск
-    /// по смене страницы или раскрытого узла делается и поверх них.
+    /// по смене страницы делается и поверх них.
     restarts: Restarts,
 }
 
@@ -129,8 +150,6 @@ struct Restarts {
     /// Цель и доля раскрытия, прочитанные в этом проходе.
     expand: Option<(bool, f32)>,
     page: Option<f32>,
-    chips: Option<f32>,
-    closing: Option<f32>,
 }
 
 /// `Id` анимации раскрытия экземпляра (popup сбрасывает её при открытии).
@@ -155,17 +174,15 @@ pub(crate) fn visible_rows(l: &ListLayout) -> usize {
     (v as usize).saturating_add(1).max(1)
 }
 
-/// Доли анимаций кадра: раскрытие (одно значение), смена страницы, чипы
-/// (открытие и закрытие — свои значения). `slots` — число мест раскладки,
-/// `list` — список детей класса `Tiny`, `closing` — число закрывающихся
-/// чипов.
+/// Доли анимаций кадра: раскрытие (одно значение), смена страницы,
+/// открытие чипов. `slots` — число мест раскладки, `list` — список детей
+/// класса `Tiny`.
 pub(crate) fn timing(
     ctx: &egui::Context,
     inp: &TimingInput<'_>,
     frame: &Frame,
     slots: usize,
     list: Option<&ListLayout>,
-    closing_chips: usize,
     mem: &mut TimingMemory,
 ) -> Timing {
     let st = inp.style;
@@ -232,55 +249,23 @@ pub(crate) fn timing(
     let open_span = span(list.map_or(frame.chips.len(), |l| {
         frame.chips.len().min(visible_rows(l))
     }));
-    let close_span = span(closing_chips);
-    let open_id = inp.instance.with("egui-radial.chips");
-    let close_id = inp.instance.with("egui-radial.chips.close");
-    let mut closing = match mem.restarts.closing {
-        Some(v) => v,
-        None => {
-            let v = ctx.animate_value_with_time(close_id, 0.0, secs(close_span));
-            mem.restarts.closing = Some(v);
-            v
-        }
-    };
-    let chips = if frame.open == mem.chip_parent {
-        match mem.restarts.chips {
-            Some(v) => v,
-            None => {
-                // Ничего не раскрыто — значение стоит в нуле (кадров не просит).
-                let to = if frame.open.is_some() { 1.0 } else { 0.0 };
-                let v = ctx.animate_value_with_time(open_id, to, secs(open_span));
-                mem.restarts.chips = Some(v);
-                v
-            }
-        }
-    } else {
-        // Повторное раскрытие закрывающегося узла продолжает с его доли;
-        // иначе новые чипы — с нуля (не с «зеркала» прошлых).
-        let reopen = frame.open.is_some() && frame.open == mem.closing_parent;
-        let start = if reopen { closing } else { 0.0 };
-        // Прошлые чипы закрываются с той доли, что успели показать; список
-        // класса `Tiny` закрывается сразу (закрывающихся нет) — без пустой
-        // анимации и её кадров.
-        let from = if mem.chip_parent.is_some() && closing_chips > 0 {
-            mem.chip_shown
-        } else {
-            0.0
-        };
-        closing = restart(ctx, close_id, from, 0.0, secs(close_span));
-        mem.restarts.closing = Some(closing);
-        mem.closing_parent = mem.chip_parent;
+    let open_secs = secs(open_span);
+    let (now, pdt) = ctx.input(|i| (i.time, i.predicted_dt));
+    // Значение прежнего перехода в момент `now` — до перезапуска (A2).
+    let depart = mem.chips.get(now, pdt, mem.chips_secs);
+    if frame.open != mem.chip_parent {
+        // Новый раскрытый узел — чипы с нуля; уходящие прошлые и
+        // вернувшиеся ключи ведёт `ChipFx` (A2), не это значение.
         mem.chip_parent = frame.open;
-        let v = if frame.open.is_some() {
-            restart(ctx, open_id, start, 1.0, secs(open_span))
-        } else {
-            // Раскрывать нечего — без анимации (и её кадров).
-            restart(ctx, open_id, 0.0, 0.0, 0.0)
-        };
-        mem.restarts.chips = Some(v);
-        v
-    };
-    mem.chip_shown = if frame.open.is_some() { chips } else { 0.0 };
+        let to = if frame.open.is_some() { 1.0 } else { 0.0 };
+        mem.chips.restart(0.0, to, now);
+    }
+    // Ничего не раскрыто — значение стоит в нуле (кадров не просит).
+    let chips = mem.chips.get(now, pdt, open_secs);
+    mem.chips_secs = open_secs;
+    if chips != mem.chips.target() {
+        ctx.request_repaint();
+    }
 
     Timing {
         expand,
@@ -291,9 +276,10 @@ pub(crate) fn timing(
         spring: anim::spring_strength(a),
         chips,
         chip_per: chip_secs / open_span,
-        closing,
-        closing_per: chip_secs / close_span,
         chip_spring: anim::spring_strength(chip_secs),
+        depart,
+        now,
+        exit_secs: secs(a * EXIT_K),
     }
 }
 
@@ -310,13 +296,22 @@ pub(crate) struct Pose {
     pub(crate) q: f32,
     /// Масштаб вылета (значок, бейдж).
     pub(crate) scale: f32,
+    /// Множитель непрозрачности поверх доли появления: гашение уходящего
+    /// и возврат вернувшегося чипа (A2); у остальных `1`.
+    pub(crate) fade: f32,
 }
 
 impl Pose {
     /// Показана (рисуется и поглощает ввод).
     #[must_use]
     pub(crate) fn shown(&self) -> bool {
-        self.p > 0.0
+        self.p > 0.0 && self.fade > 0.0
+    }
+
+    /// Непрозрачность чипа: `min(1, 2,5·p)·fade`.
+    #[must_use]
+    pub(crate) fn chip_alpha(&self) -> f32 {
+        (self.p.max(0.0) * CHIP_ALPHA_K).min(1.0) * self.fade.max(0.0)
     }
 }
 
@@ -367,6 +362,7 @@ pub(crate) fn slot_pose(t: &Timing, i: usize, n: usize, center: Pos2, shape: Sha
         p,
         q,
         scale,
+        fade: 1.0,
     }
 }
 
@@ -394,6 +390,7 @@ pub(crate) fn chip_pose(p: f32, from: Pos2, shape: Shape, square: Rect, spring: 
         p: p.max(0.0),
         q,
         scale,
+        fade: 1.0,
     }
 }
 
@@ -404,12 +401,222 @@ pub(crate) fn row_visible(row: Rect, viewport: Rect) -> bool {
     row.bottom() > viewport.top() && row.top() < viewport.bottom()
 }
 
+/// Чип кадра для [`ChipFx`]: ключ, признаки, конечная форма.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ChipKey {
+    pub(crate) id: RadialId,
+    pub(crate) flags: Flags,
+    pub(crate) shape: Shape,
+}
+
+/// Переход одного чипа: снимок показанной позы и момент перехвата.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Snap {
+    id: RadialId,
+    flags: Flags,
+    pose: Pose,
+    t0: f64,
+}
+
+/// Переходы чипов по устойчивому ключу (`RadialId`, A2, спека §7.5).
+///
+/// - Уходящий чип (ключа нет в новом составе) — снимок **фактически
+///   показанной** позы в момент перехвата (центр, размер, масштаб,
+///   непрозрачность — тем же вычислителем и тем же временем, что дал бы
+///   кадр без перехвата: `x_new(τ) = x_old(τ)`), затем гашение на месте
+///   `α(t) = α_τ·(1 − E(v))`, `E(v) = 3v² − 2v³`, `v = (t − τ)/T_exit`.
+///   Невидимый в момент перехвата (`α_τ = 0`) не заводится.
+/// - Вернувшийся ключ — та же запись (без копии-призрака): от показанной
+///   сейчас позы к конечной за `T_exit` по `E`; easing к уже смягчённой
+///   доле повторно не применяется (поза — функция времени записи).
+/// - Одновременно уходящих — не больше [`MAX_EXITS`]: при переполнении
+///   старейшие уходы завершаются досрочно (предел качества анимации, не
+///   точное решение: `N ≈ λ·m·T_exit`).
+/// - Список детей класса `Tiny` закрывается сразу (как меню): ни уходов,
+///   ни возвратов; `T_exit = 0` (`animate(false)`) — то же.
+///
+/// Кадры просят, пока есть хоть один переход ([`Self::active`]).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ChipFx {
+    /// Состав и параметры позы прошлого [`Self::update`].
+    prev: Vec<ChipKey>,
+    prev_from: Pos2,
+    prev_per: f32,
+    prev_spring: f32,
+    prev_square: Option<Rect>,
+    prev_list: bool,
+    exits: Vec<Snap>,
+    returns: Vec<Snap>,
+}
+
+/// Поза уходящего в момент `now`: на месте, непрозрачность гаснет.
+fn exit_pose(e: &Snap, now: f64, secs: f32) -> Pose {
+    let v = ((now - e.t0) as f32 / secs).clamp(0.0, 1.0);
+    Pose {
+        fade: e.pose.fade * (1.0 - anim::smoothstep(v)),
+        ..e.pose
+    }
+}
+
+/// Конечная поза чипа с формой `shape`.
+fn settled(shape: Shape) -> Pose {
+    Pose {
+        shape,
+        p: 1.0,
+        q: 1.0,
+        scale: 1.0,
+        fade: 1.0,
+    }
+}
+
+/// Поза между `a` и `b` при доле `e` (уже смягчённой): форма, масштаб и
+/// непрозрачность — линейно.
+fn blend(a: Pose, b: Pose, e: f32) -> Pose {
+    let lerp = |x: f32, y: f32| x + (y - x) * e;
+    let shape = match (a.shape, b.shape) {
+        (Shape::Pill { rect: ra, r: rra }, Shape::Pill { rect: rb, r: rrb }) => Shape::Pill {
+            rect: Rect::from_center_size(
+                ra.center().lerp(rb.center(), e),
+                ra.size() + (rb.size() - ra.size()) * e,
+            ),
+            r: lerp(rra, rrb),
+        },
+        (_, s) => s,
+    };
+    Pose {
+        shape,
+        p: 1.0,
+        q: lerp(a.q, b.q),
+        scale: lerp(a.scale, b.scale),
+        fade: lerp(a.chip_alpha(), b.chip_alpha()),
+    }
+}
+
+/// Поза вернувшегося в момент `now`.
+fn return_pose(r: &Snap, target: Pose, now: f64, secs: f32) -> Pose {
+    let u = (now - r.t0) as f32 / secs;
+    blend(r.pose, target, anim::smoothstep(u))
+}
+
+impl ChipFx {
+    /// Позы чипов кадра. `cur` — состав (`poses[j]` — живая поза `cur[j]`;
+    /// вернувшиеся ключи получают её здесь), `from` — центр вылета, `list`
+    /// — чипы — строки списка `Tiny`. Уходящие с их позами — в `exits`
+    /// (старые первыми: новые рисуются выше).
+    #[expect(clippy::too_many_arguments, reason = "плоские данные кадра")]
+    pub(crate) fn update(
+        &mut self,
+        t: &Timing,
+        list: bool,
+        from: Pos2,
+        square: Rect,
+        cur: &[ChipKey],
+        poses: &mut [Pose],
+        exits: &mut Vec<(RadialId, Flags, Pose)>,
+    ) {
+        let (now, secs) = (t.now, t.exit_secs);
+        if list || self.prev_list || !(secs > 0.0 && secs.is_finite()) {
+            self.exits.clear();
+            self.returns.clear();
+        } else {
+            let m = self.prev.len();
+            for (j, k) in self.prev.iter().enumerate() {
+                if cur.iter().any(|c| c.id == k.id) {
+                    continue;
+                }
+                // Поза, которую кадр показал бы сейчас без перехвата.
+                let pose = match self.returns.iter().find(|r| r.id == k.id) {
+                    Some(r) => return_pose(r, settled(k.shape), now, secs),
+                    None => chip_pose(
+                        anim::stagger(t.depart, j, m, self.prev_per),
+                        self.prev_from,
+                        k.shape,
+                        self.prev_square.unwrap_or(square),
+                        self.prev_spring,
+                    ),
+                };
+                if pose.shown() && pose.chip_alpha() > 0.0 {
+                    self.exits.push(Snap {
+                        id: k.id,
+                        flags: k.flags,
+                        pose,
+                        t0: now,
+                    });
+                }
+            }
+            self.returns.retain(|r| cur.iter().any(|c| c.id == r.id));
+            for c in cur {
+                if let Some(i) = self.exits.iter().position(|e| e.id == c.id) {
+                    let e = self.exits.remove(i);
+                    let pose = exit_pose(&e, now, secs);
+                    if pose.shown() {
+                        self.returns.push(Snap {
+                            id: c.id,
+                            flags: c.flags,
+                            pose,
+                            t0: now,
+                        });
+                    }
+                }
+            }
+            self.exits.retain(|e| ((now - e.t0) as f32) < secs);
+            if self.exits.len() > MAX_EXITS {
+                let over = self.exits.len() - MAX_EXITS;
+                self.exits.drain(..over);
+            }
+        }
+        // Вернувшиеся: от снимка к конечной позе; запись живёт, пока живая
+        // поза не дошла до конечной (иначе — скачок к ней).
+        self.returns.retain(|r| {
+            let Some(j) = cur.iter().position(|c| c.id == r.id) else {
+                return false;
+            };
+            let Some(pose) = poses.get_mut(j) else {
+                return false;
+            };
+            let done = (now - r.t0) as f32 >= secs;
+            let keep = !done || pose.p < 1.0;
+            *pose = return_pose(r, settled(cur[j].shape), now, secs);
+            keep
+        });
+        exits.clear();
+        exits.extend(
+            self.exits
+                .iter()
+                .map(|e| (e.id, e.flags, exit_pose(e, now, secs))),
+        );
+        self.prev.clear();
+        self.prev.extend_from_slice(cur);
+        self.prev_from = from;
+        self.prev_per = t.chip_per;
+        self.prev_spring = t.chip_spring;
+        self.prev_square = Some(square);
+        self.prev_list = list;
+    }
+
+    /// Идёт хоть один переход (кадры нужны).
+    #[must_use]
+    pub(crate) fn active(&self) -> bool {
+        !self.exits.is_empty() || !self.returns.is_empty()
+    }
+
+    /// Забыть переходы (повторный показ popup: прошлые не доигрываются).
+    pub(crate) fn clear(&mut self) {
+        self.exits.clear();
+        self.returns.clear();
+        self.prev.clear();
+    }
+}
+
 /// Позы целей кадра (`slots[i]` ↔ места, `chips[j]` ↔ формы чипов или
 /// строки списка) и показан ли хаб и подложка списка.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Presentation {
     pub(crate) slots: Vec<Pose>,
     pub(crate) chips: Vec<Pose>,
+    /// Уходящие чипы (A2): ключ, признаки, поза; рисуются поверх чипов,
+    /// пока видны поглощают ввод без действия (спека §7.9).
+    pub(crate) exits: Vec<(RadialId, Flags, Pose)>,
     /// Хаб показан (popup в первом кадре открытия — ещё нет).
     pub(crate) hub: bool,
     /// Подложка списка показана.
@@ -426,6 +633,9 @@ pub(crate) struct Seen {
     clip: Option<Rect>,
     slots: Vec<(TargetKey, Shape)>,
     chips: Vec<(TargetKey, Shape)>,
+    /// Видимые заглушки поверх чипов — уходящие чипы (A2): не цели,
+    /// закрывают то, что под ними.
+    ghosts: Vec<Shape>,
     /// Подложка и видимая часть списка детей класса `Tiny`.
     list: Option<(Rect, Rect)>,
 }
@@ -447,6 +657,31 @@ impl Seen {
         self.list = list;
         self.slots.clear();
         self.chips.clear();
+        self.ghosts.clear();
+    }
+
+    pub(crate) fn push_ghost(&mut self, shape: Shape) {
+        self.ghosts.push(shape);
+    }
+
+    /// Прямоугольник видимой заглушки под точкой `p` слоя панели: уходящий
+    /// чип или (только хаб — цель) сворачивающийся к хабу узел, не
+    /// закрытый хабом.
+    #[must_use]
+    pub(crate) fn absorber(&self, pass: u64, p: Pos2) -> Option<Rect> {
+        if !self.current(pass) {
+            return None;
+        }
+        if let Some(s) = self.ghosts.iter().find(|s| s.contains(p)) {
+            return Some(s.bounds());
+        }
+        if !self.hub_only || self.hub.is_some_and(|h| h.contains(p)) {
+            return None;
+        }
+        self.slots
+            .iter()
+            .find(|(_, s)| s.contains(p))
+            .map(|(_, s)| s.bounds())
     }
 
     pub(crate) fn push_slot(&mut self, key: TargetKey, shape: Shape) {
@@ -479,6 +714,10 @@ impl Seen {
         let find = |v: &[(TargetKey, Shape)], p: Pos2| {
             v.iter().find(|(_, s)| s.contains(p)).map(|&(k, _)| k)
         };
+        // Уходящий чип (A2) лежит поверх всего: под ним цели нет.
+        if self.ghosts.iter().any(|s| s.contains(p)) {
+            return None;
+        }
         if !self.hub_only {
             if let Some((card, viewport)) = self.list {
                 if card.contains(l) {

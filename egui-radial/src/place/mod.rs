@@ -603,7 +603,7 @@ pub(crate) fn panel<A: Clone>(
     let norm = Effective::of(state, field);
     if place.reset {
         // Чипы прошлого показа не доигрываются.
-        inst.engine.end_closing();
+        inst.engine.end_chip_transitions();
     }
     // В выключенном родительском `Ui` egui кликов виджетам не даёт: панель
     // рисуется приглушённо и команд не исполняет сама.

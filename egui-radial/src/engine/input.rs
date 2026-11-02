@@ -31,6 +31,12 @@
 //!   считает (сдвиг больше `max_click_dist`) — это отмена.
 //! - Поглощение: всё нарисованное непрозрачное (индикатор, выключенный узел,
 //!   хаб) — включённый виджет; результат без действия просто игнорируется.
+//!   Уходящие чипы (A2) и сворачивающиеся к хабу узлы, пока **видны**,
+//!   поглощают ввод без действия (решение проекта «нарисованное
+//!   поглощает»; цена — клик миру в первые ~0,2–0,5 с анимации
+//!   проглатывается): виджеты-заглушки той же показанной формы, цель
+//!   которых решает снимок (`Seen` — заглушка закрывает то, что под ней).
+//!   Погасшие (`alpha = 0`) не регистрируются и не поглощают.
 //!   `Ui::disable` не используется (П4): отключённость — только цвет и отказ
 //!   движка от команды.
 //! - Доступность: каждая цель описывается для AccessKit **тем же** виджетом
@@ -260,6 +266,9 @@ pub(crate) struct Interactions {
     pub(crate) over_backdrop: bool,
     /// Указатель над подложкой списка детей класса `Tiny` (свой слой).
     pub(crate) over_list: bool,
+    /// Указатель над видимой заглушкой (уходящий чип, сворачивающийся
+    /// узел): нарисованное, поглощает без действия.
+    pub(crate) over_ghost: bool,
     /// Нажатие этого кадра (любой кнопкой) досталось виджету панели — цели,
     /// подложке или закреплённому: панель его поглотила, миру оно не ушло.
     pub(crate) press_hit: bool,
@@ -297,6 +306,7 @@ impl Interactions {
             || self.pressing
             || self.over_backdrop
             || self.over_list
+            || self.over_ghost
             || self.over_pan
             || self.panning
     }
@@ -383,6 +393,17 @@ pub(crate) fn register(
         let r = ui.interact(rect, instance.with("egui-radial.backdrop"), node_sense());
         pass.out.over_backdrop = r.hovered();
         pass.out.press_hit |= got_press(&r);
+    }
+
+    // Сворачивающиеся к хабу узлы (только хаб — цель), пока видны, —
+    // заглушки ниже хаба: нарисованное поглощает без действия (§7.9).
+    if opts.hub_only {
+        for (i, pose) in shown.slots.iter().enumerate() {
+            if pose.shown() {
+                let id = instance.with(("egui-radial.ghost.slot", i));
+                ghost(ui, engine, mem, opts, &mut pass, id, pose.shape);
+            }
+        }
     }
 
     // Хаб — ниже мест. Невидимый хаб `HubKind::FocusOnly` (R9) — только
@@ -480,6 +501,15 @@ pub(crate) fn register(
         }
     }
 
+    // Уходящие чипы (A2), пока видны, — заглушки поверх всего (рисуются
+    // поверх чипов): поглощают без действия.
+    for &(id, _, pose) in &shown.exits {
+        if pose.shown() {
+            let gid = instance.with(("egui-radial.ghost", id));
+            ghost(ui, engine, mem, opts, &mut pass, gid, pose.shape);
+        }
+    }
+
     // Закреплённый виджет, чьей цели в кадре нет: держим его до отпускания,
     // результат — без действия (ключа нет в свежем кадре).
     if let Some(p) = mem.press
@@ -529,7 +559,9 @@ fn cover(ui: &Ui, engine: &Engine, opts: &InputOptions, hover: Option<TargetKey>
         .map(|s| s.bounds());
     target.or_else(|| {
         let p = layer_pointer(ui)?;
-        opts.backdrop.filter(|b| b.contains(p))
+        engine
+            .seen_absorber(opts.pass, p)
+            .or_else(|| opts.backdrop.filter(|b| b.contains(p)))
     })
 }
 
@@ -641,39 +673,19 @@ fn target(
     };
     let r = interact_shown(ui, rect, id, sense, !hidden);
     describe(ui, id, key, rect);
-    pass.out.press_hit |= got_press(&r);
-    if mem.press.is_some_and(|p| p.widget == id) {
-        pass.pinned_seen = true;
-    }
     // `hovered`, а не `contains_pointer`: пока тянут другой виджет, соседи не
     // подсвечиваются.
     if r.hovered() && pass.hover == Some(key) {
         pass.out.hovered = Some((key, rect));
     }
-    pass.any_hovered |= r.hovered();
     if pass.hover == Some(key) {
         pass.hover_rect = Some(rect);
     }
-
-    let down = r.is_pointer_button_down_on() || r.dragged();
-    pass.held |= down;
-    if down && mem.press.is_none() {
-        let pannable = matches!(
-            key,
-            TargetKey::Node(_) | TargetKey::Nav | TargetKey::Free(_)
-        );
-        let mut press = press_of(ui, id, rect, None, pannable);
-        press.target = press
-            .origin_screen
-            .and_then(|g| resolve_global(ui, engine, opts, g));
-        mem.press = Some(press);
-        // Закреплённый этим кадром виджет уже зарегистрирован: повторно (в
-        // корне панели) его не регистрировать — у строки списка другой слой.
-        pass.pinned_seen = true;
-    }
-    if mem.press.is_some_and(|p| p.widget == id) {
-        pass.press_dragged |= r.dragged();
-    }
+    let pannable = matches!(
+        key,
+        TargetKey::Node(_) | TargetKey::Nav | TargetKey::Free(_)
+    );
+    let clicked = pointer_part(ui, engine, mem, opts, pass, (id, rect, pannable), &r);
 
     let fired = if anchor {
         // Якорь фокуса: Enter/Space в фокусе — к roving-цели (как fake-click
@@ -683,22 +695,7 @@ fn target(
         let keyed = ui.memory(|m| m.has_focus(id))
             && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
         opts.roving.filter(|&t| keyed && t != TargetKey::Hub)
-    } else if r.clicked_by(PointerButton::Primary) {
-        // Нажатие и отпускание в одном кадре (тап): нажатие не успели
-        // закрепить — берём точку клика (она в пределах `max_click_dist`).
-        let (t, at) = match mem.press.take() {
-            Some(p) => (p.target, p.origin),
-            None => {
-                // `interact_pointer_pos` уже в координатах слоя виджета
-                // (половина шага); цель — по экранной точке.
-                let at = r.interact_pointer_pos();
-                let g = ui.input(|i| i.pointer.interact_pos());
-                (g.and_then(|g| resolve_global(ui, engine, opts, g)), at)
-            }
-        };
-        if let (Some(t), Some(at)) = (t, at) {
-            pass.out.pointer_click = Some((t, at));
-        }
+    } else if let Some(t) = clicked {
         t
     } else if r.clicked() {
         // AccessKit `Click` или Enter/Space на хабе в фокусе — без точки.
@@ -716,6 +713,11 @@ fn target(
     } else {
         None
     };
+    fire(opts, pass, fired);
+}
+
+/// Команда цели `fired` (выключенная панель — без команд).
+fn fire(opts: &InputOptions, pass: &mut Pass, fired: Option<TargetKey>) {
     if let Some(t) = fired
         && opts.enabled
     {
@@ -724,6 +726,91 @@ fn target(
             t => Command::Activate(t),
         });
     }
+}
+
+/// Указатель у зарегистрированного виджета `(id, rect, с него тянут поле)`:
+/// поглощение, закрепление нажатия, клик основной кнопкой. Цель нажатия —
+/// по снимку показанного в точке нажатия (не по тому, какой из наших
+/// виджетов egui назвал кликнутым). `Some(цель)` — клик основной кнопкой
+/// (цель `None` — поглощён без действия).
+fn pointer_part(
+    ui: &Ui,
+    engine: &Engine,
+    mem: &mut InputMemory,
+    opts: &InputOptions,
+    pass: &mut Pass,
+    (id, rect, pannable): (Id, Rect, bool),
+    r: &egui::Response,
+) -> Option<Option<TargetKey>> {
+    pass.out.press_hit |= got_press(r);
+    if mem.press.is_some_and(|p| p.widget == id) {
+        pass.pinned_seen = true;
+    }
+    pass.any_hovered |= r.hovered();
+    let down = r.is_pointer_button_down_on() || r.dragged();
+    pass.held |= down;
+    if down && mem.press.is_none() {
+        let mut press = press_of(ui, id, rect, None, pannable);
+        press.target = press
+            .origin_screen
+            .and_then(|g| resolve_global(ui, engine, opts, g));
+        mem.press = Some(press);
+        // Закреплённый этим кадром виджет уже зарегистрирован: повторно (в
+        // корне панели) его не регистрировать — у строки списка другой слой.
+        pass.pinned_seen = true;
+    }
+    if mem.press.is_some_and(|p| p.widget == id) {
+        pass.press_dragged |= r.dragged();
+    }
+    if !r.clicked_by(PointerButton::Primary) {
+        return None;
+    }
+    // Нажатие и отпускание в одном кадре (тап): нажатие не успели
+    // закрепить — берём точку клика (она в пределах `max_click_dist`).
+    let (t, at) = match mem.press.take() {
+        Some(p) => (p.target, p.origin),
+        None => {
+            // `interact_pointer_pos` уже в координатах слоя виджета
+            // (половина шага); цель — по экранной точке.
+            let at = r.interact_pointer_pos();
+            let g = ui.input(|i| i.pointer.interact_pos());
+            (g.and_then(|g| resolve_global(ui, engine, opts, g)), at)
+        }
+    };
+    if let (Some(t), Some(at)) = (t, at) {
+        pass.out.pointer_click = Some((t, at));
+    }
+    Some(t)
+}
+
+/// Заглушка видимого нецелевого (уходящий чип, сворачивающийся узел, §7.9):
+/// виджет показанной формы `shape` без описания AccessKit. Нажатие на ней
+/// поглощается; цель (если под точкой нажатия по снимку всё-таки цель —
+/// например, угол ограничивающего прямоугольника над соседом) — как у
+/// любого нашего виджета.
+fn ghost(
+    ui: &mut Ui,
+    engine: &Engine,
+    mem: &mut InputMemory,
+    opts: &InputOptions,
+    pass: &mut Pass,
+    id: Id,
+    shape: Shape,
+) {
+    let mut rect = shape.bounds();
+    if let Some(c) = engine
+        .clip()
+        .filter(|_| !matches!(shape, Shape::Pill { .. }))
+    {
+        rect = rect.intersect(c);
+    }
+    if !rect.is_positive() {
+        return;
+    }
+    let r = ui.interact(rect, id, node_sense());
+    pass.out.over_ghost |= r.hovered();
+    let clicked = pointer_part(ui, engine, mem, opts, pass, (id, rect, false), &r);
+    fire(opts, pass, clicked.flatten());
 }
 
 /// Цель в экранной точке `g` по точным формам изображения прошлого прохода

@@ -3,7 +3,7 @@
 //! - [`Engine`] — **единственная** точка входа для размещений (`show`,
 //!   `show_in`, `show_hud`, `show_popup`): строит кадр, применяет команды ввода
 //!   с пересборкой кадра после каждой, раскладывает места и чипы, разрешает
-//!   попадание, держит чипы на время анимации закрытия;
+//!   попадание, ведёт переходы чипов по ключам (уход и возврат, A2);
 //! - [`frame`] — кадр: видимые узлы, страница с циклическим узлом, признаки
 //!   узлов, чипы раскрытого узла, совпадения фильтра, строка состояния;
 //! - [`filter`] — кэш свёрнутых подписей и подстрочный поиск;
@@ -52,17 +52,7 @@ use crate::state::RadialState;
 
 use command::{Command, apply, snapshot};
 use events::RadialEvent;
-use frame::{Flags, Frame, FrameInput, ItemKind, Target, TargetKey};
-
-/// Чип, оставленный для анимации закрытия: id ребёнка (данные рисование
-/// берёт из модели по id — индексы могли сдвинуться), форма и признаки
-/// последнего кадра, где он был открыт. Не интерактивен.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ClosingChip {
-    pub(crate) id: RadialId,
-    pub(crate) shape: Shape,
-    pub(crate) flags: Flags,
-}
+use frame::{Frame, FrameInput, ItemKind, Target, TargetKey};
 
 /// Движок экземпляра панели. Живёт между кадрами (в `Memory` по `Id`
 /// экземпляра); все буферы переиспользуются.
@@ -72,9 +62,9 @@ pub(crate) struct Engine {
     slots: Vec<Slot>,
     chip_shapes: Vec<Shape>,
     decor: Decor,
-    closing: Vec<ClosingChip>,
-    closing_parent: Option<RadialId>,
-    scratch: Vec<ClosingChip>,
+    /// Переходы чипов по ключам (A2) и буфер состава кадра для них.
+    chip_fx: present::ChipFx,
+    chip_keys: Vec<present::ChipKey>,
     /// Список детей класса `Tiny` (вместо чипов по дуге): подложка, видимая
     /// часть, прокрутка; `None` — чипы по дуге или ничего не раскрыто.
     list: Option<ListLayout>,
@@ -124,9 +114,8 @@ impl Default for Engine {
                 },
                 kind: HubKind::Button,
             },
-            closing: Vec::new(),
-            closing_parent: None,
-            scratch: Vec::new(),
+            chip_fx: present::ChipFx::default(),
+            chip_keys: Vec::new(),
             list: None,
             list_anchor: None,
             list_scroll: 0.0,
@@ -215,24 +204,6 @@ impl Engine {
             ..*input
         };
 
-        // Чипы прошлого кадра — кандидаты на анимацию закрытия.
-        let old_open = self.frame.open;
-        self.scratch.clear();
-        if old_open.is_some() {
-            self.scratch
-                .extend(
-                    self.frame
-                        .chips
-                        .iter()
-                        .zip(&self.chip_shapes)
-                        .map(|(c, &shape)| ClosingChip {
-                            id: c.id,
-                            shape,
-                            flags: c.flags,
-                        }),
-                );
-        }
-
         if rebuild {
             self.frame.build(radial, state, &input, events);
         }
@@ -242,17 +213,9 @@ impl Engine {
             }
         }
 
+        // Уход и возврат чипов — по ключам, в `Self::present` (A2): там
+        // известна показанная поза в момент перехвата.
         let open = self.frame.open;
-        let was_list = self.list.is_some();
-        if old_open.is_some() && open != old_open && !was_list {
-            std::mem::swap(&mut self.closing, &mut self.scratch);
-            self.closing_parent = old_open;
-        } else if open.is_some() && open == self.closing_parent {
-            self.end_closing();
-        } else if was_list && open != old_open {
-            // Список закрывается сразу, как меню (без анимации закрытия).
-            self.end_closing();
-        }
         if open != self.list_parent {
             self.list_parent = open;
             self.list_scroll = 0.0;
@@ -356,12 +319,10 @@ impl Engine {
         &self.placeholders
     }
 
-    /// Чипы, закрывающиеся анимацией (после закрытия, сворачивания, смены
-    /// страницы или состава). Живут до [`Self::end_closing`] (её зовёт
-    /// рисование, когда анимация закрытия кончилась) или до повторного
-    /// раскрытия того же узла.
-    pub(crate) fn closing_chips(&self) -> &[ClosingChip] {
-        &self.closing
+    /// Идёт переход чипа (уход или возврат, A2): кадры нужны.
+    #[must_use]
+    pub(crate) fn chip_transitions(&self) -> bool {
+        self.chip_fx.active()
     }
 
     /// Список детей класса `Tiny` последнего кадра (`None` — чипы по дуге).
@@ -411,10 +372,11 @@ impl Engine {
         self.scroll_list(s - self.list_scroll)
     }
 
-    /// Анимация закрытия чипов кончилась.
-    pub(crate) fn end_closing(&mut self) {
-        self.closing.clear();
-        self.closing_parent = None;
+    /// Забыть переходы чипов (повторный показ popup: прошлые уходы не
+    /// доигрываются).
+    pub(crate) fn end_chip_transitions(&mut self) {
+        self.chip_fx.clear();
+        self.shown.exits.clear();
     }
 
     /// Позы целей по долям анимаций `t` (A1): места, чипы или строки списка,
@@ -437,6 +399,7 @@ impl Engine {
                         p: t.ring.clamp(0.0, 1.0),
                         q: 1.0,
                         scale: 1.0,
+                        fade: 1.0,
                     }
                 } else {
                     present::slot_pose(t, i, n, center, slot.shape)
@@ -464,14 +427,16 @@ impl Engine {
                     p,
                     q: 1.0,
                     scale: 1.0,
+                    fade: 1.0,
                 });
             }
-        } else {
-            let from = self
-                .frame
-                .open_slot
-                .and_then(|i| self.slots.get(i))
-                .map_or(center, |s| present::center_of(s.shape));
+        }
+        let from = self
+            .frame
+            .open_slot
+            .and_then(|i| self.slots.get(i))
+            .map_or(center, |s| present::center_of(s.shape));
+        if self.list.is_none() {
             let m = self.frame.chips.len();
             for (j, &shape) in self.chip_shapes.iter().enumerate() {
                 let p = anim::stagger(t.chips, j, m, t.chip_per);
@@ -479,6 +444,29 @@ impl Engine {
                     .push(present::chip_pose(p, from, shape, square, t.chip_spring));
             }
         }
+        // Уход и возврат по ключам (A2): по составу этого кадра против
+        // прошлого вызова, в момент `t.now`.
+        self.chip_keys.clear();
+        self.chip_keys.extend(
+            self.frame
+                .chips
+                .iter()
+                .zip(&self.chip_shapes)
+                .map(|(c, &shape)| present::ChipKey {
+                    id: c.id,
+                    flags: c.flags,
+                    shape,
+                }),
+        );
+        self.chip_fx.update(
+            t,
+            self.list.is_some(),
+            from,
+            square,
+            &self.chip_keys,
+            &mut sh.chips,
+            &mut sh.exits,
+        );
     }
 
     /// Системы координат кадра (A8): слой корня панели `panel`,
@@ -512,7 +500,7 @@ impl Engine {
     /// Запомнить показанное изображение прохода `pass` (после рисования):
     /// цели в порядке перекрытия — чипы и строки, хаб, затем места (верхние
     /// первыми: позже нарисованное лежит выше; свободные слоты — заглушки под
-    /// сотами). Свёрнутая панель — только хаб; закрывающиеся чипы не цели.
+    /// сотами). Свёрнутая панель — только хаб; уходящие чипы не цели (поглощают).
     pub(crate) fn seal(&mut self, pass: u64) {
         let frame = &self.frame;
         let hub =
@@ -547,6 +535,12 @@ impl Engine {
                 seen.push_chip(key, pose.shape);
             }
         }
+        // Уходящие чипы (A2) — поверх чипов: поглощают без действия.
+        for (_, _, pose) in self.shown.exits.iter().rev() {
+            if pose.shown() {
+                seen.push_ghost(pose.shape);
+            }
+        }
     }
 
     /// Цель по изображению прошлого прохода (`pass` — текущий): то, что
@@ -557,6 +551,14 @@ impl Engine {
         self.seen.resolve(pass, p, list)
     }
 
+    /// Прямоугольник видимой заглушки (уходящий чип, сворачивающийся узел)
+    /// под точкой `p` слоя панели по изображению прошлого прохода: покрытие
+    /// слоя (A5) — нарисованное поглощает.
+    #[must_use]
+    pub(crate) fn seen_absorber(&self, pass: u64, p: Pos2) -> Option<Rect> {
+        self.seen.absorber(pass, p)
+    }
+
     /// Показанная в прошлом проходе форма цели `key`.
     #[must_use]
     pub(crate) fn seen_shape(&self, pass: u64, key: TargetKey) -> Option<Shape> {
@@ -565,7 +567,7 @@ impl Engine {
 
     /// Цель в точке `p` по точным формам: чипы (сверху), затем хаб, затем места
     /// кольца (свободные слоты — только те, что в кадре; заглушки — нет).
-    /// Свёрнутая панель отвечает только хабом; закрывающиеся чипы не
+    /// Свёрнутая панель отвечает только хабом; уходящие чипы не
     /// интерактивны. Хаб `HubKind::FocusOnly` не цель указателя (R9); места
     /// вне обрезки раскладки (R12) — не цели.
     ///

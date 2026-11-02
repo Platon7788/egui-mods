@@ -89,6 +89,82 @@ pub(crate) fn spring_strength(secs: f32) -> f32 {
     ((secs - SPRING_FADE_LO) / (SPRING_FADE_HI - SPRING_FADE_LO)).clamp(0.0, 1.0)
 }
 
+/// `smoothstep` `3v² − 2v³` (зажата в `0..=1`, NaN → 1): гашение и возврат
+/// чипов (A2) — нулевая скорость на обоих концах.
+#[must_use]
+pub(crate) fn smoothstep(v: f32) -> f32 {
+    if v.is_nan() {
+        return 1.0;
+    }
+    let v = v.clamp(0.0, 1.0);
+    v * v * (3.0 - 2.0 * v)
+}
+
+/// Скалярный переход в памяти экземпляра (A3) — тот же закон, что у
+/// `Context::animate_value_with_time` egui 0.37, но без записи в
+/// `AnimationManager` контекста (её egui не освобождает):
+/// - значение линейно идёт от `from` к `to` за `secs` с момента `t0`, с
+///   упреждением на полкадра (`predicted_dt / 2`, как у egui);
+/// - в кадре (пе)резапуска значение — ровно `from` (в том числе при
+///   повторном чтении в том же проходе: регистрация и рисование видят одно);
+/// - нулевая длительность — сразу цель (и переход забывается).
+///
+/// Кадры просит вызывающий: пока [`Self::get`] не равно [`Self::target`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Tween {
+    from: f32,
+    to: f32,
+    t0: f64,
+}
+
+impl Default for Tween {
+    fn default() -> Self {
+        Self::at(0.0)
+    }
+}
+
+impl Tween {
+    /// Стоит на `v` (первое чтение — без выдуманного прошлого).
+    #[must_use]
+    pub(crate) const fn at(v: f32) -> Self {
+        Self {
+            from: v,
+            to: v,
+            t0: f64::NEG_INFINITY,
+        }
+    }
+
+    /// Цель перехода.
+    #[must_use]
+    pub(crate) fn target(&self) -> f32 {
+        self.to
+    }
+
+    /// Начать заново: от `from` к `to` с момента `now`.
+    pub(crate) fn restart(&mut self, from: f32, to: f32, now: f64) {
+        *self = Self { from, to, t0: now };
+    }
+
+    /// Значение в момент `now` при длительности `secs` (`pdt` —
+    /// `InputState::predicted_dt`).
+    pub(crate) fn get(&mut self, now: f64, pdt: f32, secs: f32) -> f32 {
+        if !(secs > 0.0 && secs.is_finite()) {
+            self.from = self.to;
+            self.t0 = now;
+            return self.to;
+        }
+        if now == self.t0 {
+            return self.from;
+        }
+        // Та же арифметика, что у egui (`remap_clamp` по `0..=secs`).
+        let x = (now - self.t0) as f32 + pdt * 0.5;
+        if x.is_nan() {
+            return self.to;
+        }
+        egui::emath::remap_clamp(x, 0.0..=secs, self.from..=self.to)
+    }
+}
+
 /// Кратчайшая разность углов `to - from` в градусах, в диапазоне `(-180, 180]`.
 /// Нефинитный ввод -> 0.
 #[must_use]

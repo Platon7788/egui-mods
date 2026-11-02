@@ -106,21 +106,26 @@ fn fast_switch_of_open_node_does_not_jump_chips() {
         .borrow_mut()
         .set_open(Some(RadialId::new(("n", 0usize))));
     // Чипы A — на трети пути.
-    let mut prev = 0.0;
+    let (mut prev, mut step) = (0.0, 0.0_f32);
     for _ in 0..8 {
-        prev = max_chip_w(&s.frame());
+        let w = max_chip_w(&s.frame());
+        step = step.max(w - prev);
+        prev = w;
     }
     assert!(prev > 0.0, "чипы A видны");
-    // Смена на B посреди анимации: B — с нуля, A закрываются со своей доли;
-    // ни один чип не становится больше, чем был.
+    // Смена на B посреди анимации: B — с нуля, A гаснут на месте с позы
+    // момента смены (A2: та, что была бы без смены, — на шаг кадра дальше);
+    // ни один чип не прыгает больше шага анимации.
     s.state
         .borrow_mut()
         .set_open(Some(RadialId::new(("n", 2usize))));
     let w = max_chip_w(&s.frame());
     assert!(
-        w <= prev + 0.5,
-        "чип не прыгает при смене раскрытого: было {prev}, стало {w}"
+        w <= prev + step + 0.5,
+        "чип не прыгает при смене раскрытого: было {prev}, стало {w} (шаг {step})"
     );
+    // Дальше уходящие стоят на месте.
+    assert!(max_chip_w(&s.frame()) <= w + 0.5);
     // И всё кончается простоем; чипы B — полного размера.
     s.settle();
     let full = max_chip_w(&s.frame());

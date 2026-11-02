@@ -1,5 +1,5 @@
 //! Чипы раскрытого узла (спека §7.5): вылет от родителя с перелётом и
-//! обратная ступенька закрывающихся; содержимое — данные ребёнка в форме
+//! гашение уходящих на месте (A2); содержимое — данные ребёнка в форме
 //! пилюли. Список детей класса `Tiny` — пункты меню на одной подложке.
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
@@ -14,7 +14,6 @@ use super::{
     DIM, NODE_DISABLED_BG, Scene, Timing, badge_of, fill_shape, focus_outline, hold_of, mul,
     toggle_mark,
 };
-use crate::anim;
 use crate::engine::Engine;
 use crate::engine::frame::{Flags, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
@@ -23,16 +22,15 @@ use crate::model::{NodeData, NodeKind};
 use crate::present::{self, Pose};
 use crate::style::RadialStyle;
 
-/// Чипы раскрытого узла (вылет от родителя) и закрывающиеся (обратная
-/// ступенька на месте, со своей долей — смена раскрытого узла посреди
-/// анимации не дёргает ни те, ни другие).
+/// Чипы раскрытого узла (вылет от родителя) и уходящие (A2: гаснут на
+/// месте с показанной в момент перехвата позы, поверх текущих — смена
+/// раскрытого узла посреди анимации не дёргает ни те, ни другие).
 pub(super) fn paint_chips<A>(
     ctx: &egui::Context,
     sc: &Scene<'_, '_, '_, '_, A>,
     engine: &Engine,
     lm: &mut LiveMemory,
     lt: LiveTimes,
-    t: Timing,
 ) {
     let frame = sc.frame;
     let nodes = sc.radial.nodes_slice();
@@ -69,12 +67,10 @@ pub(super) fn paint_chips<A>(
         };
         chip(sc, *pose, ch.flags, cs, data);
     }
-    let closing = engine.closing_chips();
-    let mc = closing.len();
-    for (j, cc) in closing.iter().enumerate() {
-        let p = anim::stagger(t.closing, j, mc, t.closing_per);
-        let data = sc.radial.find(cc.id).map(|v| v.data);
-        // Закрывающийся чип — последние данные без анимации.
+    for &(id, flags, pose) in &engine.presentation().exits {
+        let data = sc.radial.find(id).map(|v| v.data);
+        // Уходящий чип — последние данные без анимации; ребёнка, ушедшего из
+        // модели, — пустая пилюля.
         let cs = ChipState {
             hot: false,
             focused: false,
@@ -84,10 +80,7 @@ pub(super) fn paint_chips<A>(
                 bump: 0.0,
             },
         };
-        // Закрывающийся чип — та же поза, «вылет» к своему же центру.
-        let from = cc.shape.bounds().center();
-        let pose = present::chip_pose(p, from, cc.shape, sc.inp.square, t.chip_spring);
-        chip(sc, pose, cc.flags, cs, data);
+        chip(sc, pose, flags, cs, data);
     }
 }
 
@@ -551,8 +544,8 @@ fn chip<A>(
     if !pose.shown() {
         return;
     }
-    let (p, scale) = (pose.p, pose.scale);
-    let bg_a = (p * 2.5).min(1.0) * sc.fade;
+    let scale = pose.scale;
+    let bg_a = pose.chip_alpha() * sc.fade;
     let a = bg_a * if f.dimmed { DIM } else { 1.0 };
     let bg = if hot { st.node_bg } else { st.node_bg_hover };
     // Фон приглушённого чипа сплошной (как у узла): приглушается содержимое.

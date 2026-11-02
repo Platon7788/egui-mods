@@ -1033,8 +1033,17 @@ fn resolve_matches_geometry_oracle_for_orbit_and_hexring() {
     }
 }
 
+/// Позы в момент `now` при гашении `T_exit = 0,18` с (A2).
+fn timing_at(now: f64) -> crate::present::Timing {
+    crate::present::Timing {
+        now,
+        exit_secs: 0.18,
+        ..crate::present::Timing::settled()
+    }
+}
+
 #[test]
-fn collapse_keeps_closing_chips_until_animation_ends() {
+fn collapse_keeps_exiting_chips_until_fade_ends() {
     let style = style480();
     let rb = with_box();
     let run = Run {
@@ -1042,30 +1051,40 @@ fn collapse_keeps_closing_chips_until_animation_ends() {
         style: &style,
         cap: 8,
     };
+    let square = egui::Rect::from_center_size(params(&style).center, egui::Vec2::splat(480.0));
     let mut e = Engine::default();
     let mut st = RadialState::default();
     st.set_open(Some(RadialId::new("box")));
     run.go(&mut e, &rb, &mut st, "", &[]);
+    e.present(&timing_at(0.0), square, false);
     let shapes: Vec<Shape> = e.chip_shapes().to_vec();
-    assert!(e.closing_chips().is_empty());
+    assert!(e.presentation().exits.is_empty());
 
-    // Свернули — живых чипов нет, закрывающиеся остались для анимации.
+    // Свернули — живых чипов нет, уходящие гаснут на месте своей формы.
     run.go(&mut e, &rb, &mut st, "", &[Command::ToggleCollapse]);
+    e.present(&timing_at(0.1), square, false);
     assert!(e.frame().chips.is_empty() && e.chip_shapes().is_empty());
-    let closing = e.closing_chips();
-    assert_eq!(closing.len(), 3);
-    assert_eq!(closing[0].id, RadialId::new("atk"));
-    assert_eq!(closing[1].shape, shapes[1]);
-    // Закрывающиеся не интерактивны.
+    let exits = &e.presentation().exits;
+    assert_eq!(exits.len(), 3);
+    assert_eq!(exits[0].0, RadialId::new("atk"));
+    assert_eq!(exits[1].2.shape, shapes[1]);
+    assert!(exits.iter().all(|x| (x.2.chip_alpha() - 1.0).abs() < 1e-6));
+    assert!(e.chip_transitions());
+    // Уходящие — не цели (поглощают без действия — снимок, `seal`).
     let c = shapes[0].bounds().center();
     assert!(!matches!(e.resolve(c), Some(TargetKey::Chip(_))));
-    // Кадры анимации — чипы на месте; конец анимации — убраны.
+    // Посреди гашения — на месте, тусклее; к `T_exit` — убраны.
     run.go(&mut e, &rb, &mut st, "", &[]);
-    assert_eq!(e.closing_chips().len(), 3);
-    e.end_closing();
-    assert!(e.closing_chips().is_empty());
+    e.present(&timing_at(0.2), square, false);
+    let exits = &e.presentation().exits;
+    assert_eq!(exits.len(), 3);
+    assert_eq!(exits[1].2.shape, shapes[1]);
+    assert!(exits[1].2.chip_alpha() < 0.5 && exits[1].2.chip_alpha() > 0.0);
+    e.present(&timing_at(0.28), square, false);
+    assert!(e.presentation().exits.is_empty() && !e.chip_transitions());
 
-    // Закрыли и снова раскрыли тот же узел — закрывающихся нет.
+    // Закрыли и сразу раскрыли тот же узел — уходящих нет (та же запись
+    // вернулась), позы — от показанной к конечной.
     let open_box = Command::Activate(TargetKey::Node(RadialId::new("box")));
     run.go(
         &mut e,
@@ -1074,11 +1093,61 @@ fn collapse_keeps_closing_chips_until_animation_ends() {
         "",
         &[Command::ToggleCollapse, open_box],
     );
+    e.present(&timing_at(1.0), square, false);
     assert_eq!(e.frame().chips.len(), 3);
     run.go(&mut e, &rb, &mut st, "", &[Command::CloseChips]);
-    assert_eq!(e.closing_chips().len(), 3);
+    e.present(&timing_at(1.05), square, false);
+    assert_eq!(e.presentation().exits.len(), 3);
     run.go(&mut e, &rb, &mut st, "", &[open_box]);
-    assert!(e.closing_chips().is_empty());
+    e.present(&timing_at(1.1), square, false);
+    assert!(e.presentation().exits.is_empty());
+    assert!(e.chip_transitions(), "возврат идёт");
+    e.present(&timing_at(1.4), square, false);
+    assert!(!e.chip_transitions());
+    assert_eq!(e.presentation().chips[0].shape, shapes[0]);
+}
+
+/// Предел уходящих (A2): больше `MAX_EXITS` одновременно — старейшие
+/// завершаются досрочно.
+#[test]
+fn exits_are_capped_dropping_oldest() {
+    let style = style480();
+    let mut rb: Radial<'static, Act> = Radial::new();
+    for i in 0..40u32 {
+        let mut n = Node::new(format!("n{i}"), Act::N(i as usize)).id(("n", i));
+        for k in 0..4u32 {
+            n = n.child(Child::new(format!("c{i}.{k}"), Act::Child).id(("c", i, k)));
+        }
+        rb.push(n);
+    }
+    let run = Run {
+        arr: &OrbitArrangement,
+        style: &style,
+        cap: 8,
+    };
+    let square = egui::Rect::from_center_size(params(&style).center, egui::Vec2::splat(480.0));
+    let mut e = Engine::default();
+    let mut st = RadialState::default();
+    for i in 0..40u32 {
+        st.set_open(Some(RadialId::new(("n", i))));
+        st.page = (i / 7) as usize;
+        run.go(&mut e, &rb, &mut st, "", &[]);
+        e.present(&timing_at(f64::from(i) * 0.001), square, false);
+        assert!(e.presentation().exits.len() <= crate::present::MAX_EXITS);
+    }
+    let exits = &e.presentation().exits;
+    assert_eq!(exits.len(), crate::present::MAX_EXITS);
+    // Старейшие ушли: первого раскрытого среди уходящих нет.
+    assert!(
+        !exits
+            .iter()
+            .any(|x| x.0 == RadialId::new(("c", 0u32, 0u32)))
+    );
+    assert!(
+        exits
+            .iter()
+            .any(|x| x.0 == RadialId::new(("c", 38u32, 0u32)))
+    );
 }
 
 #[test]
