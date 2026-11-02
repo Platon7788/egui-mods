@@ -118,7 +118,6 @@ pub(crate) const NAV_COS: f32 = 0.45;
 /// Приглушение дальних (R14): `(расстояние, масштаб, непрозрачность)` —
 /// дальше порога (pt при 480) картинка мельче, значок и подпись бледнее.
 /// Пороги — по убыванию.
-#[cfg_attr(not(test), expect(dead_code, reason = "лупа и параллакс — Task 8"))]
 pub(crate) const FAR: [(f32, f32, f32); 2] = [(150.0, 0.88, 0.55), (100.0, 0.95, 0.8)];
 
 /// Сколько сторон `HexOrbit` помещается в диаметре: всё кольцо `ring(2)`
@@ -162,7 +161,6 @@ pub(crate) fn field_cells(d: f32, s: f32) -> usize {
 }
 
 /// Картинка клетки под лупой (R3).
-#[cfg_attr(not(test), expect(dead_code, reason = "лупа и параллакс — Task 8"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Lens {
     /// Сдвиг картинки от указателя.
@@ -175,7 +173,6 @@ pub(crate) struct Lens {
 
 impl Lens {
     /// Лупы нет.
-    #[cfg_attr(not(test), expect(dead_code, reason = "лупа и параллакс — Task 8"))]
     pub(crate) const NONE: Self = Self {
         offset: Vec2::ZERO,
         scale: 1.0,
@@ -184,7 +181,6 @@ impl Lens {
 
     /// Приглушение дальних [`far`], снятое лупой: поднятая сота не
     /// приглушена (`g = 1` → `(1, 1)`, `g = 0` → как есть).
-    #[cfg_attr(not(test), expect(dead_code, reason = "лупа и параллакс — Task 8"))]
     #[must_use]
     pub(crate) fn lift(self, far: (f32, f32)) -> (f32, f32) {
         let up = |v: f32| v + (1.0 - v) * self.g;
@@ -237,7 +233,6 @@ pub(crate) fn parallax(pointer: Pos2, center: Pos2, g: f32, strength: f32) -> Ve
 /// от центра квадрата: `(масштаб картинки, непрозрачность значка и подписи)`.
 /// Мусор → `(1, 1)`. Поднятую лупой соту приглушение не трогает
 /// ([`Lens::lift`]).
-#[cfg_attr(not(test), expect(dead_code, reason = "лупа и параллакс — Task 8"))]
 #[must_use]
 pub(crate) fn far(dist: f32, k: f32) -> (f32, f32) {
     FAR.iter()
@@ -544,6 +539,15 @@ impl Arrangement for HexFieldArrangement {
     /// Стрелки в сторону (R11): [`hex_neighbor`] со столбцом из `hint`.
     fn neighbor(&self, slots: &[Slot], i: usize, dir: Dir, hint: NavHint) -> Nav {
         hex_neighbor(slots, i, dir, hint.column_x).map_or(Nav::None, Nav::Slot)
+    }
+
+    /// Квадрат панели (R12): клетки сдвинутого поля за ним не видны и не
+    /// ловят ввод.
+    fn clip(&self, p: &Params<'_>) -> Option<egui::Rect> {
+        Some(egui::Rect::from_center_size(
+            p.center,
+            Vec2::splat(sane_diameter(p.diameter)),
+        ))
     }
 
     /// Незанятые позиции `0..capacity` (R10).

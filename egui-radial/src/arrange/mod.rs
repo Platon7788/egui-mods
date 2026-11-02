@@ -20,7 +20,8 @@ use crate::style::RadialStyle;
 mod hex;
 
 pub(crate) use hex::{
-    HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HexFieldArrangement, HexOrbitArrangement, pan_offset,
+    HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HexFieldArrangement, HexOrbitArrangement, Lens, far,
+    pan_offset,
 };
 
 /// Диаметр, для которого заданы метрики стиля (спека §4.2).
@@ -229,6 +230,13 @@ pub(crate) trait Arrangement {
     /// память клавиатуры (столбец ↑/↓ у поля сот); кольцо её не читает.
     fn neighbor(&self, slots: &[Slot], i: usize, dir: Dir, _hint: NavHint) -> Nav {
         ring_neighbor(slots, i, dir).map_or(Nav::None, Nav::Slot)
+    }
+
+    /// Обрезка мест (R12): места видны и ловят ввод только внутри этого
+    /// прямоугольника (`None` — без обрезки). Поле сот обрезается квадратом
+    /// панели: сдвинутое поле уходит за край.
+    fn clip(&self, _p: &Params<'_>) -> Option<Rect> {
+        None
     }
 }
 

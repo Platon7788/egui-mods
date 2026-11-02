@@ -5,7 +5,7 @@
 //! Мост к темам — фича `radial` в `egui-theme-kit`.
 //!
 //! Состояние: этап 1 (вид `Orbit`) готов; этап 2 (соты) идёт — есть
-//! [`HexOrbit`]; этапы 3-4 (веер, колесо) впереди.
+//! [`HexOrbit`] и [`HexField`] (без лупы и тяги); этапы 3-4 (веер, колесо) впереди.
 //! Есть [`style::RadialStyle`], модель
 //! данных [`model`], состояние [`state::RadialState`], события
 //! [`RadialEvent`] и выход [`RadialOutput`], ядро движка и ввод указателя;
@@ -24,6 +24,7 @@ mod anim;
 mod arrange;
 mod engine;
 mod geom;
+mod hexfield;
 mod hexorbit;
 pub mod model;
 mod orbit;
@@ -35,6 +36,7 @@ mod view;
 
 pub use engine::events::{RadialEvent, RadialOutput};
 pub use geom::Class;
+pub use hexfield::HexField;
 pub use hexorbit::HexOrbit;
 pub use model::{
     Badge, Child, Focus, Glyph, Hub, Labels, Node, NodeData, NodeKind, Radial, RadialBuffer,

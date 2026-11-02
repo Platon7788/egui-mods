@@ -62,8 +62,7 @@ impl<'q> FrameInput<'q> {
         self
     }
 
-    /// Сворачивается ли панель (по умолчанию — да).
-    #[cfg_attr(not(test), expect(dead_code, reason = "HexField — Task 7"))]
+    /// Сворачивается ли панель (по умолчанию — да; `HexField` — нет, R9).
     #[must_use]
     pub(crate) fn with_collapsible(mut self, on: bool) -> Self {
         self.collapsible = on;

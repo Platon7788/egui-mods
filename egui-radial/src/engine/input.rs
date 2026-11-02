@@ -326,7 +326,29 @@ fn target(
     describe: &mut Describe<'_>,
 ) {
     let id = widget_id(pass.instance, key);
-    let rect = shape.bounds();
+    // Обрезка раскладки (R12): виджет — только на видимой части места;
+    // целиком за краем — не регистрируется (хаб класса `Hub` и чипы не
+    // обрезаются).
+    let clip = match key {
+        TargetKey::Chip(_) => None,
+        TargetKey::Hub => engine
+            .clip()
+            .filter(|_| engine.decor().kind == HubKind::FocusOnly),
+        _ => engine.clip(),
+    };
+    let rect = match clip {
+        Some(c) => {
+            let r = shape.bounds().intersect(c);
+            match (r.is_positive(), key) {
+                (true, _) => r,
+                // Невидимый хаб — остановка Tab: остаётся и тогда, когда
+                // центральная клетка ушла за край (мышью он не цель).
+                (false, TargetKey::Hub) => Rect::from_center_size(c.center(), egui::Vec2::ZERO),
+                (false, _) => return,
+            }
+        }
+        None => shape.bounds(),
+    };
     let sense = if key == TargetKey::Hub {
         hub_sense(opts.hub_focusable)
     } else {

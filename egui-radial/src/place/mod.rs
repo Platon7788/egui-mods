@@ -33,7 +33,7 @@ use crate::model::{Focus, Radial};
 use crate::paint::{self, PaintInput, PaintMemory};
 use crate::state::RadialState;
 use crate::style::RadialStyle;
-use crate::view::{Core, ViewOpts, arrangement};
+use crate::view::{Core, ViewKind, ViewOpts, arrangement};
 
 /// Наибольший диаметр (защита от враждебных чисел).
 const MAX_DIAMETER: f32 = 16384.0;
@@ -417,7 +417,9 @@ pub(crate) fn panel<A: Clone>(
     let fin = FrameInput::new(core.capacity, core.filter)
         .with_selection(core.selection)
         .with_class(class)
-        .with_positions(arr.positions(&params), opts.slots);
+        .with_positions(arr.positions(&params), opts.slots)
+        // Поле сот не сворачивается (R9).
+        .with_collapsible(opts.kind != ViewKind::HexField);
     let p = Pass {
         ctx: &ctx,
         core,

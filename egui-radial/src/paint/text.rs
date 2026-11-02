@@ -381,6 +381,32 @@ pub(super) fn icon_ink(
     if color.a() == 0 || !c.is_finite() {
         return;
     }
+    if let Some(g) = icon_galley(tc, painter, glyph, label, size) {
+        icon_ink_galley(painter, c, g, color);
+    }
+}
+
+/// Нарисовать готовую галлею значка ([`icon_galley`]) с центром чернил в
+/// `c` (угол — на сетке физических пикселей).
+pub(super) fn icon_ink_galley(painter: &Painter, c: Pos2, g: Arc<Galley>, color: Color32) {
+    if color.a() == 0 || !c.is_finite() {
+        return;
+    }
+    let pos = egui_mods_core::text::ink_centered(c, &g, painter.pixels_per_point());
+    painter.galley(pos, g, color);
+}
+
+/// Галлея значка [`icon_ink`] из кэша: глиф узла (размер не больше `size`)
+/// или первая буква подписи; `None` — значка нет (пустая подпись). Её
+/// чернила (`Galley::mesh_bounds`) соты берут для столбца «значок над
+/// подписью».
+pub(super) fn icon_galley(
+    tc: &TextCell,
+    painter: &Painter,
+    glyph: Option<&Glyph<'_>>,
+    label: &str,
+    size: f32,
+) -> Option<Arc<Galley>> {
     let size = ((size * 2.0).round() * 0.5).max(1.0);
     let mut buf = [0u8; 16];
     let (s, font) = match glyph {
@@ -406,12 +432,10 @@ pub(super) fn icon_ink(
         }
     };
     if s.is_empty() {
-        return;
+        return None;
     }
     let font = font_of(size, font.as_ref());
-    let g = tc.borrow_mut().galley(painter, s, &font, f32::INFINITY);
-    let pos = egui_mods_core::text::ink_centered(c, &g, painter.pixels_per_point());
-    painter.galley(pos, g, color);
+    Some(tc.borrow_mut().galley(painter, s, &font, f32::INFINITY))
 }
 
 /// Бейдж в правом верхнем углу круга `c, r`.
@@ -479,6 +503,30 @@ pub(super) fn badge(
                 inf,
             );
         }
+    }
+}
+
+/// Полуразмеры бейджа [`badge`] вместе с кольцом-вырезом цвета фона узла
+/// (как его нарисует `badge` при том же `k`): соты кладут бейдж внутрь
+/// формы впритык к ребру.
+pub(super) fn badge_half(tc: &TextCell, painter: &Painter, b: Badge, k: f32) -> Vec2 {
+    let ring = 2.0 * k;
+    match b {
+        Badge::Count(n) => {
+            let h = (16.0 * k).max(12.0);
+            let font = FontId::proportional(font_size((10.5 * k).max(8.0)));
+            let inf = f32::INFINITY;
+            let g = if n > 99 {
+                tc.borrow_mut().galley(painter, "99+", &font, inf)
+            } else {
+                tc.borrow_mut()
+                    .galley_fmt(painter, format_args!("{n}"), &font, inf)
+            };
+            let w = (g.size().x + 8.0 * k).max(h);
+            vec2(0.5 * w + ring, 0.5 * h + ring)
+        }
+        Badge::Dot => Vec2::splat((4.5 * k).max(3.0) + ring),
+        Badge::Warning | Badge::Critical => Vec2::splat((7.0 * k).max(5.0) + ring),
     }
 }
 

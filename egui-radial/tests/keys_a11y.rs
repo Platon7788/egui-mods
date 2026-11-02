@@ -842,17 +842,10 @@ fn a11y_hub_describes_badge_and_progress() {
 
 // ---------------------------------------------------------------------------
 // Соты (этап 2, Task 5): `HexField` и `HexOrbit` на публичном API.
-//
-// `HexOrbit` есть (Task 6); билдера `HexField` ещё нет (Task 7): всё, что
-// его касается, выключено `cfg(any())`, Task 7 снимает эти пометки. До того
-// поведение поля проверяют внутренние тесты `engine::keys::tests` (вид
-// `HexField` через `place::inline::show_in`).
 
 mod hex {
     use super::*;
-    #[cfg(any())]
-    use egui_radial::HexField;
-    use egui_radial::HexOrbit;
+    use egui_radial::{HexField, HexOrbit};
 
     /// Узел `i` поля — в позиции `i` (`ring(0)`, `ring(1)`, … от верха по
     /// часовой): 0 — центр, 1 — (1, −1), 2 — (1, 0), 3 — (0, 1), 5 — (−1, 0),
@@ -867,7 +860,6 @@ mod hex {
 
     #[derive(Clone, Copy, PartialEq)]
     enum Kind {
-        #[cfg(any())]
         Field,
         Orbit,
     }
@@ -903,7 +895,6 @@ mod hex {
             let r = field(self.nodes);
             let st = &mut self.state.borrow_mut();
             let out = match self.kind {
-                #[cfg(any())]
                 Kind::Field => HexField::new("hex")
                     .style(style())
                     .size(Size::Fixed(480.0))
@@ -954,9 +945,7 @@ mod hex {
 
     use Key::{ArrowDown as D, ArrowLeft as L, ArrowRight as R, ArrowUp as U, End, Home};
 
-    #[cfg(any())]
     #[test]
-    #[ignore = "Task 7"]
     fn hexfield_tab_focuses_hidden_hub_and_roving_starts_at_center() {
         let s = HexScene::new(rig(), Kind::Field, 37, false);
         s.tab_to_hub();
@@ -964,9 +953,7 @@ mod hex {
         assert!(s.focused.get());
     }
 
-    #[cfg(any())]
     #[test]
-    #[ignore = "Task 7"]
     fn hexfield_enter_activates_roving_cell_not_hub() {
         let s = HexScene::new(rig(), Kind::Field, 37, false);
         s.tab_to_hub();
@@ -981,9 +968,7 @@ mod hex {
         assert_eq!(actions(&s.walk(&[Home, U, U])), [7]);
     }
 
-    #[cfg(any())]
     #[test]
-    #[ignore = "Task 7"]
     fn hexfield_home_goes_to_center() {
         let s = HexScene::new(rig(), Kind::Field, 37, false);
         s.tab_to_hub();
@@ -991,9 +976,7 @@ mod hex {
         assert_eq!(actions(&s.walk(&[End])), [36], "End — наибольшая позиция");
     }
 
-    #[cfg(any())]
     #[test]
-    #[ignore = "Task 7"]
     fn hexfield_click_on_center_cell_is_cell_action() {
         let s = HexScene::new(rig(), Kind::Field, 37, false);
         s.frame(vec![]);
@@ -1016,9 +999,7 @@ mod hex {
         assert_eq!(actions(&s.walk(&[End])), [4]);
     }
 
-    #[cfg(any())]
     #[test]
-    #[ignore = "Task 7"]
     fn free_slot_reachable_by_arrows_and_enter_requests_slot() {
         // 36 узлов: свободна одна позиция — 36, клетка (1, −3) в верхнем ряду.
         let s = HexScene::new(rig(), Kind::Field, 36, true);
@@ -1028,9 +1009,7 @@ mod hex {
         assert_eq!(evs, [RadialEvent::SlotRequested(36)]);
     }
 
-    #[cfg(any())]
     #[test]
-    #[ignore = "Task 7"]
     fn a11y_free_slot_is_button_and_click_requests_slot() {
         let s = HexScene::new(a11y_rig(), Kind::Field, 36, true);
         let _ = s.frame(vec![]);

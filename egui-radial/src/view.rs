@@ -98,7 +98,6 @@ pub(crate) enum ViewKind {
     /// Орбита из сот: 12 клеток `ring(2)` вокруг карточки хаба.
     HexOrbit,
     /// Поле сот: до 37 клеток `ring(0..=3)` от центра.
-    #[cfg_attr(not(test), expect(dead_code, reason = "билдер HexField — Task 7"))]
     HexField,
 }
 
@@ -108,11 +107,11 @@ pub(crate) struct ViewOpts {
     pub(crate) kind: ViewKind,
     /// Свободные слоты (`slots(true)` у сот, R10).
     pub(crate) slots: bool,
-    #[expect(dead_code, reason = "читает кадр сотовых видов (следующие задачи)")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "тяга поля — Task 9"))]
     pub(crate) pan: bool,
-    #[expect(dead_code, reason = "читает кадр сотовых видов (следующие задачи)")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "лупа — Task 8"))]
     pub(crate) lens: bool,
-    #[expect(dead_code, reason = "читает кадр сотовых видов (следующие задачи)")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "параллакс — Task 8"))]
     pub(crate) parallax: bool,
 }
 
@@ -236,7 +235,8 @@ macro_rules! core_builders {
                 self
             }
 
-            /// Мест в кольце (по умолчанию 8 у `Orbit`, 12 у `HexOrbit`; больше
+            /// Мест в кольце (по умолчанию 8 у `Orbit`, 12 у `HexOrbit`, 37 у
+            /// `HexField` — не больше клеток, что помещаются в диаметр; больше
             /// узлов — страницы).
             pub fn capacity(mut self, capacity: usize) -> Self {
                 self.core.capacity = capacity;
@@ -300,7 +300,8 @@ macro_rules! core_builders {
             /// целиком); при отпускании — `RadialEvent::Moved(центр в координатах
             /// рамки)`. Тяга, начатая на узле, панель не двигает; короткое нажатие
             /// хаба по-прежнему сворачивает/разворачивает. Закрепление у краёв —
-            /// [`Self::pinning`].
+            /// [`Self::pinning`]. У [`crate::HexField`] игнорируется: хаба,
+            /// за который тянут, у поля нет (R9).
             pub fn movable(mut self, on: bool) -> Self {
                 self.core.movable = on;
                 self
@@ -362,7 +363,8 @@ macro_rules! core_builders {
             /// — `RadialEvent::Unpinned` и `Placement::Floating`. `Pinning::Grid` —
             /// угол квадрата прилипает к сетке, положение остаётся свободным.
             /// Призраки рисуются и магнит действует только во время тяги; кадров
-            /// закрепление само не просит.
+            /// закрепление само не просит. У [`crate::HexField`] игнорируется,
+            /// как и [`Self::movable`].
             pub fn pinning(mut self, pinning: Pinning<'a>) -> Self {
                 self.core.pinning = pinning;
                 self
@@ -416,7 +418,8 @@ macro_rules! core_builders {
             }
 
             /// Оформление хаба: значок, бейдж и кольцо прогресса — «статус»
-            /// свёрнутой панели.
+            /// свёрнутой панели. У [`crate::HexField`] хаба нет (R9), и
+            /// оформление действует только в классе `Hub` — на кнопке-хабе.
             pub fn hub(mut self, hub: Hub<'a>) -> Self {
                 self.core.hub = hub;
                 self

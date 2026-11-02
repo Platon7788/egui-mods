@@ -88,6 +88,8 @@ pub(crate) struct Engine {
     class: Class,
     /// Вместимость страницы последнего [`Self::run`] (заглушки).
     capacity: usize,
+    /// Обрезка мест последней раскладки (`Arrangement::clip`, R12).
+    clip: Option<Rect>,
 }
 
 impl Default for Engine {
@@ -114,6 +116,7 @@ impl Default for Engine {
             placeholders: Vec::new(),
             class: Class::Full,
             capacity: 0,
+            clip: None,
         }
     }
 }
@@ -262,6 +265,7 @@ impl Engine {
         };
         arr.layout(self.frame.items.len(), params, &mut self.slots);
         self.decor = arr.decor(params);
+        self.clip = arr.clip(params);
         arr.placeholders(
             &self.positions[..used],
             capacity,
@@ -309,6 +313,12 @@ impl Engine {
 
     pub(crate) fn decor(&self) -> &Decor {
         &self.decor
+    }
+
+    /// Обрезка мест последней раскладки (R12): места и невидимый хаб поля
+    /// вне неё не видны и не цели (`None` — без обрезки).
+    pub(crate) fn clip(&self) -> Option<Rect> {
+        self.clip
     }
 
     /// Заглушки незанятых позиций последней раскладки (пунктир сот).
@@ -380,7 +390,8 @@ impl Engine {
     /// Цель в точке `p` по точным формам: чипы (сверху), затем хаб, затем места
     /// кольца (свободные слоты — только те, что в кадре; заглушки — нет).
     /// Свёрнутая панель отвечает только хабом; закрывающиеся чипы не
-    /// интерактивны. Хаб `HubKind::FocusOnly` не цель указателя (R9).
+    /// интерактивны. Хаб `HubKind::FocusOnly` не цель указателя (R9); места
+    /// вне обрезки раскладки (R12) — не цели.
     #[must_use]
     pub(crate) fn resolve(&self, p: Pos2) -> Option<TargetKey> {
         let collapsed = self.frame.collapsed;
@@ -400,7 +411,7 @@ impl Engine {
         if self.decor.kind != HubKind::FocusOnly && self.decor.hub.contains(p) {
             return Some(TargetKey::Hub);
         }
-        if collapsed {
+        if collapsed || self.clip.is_some_and(|c| !c.contains(p)) {
             return None;
         }
         let i = self.slots.iter().position(|s| s.shape.contains(p))?;

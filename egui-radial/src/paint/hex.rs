@@ -1,5 +1,13 @@
-//! Рисование сот (спека §9.2, R2, R10, R15): вид `HexOrbit` — трек через
-//! центры клеток, соты, заглушки свободных позиций, карточка хаба.
+//! Рисование сот (спека §9.2, R2, R10, R12, R14, R15): вид `HexOrbit` —
+//! трек через центры клеток, соты, заглушки свободных позиций, карточка
+//! хаба; вид `HexField` — соты и заглушки поля, обрезанные квадратом панели,
+//! дальние клетки мельче и бледнее значком и подписью (фон и контур те же),
+//! в классе `Hub` — кнопка-хаб.
+//!
+//! Подпись соты (R2) — в столбце «значок над подписью» по центру клетки;
+//! ширина подписи — сколько позволяет шестигранник на высоте её чернил
+//! (форма книзу сужается): чернила не ближе [`LABEL_PAD`] к контуру или к
+//! полосе прогресса, лишнее — многоточием.
 //!
 //! Соты — плоские шестигранники «острием вверх» на 93 % клетки (зазор между
 //! сотами одинаковый; попадание — вся клетка). Состояния — только цветом
@@ -13,24 +21,30 @@
 //! выделений за кадр не больше от числа сот. Пунктир заглушек — отрезками
 //! `Painter::line_segment` (тоже без выделений).
 
+use std::sync::Arc;
+
+use egui::emath::GuiRounding as _;
 use egui::emath::easing;
 use egui::epaint::tessellator::Path;
 use egui::epaint::{ColorMode, Mesh, PathShape, PathStroke};
-use egui::{Align2, Color32, FontId, Painter, Pos2, Stroke, StrokeKind, vec2};
+use egui::{Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, vec2};
 
 use super::status::status_texts;
-use super::text::{self, badge, font_size, icon_ink, stepper_face};
+use super::text::{
+    badge, badge_half, font_size, icon_galley, icon_ink, icon_ink_galley, stepper_face,
+};
 use super::{
     BUMP_AMP, DIM, Labels, NODE_DISABLED_BG, NODE_SCALE0, Scene, TEXT_BACK, TEXT_MORE, Timing,
     focus_outline, hold_of, mul, toggle_mark,
 };
 use crate::anim;
-use crate::arrange::{HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K};
+use crate::arrange::{HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HubKind, Lens, far};
 use crate::engine::Engine;
 use crate::engine::frame::{Item, ItemKind, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
 use crate::geom::{Class, Shape};
 use crate::model::{Badge, NodeData, NodeKind};
+use crate::view::ViewKind;
 use smallvec::SmallVec;
 
 /// `cos 30°`: апофема шестигранника — `s · COS30`.
@@ -44,12 +58,17 @@ const STROKE: f32 = 1.0;
 const LABEL_SIZE: f32 = 10.0;
 const LABEL_MIN: f32 = 8.0;
 const LABEL_W: f32 = 0.85;
-/// Поле подписи от внутреннего края полосы прогресса, pt.
+/// Запас чернил подписи до внутреннего края контура (или полосы прогресса),
+/// pt — по апофеме, то есть до ближайшей стороны шестигранника.
 const LABEL_PAD: f32 = 1.5;
-/// Подпись — ниже центра клетки на долю стороны; значок над ней — выше
-/// центра (макет: столбец «значок 20 + 2 + подпись 10» по центру клетки 34).
-const LABEL_DY: f32 = 11.0 / 34.0;
-const ICON_UP: f32 = 6.0 / 34.0;
+/// Зазор между чернилами значка и прописными подписи, pt при 480 (макет:
+/// столбец «значок 20 + 2 + подпись 10» — между чернилами 2–3 pt).
+const LABEL_GAP: f32 = 2.5;
+/// Подпись короче стольких кеглей (две буквы и многоточие) не рисуется:
+/// название есть в строке состояния (карточке хаба).
+const LABEL_MIN_EMS: f32 = 2.2;
+/// Попыток подобрать ширину подписи (обычно хватает одной-двух).
+const LABEL_FIT_TRIES: usize = 6;
 /// Прогресс — по контуру соты: полоса 2 pt, средняя линия — внутри формы на
 /// контур (1 pt) + зазор 0,75 pt + полполосы: контур соты и фокуса (1 pt у
 /// края) с прогрессом не сливаются и не перекрываются.
@@ -64,6 +83,16 @@ const PROGRESS_TRACK: f32 = 0.45;
 const LABEL_MIN_SIDE: f32 = 26.0;
 /// Отметка переключателя — ниже центра на долю стороны соты.
 const TOGGLE_DY: f32 = 0.63;
+/// Высота значка в столбце с подписью — доля размера значка (чернила
+/// глифов Material — 0,75–0,85 кегля).
+const ICON_INK: f32 = 0.75;
+/// Зазор бейджа (с его кольцом-вырезом) до края клетки — середины зазора
+/// между сотами, pt.
+const BADGE_PAD: f32 = 0.5;
+/// Наименьший зазор бейджа до чернил значка, pt.
+const BADGE_ICON_GAP: f32 = 1.0;
+/// Бейдж соты уменьшается ради значка не больше, чем до этой доли.
+const BADGE_MIN_K: f32 = 0.7;
 /// Пунктир заглушки: штрих 3 и промежуток 4 pt при 480.
 const DASH: f32 = 3.0;
 const GAP: f32 = 4.0;
@@ -81,6 +110,12 @@ const CARD_GAP: f32 = 2.0;
 const CARD_PAD: f32 = 6.0;
 /// Плюс свёрнутой карточки без значка: полудлина луча, pt при 480.
 const CARD_PLUS: f32 = 9.0;
+/// Значок свёрнутой карточки — доля её апофемы (20 pt при 480: карточка
+/// 1,75·34 на 93 %).
+const CARD_ICON_K: f32 = 20.0 / (HUB_HEX_K * 34.0 * HEX_DRAW * COS30);
+/// Значок кнопки-хаба класса `Hub` — доля её апофемы (у кнопки шириной
+/// 48 pt — кегль 20, как у значков сот при 480).
+const HUB_BUTTON_ICON_K: f32 = 0.85;
 /// Вершин и треугольников меша на соту (заливка, контур, растушёвка) — запас
 /// для `Mesh::reserve_*`.
 const MESH_VERTS: usize = 24;
@@ -133,9 +168,74 @@ fn add_hex(
     path.fill_and_stroke(feather, fill, &stroke, mesh);
 }
 
-/// Середина правого верхнего ребра шестигранника `c, s` — место бейджа.
-fn badge_at(c: Pos2, s: f32) -> Pos2 {
-    c + vec2(0.5 * s * COS30, -0.75 * s)
+/// Центр и масштаб бейджа `b` соты со стороной клетки `s` (масштаб `u`):
+/// у правого верхнего ребра, бейдж с кольцом-вырезом — внутри своей клетки
+/// с зазором [`BADGE_PAD`] до её края (середины зазора между сотами), так
+/// что на соседнюю соту он не заходит; длинное число не выходит и за правое
+/// ребро. Задевает чернила значка `avoid` (ближе [`BADGE_ICON_GAP`]) —
+/// уменьшается, но не меньше [`BADGE_MIN_K`]. Возвращает центр, масштаб и
+/// «не задевает значок».
+fn badge_in<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    c: Pos2,
+    s: f32,
+    b: Badge,
+    u: f32,
+    avoid: Option<Rect>,
+) -> (Pos2, f32, bool) {
+    // Нормаль правого верхнего ребра — −30°; опорная функция прямоугольника
+    // бейджа вдоль неё.
+    let n = vec2(COS30, -0.5);
+    let a = s * COS30 - BADGE_PAD;
+    let mut k = 1.0;
+    loop {
+        let half = badge_half(sc.tc, sc.painter, b, u * k);
+        let support = half.x * COS30 + half.y * 0.5;
+        let mut at = c + n * (a - support).max(0.0);
+        at.x = at.x.min(c.x + a - half.x);
+        // Бейдж — «пилюля»: отрезок по горизонтали с радиусом полувысоты.
+        let clear = avoid.is_none_or(|r| {
+            let seg = (half.x - half.y).max(0.0);
+            let dx = (r.min.x - (at.x + seg))
+                .max((at.x - seg) - r.max.x)
+                .max(0.0);
+            let dy = (r.min.y - at.y).max(at.y - r.max.y).max(0.0);
+            dx.hypot(dy) - half.y >= BADGE_ICON_GAP
+        });
+        if clear || k <= BADGE_MIN_K {
+            return (at, u * k, clear);
+        }
+        k = (k - 0.05_f32).max(BADGE_MIN_K);
+    }
+}
+
+/// Бейдж соты: у правого верхнего ребра внутри клетки ([`badge_in`]). Число
+/// или знак, не помещающиеся рядом со значком даже уменьшенными (мелкая
+/// сота, «99+»), становятся точкой того же цвета — значок бейдж не
+/// перекрывает никогда.
+fn cell_badge<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    c: Pos2,
+    s: f32,
+    b: Badge,
+    u: f32,
+    avoid: Option<Rect>,
+    a: f32,
+) {
+    let (at, bu, clear) = badge_in(sc, c, s, b, u, avoid);
+    if clear || matches!(b, Badge::Dot) {
+        badge(sc.tc, sc.painter, at, 0.0, b, sc.st, bu, a);
+        return;
+    }
+    let st = sc.st;
+    let color = match b {
+        Badge::Critical => st.critical,
+        _ => st.warn,
+    };
+    let (at, du, _) = badge_in(sc, c, s, Badge::Dot, u, avoid);
+    let ring = Stroke::new(2.0 * du, mul(st.node_bg.to_opaque(), a));
+    sc.painter
+        .circle(at, (4.5 * du).max(3.0), mul(color, a), ring);
 }
 
 /// Точка на контуре шестигранника `c, s` на доле `u` периметра: от верхней
@@ -280,9 +380,24 @@ struct Cell {
     alpha: f32,
     /// Прозрачность фона (без приглушения фильтром).
     bg_alpha: f32,
+    /// Множитель непрозрачности значка и подписи — дальние клетки поля
+    /// (R14); фон и контур его не берут.
+    ink: f32,
     on: bool,
     hot: bool,
     focused: bool,
+}
+
+/// Приглушение дальних клеток поля (R14) по неподвижному центру клетки `c`
+/// (со сдвигом поля) от центра квадрата: `(масштаб картинки, непрозрачность
+/// значка и подписи)`. Лупа его снимает (`Lens::lift`; до лупы — без неё).
+/// У орбиты из сот — `(1, 1)`.
+fn field_far<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2) -> (f32, f32) {
+    if sc.inp.view == ViewKind::HexField {
+        Lens::NONE.lift(far((c - sc.center).length(), sc.k))
+    } else {
+        (1.0, 1.0)
+    }
 }
 
 /// Состояние соты места `i` (`None` — ещё не вылетела или свободный слот).
@@ -311,12 +426,15 @@ fn cell_of<A>(
     let q = anim::spring_overshoot_with(p, t.spring);
     let scale = NODE_SCALE0 + (1.0 - NODE_SCALE0) * anim::spring_overshoot_with(p_open, t.spring);
     let show = (p * 2.2).min(1.0) * sc.fade;
+    let (far_scale, ink) = field_far(sc, c);
+    let scale = scale * far_scale;
     Some(Cell {
         c: sc.center + (c - sc.center) * q,
         s: s * scale,
         scale,
         alpha: show * if f.dimmed { DIM } else { 1.0 },
         bg_alpha: show,
+        ink,
         on,
         hot: sc.inp.enabled && on && sc.inp.hovered == Some(key),
         focused: sc.inp.focus == Some(key),
@@ -340,9 +458,70 @@ pub(super) fn paint_hexorbit<A>(
         paint_placeholders(sc, engine, t);
         paint_cells(ctx, sc, lm, hp, lt, t);
     }
-    let Shape::Hex { c, s } = engine.decor().hub else {
+    paint_hub_hex(ctx, sc, engine, lm, hp, lt, t);
+}
+
+/// Поле сот: заглушки и соты, обрезанные квадратом панели (R12); фокус
+/// невидимого хаба — по roving-клетке (без неё — контур центральной
+/// клетки); в классе `Hub` — кнопка-хаб 1,75·S. Строку состояния, чипы и
+/// список детей рисует общий код (`paint`).
+pub(super) fn paint_hexfield<A>(
+    ctx: &egui::Context,
+    sc: &Scene<'_, '_, '_, '_, A>,
+    engine: &Engine,
+    lm: &mut LiveMemory,
+    hp: &mut HexPaint,
+    lt: LiveTimes,
+    t: Timing,
+) {
+    if sc.inp.class == Class::Hub {
+        paint_hub_hex(ctx, sc, engine, lm, hp, lt, t);
+        return;
+    }
+    if t.expand <= 0.0 {
+        return;
+    }
+    let clip = engine.clip().map_or(sc.painter.clip_rect(), |c| {
+        c.intersect(sc.painter.clip_rect())
+    });
+    let painter = sc.painter.with_clip_rect(clip);
+    let fsc = Scene {
+        painter: &painter,
+        ..*sc
+    };
+    paint_placeholders(&fsc, engine, t);
+    paint_cells(ctx, &fsc, lm, hp, lt, t);
+    // Панель в фокусе без roving-цели (на поле нет узлов): контур — по
+    // центральной клетке, где стоит невидимая остановка Tab.
+    let decor = engine.decor();
+    if sc.inp.focus == Some(TargetKey::Hub)
+        && decor.kind == HubKind::FocusOnly
+        && let Shape::Hex { c, s } = decor.hub
+    {
+        let col = mul(sc.st.focus_ring, sc.fade);
+        focus_outline(&painter, Shape::Hex { c, s: s * HEX_DRAW }, col);
+    }
+}
+
+/// Шестигранный хаб: карточка `HexOrbit` или кнопка-хаб `HexField` в
+/// классе `Hub` (невидимый хаб поля не рисуется).
+fn paint_hub_hex<A>(
+    ctx: &egui::Context,
+    sc: &Scene<'_, '_, '_, '_, A>,
+    engine: &Engine,
+    lm: &mut LiveMemory,
+    hp: &mut HexPaint,
+    lt: LiveTimes,
+    t: Timing,
+) {
+    let hub_class = sc.inp.class == Class::Hub;
+    let decor = engine.decor();
+    let Shape::Hex { c, s } = decor.hub else {
         return;
     };
+    if decor.kind == HubKind::FocusOnly {
+        return;
+    }
     let hub = sc.inp.hub;
     let hl = lm.see(
         ctx,
@@ -441,7 +620,9 @@ fn paint_placeholders<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine, t: Timi
             .map(|(it, _)| it.key());
         let hot = key.is_some() && sc.inp.enabled && sc.inp.hovered == key;
         let focused = key.is_some() && sc.inp.focus == key;
-        let sd = s * HEX_DRAW;
+        // Дальние клетки поля мельче, «+» бледнее (R14), пунктир — тот же.
+        let (fs, ink) = field_far(sc, c);
+        let sd = s * HEX_DRAW * fs;
         if hot {
             let fill = mul(st.node_bg_hover, SLOT_HOVER_FILL * st.fill_opacity * a);
             let inset = sd - STROKE / COS30;
@@ -461,8 +642,8 @@ fn paint_placeholders<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine, t: Timi
             } else {
                 mul(st.fg_dim, 0.6)
             };
-            let arm = PLUS_ARM * k;
-            let s = Stroke::new((1.4 * k).max(1.0), mul(col, a));
+            let arm = PLUS_ARM * k * fs;
+            let s = Stroke::new((1.4 * k).max(1.0), mul(col, a * ink));
             p.line_segment([c - vec2(arm, 0.0), c + vec2(arm, 0.0)], s);
             p.line_segment([c - vec2(0.0, arm), c + vec2(0.0, arm)], s);
         }
@@ -586,18 +767,111 @@ fn paint_cells<A>(
         let (Some(cell), Some(Some(live))) = (cell_of(sc, t, i, n, item), lives.get(i)) else {
             continue;
         };
-        paint_cell_face(sc, item, &cell, data_of(item), *live);
+        let ring = live.ring.is_some() || hold_of(sc.inp, item.key()).is_some();
+        paint_cell_face(sc, item, &cell, data_of(item), *live, ring);
+    }
+}
+
+/// Подпись соты, уложенная в форму: левый верхний угол галлеи и галлея.
+struct FitLabel {
+    pos: Pos2,
+    galley: Arc<Galley>,
+}
+
+/// Столбец «значок над подписью» (R2, макет `lb2`). Чернила значка высотой
+/// `icon_h`, зазор [`LABEL_GAP`] и прописные подписи стоят по центру клетки;
+/// подпись — по строке (у всех сот одна базовая линия на высоте прописных).
+/// Ширина — сколько позволяет шестигранник на высоте чернил подписи: каждый
+/// угол чернил не ближе [`LABEL_PAD`] к внутреннему краю того, что
+/// нарисовано у края (`ring` — полоса прогресса, иначе контур 1 pt); лишнее
+/// — многоточием. Возвращает центр значка и подпись; не помещаются и две
+/// буквы — `None` (значок тогда по центру, название — в строке состояния).
+fn fit_label<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    cell: &Cell,
+    text: &str,
+    icon_h: f32,
+    ring: bool,
+) -> Option<(Pos2, FitLabel)> {
+    let (p, c) = (sc.painter, cell.c);
+    let u = sc.k * cell.scale;
+    let size = font_size((LABEL_SIZE * u).max(LABEL_MIN));
+    let font = FontId::proportional(size);
+    // Прописные шрифта: чернила «H» от верха строки (кэш, без выделений).
+    let caps = sc
+        .tc
+        .borrow_mut()
+        .galley(p, "H", &font, f32::INFINITY)
+        .mesh_bounds;
+    if text.is_empty() || !caps.is_positive() || !c.is_finite() {
+        return None;
+    }
+    let gap = LABEL_GAP * u;
+    let total = icon_h + gap + caps.height();
+    let top = c.y - 0.5 * total;
+    let icon = Pos2::new(c.x, top + 0.5 * icon_h);
+    let row_top = top + icon_h + gap - caps.min.y;
+    // Внутренняя апофема: от края формы — контур или полоса прогресса и
+    // запас.
+    let edge = if ring {
+        PROGRESS_INSET + 0.5 * PROGRESS_W
+    } else {
+        STROKE
+    };
+    let a = cell.s * HEX_DRAW * COS30 - edge - LABEL_PAD;
+    // Полуширина шестигранника (острием вверх) на высоте `y` от центра:
+    // вертикальные стороны `|x| ≤ a`, наклонные `½|x| + cos30·|y| ≤ a`.
+    let half = |y: f32| a.min(2.0 * (a - COS30 * y.abs()));
+    let ppp = p.pixels_per_point();
+    let min_w = LABEL_MIN_EMS * size;
+    let mut w = (LABEL_W * SQRT_3 * cell.s).min(2.0 * a);
+    for _ in 0..LABEL_FIT_TRIES {
+        if !(w.is_finite() && w >= min_w) {
+            return None;
+        }
+        let g = sc.tc.borrow_mut().galley(p, text, &font, w);
+        let pos = Pos2::new(c.x - 0.5 * g.size().x, row_top).round_to_pixels(ppp);
+        let ink = g.mesh_bounds.translate(pos.to_vec2());
+        if !ink.is_positive() {
+            return None;
+        }
+        let y = (ink.min.y - c.y).abs().max((ink.max.y - c.y).abs());
+        let x = (ink.min.x - c.x).abs().max((ink.max.x - c.x).abs());
+        let over = x - half(y);
+        if over <= 0.0 {
+            return Some((icon, FitLabel { pos, galley: g }));
+        }
+        // Уже на перебор и полпикселя на округление угла.
+        w = (w - 2.0 * over - 0.5).min(w - 1.0);
+    }
+    None
+}
+
+/// Подпись места: узел — его подпись, циклический — «Ещё» / «К началу».
+fn label_text<'d, A>(item: &Item, data: Option<&'d NodeData<'_, A>>) -> &'d str {
+    match (item.kind, data) {
+        (ItemKind::Nav { back_to_start, .. }, _) => {
+            if back_to_start {
+                TEXT_BACK
+            } else {
+                TEXT_MORE
+            }
+        }
+        (_, Some(d)) => d.label(),
+        _ => "",
     }
 }
 
 /// Содержимое соты: значок (или лицо шага, точки «Ещё»), отметка
-/// переключателя, бейдж, подпись (прогресс — по контуру, в меше сот).
+/// переключателя, бейдж, подпись (прогресс — по контуру, в меше сот; `ring`
+/// — он нарисован: подпись держится от него).
 fn paint_cell_face<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     item: &Item,
     cell: &Cell,
     data: Option<&NodeData<'_, A>>,
     live: Live,
+    ring: bool,
 ) {
     let (p, st, k, a, f) = (sc.painter, sc.st, sc.k, cell.alpha, item.flags);
     let sd = cell.s * HEX_DRAW;
@@ -612,7 +886,8 @@ fn paint_cell_face<A>(
     } else {
         st.fg
     };
-    let fg = mul(fg, a);
+    // Значок и подпись дальних клеток поля бледнее (R14).
+    let fg = mul(fg, a * cell.ink);
 
     // Подпись (R2): внутри клетки под значком; значок тогда выше центра.
     let frame = sc.frame;
@@ -625,11 +900,28 @@ fn paint_cell_face<A>(
             Labels::Auto => reason,
             Labels::None => false,
         };
-    let ic = if show_label {
-        cell.c - vec2(0.0, ICON_UP * cell.s)
-    } else {
-        cell.c
+    // Значок узла — галлея (у точек «Ещё», стрелки «К началу» и лица шага
+    // её нет).
+    let glyph = match (item.kind, data) {
+        (ItemKind::Node { .. }, Some(d)) if !matches!(d.kind(), NodeKind::Stepper { .. }) => {
+            icon_galley(sc.tc, p, d.glyph(), d.label(), st.icon_size * cell.scale)
+        }
+        _ => None,
     };
+    // Высота значка в столбце — номинальная (доля размера значка), не
+    // чернила конкретного глифа: подписи всех сот одного масштаба стоят на
+    // одной базовой линии; сам значок — по центру своих чернил.
+    let icon_h = ICON_INK * st.icon_size * cell.scale;
+    let fit = show_label
+        .then(|| fit_label(sc, cell, label_text(item, data), icon_h, ring))
+        .flatten();
+    let ic = fit.as_ref().map_or(cell.c, |(ic, _)| *ic);
+    // Чернила значка на месте — бейдж их обходит.
+    let icon_rect = glyph.as_ref().and_then(|g| {
+        let pos = egui_mods_core::text::ink_centered(ic, g, p.pixels_per_point());
+        let r = g.mesh_bounds.translate(pos.to_vec2());
+        r.is_positive().then_some(r)
+    });
 
     match item.kind {
         ItemKind::Nav {
@@ -649,16 +941,8 @@ fn paint_cell_face<A>(
             }
             if matches_elsewhere > 0 {
                 let count = u32::try_from(matches_elsewhere).unwrap_or(u32::MAX);
-                badge(
-                    sc.tc,
-                    p,
-                    badge_at(cell.c, sd),
-                    0.0,
-                    Badge::Count(count),
-                    st,
-                    u,
-                    a,
-                );
+                let b = Badge::Count(count);
+                cell_badge(sc, cell.c, cell.s, b, u, icon_rect, a);
             }
         }
         ItemKind::Free { .. } => {}
@@ -666,60 +950,28 @@ fn paint_cell_face<A>(
             let Some(d) = data else {
                 return;
             };
-            match *d.kind() {
-                NodeKind::Stepper { value, step, .. } => {
-                    let dim = mul(st.fg_dim, a);
+            match (d.kind(), glyph) {
+                (&NodeKind::Stepper { value, step, .. }, _) => {
+                    let dim = mul(st.fg_dim, a * cell.ink);
                     stepper_face(sc.tc, p, ic, sd * COS30, (value, step), u, (fg, dim));
                 }
-                _ => icon_ink(
-                    sc.tc,
-                    p,
-                    ic,
-                    d.glyph(),
-                    d.label(),
-                    st.icon_size * cell.scale,
-                    fg,
-                ),
+                (_, Some(g)) => icon_ink_galley(p, ic, g, fg),
+                (_, None) => {}
             }
             if let NodeKind::Toggle { on } = *d.kind() {
                 let at = cell.c + vec2(0.0, TOGGLE_DY * sd);
-                toggle_mark(p, at, (3.0 * u).max(1.5), on, st, a);
+                toggle_mark(p, at, (3.0 * u).max(1.5), on, st, a * cell.ink);
             }
             if let Some(b) = d.badge() {
                 let u = u * live::bump_scale(live.bump, BUMP_AMP);
-                badge(sc.tc, p, badge_at(cell.c, sd), 0.0, b, st, u, a);
+                cell_badge(sc, cell.c, cell.s, b, u, icon_rect, a);
             }
         }
     }
 
-    if show_label {
-        let s = match (item.kind, data) {
-            (ItemKind::Nav { back_to_start, .. }, _) => {
-                if back_to_start {
-                    TEXT_BACK
-                } else {
-                    TEXT_MORE
-                }
-            }
-            (_, Some(d)) => d.label(),
-            _ => "",
-        };
-        let col = mul(if cell.on { st.fg } else { st.fg_disabled }, a);
-        let at = cell.c + vec2(0.0, LABEL_DY * cell.s);
-        // Не шире клетки и не до полосы прогресса по контуру (зазор 1,5 pt).
-        let inner = 2.0 * (sd * COS30 - PROGRESS_INSET - 0.5 * PROGRESS_W - LABEL_PAD);
-        let max_w = (LABEL_W * SQRT_3 * cell.s).min(inner);
-        text::text(
-            sc.tc,
-            p,
-            at,
-            Align2::CENTER_CENTER,
-            s,
-            (LABEL_SIZE * u).max(LABEL_MIN),
-            None,
-            col,
-            max_w,
-        );
+    if let Some((_, l)) = fit {
+        let col = mul(if cell.on { st.fg } else { st.fg_disabled }, a * cell.ink);
+        p.galley(l.pos, l.galley, col);
     }
 }
 
@@ -778,10 +1030,24 @@ fn paint_card<A>(
         (1.0, 0.0)
     };
     if face > 0.0 {
+        // Значок (плюс) — в той же доле карточки, что при 480 (20 pt):
+        // карточка, зажатая снизу целью попадания (класс `Hub`), не
+        // остаётся с крошечным значком.
+        // Кнопка-хаб класса `Hub` — сама по себе кнопка: значок крупнее.
+        let ik = if class == Class::Hub {
+            HUB_BUTTON_ICON_K
+        } else {
+            CARD_ICON_K
+        };
+        let want = ik * sd * COS30 / st.icon_size;
+        let grow = if want.is_finite() { want.max(1.0) } else { 1.0 };
         match &hub.glyph {
-            Some(g) => icon_ink(sc.tc, p, c, Some(g), "", st.icon_size, mul(fg, face)),
+            Some(g) => {
+                let size = st.icon_size * grow;
+                icon_ink(sc.tc, p, c, Some(g), "", size, mul(fg, face));
+            }
             None => {
-                let arm = CARD_PLUS * k;
+                let arm = CARD_PLUS * k * grow;
                 let s = Stroke::new((1.6 * k).max(1.0), mul(fg, face));
                 p.line_segment([c - vec2(arm, 0.0), c + vec2(arm, 0.0)], s);
                 p.line_segment([c - vec2(0.0, arm), c + vec2(0.0, arm)], s);
@@ -793,8 +1059,12 @@ fn paint_card<A>(
         paint_card_texts(sc, c, sd, class == Class::Full, colors);
     }
     if let Some(b) = hub.badge {
+        // Карточка не стоит впритык к сотам (зазор до кольца — больше
+        // бейджа): бейдж — на середине правого верхнего ребра, внутри он
+        // лёг бы на название.
         let u = k * live::bump_scale(live.bump, BUMP_AMP);
-        badge(sc.tc, p, badge_at(c, sd), 0.0, b, st, u, fade);
+        let at = c + vec2(0.5 * sd * COS30, -0.75 * sd);
+        badge(sc.tc, p, at, 0.0, b, st, u, fade);
     }
 }
 

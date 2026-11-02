@@ -1,5 +1,6 @@
 //! Соты (этап 2, спека §9.2): вид `HexOrbit` — 12 клеток `ring(2)` вокруг
-//! шестигранной карточки хаба.
+//! шестигранной карточки хаба; вид `HexField` — до 37 клеток `ring(0..=3)`
+//! от центра (поле без лупы и тяги: Task 7).
 //!
 //! Сцена: экран 1000 × 640, мир — холст `CLICK | DRAG` во весь экран, панель
 //! `show_in` в квадрате 480 с центром (300, 320): стиль не масштабируется
@@ -13,8 +14,8 @@ use std::time::Duration;
 use egui::epaint::Mesh;
 use egui::{Color32, Id, Modifiers, Pos2, Rect, Sense, Shape, Ui, Vec2, Visuals, vec2};
 use egui_radial::{
-    Child, Class, Glyph, HexOrbit, Hub, Labels, Node, Radial, RadialEvent, RadialState,
-    RadialStyle, Size,
+    Badge, Child, Class, Glyph, HexField, HexOrbit, Hub, Labels, Node, Radial, RadialEvent,
+    RadialState, RadialStyle, Size,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -44,6 +45,58 @@ const CELLS: [(i32, i32); 12] = [
 const AWAY: Pos2 = Pos2::new(990.0, 630.0);
 /// Свой цвет контура фокуса — тест видит именно его.
 const FOCUS_RING: Color32 = Color32::from_rgb(1, 200, 3);
+
+/// Клетки позиций `HexField`: `ring(0)`, `ring(1)`, `ring(2)`, `ring(3)`.
+const FIELD: [(i32, i32); 37] = [
+    (0, 0),
+    (1, -1),
+    (1, 0),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (0, -1),
+    (1, -2),
+    (2, -2),
+    (2, -1),
+    (2, 0),
+    (1, 1),
+    (0, 2),
+    (-1, 2),
+    (-2, 2),
+    (-2, 1),
+    (-2, 0),
+    (-1, -1),
+    (0, -2),
+    (2, -3),
+    (3, -3),
+    (3, -2),
+    (3, -1),
+    (3, 0),
+    (2, 1),
+    (1, 2),
+    (0, 3),
+    (-1, 3),
+    (-2, 3),
+    (-3, 3),
+    (-3, 2),
+    (-3, 1),
+    (-3, 0),
+    (-2, -1),
+    (-1, -2),
+    (0, -3),
+    (1, -3),
+];
+
+/// Центр клетки поля позиции `pos` (центр поля `c`, сторона `s`).
+fn fcell_at(c: Pos2, pos: usize, s: f32) -> Pos2 {
+    let (q, r) = FIELD[pos];
+    let (q, r) = (q as f32, r as f32);
+    c + vec2(s * SQRT_3 * (q + r * 0.5), 1.5 * s * r)
+}
+
+fn fcell(pos: usize) -> Pos2 {
+    fcell_at(C, pos, S)
+}
 
 /// Центр клетки позиции `pos` при квадрате `d` с центром `c`.
 fn cell_at(c: Pos2, pos: usize, s: f32) -> Pos2 {
@@ -98,6 +151,8 @@ struct Cfg {
     size: Size,
     rect: Rect,
     hub: Hub<'static>,
+    /// Вид `HexField` вместо `HexOrbit`.
+    field: bool,
 }
 
 impl Default for Cfg {
@@ -109,6 +164,7 @@ impl Default for Cfg {
             size: Size::Fixed(480.0),
             rect: square(),
             hub: Hub::new(),
+            field: false,
         }
     }
 }
@@ -141,14 +197,26 @@ impl Scene {
     fn draw(&self, ui: &mut Ui) {
         let canvas = ui.interact(ui.max_rect(), Id::unique("world"), Sense::click_and_drag());
         let r = nodes(self.cfg.nodes);
-        let out = HexOrbit::new("hex")
-            .style(style())
-            .size(self.cfg.size)
-            .labels(self.cfg.labels)
-            .slots(self.cfg.slots)
-            .animate(false)
-            .hub(self.cfg.hub.clone())
-            .show_in(ui, self.cfg.rect, &r, &mut self.state.borrow_mut());
+        let st = &mut self.state.borrow_mut();
+        let out = if self.cfg.field {
+            HexField::new("hex")
+                .style(style())
+                .size(self.cfg.size)
+                .labels(self.cfg.labels)
+                .slots(self.cfg.slots)
+                .animate(false)
+                .hub(self.cfg.hub.clone())
+                .show_in(ui, self.cfg.rect, &r, st)
+        } else {
+            HexOrbit::new("hex")
+                .style(style())
+                .size(self.cfg.size)
+                .labels(self.cfg.labels)
+                .slots(self.cfg.slots)
+                .animate(false)
+                .hub(self.cfg.hub.clone())
+                .show_in(ui, self.cfg.rect, &r, st)
+        };
         let mut s = self.seen.borrow_mut();
         s.canvas_clicked |= canvas.clicked();
         s.events.extend(out.events);
@@ -503,6 +571,428 @@ fn hexorbit_focus_outline_inside_and_no_accent_fill() {
             "вершина {:?} за границей соты ({near})",
             v.pos
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `HexField` (Task 7): поле без лупы и тяги.
+
+fn field_cfg(n: u32) -> Cfg {
+    Cfg {
+        nodes: n,
+        field: true,
+        ..Cfg::default()
+    }
+}
+
+/// H1: узлы — от центра по кольцам, кольцо — от верха по часовой.
+#[test]
+fn hexfield_nodes_from_center_in_ring_order() {
+    let s = Scene::new(field_cfg(10));
+    s.frame(vec![]);
+    for pos in 0..10 {
+        assert_eq!(
+            actions(&s.click(fcell(pos))),
+            [pos as u32],
+            "позиция {pos} — узел {pos}"
+        );
+    }
+    // Узел 1 — строго над центром (верх кольца 1 правее: острием вверх
+    // клетка (1, −1) — справа сверху), узлы 1..6 идут по часовой.
+    let a = |p: usize| {
+        let v = fcell(p) - C;
+        (v.y.atan2(v.x).to_degrees() + 90.0).rem_euclid(360.0)
+    };
+    for p in 1..6 {
+        assert!(a(p + 1) > a(p), "по часовой: {p}");
+    }
+}
+
+#[test]
+fn hexfield_capacity_37_and_pages() {
+    let s = Scene::new(field_cfg(40));
+    s.frame(vec![]);
+    let out = s.frame(vec![egui::Event::PointerMoved(fcell(36))]);
+    assert!(
+        text_rects(&out, "Ещё")
+            .into_iter()
+            .any(|r| r.bottom() > C.y + 200.0),
+        "строка состояния называет циклический узел: {:?}",
+        out.texts()
+    );
+    assert_eq!(actions(&s.click(fcell(35))), [35]);
+    let evs = s.click(fcell(36));
+    assert!(evs.contains(&RadialEvent::PageChanged(1)), "{evs:?}");
+}
+
+#[test]
+fn hexfield_has_no_hub_and_ignores_collapsed() {
+    let s = Scene::new(field_cfg(10));
+    s.state.borrow_mut().collapsed = true;
+    let out = s.frame(vec![]);
+    assert!(
+        out.texts().iter().any(|t| t == "Выберите пункт"),
+        "поле развёрнуто: {:?}",
+        out.texts()
+    );
+    let evs = s.click(C);
+    assert_eq!(actions(&evs), [0], "центр — узел 0, не хаб");
+    let evs = s.click(fcell(4));
+    assert_eq!(actions(&evs), [4]);
+    assert!(
+        !evs.iter().any(|e| matches!(e, RadialEvent::Collapsed(_))),
+        "{evs:?}"
+    );
+
+    // Класс `Hub`: одна кнопка-хаб, нажатие — `HubClicked`.
+    let s = Scene::new(Cfg {
+        size: Size::Fixed(120.0),
+        rect: Rect::from_center_size(C, Vec2::splat(120.0)),
+        hub: Hub::new().glyph(Glyph::new("H")),
+        ..field_cfg(10)
+    });
+    let out = s.frame(vec![]);
+    assert_eq!(s.seen.borrow().class, Some(Class::Hub));
+    assert!(out.has_text("H"), "{:?}", out.texts());
+    assert!(!out.texts().iter().any(|t| t.starts_with("Сота")));
+    assert_eq!(s.click(C), [RadialEvent::HubClicked]);
+}
+
+/// R14: дальние клетки — бледнее значком, фон тот же.
+#[test]
+fn hexfield_far_cells_dimmed_by_color() {
+    let s = Scene::new(Cfg {
+        labels: Labels::None,
+        ..field_cfg(37)
+    });
+    s.frame(vec![]);
+    let out = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
+    // Значок узла без глифа — первая буква подписи «С».
+    let icon_alpha = |pos: usize| {
+        let c = fcell(pos);
+        out.text_hits()
+            .into_iter()
+            .filter(|t| t.text == "С")
+            .find(|t| (t.galley.rect.translate(t.pos.to_vec2()).center() - c).length() < S * 0.5)
+            .map(|t| t.color.a())
+            .unwrap_or_else(|| panic!("значок позиции {pos}"))
+    };
+    let center = f32::from(icon_alpha(0));
+    for pos in [19, 26, 33] {
+        let far = f32::from(icon_alpha(pos));
+        assert!(
+            far <= center * 0.55 + 1.0,
+            "позиция {pos}: {far} от {center}"
+        );
+    }
+    let mid = f32::from(icon_alpha(9));
+    assert!(
+        mid <= center * 0.8 + 1.0 && mid > center * 0.55 + 1.0,
+        "кольцо 2: {mid}"
+    );
+    // Фон дальней клетки — тот же `node_bg` (вершины меша у клетки 26).
+    let bg = style().node_bg;
+    let c = fcell(26);
+    let near_bg = meshes(&out)
+        .iter()
+        .flat_map(|m| m.vertices.iter())
+        .any(|v| v.color == bg && (v.pos - c).length() <= S);
+    assert!(near_bg, "фон дальней клетки — node_bg");
+}
+
+#[test]
+fn hexfield_free_cells_pass_through_without_slots() {
+    let s = Scene::new(field_cfg(10));
+    s.frame(vec![]);
+    let evs = s.click(fcell(15));
+    assert!(evs.is_empty(), "{evs:?}");
+    assert!(s.seen.borrow().canvas_clicked, "клик ушёл миру");
+    let s = Scene::new(Cfg {
+        slots: true,
+        ..field_cfg(10)
+    });
+    s.frame(vec![]);
+    assert_eq!(s.click(fcell(15)), [RadialEvent::SlotRequested(15)]);
+    assert!(!s.seen.borrow().canvas_clicked, "мир клика не получил");
+}
+
+#[test]
+fn hexfield_status_line_names_hovered() {
+    let s = Scene::new(field_cfg(10));
+    s.frame(vec![]);
+    let out = s.frame(vec![egui::Event::PointerMoved(fcell(3))]);
+    let rs = text_rects(&out, "Сота 3");
+    assert!(
+        rs.iter()
+            .any(|r| r.bottom() > C.y + 200.0 && square().contains_rect(*r)),
+        "строка состояния внизу квадрата: {rs:?} в {:?}",
+        out.texts()
+    );
+}
+
+/// R12: поле, сдвинутое за край, обрезано квадратом — и картинка, и хит.
+#[test]
+fn hexfield_clip_and_hit_inside_square() {
+    let s = Scene::new(field_cfg(37));
+    s.state.borrow_mut().pan = vec2(0.0, 92.0);
+    s.frame(vec![]);
+    // Клетка позиции 26 — (0, 3): центр ниже края квадрата.
+    let c = fcell(26) + vec2(0.0, 92.0);
+    assert!(c.y > square().bottom());
+    let outside = egui::pos2(c.x, square().bottom() + 3.0);
+    let evs = s.click(outside);
+    assert!(evs.is_empty(), "за краем квадрата — не клетка: {evs:?}");
+    assert!(s.seen.borrow().canvas_clicked, "клик за краем — миру");
+    let inside = egui::pos2(c.x, square().bottom() - 8.0);
+    assert_eq!(actions(&s.click(inside)), [26], "внутри квадрата — клетка");
+    let out = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
+    let sq = square().expand(0.01);
+    for (clip, shape) in out.flat_clipped() {
+        let b = shape.visual_bounding_rect();
+        if b.is_positive() && !sq.contains_rect(b) {
+            assert!(
+                sq.contains_rect(clip),
+                "форма {b:?} за квадратом с клипом {clip:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn two_hexfields_independent() {
+    let rig = rig();
+    let left = Rect::from_center_size(egui::pos2(250.0, 320.0), Vec2::splat(480.0));
+    let right = Rect::from_center_size(egui::pos2(750.0, 320.0), Vec2::splat(480.0));
+    let states = RefCell::new([RadialState::default(), RadialState::default()]);
+    let focused = Cell::new([false, false]);
+    let events = RefCell::new([Vec::new(), Vec::new()]);
+    let draw = |ui: &mut Ui| {
+        let r = nodes(10);
+        let mut st = states.borrow_mut();
+        let mut f = [false; 2];
+        for (i, rect) in [left, right].into_iter().enumerate() {
+            let out = HexField::new(("field", i))
+                .style(style())
+                .size(Size::Fixed(480.0))
+                .animate(false)
+                .show_in(ui, rect, &r, &mut st[i]);
+            f[i] = out.focused;
+            events.borrow_mut()[i].extend(out.events);
+        }
+        focused.set(f);
+    };
+    rig.frame(vec![], draw);
+    // Клик по клетке 2 левого поля — выбор только у левого.
+    let p = fcell_at(left.center(), 2, S);
+    rig.frame(vec![egui::Event::PointerMoved(p)], draw);
+    rig.frame(ev::click(p, M), draw);
+    rig.frame(vec![], draw);
+    let ev = std::mem::take(&mut *events.borrow_mut());
+    assert_eq!(actions(&ev[0]), [2]);
+    assert!(ev[1].is_empty(), "{:?}", ev[1]);
+    assert!(states.borrow()[0].selected.is_some());
+    assert!(states.borrow()[1].selected.is_none());
+    // Tab — фокус левого поля (roving — центр), → и Enter — его клетка 2.
+    for k in [egui::Key::Tab, egui::Key::ArrowRight, egui::Key::Enter] {
+        rig.frame(ev::key(k, M), draw);
+        rig.frame(vec![], draw);
+    }
+    assert_eq!(focused.get(), [true, false]);
+    let ev = std::mem::take(&mut *events.borrow_mut());
+    assert_eq!(actions(&ev[0]), [2], "{:?}", ev[0]);
+    assert!(ev[1].is_empty());
+    // Tab — фокус правого; его roving — свой центр.
+    rig.frame(ev::key(egui::Key::Tab, M), draw);
+    rig.frame(vec![], draw);
+    assert_eq!(focused.get(), [false, true]);
+    rig.frame(ev::key(egui::Key::Enter, M), draw);
+    rig.frame(vec![], draw);
+    let ev = std::mem::take(&mut *events.borrow_mut());
+    assert!(ev[0].is_empty(), "{:?}", ev[0]);
+    assert_eq!(actions(&ev[1]), [0], "{:?}", ev[1]);
+}
+
+/// Апофема-расстояние точки `p` до края шестигранника `c, s` (внутри —
+/// положительное).
+fn inset_of(c: Pos2, s: f32, p: Pos2) -> f32 {
+    let a = s * SQRT_3 * 0.5;
+    (0..6)
+        .map(|i| {
+            let ang = (-60.0 + 60.0 * i as f32).to_radians();
+            a - (p - c).dot(vec2(ang.cos(), ang.sin()))
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Подписи сот (R2) — внутри нарисованной соты с запасом: чернила подписи
+/// не ближе 1,5 pt к контуру (1 pt), у соты с прогрессом — к полосе
+/// прогресса (контур + зазор 0,75 + полоса 2). Длинные подписи — с
+/// многоточием, но не касаются формы (замечание контролёра Task 6).
+#[test]
+fn hex_labels_keep_clear_of_contour_and_progress() {
+    for field in [false, true] {
+        let rig = rig();
+        let mut state = RadialState::default();
+        let out = (0..3)
+            .map(|_| {
+                rig.frame(vec![egui::Event::PointerMoved(AWAY)], |ui| {
+                    let mut r = Radial::new();
+                    for i in 0..12u32 {
+                        let label =
+                            ["Профайлер", "Карта", "Длинная подпись соты", "Дом"][i as usize % 4];
+                        let mut n = Node::new(label, i).id(("l", i)).glyph(Glyph::new("x"));
+                        if i % 2 == 0 {
+                            n = n.progress(0.6);
+                        }
+                        r.push(n);
+                    }
+                    if field {
+                        let _ = HexField::new("lbl")
+                            .style(style())
+                            .size(Size::Fixed(480.0))
+                            .labels(Labels::Always)
+                            .animate(false)
+                            .show_in(ui, square(), &r, &mut state);
+                    } else {
+                        let _ = HexOrbit::new("lbl")
+                            .style(style())
+                            .size(Size::Fixed(480.0))
+                            .labels(Labels::Always)
+                            .animate(false)
+                            .show_in(ui, square(), &r, &mut state);
+                    }
+                })
+            })
+            .last()
+            .expect("кадр");
+        let mut seen = 0;
+        for i in 0..12usize {
+            let c = if field { fcell(i) } else { cell(i) };
+            // У поля дальние соты мельче (R14): сторона — по кольцу.
+            let k = if !field || i < 7 { 1.0 } else { 0.95 };
+            let sd = S * DRAW * k;
+            let need = if i % 2 == 0 {
+                1.0 + 0.75 + 2.0 + 1.5
+            } else {
+                1.0 + 1.5
+            };
+            for t in out.text_hits() {
+                if t.text.chars().count() < 2 {
+                    continue;
+                }
+                let ink = t.galley.mesh_bounds.translate(t.pos.to_vec2());
+                if (ink.center() - c).length() > S * 0.9 {
+                    continue;
+                }
+                seen += 1;
+                for p in [
+                    ink.left_top(),
+                    ink.right_top(),
+                    ink.left_bottom(),
+                    ink.right_bottom(),
+                ] {
+                    let d = inset_of(c, sd, p);
+                    assert!(
+                        d >= need - 0.25,
+                        "вид {}: позиция {i}, «{}»: угол {p:?} в {d:.2} pt от края (нужно {need})",
+                        if field { "поле" } else { "орбита" },
+                        t.text
+                    );
+                }
+            }
+        }
+        assert!(seen >= 10, "подписи нарисованы: {seen}");
+    }
+}
+
+/// Бейдж соты — внутри своей клетки (на соседнюю соту не заходит) и не
+/// задевает чернила значка; карточка хаба `HexOrbit` здесь не участвует.
+#[test]
+fn hex_cell_badges_stay_in_cell_and_clear_of_icon() {
+    for field in [false, true] {
+        let rig = rig();
+        let mut state = RadialState::default();
+        let out = (0..3)
+            .map(|_| {
+                rig.frame(vec![egui::Event::PointerMoved(AWAY)], |ui| {
+                    let mut r = Radial::new();
+                    for i in 0..7u32 {
+                        r.push(
+                            Node::new("Сота", i)
+                                .id(("b", i))
+                                .glyph(Glyph::new("H"))
+                                .badge(Badge::count(3 + i)),
+                        );
+                    }
+                    if field {
+                        let _ = HexField::new("bdg")
+                            .style(style())
+                            .size(Size::Fixed(480.0))
+                            .animate(false)
+                            .show_in(ui, square(), &r, &mut state);
+                    } else {
+                        let _ = HexOrbit::new("bdg")
+                            .style(style())
+                            .size(Size::Fixed(480.0))
+                            .animate(false)
+                            .show_in(ui, square(), &r, &mut state);
+                    }
+                })
+            })
+            .last()
+            .expect("кадр");
+        let warn = style().warn;
+        let badges: Vec<Rect> = out
+            .rects()
+            .into_iter()
+            .filter(|r| r.fill == warn)
+            .map(|r| r.rect.expand(r.stroke.width))
+            .collect();
+        assert_eq!(badges.len(), 7, "бейджи — числом: {badges:?}");
+        let icons: Vec<Rect> = out
+            .text_hits()
+            .into_iter()
+            .filter(|t| t.text == "H")
+            .map(|t| t.galley.mesh_bounds.translate(t.pos.to_vec2()))
+            .collect();
+        for i in 0..7usize {
+            let c = if field { fcell(i) } else { cell(i) };
+            let b = badges
+                .iter()
+                .find(|b| (b.center() - c).length() < S)
+                .unwrap_or_else(|| panic!("бейдж позиции {i}"));
+            for p in [
+                b.left_top(),
+                b.right_top(),
+                b.left_bottom(),
+                b.right_bottom(),
+            ] {
+                // Углы прямоугольника пилюли — с запасом: сама пилюля
+                // скруглена, угол прямоугольника дальше её края.
+                assert!(
+                    inset_of(c, S, p) >= -3.0,
+                    "позиция {i}: угол бейджа {p:?} за клеткой"
+                );
+            }
+            let r = b.height() * 0.5;
+            let icon = icons
+                .iter()
+                .find(|ic| (ic.center() - c).length() < S * 0.5)
+                .unwrap_or_else(|| panic!("значок позиции {i}"));
+            // Расстояние от оси пилюли до чернил значка — не меньше радиуса.
+            let seg = (b.width() * 0.5 - r).max(0.0);
+            let dx = (icon.min.x - (b.center().x + seg))
+                .max((b.center().x - seg) - icon.max.x)
+                .max(0.0);
+            let dy = (icon.min.y - b.center().y)
+                .max(b.center().y - icon.max.y)
+                .max(0.0);
+            assert!(
+                dx.hypot(dy) >= r + 0.5,
+                "вид {}: позиция {i}: бейдж {b:?} задевает значок {icon:?}",
+                if field { "поле" } else { "орбита" }
+            );
+        }
     }
 }
 

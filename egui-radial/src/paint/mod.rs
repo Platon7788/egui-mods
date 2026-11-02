@@ -65,6 +65,9 @@ const RING_K: f32 = 0.9 / 0.55;
 const COMET_K: f32 = 0.8 / 0.55;
 const CHIP_K: f32 = 0.45 / 0.55;
 const CHIP_STAGGER_K: f32 = 45.0 / 40.0;
+/// Ступенька вылета сот поля — доля ступеньки узлов (макет `V.field`: 14 мс
+/// на клетку при 40 мс у орбиты).
+const FIELD_STAGGER_K: f32 = 14.0 / 40.0;
 /// Живые значения: «подпрыгивание» бейджа 0,35 с при 0,55 с у узлов;
 /// развёртка кольца — по величине изменения (`live::fill_secs`, полный круг
 /// `live::FILL_FULL_K · anim_secs`).
@@ -411,15 +414,22 @@ pub(crate) fn paint<A>(
     let lt = live_times(&sc);
     let hub_class = inp.class == Class::Hub;
     let hexorbit = inp.view == ViewKind::HexOrbit;
-    if hexorbit {
-        hex::paint_hexorbit(ctx, &sc, engine, &mut mem.live, &mut mem.hex, lt, t);
-    } else if !hub_class && t.expand > 0.0 {
-        paint_ring(&sc, t);
-        paint_comet(ctx, &sc, mem, t);
-        paint_nodes(ctx, &sc, &mut mem.live, lt, t);
+    match inp.view {
+        ViewKind::HexOrbit => {
+            hex::paint_hexorbit(ctx, &sc, engine, &mut mem.live, &mut mem.hex, lt, t);
+        }
+        ViewKind::HexField => {
+            hex::paint_hexfield(ctx, &sc, engine, &mut mem.live, &mut mem.hex, lt, t);
+        }
+        ViewKind::Orbit if !hub_class && t.expand > 0.0 => {
+            paint_ring(&sc, t);
+            paint_comet(ctx, &sc, mem, t);
+            paint_nodes(ctx, &sc, &mut mem.live, lt, t);
+        }
+        ViewKind::Orbit => {}
     }
     if let Shape::Circle { c, r } = engine.decor().hub
-        && !hexorbit
+        && inp.view == ViewKind::Orbit
     {
         let turn = if hub_class { 0.0 } else { t.expand };
         let hub = inp.hub;
@@ -490,7 +500,14 @@ fn timing<A>(
     let secs = |s: f32| if inp.animate { s } else { 0.0 };
     let n = frame.items.len().min(sc.slots.len());
     let a = st.anim_secs;
-    let node_span = a + st.stagger_ms * 0.001 * n.saturating_sub(1) as f32;
+    // Поле сот — до 37 сот: ступенька короче (макет: 14 мс против 35–40).
+    let stagger = st.stagger_ms
+        * if inp.view == ViewKind::HexField {
+            FIELD_STAGGER_K
+        } else {
+            1.0
+        };
+    let node_span = a + stagger * 0.001 * n.saturating_sub(1) as f32;
     let ring_secs = a * RING_K;
     let total = node_span.max(ring_secs);
     let expand = if inp.class == Class::Hub {

@@ -131,8 +131,10 @@ pub struct Model {
     // Быстрые действия.
     pub potions: u32,
     pub shield_ready: bool,
-    // Орбита из сот: позиции узлов, добавленных в свободные слоты.
+    // Орбита из сот и сотовое поле: позиции узлов, добавленных в свободные
+    // слоты.
     pub hex_added: Vec<u8>,
+    pub field_added: Vec<u8>,
     // Радар.
     pub targets: Vec<Target>,
     pub selected_target: Option<usize>,
@@ -161,6 +163,7 @@ impl Model {
             potions: 5,
             shield_ready: true,
             hex_added: Vec::new(),
+            field_added: Vec::new(),
             targets: vec![
                 t("Волк", -120.0, -60.0, 0.82, true),
                 t("Разбойник", 140.0, -110.0, 0.64, true),
@@ -372,6 +375,106 @@ impl Model {
             r.push(
                 Node::new("Новый", Act::Slot(k))
                     .id(("hex.new", k))
+                    .glyph(glyph(ICON_STAR)),
+            );
+        }
+        r
+    }
+
+    /// Сотовое поле: 24 узла от центра — с детьми (в том числе в кольце 2),
+    /// бейджем, прогрессом, переключатель, шаг, выключенный; узлы,
+    /// добавленные в свободные слоты, — в конце (позицию ставит
+    /// `RadialState::slots`).
+    pub fn field(&self) -> Radial<'static, Act> {
+        let plain = |label: &'static str, act: Act, id: &'static str, icon: Icon| {
+            Node::new(label, act).id(id).glyph(glyph(icon))
+        };
+        let downloads = plain("Загрузки", Act::Downloads, "field.downloads", ICON_DOWNLOAD)
+            .hint("Файлы в очереди");
+        let downloads = if self.downloads > 0 {
+            downloads.badge(Badge::count(self.downloads))
+        } else {
+            downloads
+        };
+        let mut r = Radial::new()
+            .node(
+                plain("Обзор", Act::Overview, "field.overview", ICON_DASHBOARD)
+                    .hint("Сводка сессии")
+                    .child(Child::new("Сводка", Act::Summary).id("field.overview.sum"))
+                    .child(Child::new("Журнал", Act::Journal).id("field.overview.log")),
+            )
+            .node(plain("Карта", Act::Map, "field.map", ICON_MAP))
+            .node(downloads)
+            .node(
+                plain("Профайлер", Act::Profiler, "field.profiler", ICON_SPEED)
+                    .progress(self.profiler)
+                    .hint("Захват идёт"),
+            )
+            .node(
+                Node::toggle("Звук", self.sound)
+                    .id("field.sound")
+                    .glyph(glyph(ICON_VOLUME_UP))
+                    .hint("Озвучка событий"),
+            )
+            .node(
+                Node::stepper("Масштаб", self.zoom_step, 0.5..=2.0, 0.25)
+                    .id("field.zoom")
+                    .hint("Колесо или половины"),
+            )
+            .node(plain("Поиск", Act::Search, "field.search", ICON_SEARCH))
+            .node(plain(
+                "Закладки",
+                Act::Bookmarks,
+                "field.bookmarks",
+                ICON_BOOKMARK,
+            ))
+            .node(
+                Node::container("Память")
+                    .id("field.memory")
+                    .glyph(glyph(ICON_MEMORY))
+                    .badge(Badge::dot())
+                    .child(Child::new("Кучи", Act::Heaps).id("field.mem.heaps"))
+                    .child(Child::new("Утечки", Act::Leaks).id("field.mem.leaks"))
+                    .child(Child::new("Снимки", Act::Snapshots).id("field.mem.snap")),
+            )
+            .node(plain("Слои", Act::Layers, "field.layers", ICON_LAYERS))
+            .node(plain("Стеки", Act::Stacks, "field.stacks", ICON_STACKS))
+            .node(
+                plain("Отладка", Act::Debug, "field.debug", ICON_BUG_REPORT)
+                    .enabled(false)
+                    .hint("Нет процесса"),
+            )
+            .node(plain(
+                "Аналитика",
+                Act::Overview,
+                "field.analytics",
+                ICON_ANALYTICS,
+            ))
+            .node(plain("Чат", Act::Chat, "field.chat", ICON_CHAT))
+            .node(plain("Группа", Act::Party, "field.party", ICON_GROUP))
+            .node(plain(
+                "Персонаж",
+                Act::Character,
+                "field.character",
+                ICON_PERSON,
+            ))
+            .node(plain("Щит", Act::Shield, "field.shield", ICON_SHIELD))
+            .node(plain("Рывок", Act::Dash, "field.dash", ICON_DIRECTIONS_RUN))
+            .node(plain("Метка цели", Act::Mark, "field.mark", ICON_GPS_FIXED))
+            .node(plain("Сбор", Act::Loot, "field.loot", ICON_BACKPACK))
+            .node(plain(
+                "Избранное",
+                Act::Bookmarks,
+                "field.favorite",
+                ICON_FAVORITE,
+            ))
+            .node(plain("Зелье", Act::Potion, "field.potion", ICON_HEALING))
+            .node(plain("Настройки", Act::Overview, "field.tune", ICON_TUNE))
+            .node(plain("Рядом", Act::Mark, "field.near", ICON_MY_LOCATION));
+        for &k in &self.field_added {
+            r.push(
+                Node::new("Новый", Act::Slot(k))
+                    .id(("field.new", k))
                     .glyph(glyph(ICON_STAR)),
             );
         }

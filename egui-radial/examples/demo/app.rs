@@ -11,8 +11,8 @@ use egui::{
     Panel, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Anchors, Class, HexOrbit, Host, Labels, Orbit, Pinning, Placement, Radial, RadialEvent,
-    RadialId, RadialOutput, RadialState, RadialStyle, Selection, Size,
+    Anchor, Anchors, Class, HexField, HexOrbit, Host, Labels, Orbit, Pinning, Placement, Radial,
+    RadialEvent, RadialId, RadialOutput, RadialState, RadialStyle, Selection, Size,
 };
 
 use crate::model::{Act, Camera, Mode, Model};
@@ -29,6 +29,7 @@ const PANEL_W: f32 = 340.0;
 enum Tab {
     Orbit,
     HexOrbit,
+    HexField,
     Hud,
     Popup,
     Dock,
@@ -74,6 +75,7 @@ impl Tab {
         match self {
             Self::Orbit => "Орбита во вкладке",
             Self::HexOrbit => "Орбита из сот",
+            Self::HexField => "Сотовое поле",
             Self::Hud => "HUD над радаром",
             Self::Popup => "Попап по Ctrl+Space",
             Self::Dock => "Узкая док-панель",
@@ -126,6 +128,14 @@ pub struct App {
     hex_slots: bool,
     hex_capacity: usize,
     hex_class: Class,
+    /// Сотовое поле: состояние, возможности вида (`RADIAL_DEMO_LENS=0`
+    /// выключает лупу), ёмкость (`RADIAL_DEMO_FIELD_CAPACITY`), класс.
+    field_state: RadialState,
+    field_pan: bool,
+    field_lens: bool,
+    field_parallax: bool,
+    field_capacity: usize,
+    field_class: Class,
     /// Вкладка-родитель: активная внутренняя вкладка, состояния и `Id`
     /// панелей двух вкладок, размер рамки (доли тела), режим закрепления.
     inner_tab: usize,
@@ -235,6 +245,13 @@ impl App {
         if let Some(sel) = env("RADIAL_DEMO_HEX_SELECT") {
             hex_state.select(RadialId::new(sel.as_str()));
         }
+        let mut field_state = RadialState::default();
+        if let Some(open) = env("RADIAL_DEMO_FIELD_OPEN") {
+            field_state.set_open(Some(RadialId::new(open.as_str())));
+        }
+        if let Some(sel) = env("RADIAL_DEMO_FIELD_SELECT") {
+            field_state.select(RadialId::new(sel.as_str()));
+        }
         let perf = Perf::from_env();
         let mut model = Model::new();
         if let Some(p) = env("RADIAL_DEMO_PROFILER").and_then(|v| v.parse::<f32>().ok()) {
@@ -251,6 +268,7 @@ impl App {
                 _ if perf.as_ref().is_some_and(Perf::wants_hud_tab) => Tab::Hud,
                 Some("hud") => Tab::Hud,
                 Some("hexorbit") => Tab::HexOrbit,
+                Some("hexfield") => Tab::HexField,
                 Some("popup") => Tab::Popup,
                 Some("dock") => Tab::Dock,
                 Some("host") => Tab::Host,
@@ -286,6 +304,12 @@ impl App {
             hex_slots: flag("RADIAL_DEMO_SLOTS"),
             hex_capacity: num("RADIAL_DEMO_HEX_CAPACITY", 12.0).clamp(1.0, 12.0) as usize,
             hex_class: Class::Full,
+            field_state,
+            field_pan: flag("RADIAL_DEMO_PAN"),
+            field_lens: env("RADIAL_DEMO_LENS").as_deref() != Some("0"),
+            field_parallax: env("RADIAL_DEMO_PARALLAX").as_deref() != Some("0"),
+            field_capacity: num("RADIAL_DEMO_FIELD_CAPACITY", 37.0).clamp(1.0, 37.0) as usize,
+            field_class: Class::Full,
             inner_tab: usize::from(env("RADIAL_DEMO_INNER").as_deref() == Some("2")),
             tab_states,
             tab_ids: [
@@ -367,6 +391,7 @@ impl App {
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Orbit => self.orbit_tab(ui),
             Tab::HexOrbit => self.hexorbit_tab(ui),
+            Tab::HexField => self.hexfield_tab(ui),
             Tab::Hud => self.radar(ui),
             Tab::Popup => popup_help(ui),
             Tab::Dock => self.dock_tab(ui),
@@ -401,7 +426,7 @@ impl App {
         if ctx.input_mut(|i| i.consume_shortcut(&ctrl(Key::K))) {
             self.focus_query = true;
             // Фильтр общий у орбиты и орбиты из сот.
-            if !matches!(self.tab, Tab::Orbit | Tab::HexOrbit) {
+            if !matches!(self.tab, Tab::Orbit | Tab::HexOrbit | Tab::HexField) {
                 self.tab = Tab::Orbit;
             }
         }
@@ -601,11 +626,15 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.hex_capacity, 1..=12).text("позиций"));
                 ui.end_row();
 
+                ui.label("Ёмкость поля");
+                ui.add(egui::Slider::new(&mut self.field_capacity, 1..=37).text("клеток"));
+                ui.end_row();
+
                 ui.label("Размер");
-                let class = if self.tab == Tab::HexOrbit {
-                    self.hex_class
-                } else {
-                    self.nav_class
+                let class = match self.tab {
+                    Tab::HexOrbit => self.hex_class,
+                    Tab::HexField => self.field_class,
+                    _ => self.nav_class,
                 };
                 ui.add(
                     egui::Slider::new(&mut self.size_pt, 120.0..=640.0)
@@ -619,7 +648,13 @@ impl App {
             ui.checkbox(&mut self.animate, "анимация");
             ui.checkbox(&mut self.shortcuts, "сочетания F2/F3");
             ui.checkbox(&mut self.hex_slots, "слоты сот")
-                .on_hover_text("HexOrbit::slots: свободная клетка — «+», нажатие добавляет узел");
+                .on_hover_text("slots: свободная клетка — «+», нажатие добавляет узел");
+            ui.checkbox(&mut self.field_pan, "тяга поля")
+                .on_hover_text("HexField::pan (действует со следующего шага этапа 2)");
+            ui.checkbox(&mut self.field_lens, "лупа")
+                .on_hover_text("HexField::lens (действует со следующего шага этапа 2)");
+            ui.checkbox(&mut self.field_parallax, "параллакс")
+                .on_hover_text("HexField::parallax (действует со следующего шага этапа 2)");
             ui.checkbox(&mut self.live, "живой радар")
                 .on_hover_text("Мир HUD перерисовывается каждый кадр, как игра");
         });
@@ -656,6 +691,7 @@ impl App {
                 self.quick_state = RadialState::default();
                 self.dock_state = RadialState::default();
                 self.hex_state = RadialState::default();
+                self.field_state = RadialState::default();
                 self.model = Model::new();
                 self.log.clear();
             }
@@ -728,6 +764,7 @@ impl App {
             for tab in [
                 Tab::Orbit,
                 Tab::HexOrbit,
+                Tab::HexField,
                 Tab::Hud,
                 Tab::Popup,
                 Tab::Dock,
@@ -834,6 +871,72 @@ impl App {
         self.hex_class = out.class;
         self.log_events("соты", &radial, &out.events);
         self.apply_hex(&out.events);
+    }
+
+    /// Сотовое поле в прямоугольнике вкладки (`show_in`, `Size::Fit`, фильтр
+    /// общий с орбитой).
+    fn hexfield_tab(&mut self, ui: &mut Ui) {
+        let radial = self.model.field();
+        let action = self.last_action.map_or("—", Act::name);
+        ui.label(format!(
+            "Последнее действие: {action} · класс: {:?} · слоты: {}",
+            self.field_class,
+            if self.hex_slots { "вкл" } else { "выкл" }
+        ));
+        let rect = ui.available_rect_before_wrap();
+        let hub = egui_radial::Hub::new()
+            .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
+            .badge(egui_radial::Badge::count(self.model.downloads.max(1)));
+        let out = HexField::new("hexfield")
+            .style(self.style())
+            .size(Size::Fit {
+                min: 160.0,
+                max: self.size_pt,
+            })
+            .labels(self.labels)
+            .capacity(self.field_capacity)
+            .filter(&self.query)
+            .animate(self.animate)
+            .animation_speed(self.speed())
+            .shortcuts(self.shortcuts)
+            .slots(self.hex_slots)
+            .pan(self.field_pan)
+            .lens(self.field_lens)
+            .parallax(self.field_parallax)
+            .hub(hub)
+            .show_in(ui, rect, &radial, &mut self.field_state);
+        self.field_class = out.class;
+        self.log_events("поле", &radial, &out.events);
+        self.apply_field(&out.events);
+    }
+
+    /// События сотового поля: как у орбиты из сот, свои id элементов и
+    /// новых узлов.
+    fn apply_field(&mut self, events: &[RadialEvent<Act>]) {
+        for e in events {
+            match e {
+                RadialEvent::Action(a) => self.last_action = Some(*a),
+                RadialEvent::Toggled { id, on } if *id == RadialId::new("field.sound") => {
+                    self.model.sound = *on;
+                }
+                RadialEvent::Stepped { id, value } if *id == RadialId::new("field.zoom") => {
+                    self.model.zoom_step = *value;
+                }
+                RadialEvent::SlotRequested(k) => {
+                    let Ok(pos) = u8::try_from(*k) else { continue };
+                    if self.model.field_added.contains(&pos) {
+                        continue;
+                    }
+                    self.model.field_added.push(pos);
+                    let slots = &mut self.field_state.slots;
+                    if slots.len() <= *k {
+                        slots.resize(*k + 1, None);
+                    }
+                    slots[*k] = Some(RadialId::new(("field.new", pos)).value());
+                }
+                _ => {}
+            }
+        }
     }
 
     /// События орбиты из сот: действия и элементы — как у навигации,
