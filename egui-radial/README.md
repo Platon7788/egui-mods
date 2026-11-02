@@ -355,7 +355,9 @@ impl Panel {
 
 `RadialOutput<A>` (`#[non_exhaustive]`): `events`, `first_match`,
 `pointer_over`, `used_rect`, `class`, `focused`, `layer` (own layer of a HUD or
-popup) and the helpers `has_events()` and `bring_to_front(ctx)`.
+popup), `instance`, `bad_transform` (pointer input refused because the layer
+transform is invalid, see [Input rules](#input-rules-what-absorbs-what-passes-through))
+and the helpers `has_events()` and `bring_to_front(ctx)`.
 `RadialEvent<A>` (`#[non_exhaustive]`, always keep a `_ => {}` arm):
 
 | Event | When |
@@ -551,6 +553,12 @@ first one arms it and the description asks for confirmation).
   press is hit-tested on the exact shape; the corner of a circle's square is
   absorbed without an action. A node that received the press stays registered
   until release.
+- **Hits follow what is shown.** During the open, page and chip animations a
+  target is registered with its *shown* (flying, scaled) shape, computed by the
+  same function that paints it; a target that is not shown yet does not absorb
+  and gets no click. The press, hover, hold and stepper half are resolved on
+  the image of the **previous pass** - what the user saw when pressing - so a
+  node that disappeared never hands its click to a neighbour.
 - **A drag started on a node does not pan the world** (nodes register
   `Sense::CLICK | Sense::DRAG`, without `FOCUSABLE`, so they never become Tab stops).
 - **The wheel** over any drawn element is swallowed (`smooth_scroll_delta` is
@@ -560,9 +568,20 @@ first one arms it and the description asks for confirmation).
 - `RadialOutput::pointer_over` is the reliable "the pointer is over a node or
   the hub" signal for a host that handles its own input (a game world not drawn
   by egui). For HUD and popup the layer is also kept in `Areas::order` with the
-  rectangle of the node under the pointer (or an empty one), so
-  `ctx.is_pointer_over_egui()` and `egui_wants_pointer_input()` are `true` only
-  over nodes and the draw order matches the hit order.
+  rectangle of the shown target under the pointer (from geometry, not from
+  egui's hover; or an empty one), so `ctx.is_pointer_over_egui()` and
+  `egui_wants_pointer_input()` read **after** the panel call are `true` only
+  over what is drawn and the draw order matches the hit order. Read before the
+  call they still see the previous pass - handle the world after the UI.
+- **Layer transforms** (`ctx.set_transform_layer`): pointer points are mapped
+  into each surface's own layer - the panel layer for nodes and the hub, the
+  `Tiny` list's own layer for its rows (the list is a screen menu with an
+  unchanged font next to the *transformed* node); dragging a HUD keeps the
+  grabbed point under the pointer at any scale, also when the transform
+  changes mid-drag. An invalid transform (a non-finite translation on either
+  axis, a zero, negative or non-finite scale) refuses pointer input safely:
+  presses are absorbed without actions, the HUD does not move and
+  `RadialOutput::bad_transform` is `true`.
 - `Orbit::backdrop(true)` (default off) paints a disk under the ring, which then
   **absorbs** presses too.
 - A parent `Ui` that is disabled dims the panel and turns commands off.
@@ -688,6 +707,10 @@ checks for panics, non-finite shapes and growth of live memory.
 
 ## Known limits
 
+- **Animated hits.** A node collapsing back into the hub and a chip closing are
+  still drawn for a moment but are no targets: a click there goes to the world.
+  An open animation started by a pointer click (the hub) begins one frame later
+  than the click frame (egui's `animate_bool` is read once per pass).
 - **Wheel in the same layer.** A canvas in the *same* layer as a `show_in` panel
   that reads `smooth_scroll_delta` **before** `show_in` still gets the wheel
   (egui offers no way to take it back). Read it after, or put the world in a
@@ -727,8 +750,7 @@ checks for panics, non-finite shapes and growth of live memory.
   a hovered placeholder costs one
   allocation per frame with `lens(false)`; with `pan(true)` hovering the empty
   part of the square shifts the field by up to ~14 pt (lens and parallax work
-  over the whole square) and the parallax stays on while dragging; the `Tiny`
-  child list under a layer transform is not verified.
+  over the whole square) and the parallax stays on while dragging.
 - `Orbit::movable`, `host`, `placement`, `pinning` and `dock_request_key` apply to `show_hud` only.
 
 ## Performance budget
