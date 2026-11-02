@@ -48,20 +48,7 @@ fn status_hits_chips<A>(
 /// закрывают чипы нижнего узла — вверху квадрата.
 pub(super) fn paint_status<A>(sc: &Scene<'_, '_, '_, '_, A>, chips: &[Shape], expand: f32) {
     let (p, st, k, sq, tc) = (sc.painter, sc.st, sc.k, sc.inp.square, sc.tc);
-    let focus = sc
-        .inp
-        .hovered
-        .or(sc.inp.focus)
-        .and_then(|key| sc.frame.resolve_key(key));
-    let s = status(sc.radial, sc.frame, focus);
-    let title = match s.title {
-        StatusTitle::Label(l) => l,
-        StatusTitle::More { .. } => TEXT_MORE,
-        StatusTitle::BackToStart { .. } => TEXT_BACK,
-        StatusTitle::FreeSlot => TEXT_FREE_SLOT,
-        StatusTitle::None => TEXT_PICK,
-    };
-    let live = LiveText::of(&s.live, s.title, s.hint);
+    let (title, live) = status_texts(sc);
     let a = expand * sc.fade;
     let max_w = sq.width() - 2.0 * EDGE * k;
     let small = (12.0 * k).max(9.0);
@@ -116,10 +103,30 @@ pub(super) fn paint_status<A>(sc: &Scene<'_, '_, '_, '_, A>, chips: &[Shape], ex
     );
 }
 
+/// Название и живая часть строки состояния: цель под курсором или в фокусе,
+/// затем выбранный и раскрытый узел (`frame::status`). Их же показывает
+/// карточка хаба `HexOrbit`.
+pub(super) fn status_texts<'r, A>(sc: &Scene<'_, '_, 'r, '_, A>) -> (&'r str, LiveText<'r>) {
+    let focus = sc
+        .inp
+        .hovered
+        .or(sc.inp.focus)
+        .and_then(|key| sc.frame.resolve_key(key));
+    let s = status(sc.radial, sc.frame, focus);
+    let title = match s.title {
+        StatusTitle::Label(l) => l,
+        StatusTitle::More { .. } => TEXT_MORE,
+        StatusTitle::BackToStart { .. } => TEXT_BACK,
+        StatusTitle::FreeSlot => TEXT_FREE_SLOT,
+        StatusTitle::None => TEXT_PICK,
+    };
+    (title, LiveText::of(&s.live, s.title, s.hint))
+}
+
 /// Живая часть строки состояния — для `Display` (в буфер кэша текстов, без
 /// `String` на кадр).
 #[derive(Clone, Copy, Debug)]
-enum LiveText<'s> {
+pub(super) enum LiveText<'s> {
     Str(&'s str),
     Value(ValueText),
     Percent(f32),

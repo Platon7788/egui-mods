@@ -11,8 +11,8 @@ use egui::{
     Panel, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Anchors, Class, Host, Labels, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId,
-    RadialOutput, RadialState, RadialStyle, Selection, Size,
+    Anchor, Anchors, Class, HexOrbit, Host, Labels, Orbit, Pinning, Placement, Radial, RadialEvent,
+    RadialId, RadialOutput, RadialState, RadialStyle, Selection, Size,
 };
 
 use crate::model::{Act, Camera, Mode, Model};
@@ -28,6 +28,7 @@ const PANEL_W: f32 = 340.0;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
     Orbit,
+    HexOrbit,
     Hud,
     Popup,
     Dock,
@@ -72,6 +73,7 @@ impl Tab {
     fn title(self) -> &'static str {
         match self {
             Self::Orbit => "Орбита во вкладке",
+            Self::HexOrbit => "Орбита из сот",
             Self::Hud => "HUD над радаром",
             Self::Popup => "Попап по Ctrl+Space",
             Self::Dock => "Узкая док-панель",
@@ -118,6 +120,12 @@ pub struct App {
     quick_state: RadialState,
     palette_state: RadialState,
     dock_state: RadialState,
+    /// Орбита из сот: состояние, свободные слоты (`RADIAL_DEMO_SLOTS`),
+    /// ёмкость (`RADIAL_DEMO_HEX_CAPACITY`), класс последнего кадра.
+    hex_state: RadialState,
+    hex_slots: bool,
+    hex_capacity: usize,
+    hex_class: Class,
     /// Вкладка-родитель: активная внутренняя вкладка, состояния и `Id`
     /// панелей двух вкладок, размер рамки (доли тела), режим закрепления.
     inner_tab: usize,
@@ -145,6 +153,9 @@ pub struct App {
     pub perf: Option<Perf>,
     /// Живой радар: мир перерисовывается каждый кадр, как игра (луч обзора).
     live: bool,
+    /// Шаг прогресса кнопки «Событие» (`RADIAL_DEMO_STEP`, по умолчанию 0,17):
+    /// снимки развёртки по величине изменения.
+    progress_step: f32,
     /// Покадровый журнал приёмки (`RADIAL_DEMO_TRACE`, Task 19).
     trace: Option<Trace>,
 }
@@ -216,8 +227,19 @@ impl App {
         if let Some(open) = env("RADIAL_DEMO_DOCK_OPEN") {
             dock_state.set_open(Some(RadialId::new(open.as_str())));
         }
+        let mut hex_state = RadialState::default();
+        hex_state.collapsed = flag("RADIAL_DEMO_COLLAPSED");
+        if let Some(open) = env("RADIAL_DEMO_HEX_OPEN") {
+            hex_state.set_open(Some(RadialId::new(open.as_str())));
+        }
+        if let Some(sel) = env("RADIAL_DEMO_HEX_SELECT") {
+            hex_state.select(RadialId::new(sel.as_str()));
+        }
         let perf = Perf::from_env();
         let mut model = Model::new();
+        if let Some(p) = env("RADIAL_DEMO_PROFILER").and_then(|v| v.parse::<f32>().ok()) {
+            model.profiler = p.clamp(0.0, 1.0);
+        }
         if flag("RADIAL_DEMO_BATTLE") {
             model.battle_on = true;
             model.kills = 3;
@@ -228,6 +250,7 @@ impl App {
             tab: match env("RADIAL_DEMO_TAB").as_deref() {
                 _ if perf.as_ref().is_some_and(Perf::wants_hud_tab) => Tab::Hud,
                 Some("hud") => Tab::Hud,
+                Some("hexorbit") => Tab::HexOrbit,
                 Some("popup") => Tab::Popup,
                 Some("dock") => Tab::Dock,
                 Some("host") => Tab::Host,
@@ -259,6 +282,10 @@ impl App {
             quick_state: RadialState::default(),
             palette_state: RadialState::default(),
             dock_state,
+            hex_state,
+            hex_slots: flag("RADIAL_DEMO_SLOTS"),
+            hex_capacity: num("RADIAL_DEMO_HEX_CAPACITY", 12.0).clamp(1.0, 12.0) as usize,
+            hex_class: Class::Full,
             inner_tab: usize::from(env("RADIAL_DEMO_INNER").as_deref() == Some("2")),
             tab_states,
             tab_ids: [
@@ -288,6 +315,7 @@ impl App {
             frame_total: 0,
             perf,
             live: flag("RADIAL_DEMO_LIVE"),
+            progress_step: num("RADIAL_DEMO_STEP", 0.17),
             trace: Trace::from_env(),
         }
     }
@@ -338,6 +366,7 @@ impl App {
             .show(ui, |ui| self.tabs(ui));
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Orbit => self.orbit_tab(ui),
+            Tab::HexOrbit => self.hexorbit_tab(ui),
             Tab::Hud => self.radar(ui),
             Tab::Popup => popup_help(ui),
             Tab::Dock => self.dock_tab(ui),
@@ -371,7 +400,8 @@ impl App {
         let ctrl = |k| KeyboardShortcut::new(Modifiers::CTRL, k);
         if ctx.input_mut(|i| i.consume_shortcut(&ctrl(Key::K))) {
             self.focus_query = true;
-            if self.tab != Tab::Orbit {
+            // Фильтр общий у орбиты и орбиты из сот.
+            if !matches!(self.tab, Tab::Orbit | Tab::HexOrbit) {
                 self.tab = Tab::Orbit;
             }
         }
@@ -567,11 +597,20 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.capacity, 3..=12).text("мест"));
                 ui.end_row();
 
+                ui.label("Ёмкость сот");
+                ui.add(egui::Slider::new(&mut self.hex_capacity, 1..=12).text("позиций"));
+                ui.end_row();
+
                 ui.label("Размер");
+                let class = if self.tab == Tab::HexOrbit {
+                    self.hex_class
+                } else {
+                    self.nav_class
+                };
                 ui.add(
                     egui::Slider::new(&mut self.size_pt, 120.0..=640.0)
                         .step_by(4.0)
-                        .text(format!("pt · {:?}", self.nav_class)),
+                        .text(format!("pt · {class:?}")),
                 );
                 ui.end_row();
             });
@@ -579,6 +618,8 @@ impl App {
             ui.checkbox(&mut self.backdrop, "подложка");
             ui.checkbox(&mut self.animate, "анимация");
             ui.checkbox(&mut self.shortcuts, "сочетания F2/F3");
+            ui.checkbox(&mut self.hex_slots, "слоты сот")
+                .on_hover_text("HexOrbit::slots: свободная клетка — «+», нажатие добавляет узел");
             ui.checkbox(&mut self.live, "живой радар")
                 .on_hover_text("Мир HUD перерисовывается каждый кадр, как игра");
         });
@@ -586,12 +627,21 @@ impl App {
         if ui
             .add_sized(
                 [ui.available_width(), 26.0],
-                egui::Button::new("Событие: +1 загрузка, профайлер +17 %"),
+                egui::Button::new(format!(
+                    "Событие: +1 загрузка, профайлер +{:.0} %",
+                    self.progress_step * 100.0
+                )),
             )
             .clicked()
         {
             self.model.downloads += 1;
-            self.model.profiler = (self.model.profiler + 0.17).rem_euclid(1.0);
+            let p = self.model.profiler + self.progress_step;
+            // Ровно 100 % остаётся 100 % (снимок замкнутого контура).
+            self.model.profiler = if p > 1.0 + 1e-6 {
+                p.rem_euclid(1.0)
+            } else {
+                p.min(1.0)
+            };
         }
         ui.horizontal(|ui| {
             if ui.button("Удар по цели −15 %").clicked() {
@@ -605,6 +655,7 @@ impl App {
                 self.battle_state = RadialState::default();
                 self.quick_state = RadialState::default();
                 self.dock_state = RadialState::default();
+                self.hex_state = RadialState::default();
                 self.model = Model::new();
                 self.log.clear();
             }
@@ -674,7 +725,14 @@ impl App {
     fn tabs(&mut self, ui: &mut Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            for tab in [Tab::Orbit, Tab::Hud, Tab::Popup, Tab::Dock, Tab::Host] {
+            for tab in [
+                Tab::Orbit,
+                Tab::HexOrbit,
+                Tab::Hud,
+                Tab::Popup,
+                Tab::Dock,
+                Tab::Host,
+            ] {
                 ui.selectable_value(&mut self.tab, tab, tab.title());
             }
             ui.separator();
@@ -742,6 +800,69 @@ impl App {
         self.nav_class = out.class;
         self.log_events("орбита", &radial, &out.events);
         self.apply_nav(&out.events);
+    }
+
+    /// Орбита из сот в потоке вкладки (`Size::Fit`, фильтр общий с орбитой).
+    fn hexorbit_tab(&mut self, ui: &mut Ui) {
+        let radial = self.model.hex();
+        let action = self.last_action.map_or("—", Act::name);
+        ui.label(format!(
+            "Последнее действие: {action} · класс: {:?} · слоты: {}",
+            self.hex_class,
+            if self.hex_slots { "вкл" } else { "выкл" }
+        ));
+        let hub = egui_radial::Hub::new()
+            .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
+            .badge(egui_radial::Badge::count(self.model.downloads.max(1)))
+            .progress(self.model.profiler);
+        let out = HexOrbit::new("hexorbit")
+            .style(self.style())
+            .size(Size::Fit {
+                min: 160.0,
+                max: self.size_pt,
+            })
+            .labels(self.labels)
+            .capacity(self.hex_capacity)
+            .filter(&self.query)
+            .animate(self.animate)
+            .animation_speed(self.speed())
+            .backdrop(self.backdrop)
+            .shortcuts(self.shortcuts)
+            .slots(self.hex_slots)
+            .hub(hub)
+            .show(ui, &radial, &mut self.hex_state);
+        self.hex_class = out.class;
+        self.log_events("соты", &radial, &out.events);
+        self.apply_hex(&out.events);
+    }
+
+    /// События орбиты из сот: действия и элементы — как у навигации,
+    /// свободный слот — новый узел на запрошенной позиции.
+    fn apply_hex(&mut self, events: &[RadialEvent<Act>]) {
+        for e in events {
+            match e {
+                RadialEvent::Action(a) => self.last_action = Some(*a),
+                RadialEvent::Toggled { id, on } if *id == RadialId::new("hex.sound") => {
+                    self.model.sound = *on;
+                }
+                RadialEvent::Stepped { id, value } if *id == RadialId::new("hex.zoom") => {
+                    self.model.zoom_step = *value;
+                }
+                RadialEvent::SlotRequested(k) => {
+                    let Ok(pos) = u8::try_from(*k) else { continue };
+                    if self.model.hex_added.contains(&pos) {
+                        continue;
+                    }
+                    self.model.hex_added.push(pos);
+                    let slots = &mut self.hex_state.slots;
+                    if slots.len() <= *k {
+                        slots.resize(*k + 1, None);
+                    }
+                    slots[*k] = Some(RadialId::new(("hex.new", pos)).value());
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Радар-мир: точки целей, клик — выбор цели, колесо — масштаб, тяга —

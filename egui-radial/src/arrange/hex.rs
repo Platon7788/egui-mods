@@ -82,7 +82,6 @@ pub(crate) const HEX_FIELD_CELLS: [(i8, i8); 37] = [
 ];
 
 /// Нарисованная сота — доля клетки (зазор между сотами; хит — вся клетка).
-#[cfg_attr(not(test), expect(dead_code, reason = "рисование сот — Task 6"))]
 pub(crate) const HEX_DRAW: f32 = 0.93;
 /// Хаб-шестигранник (карточка `HexOrbit`, кнопка `HexField` в классе `Hub`)
 /// — во столько раз больше клетки.

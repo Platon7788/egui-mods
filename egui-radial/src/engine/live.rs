@@ -4,9 +4,14 @@
 //! Память — один отсортированный по ключу `Vec` записей в памяти экземпляра
 //! (`Memory` по `Id` экземпляра; ни `Box`, ни `HashMap` на узел). Запись —
 //! последнее **увиденное** значение кольца и бейджа узла или хаба:
-//! - кольцо (прогресс, индикатор) — `animate_value_with_time` к новому
-//!   значению; при первой встрече узла и после «значения нет» (`None` →
-//!   `Some`) значение рисуется сразу, без развёртки от нуля;
+//! - кольцо (прогресс, индикатор) — развёртка к новому значению с
+//!   **постоянной скоростью** ([`fill_secs`]: длительность пропорциональна
+//!   величине изменения, полный круг — `LiveTimes::ring`, не короче десятой
+//!   его доли), `ease-out`; новая цель посреди развёртки продолжает с
+//!   показанного значения (без рестарта и скачка), откат — так же. Кадры
+//!   просит сама развёртка (`request_repaint`), только пока идёт. При первой
+//!   встрече узла и после «значения нет» (`None` → `Some`) значение
+//!   рисуется сразу, без развёртки от нуля;
 //! - бейдж — смена бейджа (число, вид, появление) у уже виденного узла
 //!   запускает одно затухающее значение «подпрыгивания» `1 → 0`
 //!   (`animate_value_with_time`); пока оно не дошло до нуля, кадры просит
@@ -18,6 +23,7 @@
 //! время значение анимируется от того, что пользователь видел последним.
 //! Записи узлов, которых в модели больше нет, вычищаются при росте буфера.
 
+use egui::emath::easing;
 use egui::{Context, Id};
 
 use crate::model::{Badge, Radial, RadialId};
@@ -26,6 +32,33 @@ use crate::model::{Badge, Radial, RadialId};
 /// плавающих чисел у приложения не должен будить кадры). 1/1000 круга узла
 /// Ø 50 — 0,16 pt.
 const RING_EPS: f32 = 1.0e-3;
+
+/// Полный круг развёртки прогресса — во столько раз длиннее `anim_secs`
+/// стиля (1,2 с при 0,55 с и скорости 1).
+pub(crate) const FILL_FULL_K: f32 = 1.2 / 0.55;
+/// Нижняя граница развёртки — доля полного круга (0,12 с при 1,2 с).
+pub(crate) const FILL_MIN_FRAC: f32 = 0.1;
+
+/// Длительность развёртки прогресса на изменение `delta` (доля круга) при
+/// полном круге `full` секунд: `|Δ| · full`, зажатая в `full/10 ..= full`
+/// (скорость заполнения постоянна; маленький шаг — быстро, большой скачок —
+/// дольше). Нулевое изменение и `full <= 0` (анимация выключена) — `0`;
+/// не конечное `delta` — как полный круг, мусорное `full` — `0`.
+#[must_use]
+pub(crate) fn fill_secs(delta: f32, full: f32) -> f32 {
+    if !(full.is_finite() && full > 0.0) {
+        return 0.0;
+    }
+    let d = if delta.is_finite() {
+        delta.abs().min(1.0)
+    } else {
+        1.0
+    };
+    if d == 0.0 {
+        return 0.0;
+    }
+    (d * full).clamp(full * FILL_MIN_FRAC, full)
+}
 
 /// Чей живой элемент.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,8 +78,31 @@ struct Entry {
     badge: Option<Badge>,
     /// Идёт «подпрыгивание» бейджа (анимация ещё не дошла до нуля).
     bumping: bool,
-    /// Идёт развёртка кольца к новому значению.
-    sweeping: bool,
+    /// Развёртка кольца к цели: откуда, начало (`input.time`), длительность;
+    /// `None` — стоит на цели.
+    sweep: Option<Sweep>,
+}
+
+/// Развёртка кольца: от `from` к цели записи за `secs` с начала `start`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sweep {
+    from: f32,
+    start: f64,
+    secs: f32,
+}
+
+impl Sweep {
+    /// Показанное значение в момент `now` по пути к `to` (`ease-out`) и
+    /// «дошла».
+    fn at(self, to: f32, now: f64) -> (f32, bool) {
+        let t = ((now - self.start) / f64::from(self.secs)) as f32;
+        // NaN (нулевая длительность) — тоже «дошла».
+        if t.is_nan() || t >= 1.0 {
+            return (to, true);
+        }
+        let k = easing::cubic_out(t.max(0.0));
+        (self.from + (to - self.from) * k, false)
+    }
 }
 
 /// Память живых значений экземпляра.
@@ -59,7 +115,7 @@ pub(crate) struct LiveMemory {
 /// Длительности анимаций, секунды (`0` — без анимации).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LiveTimes {
-    /// Развёртка кольца к новому значению.
+    /// Полный круг развёртки кольца (закон [`fill_secs`]).
     pub(crate) ring: f32,
     /// Затухание «подпрыгивания» бейджа.
     pub(crate) bump: f32,
@@ -72,10 +128,6 @@ pub(crate) struct Live {
     pub(crate) ring: Option<f32>,
     /// «Подпрыгивание» бейджа `0..=1` (затухает к нулю).
     pub(crate) bump: f32,
-}
-
-fn ring_id(instance: Id, key: LiveKey) -> Id {
-    instance.with(("egui-radial.live.ring", key))
 }
 
 fn bump_id(instance: Id, key: LiveKey) -> Id {
@@ -104,7 +156,7 @@ impl LiveMemory {
                         ring: None,
                         badge: None,
                         bumping: false,
-                        sweeping: false,
+                        sweep: None,
                     },
                 );
                 (i, true)
@@ -112,28 +164,47 @@ impl LiveMemory {
         };
         let e = &mut self.entries[i];
 
+        let now = ctx.input(|i| i.time);
         let ring = ring.filter(|v| v.is_finite()).map(|v| {
-            let (target, secs) = match e.ring {
+            match e.ring {
                 // Первая встреча или «значения не было»: сразу итоговое.
-                None => (v, 0.0),
-                Some(old) if (v - old).abs() < RING_EPS => (old, times.ring),
-                Some(_) => (v, times.ring),
-            };
-            if e.ring != Some(target) && secs > 0.0 {
-                e.sweeping = true;
+                None => {
+                    e.ring = Some(v);
+                    e.sweep = None;
+                }
+                Some(old) if (v - old).abs() < RING_EPS => {}
+                Some(old) => {
+                    // Новая цель: с показанного сейчас значения (посреди
+                    // развёртки — с её текущей точки), длительность — по
+                    // величине оставшегося пути.
+                    let cur = e.sweep.map_or(old, |sw| sw.at(old, now).0);
+                    let secs = fill_secs(v - cur, times.ring);
+                    e.sweep = (secs > 0.0).then_some(Sweep {
+                        from: cur,
+                        start: now,
+                        secs,
+                    });
+                    e.ring = Some(v);
+                }
             }
-            e.ring = Some(target);
-            // Вне развёртки — нулевое время: egui отдаёт ровно цель. С
-            // ненулевым временем сразу после скачка он интерполирует
-            // `lerp(v, v, t)`, а это может дать `v ± ulp` — и лишние кадры.
-            let secs = if e.sweeping { secs } else { 0.0 };
-            let r = ctx.animate_value_with_time(ring_id(instance, key), target, secs);
-            e.sweeping = r != target;
-            r
+            let target = e.ring.unwrap_or(v);
+            match e.sweep {
+                Some(sw) => {
+                    let (r, done) = sw.at(target, now);
+                    if done {
+                        e.sweep = None;
+                    } else {
+                        // Кадры — только пока идёт развёртка.
+                        ctx.request_repaint();
+                    }
+                    r
+                }
+                None => target,
+            }
         });
         if ring.is_none() {
             e.ring = None;
-            e.sweeping = false;
+            e.sweep = None;
         }
 
         // Сравнивается видимое: `Count(150)` и `Count(151)` оба «99+».
@@ -194,6 +265,90 @@ pub(crate) fn bump_scale(b: f32, amp: f32) -> f32 {
 mod tests {
     use super::*;
 
+    /// Закон длительности: пропорциональна |Δ|, границы, мусор.
+    #[test]
+    fn fill_secs_is_proportional_and_bounded() {
+        let full = 1.2;
+        assert!(
+            fill_secs(0.05, full) < fill_secs(0.7, full),
+            "малое быстрее"
+        );
+        assert!((fill_secs(0.5, full) - 0.6).abs() < 1e-6);
+        assert!((fill_secs(-0.5, full) - 0.6).abs() < 1e-6, "откат так же");
+        assert!(
+            (fill_secs(0.01, full) - 0.12).abs() < 1e-6,
+            "нижняя граница"
+        );
+        assert!((fill_secs(1.0, full) - full).abs() < 1e-6);
+        assert!(
+            (fill_secs(3.0, full) - full).abs() < 1e-6,
+            "верхняя граница"
+        );
+        assert_eq!(fill_secs(0.0, full), 0.0);
+        assert!((fill_secs(f32::NAN, full) - full).abs() < 1e-6);
+        assert!((fill_secs(f32::INFINITY, full) - full).abs() < 1e-6);
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(fill_secs(0.5, bad), 0.0, "full={bad}");
+        }
+        // Скорость анимаций делит полный круг: 0,1..5.
+        for speed in [0.1_f32, 0.5, 1.0, 2.0, 5.0] {
+            let f = 0.55 * FILL_FULL_K / speed;
+            let s = fill_secs(0.25, f);
+            assert!((s - 0.25 * f).abs() < 1e-5, "speed={speed}: {s}");
+        }
+    }
+
+    /// Новая цель посреди развёртки — с показанного значения, без скачка;
+    /// после конца — ни кадра.
+    #[test]
+    fn retarget_continues_from_shown_value() {
+        use egui_test_rig::Rig;
+        let rig = Rig::new([100.0, 100.0]).dt(0.05);
+        let mut m = LiveMemory::default();
+        let t = LiveTimes {
+            ring: 1.2,
+            bump: 0.0,
+        };
+        let id = Id::unique("live-retarget");
+        let k = LiveKey::Hub;
+        let mut see = |v: f32| {
+            let mut out = 0.0;
+            let fo = rig.frame(vec![], |ui| {
+                out = m
+                    .see(ui.ctx(), id, k, Some(v), None, t)
+                    .ring
+                    .unwrap_or(f32::NAN);
+            });
+            (out, fo.repaint_delay())
+        };
+        assert_eq!(see(0.0).0, 0.0, "первая встреча — сразу");
+        let (a, _) = see(0.8);
+        assert_eq!(a, 0.0, "развёртка начинается с показанного");
+        let mut last = a;
+        for _ in 0..4 {
+            let (v, d) = see(0.8);
+            assert!(v > last && v < 0.8, "растёт: {v}");
+            assert_eq!(d, std::time::Duration::ZERO);
+            last = v;
+        }
+        // Перенацеливание вниз: первый кадр — то же показанное значение.
+        let (b, _) = see(0.1);
+        assert!((b - last).abs() < 0.08, "без скачка: {last} → {b}");
+        let mut prev = b;
+        let mut idle = false;
+        for _ in 0..60 {
+            let (v, d) = see(0.1);
+            assert!(v <= prev + 1e-6, "откат монотонен");
+            prev = v;
+            if d == std::time::Duration::MAX {
+                idle = true;
+                assert_eq!(v, 0.1);
+                break;
+            }
+        }
+        assert!(idle, "после конца развёртки — простой");
+    }
+
     #[test]
     fn bump_scale_is_a_hump_back_to_one() {
         assert_eq!(bump_scale(0.0, 0.3), 1.0);
@@ -238,7 +393,7 @@ mod tests {
                 ring: None,
                 badge: None,
                 bumping: false,
-                sweeping: false,
+                sweep: None,
             });
         }
         m.entries.push(Entry {
@@ -246,7 +401,7 @@ mod tests {
             ring: None,
             badge: None,
             bumping: false,
-            sweeping: false,
+            sweep: None,
         });
         m.entries.insert(
             0,
@@ -255,7 +410,7 @@ mod tests {
                 ring: None,
                 badge: None,
                 bumping: false,
-                sweeping: false,
+                sweep: None,
             },
         );
         m.entries.sort_by_key(|e| e.key);

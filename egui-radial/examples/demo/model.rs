@@ -13,8 +13,8 @@ use egui_icons::icons::{
     ICON_ANALYTICS, ICON_AUTORENEW, ICON_BACKPACK, ICON_BOLT, ICON_BOOKMARK, ICON_BUG_REPORT,
     ICON_CHAT, ICON_DASHBOARD, ICON_DIRECTIONS_RUN, ICON_DOWNLOAD, ICON_FAVORITE, ICON_GPS_FIXED,
     ICON_GROUP, ICON_HEALING, ICON_LAYERS, ICON_MAP, ICON_MEMORY, ICON_MY_LOCATION, ICON_PERSON,
-    ICON_PLAY_ARROW, ICON_SEARCH, ICON_SETTINGS, ICON_SHIELD, ICON_SPEED, ICON_STACKS, ICON_STOP,
-    ICON_SWORDS, ICON_TUNE,
+    ICON_PLAY_ARROW, ICON_SEARCH, ICON_SETTINGS, ICON_SHIELD, ICON_SPEED, ICON_STACKS, ICON_STAR,
+    ICON_STOP, ICON_SWORDS, ICON_TUNE, ICON_VOLUME_UP,
 };
 use egui_radial::{Badge, Child, Glyph, Hub, Node, Radial};
 
@@ -46,6 +46,8 @@ pub enum Act {
     Character,
     /// Предмет сумки (список детей класса `Tiny`).
     Item(u8),
+    /// Узел, добавленный в свободный слот сот (позиция).
+    Slot(u8),
 }
 
 impl Act {
@@ -77,6 +79,7 @@ impl Act {
             Self::Party => "Группа",
             Self::Character => "Персонаж",
             Self::Item(_) => "Предмет сумки",
+            Self::Slot(_) => "Новый раздел",
         }
     }
 }
@@ -128,6 +131,8 @@ pub struct Model {
     // Быстрые действия.
     pub potions: u32,
     pub shield_ready: bool,
+    // Орбита из сот: позиции узлов, добавленных в свободные слоты.
+    pub hex_added: Vec<u8>,
     // Радар.
     pub targets: Vec<Target>,
     pub selected_target: Option<usize>,
@@ -155,6 +160,7 @@ impl Model {
             kills: 0,
             potions: 5,
             shield_ready: true,
+            hex_added: Vec::new(),
             targets: vec![
                 t("Волк", -120.0, -60.0, 0.82, true),
                 t("Разбойник", 140.0, -110.0, 0.64, true),
@@ -287,6 +293,89 @@ impl Model {
                     .id("analytics")
                     .glyph(glyph(ICON_ANALYTICS)),
             )
+    }
+
+    /// Орбита из сот: 9 узлов на 12 позициях — с детьми, бейджем,
+    /// прогрессом, переключатель, шаг, выключенный; узлы, добавленные в
+    /// свободные слоты, — в конце (позицию ставит `RadialState::slots`).
+    pub fn hex(&self) -> Radial<'static, Act> {
+        let leaks = Child::new("Утечки", Act::Leaks).id("hex.mem.leaks");
+        let leaks = if self.leaks_warn {
+            leaks.badge(Badge::warning())
+        } else {
+            leaks
+        };
+        let downloads = Node::new("Загрузки", Act::Downloads)
+            .id("hex.downloads")
+            .glyph(glyph(ICON_DOWNLOAD))
+            .hint("Файлы в очереди");
+        let downloads = if self.downloads > 0 {
+            downloads.badge(Badge::count(self.downloads))
+        } else {
+            downloads
+        };
+        let mut r = Radial::new()
+            .node(
+                Node::new("Обзор", Act::Overview)
+                    .id("hex.overview")
+                    .glyph(glyph(ICON_DASHBOARD))
+                    .hint("Сводка сессии")
+                    .child(Child::new("Сводка", Act::Summary).id("hex.overview.sum"))
+                    .child(Child::new("Журнал", Act::Journal).id("hex.overview.log")),
+            )
+            .node(
+                Node::new("Карта", Act::Map)
+                    .id("hex.map")
+                    .glyph(glyph(ICON_MAP)),
+            )
+            .node(downloads)
+            .node(
+                Node::new("Профайлер", Act::Profiler)
+                    .id("hex.profiler")
+                    .glyph(glyph(ICON_SPEED))
+                    .progress(self.profiler)
+                    .hint("Захват идёт"),
+            )
+            .node(
+                Node::toggle("Звук", self.sound)
+                    .id("hex.sound")
+                    .glyph(glyph(ICON_VOLUME_UP))
+                    .hint("Озвучка событий"),
+            )
+            .node(
+                Node::stepper("Масштаб", self.zoom_step, 0.5..=2.0, 0.25)
+                    .id("hex.zoom")
+                    .hint("Колесо или половины"),
+            )
+            .node(
+                Node::container("Память")
+                    .id("hex.memory")
+                    .glyph(glyph(ICON_MEMORY))
+                    .badge(Badge::dot())
+                    .child(Child::new("Кучи", Act::Heaps).id("hex.mem.heaps"))
+                    .child(leaks)
+                    .child(Child::new("Снимки", Act::Snapshots).id("hex.mem.snap")),
+            )
+            .node(
+                Node::new("Поиск", Act::Search)
+                    .id("hex.search")
+                    .glyph(glyph(ICON_SEARCH)),
+            )
+            .node(
+                Node::new("Отладка", Act::Debug)
+                    .id("hex.debug")
+                    .glyph(glyph(ICON_BUG_REPORT))
+                    .enabled(false)
+                    .hint("Нет процесса"),
+            );
+        for &k in &self.hex_added {
+            r.push(
+                Node::new("Новый", Act::Slot(k))
+                    .id(("hex.new", k))
+                    .glyph(glyph(ICON_STAR)),
+            );
+        }
+        r
     }
 
     /// Панель автобоя (U8): Старт/Стоп с удержанием, режимы-переключатели,

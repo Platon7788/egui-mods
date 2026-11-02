@@ -148,6 +148,69 @@ impl TextCache {
         g
     }
 
+    /// Галлея текста `s` в несколько строк: перенос по словам на ширину
+    /// `max_w`, не больше `rows` строк (лишнее — многоточием), строки по
+    /// центру (`Galley::rect` центрован на `x = 0`). Карточка хаба сот.
+    pub(crate) fn galley_wrapped(
+        &mut self,
+        painter: &Painter,
+        s: &str,
+        font: &FontId,
+        max_w: f32,
+        rows: usize,
+    ) -> Arc<Galley> {
+        let wrap = if max_w.is_finite() {
+            max_w.max(1.0).round()
+        } else {
+            f32::INFINITY
+        };
+        let rows = rows.max(1);
+        let key = egui::epaint::util::hash(("wrapped", s, font, wrap.to_bits(), rows));
+        if let Some(e) = self.map.get_mut(&key)
+            && e.galley.job.text == s
+        {
+            e.used = self.pass;
+            return Arc::clone(&e.galley);
+        }
+        let mut job = LayoutJob::single_section(
+            s.to_owned(),
+            egui::TextFormat::simple(font.clone(), Color32::PLACEHOLDER),
+        );
+        job.halign = egui::Align::Center;
+        job.wrap = TextWrapping {
+            max_width: wrap,
+            max_rows: rows,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        let galley = painter.layout_job(job);
+        self.map.insert(
+            key,
+            Entry {
+                galley: Arc::clone(&galley),
+                used: self.pass,
+            },
+        );
+        galley
+    }
+
+    /// Как [`Self::galley_wrapped`], текст — из форматирования.
+    pub(crate) fn galley_fmt_wrapped(
+        &mut self,
+        painter: &Painter,
+        args: std::fmt::Arguments<'_>,
+        font: &FontId,
+        max_w: f32,
+        rows: usize,
+    ) -> Arc<Galley> {
+        let mut buf = std::mem::take(&mut self.buf);
+        buf.clear();
+        let _ = buf.write_fmt(args);
+        let g = self.galley_wrapped(painter, &buf, font, max_w, rows);
+        self.buf = buf;
+        g
+    }
+
     /// Записей в кэше (тесты).
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
@@ -301,6 +364,54 @@ pub(super) fn icon(
             );
         }
     }
+}
+
+/// Как [`icon`], но центр значка — по **чернилам** (`egui_mods_core::text`:
+/// одиночный глиф в замкнутой форме — по закрашенным пикселям, угол галлеи —
+/// на сетке физических пикселей). Соты рисуют значки так.
+pub(super) fn icon_ink(
+    tc: &TextCell,
+    painter: &Painter,
+    c: Pos2,
+    glyph: Option<&Glyph<'_>>,
+    label: &str,
+    size: f32,
+    color: Color32,
+) {
+    if color.a() == 0 || !c.is_finite() {
+        return;
+    }
+    let size = ((size * 2.0).round() * 0.5).max(1.0);
+    let mut buf = [0u8; 16];
+    let (s, font) = match glyph {
+        Some(g) => {
+            let font = g.font.clone().map(|mut f| {
+                f.size = egui_mods_core::sanitize::finite_or(f.size, size).clamp(1.0, size);
+                f
+            });
+            (&*g.text, font)
+        }
+        None => {
+            let first: &str = match label.chars().next() {
+                Some(ch) => {
+                    let mut up = ch.to_uppercase();
+                    match (up.next(), up.next()) {
+                        (Some(u), None) => u.encode_utf8(&mut buf),
+                        _ => ch.encode_utf8(&mut buf),
+                    }
+                }
+                None => "",
+            };
+            (first, None)
+        }
+    };
+    if s.is_empty() {
+        return;
+    }
+    let font = font_of(size, font.as_ref());
+    let g = tc.borrow_mut().galley(painter, s, &font, f32::INFINITY);
+    let pos = egui_mods_core::text::ink_centered(c, &g, painter.pixels_per_point());
+    painter.galley(pos, g, color);
 }
 
 /// Бейдж в правом верхнем углу круга `c, r`.

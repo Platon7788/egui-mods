@@ -312,7 +312,6 @@ impl Engine {
     }
 
     /// Заглушки незанятых позиций последней раскладки (пунктир сот).
-    #[cfg_attr(not(test), expect(dead_code, reason = "рисование сот — Task 6"))]
     pub(crate) fn placeholders(&self) -> &[Shape] {
         &self.placeholders
     }

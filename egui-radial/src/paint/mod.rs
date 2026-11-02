@@ -28,7 +28,8 @@
 //!   пути продолжает с текущего положения; когда выбранного нет на
 //!   странице — гаснет на месте и появляется снова;
 //! - живые значения (`engine::live`) — кольцо прогресса/индикатора и статус
-//!   хаба развёртываются `animate_value_with_time` к новому значению, бейдж
+//!   хаба развёртываются к новому значению с постоянной скоростью
+//!   (длительность — по величине изменения, `live::fill_secs`), бейдж
 //!   «подпрыгивает» одним затухающим значением; только при смене данных.
 //!
 //! Пружина ослабевает на коротких анимациях (скорость ×5): перелёт за 1–2
@@ -38,6 +39,7 @@
 //! состояние рисуется в том же кадре.
 
 mod chip;
+mod hex;
 mod status;
 mod text;
 
@@ -63,9 +65,9 @@ const RING_K: f32 = 0.9 / 0.55;
 const COMET_K: f32 = 0.8 / 0.55;
 const CHIP_K: f32 = 0.45 / 0.55;
 const CHIP_STAGGER_K: f32 = 45.0 / 40.0;
-/// Живые значения: развёртка кольца 0,45 с и «подпрыгивание» бейджа 0,35 с
-/// при 0,55 с у узлов.
-const LIVE_RING_K: f32 = 0.45 / 0.55;
+/// Живые значения: «подпрыгивание» бейджа 0,35 с при 0,55 с у узлов;
+/// развёртка кольца — по величине изменения (`live::fill_secs`, полный круг
+/// `live::FILL_FULL_K · anim_secs`).
 const LIVE_BUMP_K: f32 = 0.35 / 0.55;
 /// Наибольший прирост размера бейджа при «подпрыгивании».
 const BUMP_AMP: f32 = 0.3;
@@ -128,6 +130,8 @@ pub(crate) struct PaintMemory {
     live: LiveMemory,
     /// Кэш галлей текстов.
     texts: TextCache,
+    /// Сотовые виды: переиспользуемый путь тесселятора (R15).
+    hex: hex::HexPaint,
 }
 
 /// Вход рисования.
@@ -141,10 +145,6 @@ pub(crate) struct PaintInput<'s, 'h> {
     pub(crate) square: Rect,
     pub(crate) class: Class,
     /// Какой вид рисуется.
-    #[expect(
-        dead_code,
-        reason = "читает рисование сотовых видов (следующие задачи)"
-    )]
     pub(crate) view: ViewKind,
     pub(crate) labels: Labels,
     pub(crate) selection: Selection,
@@ -410,12 +410,17 @@ pub(crate) fn paint<A>(
     let t = timing(ctx, &sc, engine, mem);
     let lt = live_times(&sc);
     let hub_class = inp.class == Class::Hub;
-    if !hub_class && t.expand > 0.0 {
+    let hexorbit = inp.view == ViewKind::HexOrbit;
+    if hexorbit {
+        hex::paint_hexorbit(ctx, &sc, engine, &mut mem.live, &mut mem.hex, lt, t);
+    } else if !hub_class && t.expand > 0.0 {
         paint_ring(&sc, t);
         paint_comet(ctx, &sc, mem, t);
         paint_nodes(ctx, &sc, &mut mem.live, lt, t);
     }
-    if let Shape::Circle { c, r } = engine.decor().hub {
+    if let Shape::Circle { c, r } = engine.decor().hub
+        && !hexorbit
+    {
         let turn = if hub_class { 0.0 } else { t.expand };
         let hub = inp.hub;
         let hl = mem
@@ -440,7 +445,9 @@ pub(crate) fn paint<A>(
             (Some(_), _) => {}
             (None, _) => chip::paint_chips(ctx, &sc, engine, &mut mem.live, lt, t),
         }
-        if !sc.frame.collapsed && t.expand > 0.0 {
+        // У `HexOrbit` строки состояния нет: название и подсказка — в
+        // карточке хаба (R2).
+        if !sc.frame.collapsed && t.expand > 0.0 && !hexorbit {
             // Список — в своём слое, строку состояния он не закрывает.
             let chips = if engine.list().is_some() {
                 &[][..]
@@ -567,7 +574,7 @@ fn timing<A>(
 fn live_times<A>(sc: &Scene<'_, '_, '_, '_, A>) -> LiveTimes {
     let a = if sc.inp.animate { sc.st.anim_secs } else { 0.0 };
     LiveTimes {
-        ring: a * LIVE_RING_K,
+        ring: a * live::FILL_FULL_K,
         bump: a * LIVE_BUMP_K,
     }
 }

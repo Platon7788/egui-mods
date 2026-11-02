@@ -96,7 +96,6 @@ pub(crate) enum ViewKind {
     /// Кольцо вокруг хаба.
     Orbit,
     /// Орбита из сот: 12 клеток `ring(2)` вокруг карточки хаба.
-    #[cfg_attr(not(test), expect(dead_code, reason = "билдер HexOrbit — Task 6"))]
     HexOrbit,
     /// Поле сот: до 37 клеток `ring(0..=3)` от центра.
     #[cfg_attr(not(test), expect(dead_code, reason = "билдер HexField — Task 7"))]
@@ -237,7 +236,8 @@ macro_rules! core_builders {
                 self
             }
 
-            /// Мест в кольце (по умолчанию 8; больше узлов — страницы).
+            /// Мест в кольце (по умолчанию 8 у `Orbit`, 12 у `HexOrbit`; больше
+            /// узлов — страницы).
             pub fn capacity(mut self, capacity: usize) -> Self {
                 self.core.capacity = capacity;
                 self
