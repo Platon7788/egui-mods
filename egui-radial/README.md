@@ -559,6 +559,11 @@ first one arms it and the description asks for confirmation).
   and gets no click. The press, hover, hold and stepper half are resolved on
   the image of the **previous pass** - what the user saw when pressing - so a
   node that disappeared never hands its click to a neighbour.
+- **Leaving is drawn, so it absorbs.** A chip that is fading out after the open
+  node changed and a node collapsing back into the hub absorb a press **without
+  an action** while they are visible (the price: a click into the world during
+  those ~0.2-0.5 s of animation is swallowed); once faded out they are gone and
+  presses pass through.
 - **A drag started on a node does not pan the world** (nodes register
   `Sense::CLICK | Sense::DRAG`, without `FOCUSABLE`, so they never become Tab stops).
 - **The wheel** over any drawn element is swallowed (`smooth_scroll_delta` is
@@ -648,8 +653,11 @@ shown frame, so it is above HUDs of the same `Order`.
 ## Animation
 
 Expanding/collapsing, node stagger, the comet, chips, live-value sweeps, the
-badge bump and popup open/close are all driven by egui animation values and
-request frames only while they run. `Orbit::animate(false)` (or
+badge bump, the lens and parallax strength, the HUD glide and popup open/close
+are transitions kept in the panel's own instance memory (the same laws as
+egui's `animate_value_with_time` / `animate_bool_with_time`, but no records in
+egui's animation manager, which never frees them) and request frames only while
+they run. `Orbit::animate(false)` (or
 `RadialStyle::anim_secs == 0`) draws the result in the same frame.
 `RadialStyle::anim_speed` (default `1.0`, clamped to `0.1..=5`; NaN, infinity,
 zero and negative fall back to `1.0`) and the per-instance builder
@@ -659,6 +667,15 @@ fly out together). Font sizes are quantised to half points and capped at 96 pt,
 so animated scales and the badge bump do not grow egui's glyph atlas and a huge
 panel does not overflow it (egui clears an atlas over 80 % full every pass). Egui does not report the OS "reduce motion" setting; wire
 `animate(false)` to your own switch.
+
+Chips are transitioned **per key** (`RadialId`): when the open node changes,
+even mid-flight and in a fast A -> B -> C sequence, every leaving chip freezes at
+the pose it was shown with at that moment (centre, size, opacity) and fades in
+place over 0.18 s / speed (smoothstep `3v^2 - 2v^3`); a chip whose key comes back
+is the same record and returns from its shown pose - no ghost copy. At most 64
+chips may be leaving at once per panel; beyond that the oldest finish early (an
+animation-quality limit, not a correctness one). The `Tiny` list still closes
+instantly, like a menu.
 
 Live values (badge, progress ring, gauge, hub status, even of a collapsed panel)
 animate **only when the data changes**: a ring sweeps to the new value, a badge
@@ -707,10 +724,9 @@ checks for panics, non-finite shapes and growth of live memory.
 
 ## Known limits
 
-- **Animated hits.** A node collapsing back into the hub and a chip closing are
-  still drawn for a moment but are no targets: a click there goes to the world.
-  An open animation started by a pointer click (the hub) begins one frame later
-  than the click frame (egui's `animate_bool` is read once per pass).
+- **Leaving elements absorb.** A chip fading out and a node collapsing into the
+  hub are no targets, but while visible they swallow a press without an action
+  (see [Input rules](#input-rules-what-absorbs-what-passes-through)).
 - **Wheel in the same layer.** A canvas in the *same* layer as a `show_in` panel
   that reads `smooth_scroll_delta` **before** `show_in` still gets the wheel
   (egui offers no way to take it back). Read it after, or put the world in a
@@ -740,11 +756,10 @@ checks for panics, non-finite shapes and growth of live memory.
 - **No debug warning for a changed id.** Duplicate explicit ids panic in debug,
   but a changed id of the selected/open node is silently dropped by `clamp_to`.
 - **egui's own per-id bookkeeping is not collected.** The panel's instance
-  memory is (see [State](#state)), but egui keeps animation values
-  (`animate_bool`/`animate_value`, a few dozen bytes per animated id) and the
-  `Areas` entry of every HUD/popup/list layer forever, with no API to drop
-  them. A fresh `hud_id` per session therefore still leaks a small fixed amount
-  inside egui; give panels stable ids.
+  memory is (see [State](#state)), and the panel creates no egui animation
+  records at all, but egui keeps the `Areas` entry of every HUD/popup/list
+  layer forever, with no API to drop it. A fresh `hud_id` per session therefore
+  still leaks a small fixed amount inside egui; give panels stable ids.
 - Stages 3-4 views (`Fan`, `Wheel`) are not implemented yet.
 - Honeycomb views (see [their section](#honeycomb-views-hexorbit-and-hexfield)):
   a hovered placeholder costs one
