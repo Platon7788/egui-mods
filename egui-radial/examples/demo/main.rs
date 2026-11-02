@@ -31,7 +31,9 @@
 //! `RADIAL_DEMO_HUD_D=<pt>` (размер HUD автобоя), `RADIAL_DEMO_DOCK_FOCUS=1` (фокус
 //! клавиатуры у док-панели в первом кадре). Соты: `RADIAL_DEMO_TAB=hexorbit|hexfield`,
 //! `RADIAL_DEMO_SLOTS=1`, `RADIAL_DEMO_PAN=1` (тяга поля), `RADIAL_DEMO_HEX_PAN=x,y`
-//! (начальный сдвиг поля, pt при 480), `RADIAL_DEMO_LENS=0`, `RADIAL_DEMO_PARALLAX=0`.
+//! (начальный сдвиг поля, pt при 480), `RADIAL_DEMO_LENS=0`, `RADIAL_DEMO_PARALLAX=0`,
+//! `RADIAL_DEMO_HUD_HEX=1` (автобой над радаром — `HexOrbit`),
+//! `RADIAL_DEMO_DOCK_VIEW=hexorbit|hexfield` (вид узкой док-панели).
 //!
 //! Приёмка (Task 19): `RADIAL_DEMO_TRACE=<файл>` — покадровый журнал
 //! (`pointer_over`, `is_pointer_over_egui`, фокус, счётчики мира, события),

@@ -720,6 +720,11 @@ pub(crate) fn panel<A: Clone>(
         .filter(|_| !kin.hub_only)
         .map(|l| egui::Painter::new(ctx.clone(), list::layer(instance), l.card));
     let lens = lens_pointer(&pui, opts, enabled && place.interactive, &io);
+    let pan_hold = if opts.kind == ViewKind::HexField && io.panning {
+        input::layer_pointer(&pui)
+    } else {
+        None
+    };
     let pin = PaintInput {
         instance,
         style: &style,
@@ -738,6 +743,7 @@ pub(crate) fn panel<A: Clone>(
         expand: place.expand,
         hold: inst.controls.hold_progress(),
         lens,
+        pan_hold,
         lens_on: opts.lens,
         parallax_on: opts.parallax,
         speed,

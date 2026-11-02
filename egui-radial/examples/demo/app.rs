@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 
 use egui::{
     Align2, Context, CornerRadius, FontId, Frame, Id, Key, KeyboardShortcut, Margin, Modifiers,
-    Panel, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
+    Panel, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use egui_radial::{
     Anchor, Anchors, Class, HexField, HexOrbit, Host, Labels, Orbit, Pinning, Placement, Radial,
@@ -34,6 +34,14 @@ enum Tab {
     Popup,
     Dock,
     Host,
+}
+
+/// Вид панели в узкой док-панели.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DockView {
+    Orbit,
+    HexOrbit,
+    HexField,
 }
 
 /// Режим закрепления на вкладке «Панель во вкладке-родителе».
@@ -136,6 +144,10 @@ pub struct App {
     field_parallax: bool,
     field_capacity: usize,
     field_class: Class,
+    /// HUD автобоя видом «орбита из сот» (`RADIAL_DEMO_HUD_HEX=1`).
+    hud_hex: bool,
+    /// Вид док-панели (`RADIAL_DEMO_DOCK_VIEW=orbit|hexorbit|hexfield`).
+    dock_view: DockView,
     /// Вкладка-родитель: активная внутренняя вкладка, состояния и `Id`
     /// панелей двух вкладок, размер рамки (доли тела), режим закрепления.
     inner_tab: usize,
@@ -319,6 +331,12 @@ impl App {
             field_parallax: env("RADIAL_DEMO_PARALLAX").as_deref() != Some("0"),
             field_capacity: num("RADIAL_DEMO_FIELD_CAPACITY", 37.0).clamp(1.0, 37.0) as usize,
             field_class: Class::Full,
+            hud_hex: flag("RADIAL_DEMO_HUD_HEX"),
+            dock_view: match env("RADIAL_DEMO_DOCK_VIEW").as_deref() {
+                Some("hexorbit") => DockView::HexOrbit,
+                Some("hexfield") => DockView::HexField,
+                _ => DockView::Orbit,
+            },
             inner_tab: usize::from(env("RADIAL_DEMO_INNER").as_deref() == Some("2")),
             tab_states,
             tab_ids: [
@@ -664,6 +682,8 @@ impl App {
                 .on_hover_text("HexField::lens: соты под указателем крупнее");
             ui.checkbox(&mut self.field_parallax, "параллакс")
                 .on_hover_text("HexField::parallax: картинка поля едет к указателю");
+            ui.checkbox(&mut self.hud_hex, "HUD из сот")
+                .on_hover_text("Автобой над радаром — HexOrbit вместо Orbit");
             ui.checkbox(&mut self.live, "живой радар")
                 .on_hover_text("Мир HUD перерисовывается каждый кадр, как игра");
         });
@@ -880,6 +900,7 @@ impl App {
             view.show(ui, &radial, &mut self.hex_state)
         });
         self.hex_class = out.class;
+        self.trace_hex("соты", &radial, &out, self.hex_state.pan);
         self.log_events("соты", &radial, &out.events);
         self.apply_hex(&out.events);
     }
@@ -931,6 +952,7 @@ impl App {
             p.hub = Some((out.used_rect.center(), 0.3 * d));
         }
         self.field_class = out.class;
+        self.trace_hex("поле", &radial, &out, self.field_state.pan);
         self.log_events("поле", &radial, &out.events);
         self.apply_field(&out.events);
     }
@@ -1173,24 +1195,48 @@ impl App {
             .hud_d
             .unwrap_or_else(|| 360.0_f32.min(r.height() - 40.0).max(160.0));
         let radial = self.model.battle();
-        let orbit = Orbit::new("battle")
-            .style(self.style())
-            .size(Size::Fixed(battle_d))
-            .selection(Selection::None)
-            .labels(self.labels)
-            .animate(self.animate)
-            .animation_speed(self.speed())
-            .backdrop(self.backdrop)
-            .movable(true)
-            .host(Host::Rect(r))
-            .pinning(Pinning::snap())
-            .wheel_step(true)
-            .hub(self.model.battle_hub())
-            .anchor(pos2(r.left() + battle_d * 0.5 + 24.0, r.center().y));
-        let id = self.battle_id;
-        let out = timed(&mut self.perf, || {
-            orbit.show_hud(ctx, id, &radial, &mut self.battle_state)
-        });
+        let anchor = pos2(r.left() + battle_d * 0.5 + 24.0, r.center().y);
+        let out = if self.hud_hex {
+            // Автобой видом «орбита из сот» (`RADIAL_DEMO_HUD_HEX=1`): те же
+            // узлы, удержание, колесо шага, перенос и закрепление.
+            let view = HexOrbit::new("battle-hex")
+                .style(self.style())
+                .size(Size::Fixed(battle_d))
+                .selection(Selection::None)
+                .labels(self.labels)
+                .animate(self.animate)
+                .animation_speed(self.speed())
+                .backdrop(self.backdrop)
+                .movable(true)
+                .host(Host::Rect(r))
+                .pinning(Pinning::snap())
+                .wheel_step(true)
+                .hub(self.model.battle_hub())
+                .anchor(anchor);
+            let id = self.battle_id.with("hex");
+            timed(&mut self.perf, || {
+                view.show_hud(ctx, id, &radial, &mut self.battle_state)
+            })
+        } else {
+            let orbit = Orbit::new("battle")
+                .style(self.style())
+                .size(Size::Fixed(battle_d))
+                .selection(Selection::None)
+                .labels(self.labels)
+                .animate(self.animate)
+                .animation_speed(self.speed())
+                .backdrop(self.backdrop)
+                .movable(true)
+                .host(Host::Rect(r))
+                .pinning(Pinning::snap())
+                .wheel_step(true)
+                .hub(self.model.battle_hub())
+                .anchor(anchor);
+            let id = self.battle_id;
+            timed(&mut self.perf, || {
+                orbit.show_hud(ctx, id, &radial, &mut self.battle_state)
+            })
+        };
         self.log_events("автобой", &radial, &out.events);
         self.trace_hud(0, &radial, &out);
         self.apply_battle(&out.events);
@@ -1222,6 +1268,39 @@ impl App {
             t.over[i] = out.pointer_over;
             t.layers[i] = out.layer;
             let src = ["автобой", "быстрые"][i];
+            t.events.extend(
+                out.events
+                    .iter()
+                    .map(|e| format!("{src}:{}", describe(radial, e))),
+            );
+        }
+    }
+
+    /// Записать состояние и события вида сот в журнал приёмки (Task 12):
+    /// `pan` — сдвиг поля (pt при 480), фокус панели, прямоугольник, класс.
+    fn trace_hex(
+        &mut self,
+        src: &'static str,
+        radial: &Radial<'_, Act>,
+        out: &RadialOutput<Act>,
+        pan: Vec2,
+    ) {
+        if let Some(t) = &mut self.trace {
+            use std::fmt::Write as _;
+            let r = out.used_rect;
+            let _ = write!(
+                t.hex,
+                "{src} pan={:.1},{:.1} over={} focused={} rect={:.0},{:.0},{:.0},{:.0} class={:?} ",
+                pan.x,
+                pan.y,
+                u8::from(out.pointer_over),
+                u8::from(out.focused),
+                r.min.x,
+                r.min.y,
+                r.max.x,
+                r.max.y,
+                out.class,
+            );
             t.events.extend(
                 out.events
                     .iter()
@@ -1274,6 +1353,10 @@ impl App {
                     .text("pt"),
             );
             ui.label(format!("класс: {:?}", self.dock_class));
+            ui.separator();
+            ui.radio_value(&mut self.dock_view, DockView::Orbit, "Orbit");
+            ui.radio_value(&mut self.dock_view, DockView::HexOrbit, "HexOrbit");
+            ui.radio_value(&mut self.dock_view, DockView::HexField, "HexField");
         });
         ui.label(
             RichText::new(
@@ -1292,26 +1375,53 @@ impl App {
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::same(6));
         let radial = self.model.quick_bag();
+        let labels = self.labels;
+        let animate = self.animate;
+        let speed = self.speed();
+        let focus = std::mem::take(&mut self.dock_focus);
+        let view = self.dock_view;
+        let hub = egui_radial::Hub::new().glyph(crate::model::glyph(egui_icons::icons::ICON_BOLT));
+        let state = &mut self.dock_state;
         let out = frame
             .show(ui, |ui| {
                 ui.set_width(w - 12.0);
                 ui.set_height(h - 12.0);
                 ui.label(RichText::new("Действия").strong());
-                Orbit::new("dock")
-                    .style(style)
-                    .selection(Selection::Momentary)
-                    .labels(self.labels)
-                    .animate(self.animate)
-                    .animation_speed(self.speed())
-                    .request_focus(std::mem::take(&mut self.dock_focus))
-                    .hub(
-                        egui_radial::Hub::new()
-                            .glyph(crate::model::glyph(egui_icons::icons::ICON_BOLT)),
-                    )
-                    .show(ui, &radial, &mut self.dock_state)
+                // Тот же набор билдеров у всех трёх видов (R1).
+                match view {
+                    DockView::Orbit => Orbit::new("dock")
+                        .style(style)
+                        .selection(Selection::Momentary)
+                        .labels(labels)
+                        .animate(animate)
+                        .animation_speed(speed)
+                        .request_focus(focus)
+                        .hub(hub)
+                        .show(ui, &radial, state),
+                    DockView::HexOrbit => HexOrbit::new("dock-hex")
+                        .style(style)
+                        .selection(Selection::Momentary)
+                        .labels(labels)
+                        .animate(animate)
+                        .animation_speed(speed)
+                        .request_focus(focus)
+                        .hub(hub)
+                        .show(ui, &radial, state),
+                    DockView::HexField => HexField::new("dock-field")
+                        .style(style)
+                        .selection(Selection::Momentary)
+                        .labels(labels)
+                        .animate(animate)
+                        .animation_speed(speed)
+                        .request_focus(focus)
+                        .hub(hub)
+                        .show(ui, &radial, state),
+                }
             })
             .inner;
         self.dock_class = out.class;
+        let pan = self.dock_state.pan;
+        self.trace_hex("док", &radial, &out, pan);
         self.log_events("док", &radial, &out.events);
         for e in &out.events {
             if *e == RadialEvent::HubClicked {

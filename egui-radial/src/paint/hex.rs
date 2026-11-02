@@ -201,6 +201,13 @@ pub(crate) struct FieldLens {
     at: Pos2,
     lens: f32,
     parallax: f32,
+    /// Центр поля (со сдвигом `pan`): параллакс — от него, а не от центра
+    /// квадрата, поэтому на тяге (указатель и поле едут вместе) он не
+    /// меняется.
+    origin: Pos2,
+    /// Дальше этого от `origin` (вершина крайней клетки) параллакс не растёт:
+    /// пустой угол площади тяги сдвигает поле не сильнее крайней соты.
+    reach: f32,
 }
 
 impl FieldLens {
@@ -209,27 +216,59 @@ impl FieldLens {
         at: Pos2::ZERO,
         lens: 0.0,
         parallax: 0.0,
+        origin: Pos2::ZERO,
+        reach: 0.0,
     };
 }
 
-/// Лупа поля кадра: одна сила `0 ↔ 1` за `LENS_SECS / скорость` (ease-out,
-/// как в макете) — у лупы и у параллакса; `lens(false)` — лупа 0 без
-/// анимации, `parallax(false)` — параллакс 0; выключены оба — значение
-/// сбрасывается в 0 без кадров. Кадры egui просит только пока сила
-/// меняется: неподвижный указатель над полем — простой.
+/// Центр поля и досягаемость параллакса: центр — невидимый хаб центральной
+/// клетки (он со сдвигом поля), в классе `Hub` — центр квадрата; досягаемость
+/// — наибольшее расстояние вершины места или заглушки от центра.
+fn field_extent(engine: &Engine, square_center: Pos2) -> (Pos2, f32) {
+    let decor = engine.decor();
+    let origin = if decor.kind == HubKind::FocusOnly {
+        decor.hub.bounds().center()
+    } else {
+        square_center
+    };
+    let reach = engine
+        .slots()
+        .iter()
+        .map(|sl| &sl.shape)
+        .chain(engine.placeholders())
+        .map(|s| match *s {
+            Shape::Hex { c, s } => (c - origin).length() + s,
+            _ => 0.0,
+        })
+        .filter(|r| r.is_finite())
+        .fold(0.0, f32::max);
+    (origin, reach)
+}
+
+/// Лупа поля кадра: сила `0 ↔ 1` за `LENS_SECS / скорость` (ease-out, как в
+/// макете) у лупы и у параллакса; `lens(false)` — лупа 0 без анимации,
+/// `parallax(false)` — параллакс 0; выключены оба — значения сбрасываются в 0
+/// без кадров. На тяге поля (`pan_hold`) лупа гаснет (R6), а сила параллакса
+/// держится, и его центр — указатель: поле идёт за рукой без рывков. Кадры
+/// egui просит только пока сила меняется: неподвижный указатель над полем —
+/// простой.
 pub(crate) fn field_lens(
     ctx: &egui::Context,
     inp: &PaintInput<'_, '_>,
     hp: &mut HexPaint,
+    engine: &Engine,
 ) -> FieldLens {
     let id = inp.instance.with("egui-radial.lens");
+    let id_par = inp.instance.with("egui-radial.parallax");
     if !(inp.lens_on || inp.parallax_on) {
         let _ = ctx.animate_bool_with_time(id, false, 0.0);
+        let _ = ctx.animate_bool_with_time(id_par, false, 0.0);
         hp.lens_at = None;
         return FieldLens::NONE;
     }
-    if inp.lens.is_some() {
-        hp.lens_at = inp.lens;
+    let at_now = inp.lens.or(inp.pan_hold);
+    if at_now.is_some() {
+        hp.lens_at = at_now;
     }
     let secs = if inp.animate {
         LENS_SECS / inp.speed
@@ -237,12 +276,19 @@ pub(crate) fn field_lens(
         0.0
     };
     let s = ctx.animate_bool_with_time_and_easing(id, inp.lens.is_some(), secs, easing::cubic_out);
+    let sp =
+        ctx.animate_bool_with_time_and_easing(id_par, at_now.is_some(), secs, easing::cubic_out);
     match hp.lens_at {
-        Some(at) if s > 0.0 => FieldLens {
-            at,
-            lens: if inp.lens_on { s } else { 0.0 },
-            parallax: if inp.parallax_on { s } else { 0.0 },
-        },
+        Some(at) if s > 0.0 || sp > 0.0 => {
+            let (origin, reach) = field_extent(engine, inp.square.center());
+            FieldLens {
+                at,
+                lens: if inp.lens_on { s } else { 0.0 },
+                parallax: if inp.parallax_on { sp } else { 0.0 },
+                origin,
+                reach,
+            }
+        }
         _ => FieldLens::NONE,
     }
 }
@@ -570,9 +616,18 @@ fn field_pic_with<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2, lensed: bool) -> Pi
     // пока сила растёт или гаснет, и при выключенной лупе (`lens(false)`),
     // и у заглушки без слотов — цель не убегает (R4). При полной силе — ровно
     // `g` лупы.
+    // Параллакс — от центра поля со сдвигом (на тяге не меняется) и не
+    // дальше крайней клетки (пустой угол площади тяги не тащит поле).
     let par = if fl.parallax > 0.0 {
         let profile = lens(c, fl.at, sc.k, 1.0).g;
-        parallax(fl.at, sc.center, profile, fl.parallax)
+        let to = fl.at - fl.origin;
+        let len = to.length();
+        let eye = if len > fl.reach && len > 0.0 {
+            fl.origin + to * (fl.reach / len)
+        } else {
+            fl.at
+        };
+        parallax(eye, fl.origin, profile, fl.parallax)
     } else {
         Vec2::ZERO
     };

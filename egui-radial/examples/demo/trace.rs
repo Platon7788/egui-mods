@@ -24,6 +24,9 @@ pub struct Trace {
     pub over: [bool; 2],
     /// События панелей кадра.
     pub events: Vec<String>,
+    /// Состояние вида сот кадра (вкладки «Орбита из сот», «Сотовое поле»,
+    /// HUD и док из сот): сдвиг поля, `pointer_over`, прямоугольник, класс.
+    pub hex: String,
 }
 
 impl Trace {
@@ -36,6 +39,7 @@ impl Trace {
             layers: [None; 2],
             over: [false; 2],
             events: Vec::new(),
+            hex: String::new(),
         })
     }
 
@@ -43,6 +47,7 @@ impl Trace {
         self.pre = self.top(ctx);
         self.over = [false; 2];
         self.events.clear();
+        self.hex.clear();
     }
 
     /// Верхний слой под указателем.
@@ -61,7 +66,7 @@ impl Trace {
             .pointer_latest_pos()
             .map_or_else(|| "-".to_owned(), |p| format!("{:.0},{:.0}", p.x, p.y));
         let line = format!(
-            "pass={} t={:.3} pos={pos} over={},{} pre={} post={} wants_ptr={} wants_kb={} focus={} focused_win={} world={},{},{},{} ev=[{}]\n",
+            "pass={} t={:.3} pos={pos} over={},{} pre={} post={} wants_ptr={} wants_kb={} focus={} focused_win={} world={},{},{},{} hex=[{}] ev=[{}]\n",
             ctx.cumulative_pass_nr(),
             ctx.input(|i| i.time),
             u8::from(self.over[0]),
@@ -76,6 +81,7 @@ impl Trace {
             world[1],
             world[2],
             world[3],
+            self.hex,
             self.events.join("; "),
         );
         let _ = self.file.write_all(line.as_bytes());

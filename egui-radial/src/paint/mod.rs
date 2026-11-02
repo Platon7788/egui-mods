@@ -170,6 +170,10 @@ pub(crate) struct PaintInput<'s, 'h> {
     /// Центр лупы поля сот — указатель в координатах слоя, пока наведена
     /// клетка поля (`place::lens_pointer`); `None` — лупа гаснет.
     pub(crate) lens: Option<Pos2>,
+    /// Указатель в координатах слоя, пока идёт тяга поля (`HexField::pan`):
+    /// лупа на тяге гаснет (R6), а параллакс держится — поле идёт за рукой
+    /// 1 : 1, без проскальзывания в начале тяги и отката после неё.
+    pub(crate) pan_hold: Option<Pos2>,
     /// `HexField::lens` и `HexField::parallax` (R3, R4).
     pub(crate) lens_on: bool,
     pub(crate) parallax_on: bool,
@@ -411,7 +415,7 @@ pub(crate) fn paint<A>(
     let tc = TextCell::new(std::mem::take(&mut mem.texts));
     tc.borrow_mut().begin(painter);
     let lens = if inp.view == ViewKind::HexField {
-        hex::field_lens(ui.ctx(), &inp, &mut mem.hex)
+        hex::field_lens(ui.ctx(), &inp, &mut mem.hex, engine)
     } else {
         hex::FieldLens::NONE
     };

@@ -514,6 +514,33 @@ fn hexorbit_class_degrades() {
     assert_eq!(s.click(C), [RadialEvent::HubClicked]);
 }
 
+/// Приёмка Task 12 (узкая док-панель): у `HexField` класса `Tiny` дети
+/// раскрытого узла — тем же списком, что у `HexOrbit` и `Orbit`.
+#[test]
+fn hexfield_tiny_shows_children_list() {
+    let s = Scene::new(Cfg {
+        size: Size::Fit {
+            min: 160.0,
+            max: 640.0,
+        },
+        rect: Rect::from_center_size(C, Vec2::splat(200.0)),
+        field: true,
+        ..Cfg::default()
+    });
+    s.frame(vec![]);
+    assert_eq!(s.seen.borrow().class, Some(Class::Tiny));
+    let side = (S * 200.0 / 480.0).max(28.0 / SQRT_3);
+    let evs = s.click(C + vec2(SQRT_3 * side, 0.0));
+    assert!(
+        evs.iter().any(|e| matches!(e, RadialEvent::Opened(_))),
+        "{evs:?}"
+    );
+    let out = s.frame(vec![]);
+    for name in ["Первый", "Второй", "Третий"] {
+        assert!(out.has_text(name), "список: {name} в {:?}", out.texts());
+    }
+}
+
 #[test]
 fn hexorbit_focus_outline_inside_and_no_accent_fill() {
     let s = Scene::new(Cfg::default());
@@ -2112,6 +2139,56 @@ fn drag_on_area_pans_field(animate: bool) {
     assert!(s.take().is_empty(), "событий нет");
 }
 
+/// Приёмка Task 12 (реальное окно): с лупой и параллаксом поле идёт за рукой
+/// 1 : 1 — параллакс не гаснет при начале тяги и не возвращается при
+/// отпускании (поле не «проскальзывает» под рукой), а наведение на пустой
+/// угол площади сдвигает поле не дальше, чем наведение на крайнюю соту.
+#[test]
+fn pan_with_parallax_keeps_field_under_hand() {
+    let s = PanScene {
+        lens: true,
+        animate: true,
+        ..PanScene::new(true)
+    };
+    let rest = s.calm();
+    let c0 = glyph_at(&rest, "С", C);
+    let _ = s.to(AREA);
+    let hover = s.calm();
+    let p0 = glyph_at(&hover, "С", c0);
+    // Дальше крайней клетки (кольцо 3: центр 3·√3·S, вершина ещё S, S = 34
+    // при 480) параллакс не растёт.
+    let reach = 3.0 * 3.0_f32.sqrt() * 34.0 + 34.0;
+    assert!(
+        (p0 - c0).length() <= 0.07 * reach + 0.5,
+        "пустой угол площади: сдвиг {:?}",
+        p0 - c0
+    );
+    let _ = s.press(AREA);
+    let _ = s.to(AREA + vec2(20.0, 0.0));
+    let out = s.to(AREA + vec2(40.0, 0.0));
+    let p1 = glyph_at(&out, "С", p0 + vec2(40.0, 0.0));
+    assert!(
+        near(p1 - p0, vec2(40.0, 0.0), 1.0),
+        "в кадре тяги: {:?}",
+        p1 - p0
+    );
+    let held = s.calm();
+    let p2 = glyph_at(&held, "С", p1);
+    assert!(
+        near(p2 - p0, vec2(40.0, 0.0), 1.0),
+        "рука стоит: {:?}",
+        p2 - p0
+    );
+    let _ = s.release(AREA + vec2(40.0, 0.0));
+    let after = s.calm();
+    let p3 = glyph_at(&after, "С", p2);
+    assert!(
+        near(p3 - p2, Vec2::ZERO, 1.0),
+        "после отпускания: {:?}",
+        p3 - p2
+    );
+}
+
 /// H4, С1: сдвиг в пределах `max_click_dist` — клик; дальше — тяга.
 #[test]
 fn press_on_cell_move_below_threshold_clicks_beyond_pans() {
@@ -2378,7 +2455,19 @@ fn passive_input_while_panning() {
             c,
         )
     };
-    let rest = around(&s.calm(), p);
+    // Только своя сота (её вершины — 0,93 клетки; края соседей, сдвинутые
+    // параллаксом, который на тяге держится, — дальше 1,0 клетки).
+    let own = |out: &FrameOutput, c: Pos2| {
+        reach(
+            &verts_of(out, bg)
+                .into_iter()
+                .filter(|v| (*v - c).length() < S * 0.97)
+                .collect::<Vec<_>>(),
+            c,
+        )
+    };
+    let rest_out = s.calm();
+    let rest = own(&rest_out, p);
     let _ = s.to(p);
     let lensed = s.calm();
     assert!(
@@ -2401,8 +2490,12 @@ fn passive_input_while_panning() {
     // размер покоя (фон `node_bg`, вершины в пределах 93 % клетки).
     let held = s.calm();
     let c = p + vec2(20.0, 0.0);
-    let flat = around(&held, c);
-    assert!(flat < big - 5.0, "лупа гаснет: {flat} против {big}");
+    assert!(
+        around(&held, c) < big - 5.0,
+        "лупа гаснет: {} против {big}",
+        around(&held, c)
+    );
+    let flat = own(&held, c);
     assert!(
         (flat - rest).abs() < 0.5,
         "в размер покоя: {flat} против {rest}"
