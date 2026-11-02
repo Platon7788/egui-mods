@@ -456,6 +456,7 @@ pub(crate) fn panel<A: Clone>(
         // Открытый список закрывается Esc и без фокуса панели, если фокуса
         // нет ни у кого (как меню).
         escape_unfocused: place.escape_unfocused || inst.engine.list().is_some(),
+        shift: arrange::pan_offset(&params),
     };
 
     let roving_before = inst.keys.roving();
@@ -573,7 +574,7 @@ pub(crate) fn panel<A: Clone>(
     }
     kin.hub_only = p.hub_only(&inst.engine);
     let roving_before = inst.keys.roving();
-    keys::finish(&mut inst.keys, inst.engine.frame(), radial, kin.hub_only);
+    keys::finish(&mut inst.keys, &inst.engine, radial, kin.hub_only, focused);
     if let Some(k) = inst.keys.roving().filter(|&k| Some(k) != roving_before) {
         let _ = inst.engine.scroll_list_to(k);
     }

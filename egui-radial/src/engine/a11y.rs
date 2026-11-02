@@ -21,7 +21,7 @@
 //! | свободный слот | `Button` «Свободный слот» | — | Click, Focus |
 //! | хаб | `Button` | `expanded`, `active_descendant`, описание — статус (бейдж, прогресс) | Click (+ Focus) |
 //! | хаб popup | `Button` «Закрыть» | `active_descendant` (без `expanded`) | Click (+ Focus) |
-//! | невидимый хаб `HexField` (R9) | `Group` | `active_descendant` | Focus |
+//! | невидимый хаб `HexField` (R9) | `Group` «Поле сот», описание — клавиши | `active_descendant` | Focus |
 //!
 //! «k из n» — `position_in_set` / `size_of_set` (кольцо — узлы и циклический
 //! узел страницы, без свободных слотов; чипы — дети раскрытого). `Focus` к узлу egui игнорирует (узел не
@@ -60,6 +60,10 @@ const TEXT_WARNING: &str = "Предупреждение";
 const TEXT_CRITICAL: &str = "Критично";
 /// Префикс прогресса хаба в описании.
 const TEXT_PROGRESS: &str = "Прогресс: ";
+/// Имя невидимого хаба `HexField` (R9) — вход в поле сот.
+pub(crate) const TEXT_FIELD: &str = "Поле сот";
+/// Описание невидимого хаба `HexField`: клавиши поля (R11).
+pub(crate) const TEXT_FIELD_KEYS: &str = "Стрелки — соседние соты, Home — центр, Enter — выбор";
 
 /// Роль корня панели по размещению (спека §7.8): `show`/`show_in` —
 /// навигация (U1, U2, U7), `show_popup` — меню (U3), `show_hud` — панель
@@ -154,7 +158,10 @@ impl<A> Describer<'_, '_, A> {
         let frame = self.frame;
         let item_role = if menu { Role::MenuItem } else { Role::Button };
         if key == TargetKey::Hub && self.focus_only_hub {
+            // Невидимый хаб — вход в поле: имя поля и подсказка клавиш.
             n.set_role(Role::Group);
+            n.set_label(TEXT_FIELD);
+            n.set_description(TEXT_FIELD_KEYS);
             if self.hub_focusable {
                 n.add_action(Action::Focus);
             }

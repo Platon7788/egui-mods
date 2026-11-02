@@ -19,7 +19,7 @@ use crate::style::RadialStyle;
 
 mod hex;
 
-pub(crate) use hex::{HexFieldArrangement, HexOrbitArrangement};
+pub(crate) use hex::{HexFieldArrangement, HexOrbitArrangement, pan_offset};
 
 /// Диаметр, для которого заданы метрики стиля (спека §4.2).
 pub(crate) const BASE_DIAMETER: f32 = 480.0;

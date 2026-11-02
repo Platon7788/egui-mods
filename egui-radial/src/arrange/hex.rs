@@ -12,8 +12,8 @@ use egui::{Align2, Pos2, Vec2};
 use egui_mods_core::sanitize::positive_or;
 
 use super::{
-    Anchor, Arrangement, BASE_DIAMETER, ChipAnchor, Decor, HubKind, MAX_DIAMETER, MIN_TARGET,
-    Params, Slot, order_by_position,
+    Anchor, Arrangement, BASE_DIAMETER, ChipAnchor, Decor, Dir, HubKind, MAX_DIAMETER, MIN_TARGET,
+    Nav, NavHint, Params, Slot, order_by_position,
 };
 use crate::geom::{self, Shape};
 use crate::style::RadialStyle;
@@ -114,8 +114,7 @@ pub(crate) const PAN_SECS: f32 = 0.5;
 /// Доля сдвига к первому совпадению фильтра (R8).
 #[cfg_attr(not(test), expect(dead_code, reason = "сдвиг фильтром — Task 9"))]
 pub(crate) const FILTER_PAN_K: f32 = 0.6;
-/// Конус стрелок поля: `cos` угла не меньше (R11).
-#[expect(dead_code, reason = "стрелки поля — Task 5")]
+/// Конус стрелок поля: `cos` угла больше (R11).
 pub(crate) const NAV_COS: f32 = 0.45;
 /// Приглушение дальних (R14): `(расстояние, масштаб, непрозрачность)` —
 /// дальше порога (pt при 480) картинка мельче, значок и подпись бледнее.
@@ -275,6 +274,86 @@ pub(crate) fn filter_pan(cell_480: Vec2) -> Vec2 {
     -clamp_pan(cell_480) * FILTER_PAN_K
 }
 
+/// Сдвиг поля на экране: `clamp_pan(pan) · k` (R7). Центр поля — центр
+/// квадрата плюс этот сдвиг; «столбец» стрелок (`KeyMemory`) хранится без
+/// него и пересчитывается в координаты мест прибавлением.
+#[must_use]
+pub(crate) fn pan_offset(p: &Params<'_>) -> Vec2 {
+    clamp_pan(p.pan) * scale_k(p.diameter)
+}
+
+/// Сосед поля сот по стрелке (R11, спека §7.7): из мест в конусе
+/// `cos > 0,45` (≈ ±63°) от направления стрелки — минимум
+/// `расстояние / cos`; ничья (меньше 1e-3 стороны) — ближе к столбцу
+/// `column_x`, затем правее, затем выше, затем меньший индекс. На сетке
+/// острием вверх ↑/↓ так попадают в диагонального соседа (`√3·S / cos 30°
+/// = 2·S` против `3·S` прямо через ряд), ←/→ — в соседа по ряду. `column_x`
+/// — в координатах мест (со сдвигом поля); не конечный — как `None`. Home —
+/// место с наименьшим порядком (позиция 0 — центральная клетка, если
+/// занята), End — с наибольшим. Вне мест и некуда — `None`. Без выделений.
+#[must_use]
+pub(crate) fn hex_neighbor(
+    slots: &[Slot],
+    i: usize,
+    dir: Dir,
+    column_x: Option<f32>,
+) -> Option<usize> {
+    let cur = slots.get(i)?;
+    let v = match dir {
+        Dir::Left => Vec2::new(-1.0, 0.0),
+        Dir::Right => Vec2::new(1.0, 0.0),
+        Dir::Up => Vec2::new(0.0, -1.0),
+        Dir::Down => Vec2::new(0.0, 1.0),
+        Dir::Home => return (0..slots.len()).min_by_key(|&j| slots[j].order),
+        Dir::End => return (0..slots.len()).max_by_key(|&j| slots[j].order),
+    };
+    let me = cur.shape.bounds();
+    // Допуск ничьей — в долях стороны клетки (высота шестигранника — 2·S).
+    let unit = me.height() * 0.5;
+    let tol = 1e-3
+        * if unit.is_finite() && unit > 0.0 {
+            unit
+        } else {
+            1.0
+        };
+    let me = me.center();
+    let column_x = column_x.filter(|x| x.is_finite());
+    // Ключ кандидата: (d/cos, |x − столбец|, −x, y) — меньше лучше.
+    let key = |j: usize| -> Option<[f32; 4]> {
+        if j == i {
+            return None;
+        }
+        let c = slots[j].shape.bounds().center();
+        let off = c - me;
+        let d = off.length();
+        if !(d.is_finite() && d > 0.0) {
+            return None;
+        }
+        let cos = off.dot(v) / d;
+        (cos > NAV_COS).then(|| {
+            let col = column_x.map_or(0.0, |x| (c.x - x).abs());
+            [d / cos, col, -c.x, c.y]
+        })
+    };
+    // «a лучше b»: по порядку ключей, числа — с допуском.
+    let better = |a: [f32; 4], b: [f32; 4]| {
+        a.iter()
+            .zip(&b)
+            .find(|&(x, y)| (x - y).abs() >= tol)
+            .is_some_and(|(x, y)| x < y)
+    };
+    let mut best: Option<(usize, [f32; 4])> = None;
+    for j in 0..slots.len() {
+        let Some(k) = key(j) else {
+            continue;
+        };
+        if best.is_none_or(|(_, b)| better(k, b)) {
+            best = Some((j, k));
+        }
+    }
+    best.map(|(j, _)| j)
+}
+
 /// Множитель метрик `k = d / 480` (диаметр очищен, как у стиля).
 fn scale_k(d: f32) -> f32 {
     sane_diameter(d) / BASE_DIAMETER
@@ -406,7 +485,7 @@ impl HexFieldArrangement {
 
     /// Центр поля: центр квадрата со сдвигом `pan · k` (R7).
     fn origin(p: &Params<'_>) -> Pos2 {
-        p.center + clamp_pan(p.pan) * scale_k(p.diameter)
+        p.center + pan_offset(p)
     }
 }
 
@@ -463,6 +542,11 @@ impl Arrangement for HexFieldArrangement {
         }
     }
 
+    /// Стрелки в сторону (R11): [`hex_neighbor`] со столбцом из `hint`.
+    fn neighbor(&self, slots: &[Slot], i: usize, dir: Dir, hint: NavHint) -> Nav {
+        hex_neighbor(slots, i, dir, hint.column_x).map_or(Nav::None, Nav::Slot)
+    }
+
     /// Незанятые позиции `0..capacity` (R10).
     fn placeholders(&self, used: &[u16], capacity: usize, p: &Params<'_>, out: &mut Vec<Shape>) {
         out.clear();
@@ -483,7 +567,7 @@ impl Arrangement for HexFieldArrangement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arrange::scaled_style;
+    use crate::arrange::{ring_neighbor, scaled_style};
     use egui::{Rect, Visuals, pos2, vec2};
 
     fn style(d: f32) -> RadialStyle {
@@ -1115,5 +1199,313 @@ mod tests {
         assert!(near(filter_pan(vec2(10.0, 0.0)), vec2(-6.0, 0.0)));
         assert_eq!(filter_pan(Vec2::ZERO), Vec2::ZERO);
         assert_eq!(FILTER_PAN_K, 0.6);
+    }
+
+    const ARROWS: [Dir; 4] = [Dir::Left, Dir::Right, Dir::Up, Dir::Down];
+
+    fn center_of(s: &Slot) -> Pos2 {
+        s.shape.bounds().center()
+    }
+
+    /// Место с клеткой `cell`.
+    fn at(out: &[Slot], cell: (i32, i32)) -> usize {
+        out.iter()
+            .position(|s| s.cell == Some(cell))
+            .unwrap_or_else(|| panic!("нет клетки {cell:?}"))
+    }
+
+    /// Оракул R11 перебором (независимо от [`hex_neighbor`]): все места в
+    /// конусе `cos > 0,45`; минимум `d/cos`; ничья (в долях стороны < 1e-3)
+    /// — ближе к `column_x`, затем правее, затем выше, затем меньший индекс.
+    fn oracle_neighbor(out: &[Slot], i: usize, dir: Dir, column_x: Option<f32>) -> Option<usize> {
+        let v = match dir {
+            Dir::Left => vec2(-1.0, 0.0),
+            Dir::Right => vec2(1.0, 0.0),
+            Dir::Up => vec2(0.0, -1.0),
+            Dir::Down => vec2(0.0, 1.0),
+            Dir::Home | Dir::End => unreachable!(),
+        };
+        let (_, s) = hex(&out[i].shape);
+        let tol = 1e-3 * s;
+        let me = center_of(&out[i]);
+        // (d/cos, |x − столбец|, x, y, индекс)
+        let mut cand: Vec<(f32, f32, f32, f32, usize)> = Vec::new();
+        for (j, sl) in out.iter().enumerate() {
+            if j == i {
+                continue;
+            }
+            let c = center_of(sl);
+            let off = c - me;
+            let d = off.length();
+            let cos = off.dot(v) / d;
+            if cos > NAV_COS {
+                let col = column_x.map_or(0.0, |x| (c.x - x).abs());
+                cand.push((d / cos, col, c.x, c.y, j));
+            }
+        }
+        let best = cand.iter().map(|c| c.0).reduce(f32::min)?;
+        cand.retain(|c| c.0 - best < tol);
+        let best = cand.iter().map(|c| c.1).fold(f32::INFINITY, f32::min);
+        cand.retain(|c| c.1 - best < tol);
+        let best = cand.iter().map(|c| c.2).fold(f32::NEG_INFINITY, f32::max);
+        cand.retain(|c| best - c.2 < tol);
+        let best = cand.iter().map(|c| c.3).fold(f32::INFINITY, f32::min);
+        cand.retain(|c| c.3 - best < tol);
+        cand.iter().map(|c| c.4).min()
+    }
+
+    /// H6: стрелки поля совпадают с перебором для 37, 19, 7 мест, без сдвига
+    /// и со сдвигом, без столбца и с каждым столбцом поля (и между ними).
+    #[test]
+    fn hex_neighbor_matches_bruteforce_oracle() {
+        let f = HexFieldArrangement;
+        let mut out = Vec::new();
+        let mut checked = 0usize;
+        for (d, want) in [(480.0_f32, 37usize), (160.0, 19), (100.0, 7)] {
+            for pan in [Vec2::ZERO, vec2(40.0, -25.0)] {
+                let st = style(d);
+                let p = Params {
+                    pan,
+                    ..params(&st, d)
+                };
+                let n = f.fit_capacity(&p);
+                assert_eq!(n, want, "d={d}");
+                // Всё поле и (у 37) поле с дырами — незанятыми позициями.
+                let mut sets: Vec<Vec<u16>> = vec![Vec::new()];
+                if n == 37 {
+                    sets.push((0..37).filter(|p| p % 3 != 1).collect());
+                    sets.push((0..37).filter(|p| p % 2 == 0).collect());
+                    sets.push(vec![0, 1, 3, 20, 22, 33]);
+                }
+                for set in &sets {
+                    if set.is_empty() {
+                        f.layout(n, &p, &mut out);
+                    } else {
+                        let pp = Params {
+                            positions: set,
+                            ..p
+                        };
+                        f.layout(set.len(), &pp, &mut out);
+                    }
+                    let mut columns: Vec<Option<f32>> = vec![None];
+                    for sl in &out {
+                        let x = center_of(sl).x;
+                        columns.extend([Some(x), Some(x + 3.0), Some(x - 7.5)]);
+                    }
+                    for i in 0..out.len() {
+                        for dir in ARROWS {
+                            for &col in &columns {
+                                let want = oracle_neighbor(&out, i, dir, col);
+                                let got = hex_neighbor(&out, i, dir, col);
+                                let ctx = format!("d={d} {pan:?} {set:?} i={i} {dir:?} {col:?}");
+                                assert_eq!(got, want, "{ctx}");
+                                let nav = f.neighbor(&out, i, dir, NavHint { column_x: col });
+                                assert_eq!(nav, got.map_or(Nav::None, Nav::Slot));
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 60_000, "{checked}");
+        // Дыра: восточной клетки нет — → из центра к северо-восточной и
+        // юго-восточной поровну (d/cos, x); ничья — выше.
+        let st = style(480.0);
+        let pos = [0u16, 3, 1];
+        let p = Params {
+            positions: &pos,
+            ..params(&st, 480.0)
+        };
+        f.layout(3, &p, &mut out);
+        assert_eq!(hex_neighbor(&out, 0, Dir::Right, None), Some(2));
+        assert_eq!(hex_neighbor(&out, 0, Dir::Right, Some(0.0)), Some(2));
+    }
+
+    /// Сдвиг поля стрелок не меняет: тот же ответ при столбце, сдвинутом
+    /// вместе с полем.
+    #[test]
+    fn hex_neighbor_is_pan_invariant() {
+        let f = HexFieldArrangement;
+        let st = style(480.0);
+        let p0 = params(&st, 480.0);
+        let pan = vec2(40.0, -25.0);
+        let p1 = Params { pan, ..p0 };
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        f.layout(37, &p0, &mut a);
+        f.layout(37, &p1, &mut b);
+        let shift = pan_offset(&p1);
+        assert_eq!(shift, pan);
+        for i in 0..37 {
+            for dir in ARROWS {
+                for col in [None, Some(300.0), Some(300.0 + 29.4)] {
+                    let moved = col.map(|x| x + shift.x);
+                    assert_eq!(
+                        hex_neighbor(&a, i, dir, col),
+                        hex_neighbor(&b, i, dir, moved),
+                        "i={i} {dir:?} {col:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Из центра: → восток, ← запад, ↑ северо-восток, ↓ юго-восток; с
+    /// запомненным столбцом центра повторная ↑ возвращается в столбец
+    /// (зигзаг); каждая из шести соседних клеток — не больше двух нажатий.
+    #[test]
+    fn all_six_neighbors_reachable() {
+        let f = HexFieldArrangement;
+        for (d, n) in [(480.0_f32, 37), (160.0, 19), (100.0, 7)] {
+            let st = style(d);
+            let p = params(&st, d);
+            let mut out = Vec::new();
+            f.layout(n, &p, &mut out);
+            let c = at(&out, (0, 0));
+            let go = |i: usize, dir: Dir, col: Option<f32>| hex_neighbor(&out, i, dir, col);
+            assert_eq!(
+                go(c, Dir::Right, None),
+                Some(at(&out, (1, 0))),
+                "d={d} восток"
+            );
+            assert_eq!(
+                go(c, Dir::Left, None),
+                Some(at(&out, (-1, 0))),
+                "d={d} запад"
+            );
+            assert_eq!(go(c, Dir::Up, None), Some(at(&out, (1, -1))), "d={d} СВ");
+            assert_eq!(go(c, Dir::Down, None), Some(at(&out, (0, 1))), "d={d} ЮВ");
+            let col = Some(center_of(&out[c]).x);
+            let ne = at(&out, (1, -1));
+            let se = at(&out, (0, 1));
+            if n > 7 {
+                // Зигзаг: СВ, затем снова ↑ — клетка прямо над центром.
+                assert_eq!(go(ne, Dir::Up, col), Some(at(&out, (1, -2))), "d={d}");
+                assert_eq!(go(se, Dir::Down, col), Some(at(&out, (-1, 2))), "d={d}");
+                // Без столбца — правее.
+                assert_eq!(go(ne, Dir::Up, None), Some(at(&out, (2, -2))), "d={d}");
+            }
+            // ↓ с СВ с тем же столбцом — назад в центр.
+            assert_eq!(go(ne, Dir::Down, col), Some(c), "d={d}");
+            assert_eq!(go(se, Dir::Up, col), Some(c), "d={d}");
+            // Все шесть соседей — за ≤ 2 нажатия (перебор пар стрелок).
+            for cell in geom::ring(1) {
+                let target = at(&out, cell);
+                let reach = ARROWS.iter().any(|&a| {
+                    let Some(j) = go(c, a, col) else {
+                        return false;
+                    };
+                    j == target
+                        || ARROWS
+                            .iter()
+                            .any(|&b| go(j, b, Some(center_of(&out[c]).x)) == Some(target))
+                });
+                assert!(reach, "d={d}: {cell:?} не достижима за 2 нажатия");
+            }
+        }
+    }
+
+    /// С крайних клеток стрелка наружу — `Nav::None`; одно место — всё
+    /// `None`, кроме Home/End; Home — центральная клетка (позиция 0), End —
+    /// наибольший порядок.
+    #[test]
+    fn no_neighbor_beyond_edge() {
+        let f = HexFieldArrangement;
+        let st = style(480.0);
+        let p = params(&st, 480.0);
+        let mut out = Vec::new();
+        f.layout(37, &p, &mut out);
+        let nav = |i: usize, dir: Dir| f.neighbor(&out, i, dir, NavHint::default());
+        for (cell, dir) in [
+            ((3, 0), Dir::Right),
+            ((-3, 0), Dir::Left),
+            ((0, -3), Dir::Up),
+            ((1, -3), Dir::Up),
+            ((3, -3), Dir::Up),
+            ((0, 3), Dir::Down),
+            ((-3, 3), Dir::Down),
+            ((-2, 3), Dir::Down),
+        ] {
+            assert_eq!(nav(at(&out, cell), dir), Nav::None, "{cell:?} {dir:?}");
+        }
+        // Угол верхнего ряда: → не наружу — в конусе ±63° юго-восточный сосед.
+        assert_eq!(
+            nav(at(&out, (3, -3)), Dir::Right),
+            Nav::Slot(at(&out, (3, -2)))
+        );
+        for i in 0..37 {
+            assert_eq!(nav(i, Dir::Home), Nav::Slot(0), "i={i}");
+            assert_eq!(nav(i, Dir::End), Nav::Slot(36), "i={i}");
+        }
+        assert_eq!(nav(37, Dir::Right), Nav::None, "вне мест");
+        assert_eq!(f.neighbor(&[], 0, Dir::Home, NavHint::default()), Nav::None);
+
+        // Позиции вразнобой: Home — позиция 0 (центр), End — наибольшая.
+        let pos = [12u16, 0, 30, 5];
+        let pp = Params {
+            positions: &pos,
+            ..p
+        };
+        f.layout(4, &pp, &mut out);
+        let nav = |i: usize, dir: Dir| f.neighbor(&out, i, dir, NavHint::default());
+        assert_eq!(nav(0, Dir::Home), Nav::Slot(1));
+        assert_eq!(nav(1, Dir::End), Nav::Slot(2));
+
+        // Одно место.
+        f.layout(1, &p, &mut out);
+        for dir in ARROWS {
+            for col in [None, Some(300.0)] {
+                assert_eq!(
+                    f.neighbor(&out, 0, dir, NavHint { column_x: col }),
+                    Nav::None
+                );
+            }
+        }
+        assert_eq!(nav_one(&f, &out, Dir::Home), Nav::Slot(0));
+        assert_eq!(nav_one(&f, &out, Dir::End), Nav::Slot(0));
+
+        // Мусор в столбце не паникует и не меняет ответ без ничьей.
+        f.layout(37, &p, &mut out);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for i in 0..37 {
+                for dir in ARROWS {
+                    assert_eq!(
+                        hex_neighbor(&out, i, dir, Some(bad)),
+                        hex_neighbor(&out, i, dir, None),
+                        "i={i} {dir:?} {bad}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn nav_one(f: &HexFieldArrangement, out: &[Slot], dir: Dir) -> Nav {
+        f.neighbor(out, 0, dir, NavHint::default())
+    }
+
+    /// Орбита из сот ходит по кольцу, как `Orbit`.
+    #[test]
+    fn hexorbit_neighbor_is_ring_order() {
+        let o = HexOrbitArrangement;
+        let st = style(480.0);
+        let p = params(&st, 480.0);
+        let mut out = Vec::new();
+        o.layout(12, &p, &mut out);
+        for i in 0..12 {
+            for dir in [
+                Dir::Left,
+                Dir::Right,
+                Dir::Up,
+                Dir::Down,
+                Dir::Home,
+                Dir::End,
+            ] {
+                let want = ring_neighbor(&out, i, dir).map_or(Nav::None, Nav::Slot);
+                let hint = NavHint {
+                    column_x: Some(300.0),
+                };
+                assert_eq!(o.neighbor(&out, i, dir, hint), want, "i={i} {dir:?}");
+            }
+        }
     }
 }

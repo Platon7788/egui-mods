@@ -15,7 +15,13 @@
 //!   режиме иначе этим кадром стала бы следующая клавиша.
 //! - **Стрелки:** ←/↑ назад, →/↓ вперёд через `Arrangement::neighbor`, Home/End
 //!   — края; с хаба вперёд — первое место, назад — последнее; по чипам —
-//!   по кругу. Циклический узел страниц — обычное место кольца.
+//!   по кругу. Циклический узел страниц — обычное место кольца. У поля сот
+//!   (R11) стрелки — в сторону; «столбец» ↑/↓ ([`KeyMemory`]) запоминается
+//!   первой ↑/↓ и сбрасывается ←/→/Home/End, потерей фокуса (клик мышью) и
+//!   любой другой сменой roving.
+//! - **Невидимый хаб поля** (`HubKind::FocusOnly`, R9): при получении фокуса
+//!   roving без цели становится местом позиции 0 (центральная клетка), а не
+//!   хабом; Enter/Space на нём — к roving-цели (`engine::input`).
 //! - **Enter/Space** egui превращает в клик хаба (он в фокусе); слой ввода
 //!   относит такой клик к roving-цели (`InputOptions::roving`). На узле с
 //!   детьми раскрытие уводит roving на первый чип ([`finish`]).
@@ -30,10 +36,10 @@
 //!   первым; у текстового поля в фокусе сочетания не отбираются (политика
 //!   `consume_first`).
 
-use egui::{Context, EventFilter, Id, Key, KeyboardShortcut, Modifiers};
+use egui::{Context, EventFilter, Id, Key, KeyboardShortcut, Modifiers, Vec2};
 use egui_mods_core::shortcut;
 
-use crate::arrange::{Arrangement, Dir, Nav, NavHint};
+use crate::arrange::{Arrangement, Dir, HubKind, Nav, NavHint};
 use crate::model::{Focus, Radial, RadialId};
 
 use super::Engine;
@@ -65,6 +71,13 @@ pub(crate) struct KeyMemory {
     /// egui снимает фокус по Esc ещё в `begin_pass`, поэтому «фокуса нет ни у
     /// кого» в кадре Esc ещё не значит, что Esc ничей.
     last_focus: Option<Id>,
+    /// «Столбец» ↑/↓ поля сот (R11): x центра места, с которого начали ходить
+    /// по вертикали, в координатах поля без сдвига (`x − clamp_pan(pan)·k`):
+    /// сдвиг поля между нажатиями столбец не сбивает.
+    column_x: Option<f32>,
+    /// Roving после последней ↑/↓: столбец действует, пока roving не сменили
+    /// иначе (←/→/Home/End, AccessKit, пропажа цели, Esc, клик).
+    column_at: Option<TargetKey>,
 }
 
 impl KeyMemory {
@@ -93,6 +106,33 @@ impl KeyMemory {
     pub(crate) fn set_roving(&mut self, key: Option<TargetKey>) {
         self.roving = key.filter(|&k| k != TargetKey::Hub);
     }
+
+    /// Забыть столбец ↑/↓.
+    fn forget_column(&mut self) {
+        self.column_x = None;
+        self.column_at = None;
+    }
+
+    /// Подсказка ↑/↓: столбец, запомненный с прошлой ↑/↓, если roving с тех
+    /// пор не меняли иначе; нет — x текущего места (запоминается). В
+    /// координатах мест: хранится без сдвига поля `shift`.
+    fn column_hint(&mut self, engine: &Engine, shift: Vec2) -> NavHint {
+        if self.column_at != self.roving || self.column_x.is_none() {
+            let frame = engine.frame();
+            self.column_x = match self.roving.and_then(|k| frame.resolve_key(k)) {
+                Some(Target::Slot(i)) => engine
+                    .slots()
+                    .get(i)
+                    .map(|s| s.shape.bounds().center().x - shift.x)
+                    .filter(|x| x.is_finite()),
+                _ => None,
+            };
+            self.column_at = self.roving;
+        }
+        NavHint {
+            column_x: self.column_x.map(|x| x + shift.x),
+        }
+    }
 }
 
 /// Вход клавиатуры кадра.
@@ -112,6 +152,9 @@ pub(crate) struct KeyInput {
     /// Esc обрабатывается и без фокуса панели, если фокуса нет ни у кого
     /// (popup: закрывается по Esc и при `Focus::Off`).
     pub(crate) escape_unfocused: bool,
+    /// Сдвиг поля на экране (`arrange::pan_offset`): перевод столбца ↑/↓
+    /// между координатами мест и поля без сдвига.
+    pub(crate) shift: Vec2,
 }
 
 /// Хаб фокусируемый в этом кадре (чувство с `FOCUSABLE`).
@@ -205,6 +248,10 @@ pub(crate) fn before<A>(
         )
     });
     let frame = engine.frame();
+    if !has {
+        // Фокус ушёл (клик мышью по соте снимает его, С10) — столбец забыт.
+        mem.forget_column();
+    }
 
     // Esc. Без фильтра (первый кадр фокуса) egui уже снял фокус в
     // `begin_pass`: «был в фокусе» — по прошлому кадру. Popup слушает Esc и
@@ -235,7 +282,6 @@ pub(crate) fn before<A>(
     if !has || inp.hub_only {
         return;
     }
-
     // Стрелки и края; повтор клавиши в одном кадре — столько же шагов.
     // ←/→ на шаге в фокусе меняют значение (`Command::Step`) вместо
     // перехода; ↑/↓ уходят с него как обычно.
@@ -256,10 +302,20 @@ pub(crate) fn before<A>(
             let n = i32::try_from(n).unwrap_or(i32::MAX);
             let delta = if matches!(dir, Dir::Left) { -n } else { n };
             cmds.push(Command::Step { target: k, delta });
+            mem.forget_column();
             continue;
         }
         for _ in 0..n {
-            mem.roving = step(arr, engine, mem.roving, dir);
+            let hint = if matches!(dir, Dir::Up | Dir::Down) {
+                mem.column_hint(engine, inp.shift)
+            } else {
+                mem.forget_column();
+                NavHint::default()
+            };
+            mem.roving = step(arr, engine, mem.roving, dir, hint);
+            if hint.column_x.is_some() {
+                mem.column_at = mem.roving;
+            }
         }
     }
 
@@ -295,14 +351,19 @@ pub(crate) fn after_register(ctx: &Context, inp: &KeyInput) -> bool {
     has
 }
 
-/// Конец кадра (после всех команд): раскрытие по Enter/Space уводит roving на
-/// первый чип, затем [`fix_roving`].
+/// Конец кадра (после всех команд и регистрации): раскрытие по Enter/Space
+/// уводит roving на первый чип, затем [`fix_roving`]. Невидимый хаб поля
+/// (`HubKind::FocusOnly`, R9) — не цель: панель в фокусе (`focused`) без
+/// roving-цели встаёт на место позиции 0 (центральная клетка). Tab отдаёт
+/// фокус хабу при регистрации, поэтому — здесь, в кадре получения фокуса.
 pub(crate) fn finish<A>(
     mem: &mut KeyMemory,
-    frame: &Frame,
+    engine: &Engine,
     radial: &Radial<'_, A>,
     hub_only: bool,
+    focused: bool,
 ) {
+    let frame = engine.frame();
     if let Some(id) = mem.into_chips.take()
         && !hub_only
         && frame.open == Some(id)
@@ -311,6 +372,9 @@ pub(crate) fn finish<A>(
         mem.roving = Some(TargetKey::Chip(first.id));
     }
     fix_roving(mem, frame, radial, hub_only);
+    if focused && !hub_only && engine.decor().kind == HubKind::FocusOnly && mem.roving.is_none() {
+        mem.roving = home(engine);
+    }
 }
 
 /// Привести roving к кадру: пропавший чип — к родителю, если тот на месте;
@@ -341,12 +405,24 @@ pub(crate) fn fix_roving<A>(
     };
 }
 
-/// Следующая roving-цель по направлению `dir`.
+/// Место с наименьшим порядком обхода (позиция 0 — центральная клетка
+/// поля), `None` — мест нет.
+fn home(engine: &Engine) -> Option<TargetKey> {
+    let frame = engine.frame();
+    let slots = engine.slots();
+    let n = slots.len().min(frame.items.len());
+    (0..n)
+        .min_by_key(|&i| slots[i].order)
+        .and_then(|i| Target::Slot(i).key(frame))
+}
+
+/// Следующая roving-цель по направлению `dir` (`hint` — память стрелок).
 fn step(
     arr: &dyn Arrangement,
     engine: &Engine,
     roving: Option<TargetKey>,
     dir: Dir,
+    hint: NavHint,
 ) -> Option<TargetKey> {
     let frame = engine.frame();
     let slots = engine.slots();
@@ -365,7 +441,7 @@ fn step(
             Dir::Left | Dir::Up | Dir::End => slot_at_order(n - 1),
             Dir::Right | Dir::Down | Dir::Home => slot_at_order(0),
         },
-        Some(Target::Slot(i)) => match arr.neighbor(&slots[..n], i, dir, NavHint::default()) {
+        Some(Target::Slot(i)) => match arr.neighbor(&slots[..n], i, dir, hint) {
             Nav::Slot(j) => Target::Slot(j).key(frame).or(roving),
             Nav::IntoChips => Target::Chip(0).key(frame).or(roving),
             Nav::OutOfChips | Nav::None => roving,
@@ -380,5 +456,291 @@ fn step(
             };
             Target::Chip(j).key(frame).or(roving)
         }
+    }
+}
+
+/// Клавиатура поля сот через настоящий кадр панели (`place::inline::show_in`)
+/// с внутренним видом `HexField` (публичный билдер — Task 7; тогда же
+/// включаются публичные тесты `tests/keys_a11y.rs`).
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use egui::accesskit::{self, Role};
+    use egui::{Button, Key, Modifiers, Pos2, Rect, Ui, Vec2, Visuals};
+    use egui_test_rig::{ModifierSync, Rig, ev};
+
+    use crate::engine::a11y::{TEXT_FIELD, TEXT_FIELD_KEYS};
+    use crate::model::{Node, Radial};
+    use crate::place::Size;
+    use crate::view::{Core, View, ViewKind, ViewOpts};
+    use crate::{RadialEvent, RadialState, RadialStyle};
+
+    const C: Pos2 = Pos2::new(300.0, 300.0);
+
+    struct TestView<'a> {
+        core: Core<'a>,
+        slots: bool,
+    }
+
+    impl<'a> View<'a> for TestView<'a> {
+        fn core(&self) -> &Core<'a> {
+            &self.core
+        }
+
+        fn opts(&self) -> ViewOpts {
+            ViewOpts {
+                kind: ViewKind::HexField,
+                slots: self.slots,
+                pan: false,
+                lens: false,
+                parallax: false,
+            }
+        }
+    }
+
+    /// `n` действий `0..n`: узел `i` — в позиции `i` (`HEX_FIELD_CELLS[i]`).
+    fn field(n: u32) -> Radial<'static, u32> {
+        let mut r = Radial::new();
+        for i in 0..n {
+            r.push(Node::new(format!("Сота {i}"), i).id(("h", i)));
+        }
+        r
+    }
+
+    struct Scene {
+        rig: Rig,
+        state: RefCell<RadialState>,
+        nodes: u32,
+        slots: bool,
+        events: RefCell<Vec<RadialEvent<u32>>>,
+        focused: RefCell<bool>,
+    }
+
+    impl Scene {
+        fn new(rig: Rig) -> Self {
+            Self::with(rig, 37, false)
+        }
+
+        fn with(rig: Rig, nodes: u32, slots: bool) -> Self {
+            Self {
+                nodes,
+                slots,
+                rig: rig.sync_modifiers(ModifierSync::FromKeys).warmed_up(),
+                state: RefCell::default(),
+                events: RefCell::default(),
+                focused: RefCell::new(false),
+            }
+        }
+
+        fn draw(&self, ui: &mut Ui) {
+            ui.put(
+                Rect::from_center_size(Pos2::new(25.0, 300.0), Vec2::splat(30.0)),
+                Button::new("До"),
+            );
+            let mut core = Core::new("hexkeys", 37);
+            core.style = Some(RadialStyle::from_visuals(&Visuals::dark()));
+            core.size = Size::Fixed(480.0);
+            let v = TestView {
+                core,
+                slots: self.slots,
+            };
+            let square = Rect::from_center_size(C, Vec2::splat(480.0));
+            let out = crate::place::inline::show_in(
+                &v,
+                ui,
+                square,
+                &field(self.nodes),
+                &mut self.state.borrow_mut(),
+            );
+            self.events.borrow_mut().extend(out.events);
+            *self.focused.borrow_mut() = out.focused;
+        }
+
+        fn frame(&self, events: Vec<egui::Event>) -> egui_test_rig::FrameOutput {
+            self.rig.frame(events, |ui| self.draw(ui))
+        }
+
+        fn key(&self, k: Key) {
+            self.frame(ev::key(k, Modifiers::NONE));
+        }
+
+        /// Tab до невидимого хаба («До», затем хаб) и кадр фильтра фокуса.
+        fn tab_to_hub(&self) {
+            self.frame(vec![]);
+            self.key(Key::Tab);
+            self.frame(vec![]);
+            self.key(Key::Tab);
+            self.frame(vec![]);
+            assert!(*self.focused.borrow(), "невидимый хаб получил фокус по Tab");
+            self.events.borrow_mut().clear();
+        }
+
+        /// Действия, пришедшие с прошлого вызова.
+        fn actions(&self) -> Vec<u32> {
+            std::mem::take(&mut *self.events.borrow_mut())
+                .into_iter()
+                .filter_map(|e| match e {
+                    RadialEvent::Action(a) => Some(a),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// Клавиши, затем Enter: действие roving-цели.
+        fn walk(&self, keys: &[Key]) -> Vec<u32> {
+            for &k in keys {
+                self.key(k);
+            }
+            self.key(Key::Enter);
+            self.actions()
+        }
+    }
+
+    /// Tab — на невидимый хаб, roving — центральная клетка (позиция 0), не
+    /// хаб: Enter выбирает центр.
+    #[test]
+    fn hexfield_tab_roving_starts_at_center_and_enter_activates_it() {
+        let s = Scene::new(Rig::new([600.0, 600.0]));
+        s.tab_to_hub();
+        assert_eq!(s.walk(&[]), [0], "Enter — центральная клетка");
+        assert!(*s.focused.borrow());
+    }
+
+    /// Стрелки в сторону: → восток, ← запад, ↑ северо-восток, ↓ юго-восток;
+    /// Home — центр.
+    #[test]
+    fn hexfield_arrows_go_sideways_and_home_returns_to_center() {
+        let s = Scene::new(Rig::new([600.0, 600.0]));
+        s.tab_to_hub();
+        use Key::{ArrowDown as D, ArrowLeft as L, ArrowRight as R, ArrowUp as U, Home as H};
+        assert_eq!(s.walk(&[R]), [2], "восток (1, 0)");
+        assert_eq!(s.walk(&[H, L]), [5], "запад (−1, 0)");
+        assert_eq!(s.walk(&[H, U]), [1], "северо-восток (1, −1)");
+        assert_eq!(s.walk(&[H, D]), [3], "юго-восток (0, 1)");
+        assert_eq!(s.walk(&[R, R, U, H]), [0], "Home — центр");
+    }
+
+    /// Столбец ↑/↓: повторная ↑ возвращается в столбец центра (зигзаг); →
+    /// столбец сбрасывает (новый — от текущей клетки); потеря фокуса — тоже.
+    #[test]
+    fn hexfield_column_zigzag_and_reset() {
+        let s = Scene::new(Rig::new([600.0, 600.0]));
+        s.tab_to_hub();
+        use Key::{ArrowRight as R, ArrowUp as U, Home as H};
+        assert_eq!(s.walk(&[U, U]), [7], "зигзаг: (1, −2) прямо над центром");
+        // → сбросил столбец: от (2, −1) ничья вверх — правее, (3, −2).
+        assert_eq!(s.walk(&[H, U, R, U]), [21]);
+        // ←/→ сбрасывают столбец, даже вернув roving туда, где он был после
+        // ↑: от (1, −1) столбец — её x, ничья — правее, (2, −2).
+        use Key::ArrowLeft as L;
+        assert_eq!(s.walk(&[H, U, R, L, U]), [8]);
+        // Уход фокуса (Tab и обратно) забывает столбец: от (1, −1) ничья —
+        // правее, (2, −2), а не столбец центра (1, −2).
+        s.key(H);
+        s.key(U);
+        s.key(Key::Tab);
+        s.frame(vec![]);
+        assert!(!*s.focused.borrow());
+        s.key(Key::Tab);
+        s.frame(vec![]);
+        assert!(*s.focused.borrow());
+        assert_eq!(s.walk(&[U]), [8]);
+    }
+
+    /// Столбец хранится без сдвига поля: сдвиг между нажатиями его не сбивает.
+    #[test]
+    fn hexfield_column_survives_pan_change() {
+        let s = Scene::new(Rig::new([600.0, 600.0]));
+        s.state.borrow_mut().pan = Vec2::new(30.0, 0.0);
+        s.tab_to_hub();
+        // Столбец запомнен при сдвиге 30: центр на 330, без сдвига — 300.
+        s.key(Key::ArrowUp);
+        // Поле уехало влево (√3·34 = 58,9 — ширина клетки при 480): столбец
+        // без перевода (330 или 300) указал бы на (2, −2), а не (1, −2).
+        s.state.borrow_mut().pan = Vec2::new(-58.9, 0.0);
+        s.frame(vec![]);
+        assert_eq!(s.walk(&[Key::ArrowUp]), [7]);
+        // Без сдвига между нажатиями — то же.
+        assert_eq!(s.walk(&[Key::Home, Key::ArrowUp, Key::ArrowUp]), [7]);
+    }
+
+    /// Свободный слот (36 узлов, `slots(true)`: свободна позиция 36 — клетка
+    /// (1, −3) верхнего ряда) достижим стрелками; Enter — `SlotRequested`.
+    #[test]
+    fn hexfield_free_slot_reachable_by_arrows() {
+        let s = Scene::with(Rig::new([600.0, 600.0]), 36, true);
+        s.tab_to_hub();
+        use Key::{ArrowLeft as L, ArrowUp as U};
+        // ↑ (1, −1), ↑ (1, −2) по столбцу, ↑ (2, −3) — ничья правее, ← (1, −3).
+        for k in [U, U, U, L] {
+            s.key(k);
+        }
+        s.events.borrow_mut().clear();
+        s.key(Key::Enter);
+        assert_eq!(
+            std::mem::take(&mut *s.events.borrow_mut()),
+            [RadialEvent::SlotRequested(36)]
+        );
+    }
+
+    /// Клик мышью по центральной клетке — действие клетки (хаб невидим).
+    #[test]
+    fn hexfield_click_on_center_cell_is_cell_action() {
+        let s = Scene::new(Rig::new([600.0, 600.0]));
+        s.frame(vec![]);
+        s.frame(ev::click(C, Modifiers::NONE));
+        s.frame(vec![]);
+        assert_eq!(s.actions(), [0]);
+    }
+
+    /// Смена roving не стрелкой (AccessKit `Focus`) сбрасывает столбец: от
+    /// (2, −1) ↑ — ничья правее, (3, −2), а не столбец центра (2, −2).
+    #[test]
+    fn hexfield_accesskit_focus_resets_column() {
+        let s = Scene::new(Rig::new([600.0, 600.0]).with_accesskit());
+        s.tab_to_hub();
+        s.key(Key::ArrowUp);
+        let out = s.frame(vec![]);
+        let update = out.accesskit_update().expect("AccessKit включён");
+        let (id, _) = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Сота 9"))
+            .expect("узел (2, −1)");
+        s.frame(vec![egui::Event::AccessKitActionRequest(
+            accesskit::ActionRequest {
+                action: accesskit::Action::Focus,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            },
+        )]);
+        s.frame(vec![]);
+        assert_eq!(s.walk(&[Key::ArrowUp]), [21]);
+    }
+
+    /// AccessKit: невидимый хаб — `Group` «Поле сот» с подсказкой клавиш и
+    /// `active_descendant` на центральной клетке.
+    #[test]
+    fn hexfield_hidden_hub_accesskit() {
+        let s = Scene::new(Rig::new([600.0, 600.0]).with_accesskit());
+        s.tab_to_hub();
+        let out = s.frame(vec![]);
+        let update = out.accesskit_update().expect("AccessKit включён");
+        let nodes: Vec<(accesskit::NodeId, &accesskit::Node)> =
+            update.nodes.iter().map(|(id, n)| (*id, n)).collect();
+        let (_, hub) = nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(TEXT_FIELD))
+            .expect("узел невидимого хаба");
+        assert_eq!(hub.role(), Role::Group);
+        assert_eq!(hub.description(), Some(TEXT_FIELD_KEYS));
+        let active = hub.active_descendant().expect("active_descendant");
+        let (_, cell) = nodes
+            .iter()
+            .find(|(id, _)| *id == active)
+            .expect("узел roving-цели");
+        assert_eq!(cell.label(), Some("Сота 0"));
     }
 }

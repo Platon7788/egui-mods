@@ -839,3 +839,206 @@ fn a11y_hub_describes_badge_and_progress() {
     let tree = Tree::of(&out);
     assert_eq!(tree.by_label("Развернуть").1.description(), None);
 }
+
+// ---------------------------------------------------------------------------
+// Соты (этап 2, Task 5): `HexField` и `HexOrbit` на публичном API.
+//
+// Публичных билдеров ещё нет (Task 6 — `HexOrbit`, Task 7 — `HexField`):
+// модуль выключен `cfg(any())`, тесты помечены `#[ignore]`. Task 6/7 снимают
+// `cfg` и пометки своих тестов. До того то же поведение проверяют
+// внутренние тесты `engine::keys::tests` (вид `HexField` через
+// `place::inline::show_in`).
+
+#[cfg(any())]
+mod hex {
+    use super::*;
+    use egui_radial::{HexField, HexOrbit};
+
+    /// Узел `i` поля — в позиции `i` (`ring(0)`, `ring(1)`, … от верха по
+    /// часовой): 0 — центр, 1 — (1, −1), 2 — (1, 0), 3 — (0, 1), 5 — (−1, 0),
+    /// 7 — (1, −2), 36 — (1, −3).
+    fn field(n: u32) -> Radial<'static, u32> {
+        let mut r = Radial::new();
+        for i in 0..n {
+            r.push(Node::new(format!("Сота {i}"), i).id(("h", i)));
+        }
+        r
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Field,
+        Orbit,
+    }
+
+    struct HexScene {
+        rig: Rig,
+        kind: Kind,
+        nodes: u32,
+        slots: bool,
+        state: RefCell<RadialState>,
+        events: RefCell<Vec<RadialEvent<u32>>>,
+        focused: Cell<bool>,
+    }
+
+    impl HexScene {
+        fn new(rig: Rig, kind: Kind, nodes: u32, slots: bool) -> Self {
+            Self {
+                rig,
+                kind,
+                nodes,
+                slots,
+                state: RefCell::default(),
+                events: RefCell::default(),
+                focused: Cell::new(false),
+            }
+        }
+
+        fn draw(&self, ui: &mut Ui) {
+            ui.put(
+                Rect::from_center_size(Pos2::new(25.0, 300.0), Vec2::splat(30.0)),
+                Button::new("До"),
+            );
+            let r = field(self.nodes);
+            let st = &mut self.state.borrow_mut();
+            let out = match self.kind {
+                Kind::Field => HexField::new("hex")
+                    .style(style())
+                    .size(Size::Fixed(480.0))
+                    .slots(self.slots)
+                    .show_in(ui, square(), &r, st),
+                Kind::Orbit => HexOrbit::new("hex")
+                    .style(style())
+                    .size(Size::Fixed(480.0))
+                    .slots(self.slots)
+                    .show_in(ui, square(), &r, st),
+            };
+            self.events.borrow_mut().extend(out.events);
+            self.focused.set(out.focused);
+        }
+
+        fn frame(&self, events: Vec<Event>) -> FrameOutput {
+            self.rig.frame(events, |ui| self.draw(ui))
+        }
+
+        fn key(&self, k: Key) -> FrameOutput {
+            self.frame(ev::key(k, M))
+        }
+
+        fn take(&self) -> Vec<RadialEvent<u32>> {
+            std::mem::take(&mut self.events.borrow_mut())
+        }
+
+        fn tab_to_hub(&self) {
+            self.frame(vec![]);
+            self.key(Key::Tab);
+            self.frame(vec![]);
+            self.key(Key::Tab);
+            self.frame(vec![]);
+            assert!(self.focused.get(), "хаб получил фокус по Tab");
+            self.take();
+        }
+
+        /// Клавиши, затем Enter: события Enter.
+        fn walk(&self, keys: &[Key]) -> Vec<RadialEvent<u32>> {
+            for &k in keys {
+                self.key(k);
+            }
+            self.take();
+            self.key(Key::Enter);
+            self.take()
+        }
+    }
+
+    use Key::{ArrowDown as D, ArrowLeft as L, ArrowRight as R, ArrowUp as U, End, Home};
+
+    #[test]
+    #[ignore = "Task 7"]
+    fn hexfield_tab_focuses_hidden_hub_and_roving_starts_at_center() {
+        let s = HexScene::new(rig(), Kind::Field, 37, false);
+        s.tab_to_hub();
+        assert_eq!(actions(&s.walk(&[])), [0], "roving — центральная клетка");
+        assert!(s.focused.get());
+    }
+
+    #[test]
+    #[ignore = "Task 7"]
+    fn hexfield_enter_activates_roving_cell_not_hub() {
+        let s = HexScene::new(rig(), Kind::Field, 37, false);
+        s.tab_to_hub();
+        let evs = s.walk(&[R]);
+        assert_eq!(actions(&evs), [2], "Enter — клетка (1, 0)");
+        assert!(!evs.contains(&RadialEvent::HubClicked));
+        assert!(!s.state.borrow().collapsed, "поле не сворачивается (R9)");
+        // Стрелки в сторону и зигзаг по столбцу.
+        assert_eq!(actions(&s.walk(&[Home, U])), [1]);
+        assert_eq!(actions(&s.walk(&[Home, D])), [3]);
+        assert_eq!(actions(&s.walk(&[Home, L])), [5]);
+        assert_eq!(actions(&s.walk(&[Home, U, U])), [7]);
+    }
+
+    #[test]
+    #[ignore = "Task 7"]
+    fn hexfield_home_goes_to_center() {
+        let s = HexScene::new(rig(), Kind::Field, 37, false);
+        s.tab_to_hub();
+        assert_eq!(actions(&s.walk(&[R, R, U, Home])), [0]);
+        assert_eq!(actions(&s.walk(&[End])), [36], "End — наибольшая позиция");
+    }
+
+    #[test]
+    #[ignore = "Task 7"]
+    fn hexfield_click_on_center_cell_is_cell_action() {
+        let s = HexScene::new(rig(), Kind::Field, 37, false);
+        s.frame(vec![]);
+        s.frame(ev::click(C, M));
+        s.frame(vec![]);
+        let evs = s.take();
+        assert_eq!(actions(&evs), [0]);
+        assert!(!evs.contains(&RadialEvent::HubClicked));
+    }
+
+    #[test]
+    #[ignore = "Task 6"]
+    fn hexorbit_arrows_walk_ring_like_orbit() {
+        let s = HexScene::new(rig(), Kind::Orbit, 5, false);
+        s.tab_to_hub();
+        // Хаб → 0 → 1 → 2 → 1: как у `Orbit`.
+        assert_eq!(actions(&s.walk(&[R, R, R, L])), [1]);
+        assert_eq!(actions(&s.walk(&[Home, D, U])), [0], "↓ вперёд, ↑ назад");
+        assert_eq!(actions(&s.walk(&[U])), [4], "назад с первого — последний");
+        assert_eq!(actions(&s.walk(&[Home])), [0]);
+        assert_eq!(actions(&s.walk(&[End])), [4]);
+    }
+
+    #[test]
+    #[ignore = "Task 7"]
+    fn free_slot_reachable_by_arrows_and_enter_requests_slot() {
+        // 36 узлов: свободна одна позиция — 36, клетка (1, −3) в верхнем ряду.
+        let s = HexScene::new(rig(), Kind::Field, 36, true);
+        s.tab_to_hub();
+        // ↑ (1, −1), ↑ (1, −2) по столбцу, ↑ (2, −3) — ничья правее, ← (1, −3).
+        let evs = s.walk(&[U, U, U, L]);
+        assert_eq!(evs, [RadialEvent::SlotRequested(36)]);
+    }
+
+    #[test]
+    #[ignore = "Task 7"]
+    fn a11y_free_slot_is_button_and_click_requests_slot() {
+        let s = HexScene::new(a11y_rig(), Kind::Field, 36, true);
+        let _ = s.frame(vec![]);
+        let out = s.frame(vec![]);
+        let tree = Tree::of(&out);
+        let (id, slot) = tree.by_label("Свободный слот");
+        assert_eq!(slot.role(), Role::Button);
+        assert!(slot.supports_action(Action::Click));
+        assert_eq!(slot.position_in_set(), None, "слот не в «k из n»");
+        let (_, hub) = tree.by_label("Поле сот");
+        assert_eq!(hub.role(), Role::Group);
+        assert!(hub.description().is_some(), "подсказка клавиш");
+        s.take();
+        let _ = s.frame(vec![ak(id, Action::Click)]);
+        let _ = s.frame(vec![]);
+        assert_eq!(s.take(), [RadialEvent::SlotRequested(36)]);
+    }
+}
