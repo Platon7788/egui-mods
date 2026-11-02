@@ -6,7 +6,7 @@
 
 use egui::{Align2, AsIdSalt, IdSalt, KeyboardShortcut, Order, Pos2, Vec2};
 
-use crate::arrange::{Arrangement, OrbitArrangement};
+use crate::arrange::{Arrangement, HexFieldArrangement, HexOrbitArrangement, OrbitArrangement};
 use crate::model::{Focus, Hub, Labels, Selection};
 use crate::place::Size;
 use crate::place::pin::{Host, Pinning, Placement};
@@ -95,6 +95,12 @@ impl Core<'_> {
 pub(crate) enum ViewKind {
     /// Кольцо вокруг хаба.
     Orbit,
+    /// Орбита из сот: 12 клеток `ring(2)` вокруг карточки хаба.
+    #[cfg_attr(not(test), expect(dead_code, reason = "билдер HexOrbit — Task 6"))]
+    HexOrbit,
+    /// Поле сот: до 37 клеток `ring(0..=3)` от центра.
+    #[cfg_attr(not(test), expect(dead_code, reason = "билдер HexField — Task 7"))]
+    HexField,
 }
 
 /// Возможности вида, нужные общему кадру панели.
@@ -123,6 +129,8 @@ pub(crate) trait View<'a> {
 pub(crate) fn arrangement(kind: ViewKind) -> &'static dyn Arrangement {
     match kind {
         ViewKind::Orbit => &OrbitArrangement,
+        ViewKind::HexOrbit => &HexOrbitArrangement,
+        ViewKind::HexField => &HexFieldArrangement,
     }
 }
 
@@ -530,5 +538,32 @@ mod tests {
         assert_eq!(c.memory_ttl, Ttl::new(7, Duration::from_secs(3)));
         assert_eq!(c.labels, Labels::Always);
         assert_eq!(o.opts().kind, ViewKind::Orbit);
+    }
+
+    /// Вид выбирает свою раскладку: число позиций сетки у каждого своё.
+    #[test]
+    fn arrangement_by_kind() {
+        let st =
+            crate::arrange::scaled_style(&RadialStyle::from_visuals(&egui::Visuals::dark()), 480.0);
+        let p = crate::arrange::Params {
+            center: Pos2::new(240.0, 240.0),
+            diameter: 480.0,
+            style: &st,
+            collapsed: false,
+            chip_bounds: egui::Rect::from_min_size(Pos2::ZERO, Vec2::splat(480.0)),
+            list_bounds: egui::Rect::from_min_size(Pos2::ZERO, Vec2::splat(480.0)),
+            pan: Vec2::ZERO,
+            positions: &[],
+            hub_class: false,
+        };
+        let n = |k: ViewKind| arrangement(k).positions(&p);
+        assert_eq!(
+            (
+                n(ViewKind::Orbit),
+                n(ViewKind::HexOrbit),
+                n(ViewKind::HexField)
+            ),
+            (0, 12, 37)
+        );
     }
 }

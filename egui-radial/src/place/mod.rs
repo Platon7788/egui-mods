@@ -410,6 +410,7 @@ pub(crate) fn panel<A: Clone>(
         list_bounds: place.list_bounds,
         pan: state.pan,
         positions: &[],
+        hub_class: class == Class::Hub,
     };
     let arr = arrangement(opts.kind);
     // Свободные слоты — у видов с позициями и `slots(true)` (R10).

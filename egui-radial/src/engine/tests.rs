@@ -714,6 +714,7 @@ fn params(st: &RadialStyle) -> Params<'_> {
         list_bounds: Rect::from_min_size(Pos2::ZERO, Vec2::splat(480.0)),
         pan: Vec2::ZERO,
         positions: &[],
+        hub_class: false,
     }
 }
 

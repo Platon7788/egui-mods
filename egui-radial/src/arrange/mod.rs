@@ -17,6 +17,10 @@ use egui_mods_core::sanitize::positive_or;
 use crate::geom::{self, Shape};
 use crate::style::RadialStyle;
 
+mod hex;
+
+pub(crate) use hex::{HexFieldArrangement, HexOrbitArrangement};
+
 /// Диаметр, для которого заданы метрики стиля (спека §4.2).
 pub(crate) const BASE_DIAMETER: f32 = 480.0;
 /// Минимальная цель попадания, pt (спека §4.2).
@@ -121,7 +125,6 @@ pub(crate) enum HubKind {
     Button,
     /// Карточка `HexOrbit`: нажимается, как кнопка, и показывает строку
     /// состояния.
-    #[expect(dead_code, reason = "раскладка HexOrbit — Task 4")]
     Card,
     /// Невидимая остановка Tab `HexField` (R9) на прямоугольнике центральной
     /// клетки: не цель указателя (`Engine::resolve` её не отдаёт, клетка
@@ -168,7 +171,6 @@ pub(crate) struct Params<'s> {
     /// панелью и не выходит за рамку.
     pub(crate) list_bounds: Rect,
     /// Сдвиг поля (`HexField`, тестовая `HexRing`; `Orbit` не использует).
-    #[cfg_attr(not(test), expect(dead_code, reason = "раскладка HexField — Task 4"))]
     pub(crate) pan: Vec2,
     /// Позиции мест у раскладок с фиксированной сеткой
     /// ([`Arrangement::positions`] > 0): место `i` стоит в клетке
@@ -176,8 +178,11 @@ pub(crate) struct Params<'s> {
     /// Позиция может оказаться вне сетки (мест больше, чем клеток, —
     /// вырожденный диаметр): такое место раскладка кладёт как сочтёт нужным,
     /// но кладёт (место `i` ↔ элемент кадра `i`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "раскладки сот — Task 4"))]
     pub(crate) positions: &'s [u16],
+    /// Класс размера `Hub` (< 160 pt): `HexField` кладёт кнопку-хаб вместо
+    /// невидимой остановки Tab (R9). Ставит размещение из класса; орбиты его
+    /// не читают.
+    pub(crate) hub_class: bool,
 }
 
 impl Params<'_> {
@@ -228,7 +233,6 @@ pub(crate) trait Arrangement {
 /// Порядок обхода места `i` по позициям: ранг `positions[i]` среди
 /// `positions[..n]` (перестановка `0..n` при уникальных позициях). Пустые
 /// позиции — порядок `i`.
-#[cfg_attr(not(test), expect(dead_code, reason = "раскладки сот — Task 4"))]
 #[must_use]
 pub(crate) fn order_by_position(positions: &[u16], n: usize, i: usize) -> usize {
     match positions.get(i) {
@@ -652,6 +656,7 @@ mod tests {
             list_bounds: Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0)),
             pan: Vec2::ZERO,
             positions: &[],
+            hub_class: false,
         }
     }
 

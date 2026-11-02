@@ -461,6 +461,7 @@ mod tests {
             list_bounds: square,
             pan: Vec2::ZERO,
             positions: &[],
+            hub_class: false,
         };
         let (r, mut st, mut events) = (radial(), RadialState::default(), Vec::new());
         let fin = FrameInput::new(8, "");
