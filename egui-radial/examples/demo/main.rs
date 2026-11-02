@@ -29,7 +29,9 @@
 //! 14 детей, в классе `Tiny` список), `RADIAL_DEMO_TAB_D=<pt>` и
 //! `RADIAL_DEMO_TAB_PIN=tl|tr|bl|br` (размер и угол HUD вкладки-родителя),
 //! `RADIAL_DEMO_HUD_D=<pt>` (размер HUD автобоя), `RADIAL_DEMO_DOCK_FOCUS=1` (фокус
-//! клавиатуры у док-панели в первом кадре).
+//! клавиатуры у док-панели в первом кадре). Соты: `RADIAL_DEMO_TAB=hexorbit|hexfield`,
+//! `RADIAL_DEMO_SLOTS=1`, `RADIAL_DEMO_PAN=1` (тяга поля), `RADIAL_DEMO_HEX_PAN=x,y`
+//! (начальный сдвиг поля, pt при 480), `RADIAL_DEMO_LENS=0`, `RADIAL_DEMO_PARALLAX=0`.
 //!
 //! Приёмка (Task 19): `RADIAL_DEMO_TRACE=<файл>` — покадровый журнал
 //! (`pointer_over`, `is_pointer_over_egui`, фокус, счётчики мира, события),

@@ -31,7 +31,9 @@ pub struct RadialState {
     pub page: usize,
     /// Панель свёрнута до хаба.
     pub collapsed: bool,
-    /// Сдвиг поля (`HexField`).
+    /// Сдвиг поля `HexField`, pt масштаба 480 (на экране `pan · диаметр / 480`).
+    /// Панель зажимает длину 92, не конечное — к нулю; смену приложением
+    /// показывает анимацией 0,5 с.
     pub pan: Vec2,
     /// Закреплённые узлы по слотам (`HexField::slots`); `None` — пустой слот.
     pub slots: Vec<Option<u64>>,

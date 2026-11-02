@@ -23,7 +23,7 @@
 //!   отпускание (проверяется раньше срока: отпущенная в кадре окончания
 //!   кнопка не выполняет),
 //!   `WindowFocused(false)` (или `RawInput::focused` упал), `PointerGone`,
-//!   выход указателя за точную форму узла, Esc, выключение панели или узла,
+//!   выход указателя за точную форму узла, тяга поля сот (`HexField::pan`), Esc, выключение панели или узла,
 //!   сворачивание, смена страницы/состава (цели нет в кадре), закрытие popup,
 //!   пропуск кадра (панель не показана в каком-то проходе между двумя
 //!   кадрами удержания — `ctx.cumulative_pass_nr`),
@@ -179,6 +179,11 @@ pub(crate) struct ControlsInput {
     pub(crate) pressed: Option<TargetKey>,
     /// `wheel_step` панели (узел может переопределить).
     pub(crate) wheel_step: bool,
+    /// Указатель в координатах слоя панели (`input::layer_pointer`).
+    pub(crate) pointer: Option<egui::Pos2>,
+    /// Идёт тяга поля (`HexField::pan`): удержание мышью отменяется — поле
+    /// едет за рукой, и указатель из формы узла не выходит.
+    pub(crate) panning: bool,
 }
 
 /// После регистрации целей: удержание (старт, ход, отмена, окончание),
@@ -266,18 +271,18 @@ fn advance<A>(
         && !inp.hub_only
         && hold_of(frame, radial, h.key).is_some()
         && enabled(frame, radial, h.key);
-    let (lost_window, gone, hover, primary_down) = ctx.input(|i| {
+    let (lost_window, gone, primary_down) = ctx.input(|i| {
         let lost = !i.focused
             || i.events
                 .iter()
                 .any(|e| matches!(e, Event::WindowFocused(false)));
         let gone = i.events.iter().any(|e| matches!(e, Event::PointerGone));
-        (lost, gone, i.pointer.hover_pos(), i.pointer.primary_down())
+        (lost, gone, i.pointer.primary_down())
     });
     let (hard_cancel, released) = match h.source {
         Source::Pointer => {
-            let inside = hover.and_then(|p| engine.resolve(p)) == Some(h.key);
-            (gone || !inside, !primary_down)
+            let inside = inp.pointer.and_then(|p| engine.resolve(p)) == Some(h.key);
+            (gone || !inside || inp.panning, !primary_down)
         }
         Source::Key(k) => {
             let still = inp.focused && inp.roving == Some(h.key);

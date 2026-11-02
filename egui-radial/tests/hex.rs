@@ -1815,3 +1815,882 @@ fn hexorbit_progress_sweep_idles_and_scales_with_delta() {
     assert!((45..=56).contains(&big), "большой скачок: {big} кадров");
     assert!(back.abs_diff(big) <= 2, "откат — так же: {back} vs {big}");
 }
+
+// ---------------------------------------------------------------------------
+// Тяга поля `HexField` (Task 9, R5–R8, спайк С1–С9).
+
+/// Пустое место поля: угол квадрата, вдали от клеток при любом сдвиге.
+const AREA: Pos2 = Pos2::new(C.x - 200.0, C.y - 200.0);
+/// Порог тяги egui (`InputOptions::max_click_dist`).
+const CLICK_DIST: f32 = 6.0;
+/// Время возврата сдвига поля (R7), с.
+const PAN_SECS: f32 = 0.5;
+/// Наибольшая длина сдвига, pt при 480.
+const PAN_LIMIT: f32 = 92.0;
+
+/// Где показано поле.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PanHost {
+    /// `show_in` поверх холста мира.
+    Inline,
+    /// `show_in` внутри вертикальной `ScrollArea`.
+    Scroll,
+    /// `show_hud` над `ScrollArea` мира с холстом.
+    Hud,
+}
+
+/// 22 узла: 2 — с детьми, 3 — с удержанием 1 с, 4 — шаг с колесом, 20 —
+/// «Квант» (единственное совпадение фильтра «Квант», клетка кольца 3).
+fn pan_nodes() -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    for i in 0..22u32 {
+        let mut node = match i {
+            4 => Node::stepper("Шаг", 5.0, 0.0..=10.0, 1.0).wheel_step(true),
+            20 => Node::new("Квант", i),
+            _ => Node::new(format!("Сота {i}"), i),
+        }
+        .id(("h", i));
+        if i == 2 {
+            node = node
+                .child(Child::new("Первый", 100).id("c1"))
+                .child(Child::new("Второй", 101).id("c2"));
+        }
+        if i == 3 {
+            node = node.hold_to_confirm(Duration::from_secs(1));
+        }
+        r.push(node);
+    }
+    r
+}
+
+struct PanScene {
+    rig: Rig,
+    host: PanHost,
+    pan: bool,
+    lens: bool,
+    animate: bool,
+    size: Cell<f32>,
+    filter: RefCell<String>,
+    /// Преобразование слоя HUD (`ctx.set_transform_layer`).
+    transform: Cell<Option<egui::emath::TSTransform>>,
+    state: RefCell<RadialState>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    world_dragged: Cell<bool>,
+    world_clicked: Cell<bool>,
+    /// Сумма |колеса| (`smooth_scroll_delta`), что досталась миру после поля.
+    world_wheel: Cell<f32>,
+    /// Прокрутка `ScrollArea` мира.
+    offset: Cell<f32>,
+    pointer_over: Cell<bool>,
+}
+
+impl PanScene {
+    fn new(pan: bool) -> Self {
+        Self {
+            rig: Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up(),
+            host: PanHost::Inline,
+            pan,
+            lens: false,
+            animate: false,
+            size: Cell::new(480.0),
+            filter: RefCell::default(),
+            transform: Cell::new(None),
+            state: RefCell::default(),
+            events: RefCell::default(),
+            world_dragged: Cell::new(false),
+            world_clicked: Cell::new(false),
+            world_wheel: Cell::new(0.0),
+            offset: Cell::new(0.0),
+            pointer_over: Cell::new(false),
+        }
+    }
+
+    fn field(&self) -> HexField<'static> {
+        HexField::new("pan")
+            .style(style())
+            .size(Size::Fixed(self.size.get()))
+            .labels(Labels::None)
+            .pan(self.pan)
+            .lens(self.lens)
+            .parallax(self.lens)
+            .animate(self.animate)
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let r = pan_nodes();
+        let filter = self.filter.borrow().clone();
+        let d = self.size.get();
+        let out = match self.host {
+            PanHost::Inline => {
+                // Без FOCUSABLE: Tab — сразу полю.
+                let canvas = ui.interact(
+                    ui.max_rect(),
+                    Id::unique("pan-world"),
+                    Sense::CLICK | Sense::DRAG,
+                );
+                let rect = Rect::from_center_size(C, Vec2::splat(d));
+                let out = self.field().filter(&filter).show_in(
+                    ui,
+                    rect,
+                    &r,
+                    &mut self.state.borrow_mut(),
+                );
+                self.world_dragged
+                    .set(self.world_dragged.get() | canvas.dragged());
+                self.world_clicked
+                    .set(self.world_clicked.get() | canvas.clicked());
+                let wheel = ui.input(|i| i.smooth_scroll_delta.length());
+                self.world_wheel.set(self.world_wheel.get() + wheel);
+                out
+            }
+            PanHost::Scroll => {
+                let mut out = None;
+                let so = egui::ScrollArea::vertical()
+                    .id_salt("pan-scroll")
+                    .max_height(640.0)
+                    .show(ui, |ui| {
+                        let top = ui.max_rect().min;
+                        let rect = Rect::from_center_size(top + C.to_vec2(), Vec2::splat(d));
+                        out = Some(self.field().filter(&filter).show_in(
+                            ui,
+                            rect,
+                            &r,
+                            &mut self.state.borrow_mut(),
+                        ));
+                        ui.allocate_space(vec2(900.0, 3000.0));
+                    });
+                self.offset.set(so.state.clamped_offset().y);
+                out.expect("поле")
+            }
+            PanHost::Hud => {
+                let so = egui::ScrollArea::vertical()
+                    .id_salt("pan-hud-world")
+                    .max_height(640.0)
+                    .show(ui, |ui| {
+                        let (_, canvas) =
+                            ui.allocate_exact_size(vec2(990.0, 3000.0), Sense::click());
+                        self.world_clicked
+                            .set(self.world_clicked.get() | canvas.clicked());
+                    });
+                self.offset.set(so.state.clamped_offset().y);
+                let ctx = ui.ctx().clone();
+                let hud = Id::unique("pan-hud");
+                if let Some(t) = self.transform.get() {
+                    ctx.set_transform_layer(egui::LayerId::new(egui::Order::Foreground, hud), t);
+                }
+                self.field().filter(&filter).anchor(C).show_hud(
+                    &ctx,
+                    hud,
+                    &r,
+                    &mut self.state.borrow_mut(),
+                )
+            }
+        };
+        self.pointer_over.set(out.pointer_over);
+        self.events.borrow_mut().extend(out.events);
+    }
+
+    fn frame(&self, events: Vec<egui::Event>) -> FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    fn calm(&self) -> FrameOutput {
+        for _ in 0..240 {
+            let out = self.frame(vec![]);
+            if out.repaint_delay() == Duration::MAX {
+                return out;
+            }
+        }
+        panic!("поле не успокоилось");
+    }
+
+    fn to(&self, p: Pos2) -> FrameOutput {
+        self.frame(vec![egui::Event::PointerMoved(p)])
+    }
+
+    fn press(&self, p: Pos2) -> FrameOutput {
+        self.frame(ev::press(p, M))
+    }
+
+    fn release(&self, p: Pos2) -> FrameOutput {
+        self.frame(ev::release(p, M))
+    }
+
+    /// Нажатие в `from`, `steps` равных шагов до `to`, отпускание.
+    fn drag(&self, from: Pos2, to: Pos2, steps: usize) -> FrameOutput {
+        let _ = self.to(from);
+        let _ = self.press(from);
+        for i in 1..=steps {
+            let _ = self.to(from + (to - from) * (i as f32 / steps as f32));
+        }
+        self.release(to)
+    }
+
+    fn click(&self, p: Pos2) -> Vec<RadialEvent<u32>> {
+        let _ = self.to(p);
+        let _ = self.take();
+        let _ = self.frame(ev::click(p, M));
+        let _ = self.frame(vec![]);
+        self.take()
+    }
+
+    fn take(&self) -> Vec<RadialEvent<u32>> {
+        std::mem::take(&mut self.events.borrow_mut())
+    }
+
+    fn pan(&self) -> Vec2 {
+        self.state.borrow().pan
+    }
+}
+
+/// Центр значка-буквы `ch`, ближайшего к `near` (значок узла без глифа —
+/// первая буква подписи).
+fn glyph_at(out: &FrameOutput, ch: &str, near: Pos2) -> Pos2 {
+    out.text_hits()
+        .into_iter()
+        .filter(|t| t.text == ch)
+        .map(|t| t.galley.rect.translate(t.pos.to_vec2()).center())
+        .min_by(|a, b| (*a - near).length().total_cmp(&(*b - near).length()))
+        .unwrap_or_else(|| panic!("нет значка «{ch}» у {near:?}"))
+}
+
+fn near(a: Vec2, b: Vec2, tol: f32) -> bool {
+    (a - b).length() <= tol
+}
+
+/// Сдвиг фильтром к клетке с центром `cell` (R8, `k = 1`).
+fn filter_shift_of(cell: Pos2) -> Vec2 {
+    let c = cell - C;
+    -c * (PAN_LIMIT / c.length()).min(1.0) * 0.6
+}
+
+#[test]
+fn pan_off_by_default_free_space_passes_to_world() {
+    let s = PanScene::new(false);
+    let _ = s.calm();
+    let _ = s.drag(AREA, AREA + vec2(40.0, 0.0), 8);
+    assert!(s.world_dragged.get(), "без pan тяга с пустого места — миру");
+    assert_eq!(s.pan(), Vec2::ZERO);
+}
+
+/// H4: тяга с площади двигает поле в том же кадре; мир не тянется.
+#[test]
+fn drag_on_area_pans_field_same_frame() {
+    for animate in [false, true] {
+        drag_on_area_pans_field(animate);
+    }
+}
+
+fn drag_on_area_pans_field(animate: bool) {
+    let s = PanScene {
+        animate,
+        ..PanScene::new(true)
+    };
+    let rest = s.calm();
+    let p0 = glyph_at(&rest, "С", C);
+    let _ = s.to(AREA);
+    let _ = s.press(AREA);
+    let _ = s.to(AREA + vec2(20.0, 0.0));
+    let out = s.to(AREA + vec2(40.0, 0.0));
+    assert!(near(s.pan(), vec2(40.0, 0.0), 0.01), "{:?}", s.pan());
+    let p1 = glyph_at(&out, "С", C + vec2(40.0, 0.0));
+    assert!(
+        near(p1 - p0, vec2(40.0, 0.0), 0.05),
+        "в кадре тяги: {:?}",
+        p1 - p0
+    );
+    assert!(s.pointer_over.get(), "во время тяги указатель над полем");
+    // Дальше предела — зажат длиной 92.
+    let _ = s.to(AREA + vec2(150.0, 0.0));
+    assert!(near(s.pan(), vec2(PAN_LIMIT, 0.0), 0.01), "{:?}", s.pan());
+    let _ = s.release(AREA + vec2(150.0, 0.0));
+    assert!(
+        near(s.pan(), vec2(PAN_LIMIT, 0.0), 0.01),
+        "отпускание не трогает"
+    );
+    assert!(!s.world_dragged.get(), "мир не тянется");
+    assert!(s.take().is_empty(), "событий нет");
+}
+
+/// H4, С1: сдвиг в пределах `max_click_dist` — клик; дальше — тяга.
+#[test]
+fn press_on_cell_move_below_threshold_clicks_beyond_pans() {
+    let s = PanScene::new(true);
+    let _ = s.calm();
+    let p = fcell(1);
+    let _ = s.drag(p, p + vec2(CLICK_DIST - 1.0, 0.0), 5);
+    let _ = s.frame(vec![]);
+    assert_eq!(actions(&s.take()), [1], "в пределах порога — клик");
+    assert_eq!(s.pan(), Vec2::ZERO);
+    for over in [1.0, 3.0, 20.0] {
+        let s = PanScene::new(true);
+        let _ = s.calm();
+        let d = CLICK_DIST + over;
+        let _ = s.drag(p, p + vec2(d, 0.0), 8);
+        let _ = s.frame(vec![]);
+        let evs = s.take();
+        assert!(
+            !evs.iter()
+                .any(|e| matches!(e, RadialEvent::Action(_) | RadialEvent::Selected(_))),
+            "{d}: тяга — не клик: {evs:?}"
+        );
+        assert!(near(s.pan(), vec2(d, 0.0), 0.01), "{d}: {:?}", s.pan());
+        assert!(s.state.borrow().selected.is_none());
+    }
+}
+
+/// С4/R5: неподвижное удержание — не тяга (и клика нет — так решает egui).
+#[test]
+fn long_still_press_is_not_pan() {
+    for p in [fcell(1), AREA] {
+        let s = PanScene::new(true);
+        let _ = s.calm();
+        let _ = s.to(p);
+        let _ = s.press(p);
+        for _ in 0..90 {
+            let _ = s.frame(vec![]);
+        }
+        // egui уже решил тягу «по времени»; сдвиг в пределах порога — всё
+        // ещё не тяга поля.
+        let q = p + vec2(CLICK_DIST - 2.0, 0.0);
+        let _ = s.to(q);
+        let _ = s.release(q);
+        let _ = s.frame(vec![]);
+        assert_eq!(s.pan(), Vec2::ZERO, "{p:?}");
+        assert!(actions(&s.take()).is_empty(), "{p:?}: клика нет");
+    }
+}
+
+/// Review Focus 2: тяга с узла с удержанием отменяет удержание без действия
+/// (поле едет за рукой, и указатель остаётся над узлом — отмена явная).
+#[test]
+fn pan_from_hold_node_cancels_hold() {
+    let s = PanScene::new(true);
+    let _ = s.calm();
+    let p = fcell(3);
+    let _ = s.to(p);
+    let _ = s.press(p);
+    let _ = s.frame(vec![]);
+    for i in 1..=10 {
+        let _ = s.to(p + vec2(3.0 * i as f32, 0.0));
+    }
+    for _ in 0..80 {
+        let _ = s.frame(vec![]);
+    }
+    let _ = s.release(p + vec2(30.0, 0.0));
+    let _ = s.frame(vec![]);
+    let evs = s.take();
+    let id = egui_radial::RadialId::new(("h", 3u32));
+    assert!(evs.contains(&RadialEvent::HoldCancelled { id }), "{evs:?}");
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+    assert!(near(s.pan(), vec2(30.0, 0.0), 0.01));
+}
+
+/// Review Focus 2, R5: колесо над шагом шагает и при `pan(true)`; над
+/// пустым местом поля миру не уходит.
+#[test]
+fn wheel_step_still_works_with_pan_on() {
+    let s = PanScene::new(true);
+    let _ = s.calm();
+    let _ = s.to(fcell(4));
+    let _ = s.take();
+    let _ = s.frame(vec![ev::wheel(vec2(0.0, 50.0), M)]);
+    let evs = s.take();
+    assert!(
+        evs.iter().any(|e| matches!(e, RadialEvent::Stepped { .. })),
+        "колесо над шагом: {evs:?}"
+    );
+    let _ = s.to(AREA);
+    s.world_wheel.set(0.0);
+    let _ = s.frame(vec![ev::wheel(vec2(0.0, 50.0), M)]);
+    let _ = s.calm();
+    assert_eq!(s.world_wheel.get(), 0.0, "колесо над площадью — не миру");
+    assert_eq!(s.pan(), Vec2::ZERO, "колесо поле не двигает");
+    // Контроль: вне квадрата колесо доходит до мира.
+    let _ = s.to(AWAY);
+    let _ = s.frame(vec![ev::wheel(vec2(0.0, 50.0), M)]);
+    let _ = s.calm();
+    assert!(s.world_wheel.get() > 1.0, "вне квадрата — миру");
+}
+
+/// R7: двойной клик по площади — `pan = 0` сразу, показанный сдвиг идёт
+/// 0,5 с, затем простой; двойной клик по соте — два действия.
+#[test]
+fn double_click_on_area_returns_field_home_animated() {
+    let s = PanScene {
+        animate: true,
+        ..PanScene::new(true)
+    };
+    s.state.borrow_mut().pan = vec2(60.0, 0.0);
+    let rest = s.calm();
+    let p60 = glyph_at(&rest, "С", C + vec2(60.0, 0.0));
+    let _ = s.to(AREA);
+    let _ = s.frame(ev::click(AREA, M));
+    let first = s.frame(ev::click(AREA, M));
+    assert_eq!(s.pan(), Vec2::ZERO, "состояние — сразу");
+    let x0 = glyph_at(&first, "С", p60).x;
+    assert!(
+        x0 > p60.x - 20.0,
+        "показанный сдвиг ещё у 60: {x0} от {}",
+        p60.x
+    );
+    let limit = (PAN_SECS * 60.0).ceil() as usize + EGUI_SLACK;
+    let mut xs = vec![x0];
+    let mut n = 0;
+    loop {
+        n += 1;
+        let out = s.frame(vec![]);
+        // Значок центра — ближайший к прошлому положению (соседи — на 59 pt).
+        let last = egui::pos2(xs[xs.len() - 1], p60.y);
+        xs.push(glyph_at(&out, "С", last).x);
+        if out.repaint_delay() == Duration::MAX {
+            break;
+        }
+        assert!(n <= limit, "возврат дольше {limit} кадров");
+    }
+    assert!(n > limit / 2, "возврат анимирован: {n} кадров");
+    assert!(
+        xs.windows(2).all(|w| w[1] <= w[0] + 1e-3),
+        "монотонно: {xs:?}"
+    );
+    assert!(
+        (xs[xs.len() - 1] - (p60.x - 60.0)).abs() < 0.05,
+        "дошёл до 0"
+    );
+    for _ in 0..3 {
+        assert_eq!(s.frame(vec![]).repaint_delay(), Duration::MAX);
+    }
+    // Двойной клик по соте — два действия, сдвиг не тронут.
+    s.state.borrow_mut().pan = vec2(60.0, 0.0);
+    let _ = s.calm();
+    let p = fcell(1) + vec2(60.0, 0.0);
+    let _ = s.to(p);
+    let _ = s.calm();
+    let _ = s.take();
+    let _ = s.frame(ev::click(p, M));
+    let _ = s.frame(ev::click(p, M));
+    let _ = s.frame(vec![]);
+    assert_eq!(actions(&s.take()), [1, 1]);
+    assert_eq!(s.pan(), vec2(60.0, 0.0));
+}
+
+/// Home в фокусе поля — roving центр и `pan = 0`.
+#[test]
+fn home_key_returns_home() {
+    let s = PanScene::new(true);
+    s.state.borrow_mut().pan = vec2(60.0, 0.0);
+    let _ = s.calm();
+    for k in [egui::Key::Tab, egui::Key::ArrowRight, egui::Key::ArrowRight] {
+        let _ = s.frame(ev::key(k, M));
+        let _ = s.frame(vec![]);
+    }
+    assert_eq!(s.pan(), vec2(60.0, 0.0), "стрелки сдвиг не трогают");
+    let _ = s.frame(ev::key(egui::Key::Home, M));
+    let _ = s.calm();
+    assert_eq!(s.pan(), Vec2::ZERO, "Home — сдвиг к нулю");
+    let _ = s.take();
+    let _ = s.frame(ev::key(egui::Key::Enter, M));
+    let _ = s.frame(vec![]);
+    assert_eq!(actions(&s.take()), [0], "roving — центр");
+}
+
+/// H7, R8: фильтр сдвигает поле к первому совпадению и обратно; сдвиг
+/// пользователя после фильтра очистка не трогает.
+#[test]
+fn filter_shifts_field_to_first_match_and_back() {
+    for pan in [false, true] {
+        let s = PanScene::new(pan);
+        let _ = s.calm();
+        *s.filter.borrow_mut() = "Квант".into();
+        let _ = s.calm();
+        let want = filter_shift_of(fcell(20));
+        assert!(
+            near(s.pan(), want, 0.01),
+            "pan({pan}): {:?} ≠ {want:?}",
+            s.pan()
+        );
+        s.filter.borrow_mut().clear();
+        let _ = s.calm();
+        assert_eq!(s.pan(), Vec2::ZERO, "pan({pan}): очистка — назад");
+    }
+    let s = PanScene::new(true);
+    let _ = s.calm();
+    *s.filter.borrow_mut() = "Квант".into();
+    let _ = s.calm();
+    let shifted = s.pan();
+    let _ = s.drag(AREA, AREA + vec2(10.0, 0.0), 4);
+    let moved = s.pan();
+    assert!(near(moved - shifted, vec2(10.0, 0.0), 0.01), "{moved:?}");
+    s.filter.borrow_mut().clear();
+    let _ = s.calm();
+    assert_eq!(s.pan(), moved, "сдвинутое пользователем очистка не трогает");
+}
+
+/// Review Focus 4: смена фильтра во время тяги — поле за рукой; после
+/// отпускания сдвиг фильтра — только при следующей смене совпадения.
+#[test]
+fn filter_does_not_shift_field_during_drag() {
+    let s = PanScene::new(true);
+    let _ = s.calm();
+    let _ = s.to(AREA);
+    let _ = s.press(AREA);
+    let _ = s.to(AREA + vec2(20.0, 0.0));
+    *s.filter.borrow_mut() = "Квант".into();
+    let _ = s.to(AREA + vec2(25.0, 0.0));
+    assert!(
+        near(s.pan(), vec2(25.0, 0.0), 0.01),
+        "за рукой: {:?}",
+        s.pan()
+    );
+    let _ = s.to(AREA + vec2(30.0, 5.0));
+    assert!(near(s.pan(), vec2(30.0, 5.0), 0.01), "{:?}", s.pan());
+    let _ = s.release(AREA + vec2(30.0, 5.0));
+    let _ = s.calm();
+    assert!(
+        near(s.pan(), vec2(30.0, 5.0), 0.01),
+        "не задним числом: {:?}",
+        s.pan()
+    );
+    // Новое первое совпадение — сдвиг фильтра.
+    *s.filter.borrow_mut() = "Сота 1".into();
+    let _ = s.calm();
+    let want = filter_shift_of(fcell(1));
+    assert!(near(s.pan(), want, 0.01), "{:?} ≠ {want:?}", s.pan());
+}
+
+/// R6, С9: во время тяги лупы нет, наведения нет, указатель над полем.
+#[test]
+fn passive_input_while_panning() {
+    let s = PanScene {
+        lens: true,
+        ..PanScene::new(true)
+    };
+    let hover_bg = style().node_bg_hover;
+    let bg = style().node_bg;
+    let p = fcell(1);
+    // Вершины фона `node_bg` у точки `c`: сота и края соседей.
+    let around = |out: &FrameOutput, c: Pos2| {
+        reach(
+            &verts_of(out, bg)
+                .into_iter()
+                .filter(|v| (*v - c).length() < S * 1.2)
+                .collect::<Vec<_>>(),
+            c,
+        )
+    };
+    let rest = around(&s.calm(), p);
+    let _ = s.to(p);
+    let lensed = s.calm();
+    assert!(
+        !verts_of(&lensed, hover_bg).is_empty(),
+        "до тяги — наведена"
+    );
+    let big = reach(&verts_of(&lensed, hover_bg), p);
+    let _ = s.press(p);
+    for i in 1..=10 {
+        let out = s.to(p + vec2(2.0 * i as f32, 0.0));
+        if 2.0 * i as f32 > CLICK_DIST {
+            assert!(
+                verts_of(&out, hover_bg).is_empty(),
+                "шаг {i}: подсветки нет"
+            );
+            assert!(s.pointer_over.get(), "шаг {i}: указатель над полем");
+        }
+    }
+    // Лупа погасла (кадры, пока держат неподвижно): сота под рукой — в
+    // размер покоя (фон `node_bg`, вершины в пределах 93 % клетки).
+    let held = s.calm();
+    let c = p + vec2(20.0, 0.0);
+    let flat = around(&held, c);
+    assert!(flat < big - 5.0, "лупа гаснет: {flat} против {big}");
+    assert!(
+        (flat - rest).abs() < 0.5,
+        "в размер покоя: {flat} против {rest}"
+    );
+    assert!(verts_of(&held, hover_bg).is_empty());
+    // После отпускания всё возвращается.
+    let _ = s.release(c);
+    let back = s.calm();
+    assert!(
+        !verts_of(&back, hover_bg).is_empty(),
+        "после — снова наведена"
+    );
+}
+
+/// Review Focus 3: сдвиг в масштабе 480 переживает смену размера и класса.
+#[test]
+fn pan_survives_resize_and_class_change() {
+    let s = PanScene::new(true);
+    s.state.borrow_mut().pan = vec2(60.0, 30.0);
+    let big = s.calm();
+    let p480 = glyph_at(&big, "С", C + vec2(60.0, 30.0));
+    s.size.set(300.0);
+    let small = s.calm();
+    assert_eq!(s.pan(), vec2(60.0, 30.0), "состояние — в масштабе 480");
+    let k = 0.625;
+    let p300 = glyph_at(&small, "С", C + vec2(60.0, 30.0) * k);
+    assert!(
+        near(p300 - C, (p480 - C) * k, 1.5),
+        "на экране ×0,625: {:?} против {:?}",
+        p300 - C,
+        (p480 - C) * k
+    );
+    // Компактный класс: центр достижим и кликается.
+    s.size.set(220.0);
+    let _ = s.calm();
+    let at = C + vec2(60.0, 30.0) * (220.0 / 480.0);
+    assert_eq!(actions(&s.click(at)), [0], "центр со сдвигом кликается");
+    assert_eq!(s.pan(), vec2(60.0, 30.0));
+}
+
+/// Review Focus 3: мусор в `pan` — к нулю/зажат, фигуры конечны.
+#[test]
+fn garbage_pan_is_zeroed() {
+    for bad in [
+        vec2(f32::NAN, 1e9),
+        vec2(f32::INFINITY, 0.0),
+        vec2(1e9, -1e9),
+    ] {
+        let s = PanScene::new(true);
+        s.state.borrow_mut().pan = bad;
+        let out = s.calm();
+        let p = s.pan();
+        assert!(p.x.is_finite() && p.y.is_finite(), "{bad:?} → {p:?}");
+        assert!(p.length() <= PAN_LIMIT + 1e-3, "{bad:?} → {p:?}");
+        for shape in out.flat() {
+            let b = shape.visual_bounding_rect();
+            assert!(!b.is_positive() || b.is_finite(), "{bad:?}: {b:?}");
+        }
+    }
+}
+
+/// С5: HUD с `pan(true)` поглощает только квадрат: клик вне — миру, внутри
+/// — нет; колесо над пустым местом площади мир не крутит.
+#[test]
+fn hud_hexfield_pan_blocks_world_only_inside_square() {
+    let s = PanScene {
+        host: PanHost::Hud,
+        ..PanScene::new(true)
+    };
+    let _ = s.calm();
+    let _ = s.click(egui::pos2(850.0, 320.0));
+    assert!(s.world_clicked.get(), "вне квадрата — миру");
+    s.world_clicked.set(false);
+    let _ = s.click(AREA);
+    assert!(!s.world_clicked.get(), "пустое место квадрата поглощено");
+    let _ = s.to(AREA);
+    let _ = s.calm();
+    let _ = s.frame(vec![ev::wheel(vec2(0.0, -80.0), M)]);
+    let _ = s.calm();
+    assert_eq!(s.offset.get(), 0.0, "колесо над площадью мир не крутит");
+    let _ = s.to(egui::pos2(850.0, 320.0));
+    let _ = s.calm();
+    let _ = s.frame(vec![ev::wheel(vec2(0.0, -80.0), M)]);
+    let _ = s.calm();
+    assert!(s.offset.get() > 1.0, "вне квадрата мир крутится");
+}
+
+/// С5: тяга с площади в HUD двигает поле, мир клика не получает.
+#[test]
+fn hud_hexfield_pan_drag_moves_field_not_world() {
+    let s = PanScene {
+        host: PanHost::Hud,
+        ..PanScene::new(true)
+    };
+    let _ = s.calm();
+    let _ = s.drag(AREA, AREA + vec2(30.0, 0.0), 6);
+    assert!(near(s.pan(), vec2(30.0, 0.0), 0.01), "{:?}", s.pan());
+    assert!(!s.world_clicked.get());
+    assert_eq!(s.offset.get(), 0.0);
+}
+
+/// С7: нажатие в кадре, где показанный сдвиг изменился, — по клетке,
+/// которую пользователь видел (прошлый проход), не по свежей раскладке.
+#[test]
+fn press_during_pan_animation_hits_shown_cell() {
+    let s = PanScene {
+        animate: true,
+        ..PanScene::new(true)
+    };
+    s.state.borrow_mut().pan = vec2(60.0, 0.0);
+    let _ = s.calm();
+    let _ = s.to(AREA);
+    let _ = s.frame(ev::click(AREA, M));
+    let _ = s.frame(ev::click(AREA, M));
+    assert_eq!(s.pan(), Vec2::ZERO);
+    // Несколько кадров возврата: поле едет влево.
+    let mut out = s.frame(vec![]);
+    for _ in 0..2 {
+        out = s.frame(vec![]);
+    }
+    let seen = glyph_at(&out, "С", C + vec2(50.0, 0.0));
+    let _ = s.take();
+    // У правого края центральной клетки, какой её видели.
+    let p = seen + vec2(26.0, 0.0);
+    let fresh = s.frame(ev::click(p, M));
+    let now = glyph_at(&fresh, "С", seen);
+    assert!(
+        seen.x - now.x > 4.0,
+        "в кадре нажатия поле сдвинулось: {seen:?} → {now:?}"
+    );
+    let _ = s.frame(vec![]);
+    assert_eq!(actions(&s.take()), [0], "клетка, которую видели");
+}
+
+/// С3: уход из прямоугольника соты в пределах порога — клик, не тяга.
+#[test]
+fn drag_and_click_in_one_gesture_is_click() {
+    let s = PanScene::new(true);
+    let _ = s.calm();
+    let half = S * SQRT_3 * 0.5;
+    let p = fcell(2) + vec2(half - 1.5, 0.0);
+    let _ = s.drag(p, p + vec2(3.0, 0.0), 3);
+    let _ = s.frame(vec![]);
+    assert_eq!(actions(&s.take()), [2]);
+    assert_eq!(s.pan(), Vec2::ZERO);
+}
+
+/// С2: поле идёт за рукой от точки нажатия (путь до решения тяги не теряется).
+#[test]
+fn pan_follows_hand_from_press_origin() {
+    let s = PanScene::new(true);
+    let _ = s.calm();
+    let _ = s.to(AREA);
+    let _ = s.press(AREA);
+    for i in 1..=7 {
+        let _ = s.to(AREA + vec2(i as f32, 0.0));
+    }
+    assert!(near(s.pan(), vec2(7.0, 0.0), 0.01), "{:?}", s.pan());
+    let _ = s.release(AREA + vec2(7.0, 0.0));
+}
+
+/// С6: `show_in` внутри `ScrollArea` с `pan(true)` — колесо над квадратом её
+/// не крутит, вне квадрата — крутит.
+#[test]
+fn show_in_pan_wheel_does_not_scroll_parent() {
+    let s = PanScene {
+        host: PanHost::Scroll,
+        ..PanScene::new(true)
+    };
+    let _ = s.calm();
+    let _ = s.to(AREA);
+    let _ = s.calm();
+    let _ = s.frame(vec![ev::wheel(vec2(0.0, -80.0), M)]);
+    let _ = s.calm();
+    assert_eq!(s.offset.get(), 0.0, "над квадратом — не крутит");
+    let _ = s.to(egui::pos2(850.0, 320.0));
+    let _ = s.calm();
+    let _ = s.frame(vec![ev::wheel(vec2(0.0, -80.0), M)]);
+    let _ = s.calm();
+    assert!(s.offset.get() > 1.0, "вне квадрата — крутит");
+}
+
+/// С8: HUD со слоем под `TSTransform` — наведение, клик и тяга по экранной
+/// точке переводятся в координаты слоя.
+#[test]
+fn hud_with_layer_transform_hits_and_pans_in_layer_space() {
+    let scale = 1.25;
+    let t = egui::emath::TSTransform::new(C.to_vec2() * (1.0 - scale), scale);
+    let screen = |p: Pos2| C + (p - C) * scale;
+    let s = PanScene {
+        host: PanHost::Hud,
+        ..PanScene::new(true)
+    };
+    s.transform.set(Some(t));
+    let _ = s.calm();
+    for pos in [1usize, 9, 15] {
+        let evs = s.click(screen(fcell(pos)));
+        assert_eq!(actions(&evs), [pos as u32], "клетка {pos}");
+    }
+    // Наведение — та же клетка (подсветка у её картинки на экране).
+    let hover_bg = style().node_bg_hover;
+    // Клетка далеко от центра преобразования: экранная точка без перевода в
+    // слой попала бы мимо неё.
+    let _ = s.to(screen(fcell(21)));
+    let out = s.calm();
+    let v = verts_of(&out, hover_bg);
+    assert!(!v.is_empty(), "наведена");
+    let c = centroid(&v);
+    assert!(
+        (c - screen(fcell(21))).length() < 3.0 * scale,
+        "подсвечена клетка под указателем: {c:?}"
+    );
+    // Тяга 30 pt экрана — 30/1,25 = 24 pt слоя.
+    let a = screen(AREA);
+    let _ = s.drag(a, a + vec2(30.0, 0.0), 6);
+    assert!(near(s.pan(), vec2(24.0, 0.0), 0.05), "{:?}", s.pan());
+}
+
+/// Строка состояния не ложится на соты: поле сдвинуто вниз — она вверху
+/// квадрата; сдвиг вверх и покой — внизу; у границы не дрожит.
+#[test]
+fn status_line_moves_up_when_field_shifted_down() {
+    let s = PanScene::new(true);
+    let status_y = |out: &FrameOutput| {
+        text_rects(out, "Выберите пункт")
+            .first()
+            .map(|r| r.center().y)
+            .expect("строка состояния")
+    };
+    let mid = C.y;
+    for (pan, up) in [
+        (vec2(0.0, 0.0), false),
+        (vec2(0.0, -92.0), false),
+        (vec2(60.0, 0.0), false),
+        (vec2(0.0, 92.0), true),
+        (vec2(-40.0, 60.0), true),
+    ] {
+        s.state.borrow_mut().pan = pan;
+        let _ = s.to(AWAY);
+        let out = s.calm();
+        let y = status_y(&out);
+        assert_eq!(y < mid, up, "{pan:?}: строка на y = {y}");
+        // Ни одна сота не накрывает строку (вершины фона — вне её полосы).
+        let r = text_rects(&out, "Выберите пункт")[0];
+        let band = Rect::from_center_size(r.center(), vec2(r.width(), r.height()));
+        let bg = style().node_bg;
+        assert!(
+            !verts_of(&out, bg).iter().any(|v| band.contains(*v)),
+            "{pan:?}: сота под строкой"
+        );
+    }
+    // Гистерезис: тяга вниз-вверх около границы — одно переключение.
+    s.state.borrow_mut().pan = Vec2::ZERO;
+    let _ = s.calm();
+    let _ = s.to(AREA);
+    let _ = s.press(AREA);
+    let mut ys = Vec::new();
+    // Граница — около сдвига 7,6 вниз (низ сот 153 + 31,6 у полосы 192,2);
+    // вниз-вверх около неё.
+    for dy in [0.0, 9.0, 6.0, 9.5, 5.5, 9.0, 6.0, 10.0, 5.0] {
+        let out = s.to(AREA + vec2(CLICK_DIST + 4.0, dy));
+        ys.push(status_y(&out) < mid);
+    }
+    let _ = s.release(AREA + vec2(CLICK_DIST + 4.0, 5.0));
+    let flips = ys.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!(ys[1], "сдвиг 9 вниз — наверх: {ys:?}");
+    assert!(flips <= 1, "строка дрожит: {ys:?}");
+}
+
+/// Клавиатура увела roving на клетку за краем квадрата — поле подвинулось
+/// ровно так, чтобы клетка была видна целиком.
+#[test]
+fn keyboard_roving_reveals_cell_beyond_square() {
+    let s = PanScene::new(true);
+    s.state.borrow_mut().pan = vec2(0.0, -92.0);
+    let _ = s.calm();
+    for k in [egui::Key::Tab, egui::Key::ArrowUp, egui::Key::ArrowUp] {
+        let _ = s.frame(ev::key(k, M));
+        let _ = s.frame(vec![]);
+    }
+    assert_eq!(s.pan(), vec2(0.0, -92.0), "видимые клетки сдвиг не трогают");
+    // Третья ↑ — клетка (2, −3) (позиция 19): верх клетки −153 − 34 − 92 за
+    // краем −240; поле — до −53.
+    let _ = s.frame(ev::key(egui::Key::ArrowUp, M));
+    let _ = s.calm();
+    assert!(near(s.pan(), vec2(0.0, -53.0), 0.05), "{:?}", s.pan());
+    let _ = s.take();
+    let _ = s.frame(ev::key(egui::Key::Enter, M));
+    let _ = s.frame(vec![]);
+    assert_eq!(actions(&s.take()), [19]);
+}

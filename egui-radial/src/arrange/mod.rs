@@ -21,7 +21,7 @@ mod hex;
 
 pub(crate) use hex::{
     HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HexFieldArrangement, HexOrbitArrangement, LENS_SECS,
-    Lens, far, lens, pan_offset, parallax,
+    Lens, PAN_SECS, clamp_pan, far, filter_pan, lens, pan_offset, parallax, scale_k,
 };
 
 /// Диаметр, для которого заданы метрики стиля (спека §4.2).

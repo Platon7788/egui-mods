@@ -103,10 +103,8 @@ pub(crate) const PARALLAX: f32 = 0.07;
 /// Наибольшая длина сдвига поля, pt при 480 (R7).
 pub(crate) const PAN_LIMIT: f32 = 92.0;
 /// Время возврата сдвига поля, с (R7).
-#[expect(dead_code, reason = "тяга поля — Task 9")]
 pub(crate) const PAN_SECS: f32 = 0.5;
 /// Доля сдвига к первому совпадению фильтра (R8).
-#[cfg_attr(not(test), expect(dead_code, reason = "сдвиг фильтром — Task 9"))]
 pub(crate) const FILTER_PAN_K: f32 = 0.6;
 /// Конус стрелок поля: `cos` угла больше (R11).
 pub(crate) const NAV_COS: f32 = 0.45;
@@ -255,7 +253,6 @@ pub(crate) fn clamp_pan(pan: Vec2) -> Vec2 {
 
 /// Сдвиг поля к клетке `cell_480` (смещение от центра, pt при 480) по
 /// фильтру (R8): `−c · min(1, 92/|c|) · 0,6`.
-#[cfg_attr(not(test), expect(dead_code, reason = "сдвиг фильтром — Task 9"))]
 #[must_use]
 pub(crate) fn filter_pan(cell_480: Vec2) -> Vec2 {
     -clamp_pan(cell_480) * FILTER_PAN_K
@@ -342,7 +339,7 @@ pub(crate) fn hex_neighbor(
 }
 
 /// Множитель метрик `k = d / 480` (диаметр очищен, как у стиля).
-fn scale_k(d: f32) -> f32 {
+pub(crate) fn scale_k(d: f32) -> f32 {
     sane_diameter(d) / BASE_DIAMETER
 }
 

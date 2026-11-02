@@ -252,6 +252,13 @@ impl App {
         if let Some(sel) = env("RADIAL_DEMO_FIELD_SELECT") {
             field_state.select(RadialId::new(sel.as_str()));
         }
+        // Начальный сдвиг поля, pt при 480: `RADIAL_DEMO_HEX_PAN=x,y`.
+        if let Some((x, y)) = env("RADIAL_DEMO_HEX_PAN").and_then(|v| {
+            let (x, y) = v.split_once(',')?;
+            Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
+        }) {
+            field_state.pan = egui::vec2(x, y);
+        }
         let perf = Perf::from_env();
         let mut model = Model::new();
         if let Some(p) = env("RADIAL_DEMO_PROFILER").and_then(|v| v.parse::<f32>().ok()) {
@@ -650,11 +657,11 @@ impl App {
             ui.checkbox(&mut self.hex_slots, "слоты сот")
                 .on_hover_text("slots: свободная клетка — «+», нажатие добавляет узел");
             ui.checkbox(&mut self.field_pan, "тяга поля")
-                .on_hover_text("HexField::pan (действует со следующего шага этапа 2)");
+                .on_hover_text("HexField::pan: тяга с пустого места и с сот, двойной клик — домой");
             ui.checkbox(&mut self.field_lens, "лупа")
-                .on_hover_text("HexField::lens (действует со следующего шага этапа 2)");
+                .on_hover_text("HexField::lens: соты под указателем крупнее");
             ui.checkbox(&mut self.field_parallax, "параллакс")
-                .on_hover_text("HexField::parallax (действует со следующего шага этапа 2)");
+                .on_hover_text("HexField::parallax: картинка поля едет к указателю");
             ui.checkbox(&mut self.live, "живой радар")
                 .on_hover_text("Мир HUD перерисовывается каждый кадр, как игра");
         });

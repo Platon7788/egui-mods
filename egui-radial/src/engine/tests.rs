@@ -1447,6 +1447,8 @@ fn free_slot_click_on_disabled_panel_is_swallowed() {
             hub_focusable: false,
             roving: None,
             backdrop: None,
+            pan: None,
+            shift: egui::Vec2::ZERO,
         };
         let mut io = Vec::new();
         let mut hit = false;

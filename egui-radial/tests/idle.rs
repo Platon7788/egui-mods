@@ -1029,6 +1029,10 @@ const A_LENS: f32 = 0.2;
 const HEX_C: Pos2 = Pos2::new(800.0, 420.0);
 /// Сторона клетки поля при 300 pt (`d / (3·√3)` зажата стилем: 34·300/480).
 const HEX_S: f32 = 34.0 * 300.0 / 480.0;
+/// Возврат сдвига поля (R7), с.
+const A_PAN: f32 = 0.5;
+/// Пустое место поля (угол квадрата 300).
+const HEX_AREA: Pos2 = Pos2::new(HEX_C.x - 125.0, HEX_C.y - 125.0);
 
 /// Центр клетки поля `(q, r)`.
 fn hex_cell(q: f32, r: f32) -> Pos2 {
@@ -1038,6 +1042,9 @@ fn hex_cell(q: f32, r: f32) -> Pos2 {
 struct HexScene {
     rig: Rig,
     animate: bool,
+    /// `HexField::pan` (строки тяги включают в подготовке).
+    pan: Cell<bool>,
+    filter: RefCell<String>,
     state: RefCell<RadialState>,
 }
 
@@ -1046,11 +1053,14 @@ impl HexScene {
         Self {
             rig: Rig::new(WIDE).warmed_up(),
             animate,
+            pan: Cell::new(false),
+            filter: RefCell::default(),
             state: RefCell::default(),
         }
     }
 
     fn draw(&self, ui: &mut Ui) {
+        let filter = self.filter.borrow().clone();
         let _ = ui.interact(
             ui.max_rect(),
             Id::unique("idle-hex-world"),
@@ -1065,6 +1075,8 @@ impl HexScene {
             .size(Size::Fixed(300.0))
             .anchor(HEX_C)
             .animate(self.animate)
+            .pan(self.pan.get())
+            .filter(&filter)
             .show_hud(
                 &ctx,
                 Id::unique("idle-hex-layer"),
@@ -1115,6 +1127,47 @@ fn hex_rows() -> Vec<HexRow> {
                 for p in [hex_cell(0.5, 0.0), hex_cell(0.0, 0.0), hex_cell(0.0, 1.0)] {
                     s.to(p);
                 }
+            },
+        },
+        // Тяга поля: сдвиг за рукой без анимации; после отпускания над
+        // площадью возвращается лупа (её 0,2 с).
+        HexRow {
+            name: "pan_drag_release",
+            anim: A_LENS,
+            setup: |s| {
+                s.pan.set(true);
+                s.to(HEX_AREA);
+            },
+            trigger: |s| {
+                let _ = s.frame(ev::press(HEX_AREA, M));
+                for i in 1..=6 {
+                    s.to(HEX_AREA + vec2(5.0 * i as f32, 0.0));
+                }
+                let _ = s.frame(ev::release(HEX_AREA + vec2(30.0, 0.0), M));
+            },
+        },
+        // Двойной клик по площади — возврат сдвига за 0,5 с.
+        HexRow {
+            name: "pan_double_click_home",
+            anim: A_PAN,
+            setup: |s| {
+                s.pan.set(true);
+                s.state.borrow_mut().pan = vec2(60.0, 0.0);
+                s.to(HEX_AREA);
+            },
+            trigger: |s| {
+                let _ = s.frame(ev::click(HEX_AREA, M));
+                let _ = s.frame(ev::click(HEX_AREA, M));
+            },
+        },
+        // Фильтр сдвигает поле к совпадению кольца 3 (0,5 с), и без `pan`.
+        HexRow {
+            name: "filter_shift_field",
+            anim: A_PAN,
+            setup: |s| s.to(pos2(400.0, 300.0)),
+            trigger: |s| {
+                *s.filter.borrow_mut() = "Сота 19".into();
+                let _ = s.frame(vec![]);
             },
         },
     ]

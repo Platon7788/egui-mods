@@ -1,5 +1,6 @@
 //! Строка состояния (спека §7.2, §7.4): название и живая часть внизу
-//! квадрата; если её закрывают чипы нижнего узла — вверху.
+//! квадрата; если её закрывают чипы нижнего узла или соты сдвинутого вниз
+//! поля — вверху.
 
 use std::fmt;
 
@@ -7,9 +8,11 @@ use egui::{Align2, Rect};
 
 use super::text::{TEXT_NO_VALUE, text, text_fmt};
 use super::{EDGE, Scene, TEXT_BACK, TEXT_FREE_SLOT, TEXT_MORE, mul};
+use crate::arrange::HEX_DRAW;
 use crate::engine::controls::ValueText;
 use crate::engine::frame::{StatusLive, StatusTitle, status};
 use crate::geom::{Class, Shape};
+use crate::view::ViewKind;
 
 const TEXT_PICK: &str = "Выберите пункт";
 const TEXT_PICK_HINT: &str = "наведите или нажмите";
@@ -23,6 +26,39 @@ const TEXT_MATCHES_ELSEWHERE: &str = "совпадений на других с�
 /// (pt при 480; типичная подпись, а не вся ширина квадрата).
 const STATUS_HALF_W: f32 = 80.0;
 
+/// Зазор гистерезиса строки состояния поля, pt при 480: вверху она
+/// остаётся, пока соты не отойдут от нижней полосы на столько (без дрожи
+/// туда-обратно, когда тяга ведёт поле у самой границы).
+const STATUS_HYSTERESIS: f32 = 6.0;
+/// √3: ширина шестигранника острием вверх — `√3·S`.
+const SQRT_3: f32 = 1.732_050_8;
+
+/// Полоса строки состояния: внизу (`top = false`) или вверху квадрата,
+/// расширенная на `margin`.
+fn status_band<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    small: f32,
+    big: f32,
+    top: bool,
+    margin: f32,
+) -> Rect {
+    let (k, sq) = (sc.k, sc.inp.square);
+    let h = big * 1.3 + small * 1.3 + 2.0 * k;
+    let half = STATUS_HALF_W * k;
+    let (y0, y1) = if top {
+        let t = sq.top() + 12.0 * k;
+        (t, t + h)
+    } else {
+        let b = sq.bottom() - 12.0 * k;
+        (b - h, b)
+    };
+    Rect::from_min_max(
+        egui::pos2(sc.center.x - half, y0),
+        egui::pos2(sc.center.x + half, y1),
+    )
+    .expand(margin)
+}
+
 /// Чипы (итоговые формы) заходят в полосу строки состояния внизу квадрата.
 fn status_hits_chips<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
@@ -30,23 +66,67 @@ fn status_hits_chips<A>(
     small: f32,
     big: f32,
 ) -> bool {
-    let (k, sq) = (sc.k, sc.inp.square);
-    if sc.frame.chips.is_empty() || !sq.is_finite() {
+    if sc.frame.chips.is_empty() || !sc.inp.square.is_finite() {
         return false;
     }
-    let bottom = sq.bottom() - 12.0 * k;
-    let h = big * 1.3 + small * 1.3 + 2.0 * k;
-    let half = STATUS_HALF_W * k;
-    let band = Rect::from_min_max(
-        egui::pos2(sc.center.x - half, bottom - h),
-        egui::pos2(sc.center.x + half, bottom),
-    );
+    let band = status_band(sc, small, big, false, 0.0);
     chips.iter().any(|s| s.bounds().intersects(band))
 }
 
+/// Нарисованные соты поля (места и заглушки, 93 % клетки, без лупы)
+/// заходят в полосу `band`.
+fn cells_hit(slots: &[crate::arrange::Slot], cells: &[Shape], band: Rect) -> bool {
+    let drawn = |s: &Shape| match *s {
+        Shape::Hex { c, s } => {
+            Rect::from_center_size(c, egui::vec2(SQRT_3 * s, 2.0 * s) * HEX_DRAW)
+        }
+        _ => s.bounds(),
+    };
+    slots
+        .iter()
+        .map(|sl| &sl.shape)
+        .chain(cells)
+        .any(|s| drawn(s).intersects(band))
+}
+
+/// Строка состояния поля сот — вверху (R7: поле сдвинуто вниз, соты легли
+/// на нижнюю полосу, верхняя свободна). С гистерезисом: решение прошлого
+/// кадра `top` держится, пока не станет очевидно другое.
+fn field_status_top<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    cells: &[Shape],
+    small: f32,
+    big: f32,
+    top: &mut bool,
+) -> bool {
+    if sc.inp.view != ViewKind::HexField || !sc.inp.square.is_finite() {
+        *top = false;
+        return false;
+    }
+    let hit =
+        |up: bool, margin: f32| cells_hit(sc.slots, cells, status_band(sc, small, big, up, margin));
+    let bottom_busy = hit(false, 0.0);
+    let top_busy = hit(true, 0.0);
+    *top = if *top {
+        // Вверху: вниз — когда нижняя полоса свободна с запасом или верх
+        // занят, а низ — нет.
+        !(!hit(false, STATUS_HYSTERESIS * sc.k) || (top_busy && !bottom_busy))
+    } else {
+        bottom_busy && !top_busy
+    };
+    *top
+}
+
 /// Строка состояния внизу квадрата (название и живая часть); если её
-/// закрывают чипы нижнего узла — вверху квадрата.
-pub(super) fn paint_status<A>(sc: &Scene<'_, '_, '_, '_, A>, chips: &[Shape], expand: f32) {
+/// закрывают чипы нижнего узла или соты сдвинутого поля (`cells` — заглушки
+/// поля, `top` — решение прошлого кадра) — вверху квадрата.
+pub(super) fn paint_status<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    chips: &[Shape],
+    cells: &[Shape],
+    top: &mut bool,
+    expand: f32,
+) {
     let (p, st, k, sq, tc) = (sc.painter, sc.st, sc.k, sc.inp.square, sc.tc);
     let (title, live) = status_texts(sc);
     let a = expand * sc.fade;
@@ -55,9 +135,11 @@ pub(super) fn paint_status<A>(sc: &Scene<'_, '_, '_, '_, A>, chips: &[Shape], ex
     let big = (14.0 * k).max(10.0);
     let tiny = sc.inp.class == Class::Tiny;
     let (fg, dim) = (mul(st.fg, a), mul(st.fg_dim, a));
-    if status_hits_chips(sc, chips, small, big) {
-        // Чипы нижнего узла легли на строку состояния — она уходит наверх
-        // квадрата (сверху в этот момент свободно: чипы — у одного узла).
+    let field_top = field_status_top(sc, cells, small, big, top);
+    if status_hits_chips(sc, chips, small, big) || field_top {
+        // Чипы нижнего узла или соты сдвинутого вниз поля легли на строку
+        // состояния — она уходит наверх квадрата (сверху в этот момент
+        // свободно: чипы — у одного узла, поле сдвинуто вниз).
         let top = sq.top() + 12.0 * k;
         let top = if top.is_finite() { top } else { 0.0 };
         let at = egui::pos2(sc.center.x, top);

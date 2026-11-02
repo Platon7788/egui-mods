@@ -25,9 +25,26 @@
 //! - Доступность: каждая цель описывается для AccessKit **тем же** виджетом
 //!   (обратный вызов `describe` сразу после `interact`); чипы — в дочернем
 //!   `Ui` с ролью `Group` и родителем-узлом (только при включённом AccessKit).
+//! - Координаты: указатель `InputState` экранный, раскладка — в координатах
+//!   слоя панели; точки указателя переводятся `layer_transform_from_global`
+//!   слоя (HUD под `TSTransform`, спайк С8). `Response::interact_pointer_pos`
+//!   уже в координатах слоя.
+//! - Тяга поля сот (`HexField::pan`, R5, спайк С1–С3, С7, С9): площадь
+//!   `CLICK | DRAG` на квадрат поля — первой, ниже всех целей. Тяга
+//!   начинается с площади, соты, циклического узла или свободного слота
+//!   (не с хаба, чипа, строки списка), когда egui решил тягу (`dragged()`)
+//!   **и** указатель ушёл от точки нажатия дальше
+//!   `InputOptions::max_click_dist`: «тяга по времени» и уход из
+//!   прямоугольника в пределах порога (egui тогда выдаёт ещё и клик) — не
+//!   тяга. Решённая тяга снимает цель нажатия (клика egui уже не даст,
+//!   удержание отменяет `engine::controls`) и наведение. Сдвиг — от точки
+//!   нажатия (`total_drag_delta`). Цель нажатия ищется по раскладке,
+//!   которую пользователь видел (прошлый проход): к точке прибавляется
+//!   смещение раскладки с прошлого кадра `InputOptions::shift`.
 
 use egui::accesskit::{Action, Role};
-use egui::{Id, PointerButton, Pos2, Rect, Sense, Ui, UiBuilder};
+use egui::emath::TSTransform;
+use egui::{Id, PointerButton, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
 
 use crate::arrange::HubKind;
 use crate::geom::Shape;
@@ -70,6 +87,26 @@ pub(crate) fn widget_id(instance: Id, key: TargetKey) -> Id {
     }
 }
 
+/// `Id` площади тяги поля экземпляра `instance`.
+#[must_use]
+pub(crate) fn pan_area_id(instance: Id) -> Id {
+    instance.with("egui-radial.pan")
+}
+
+/// Перевод экранной точки в координаты слоя `ui` (`None` — слой без
+/// преобразования).
+fn from_global(ui: &Ui) -> Option<TSTransform> {
+    ui.ctx().layer_transform_from_global(ui.layer_id())
+}
+
+/// Указатель (`InputState::pointer::hover_pos`) в координатах слоя `ui`.
+#[must_use]
+pub(crate) fn layer_pointer(ui: &Ui) -> Option<Pos2> {
+    let p = ui.input(|i| i.pointer.hover_pos())?;
+    let p = from_global(ui).map_or(p, |t| t * p);
+    p.is_finite().then_some(p)
+}
+
 /// Закреплённое нажатие: виджет, его прямоугольник и цель `resolve` в точке
 /// нажатия (`None` — угол квадрата: поглощено без действия).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,8 +114,16 @@ pub(crate) struct Press {
     widget: Id,
     rect: Rect,
     target: Option<TargetKey>,
-    /// Точка нажатия (половина шага).
+    /// Точка нажатия в координатах слоя (половина шага).
     origin: Option<Pos2>,
+    /// Точка нажатия на экране (сдвиг тяги в кадре отпускания: egui тогда
+    /// уже забыл `press_origin`).
+    origin_screen: Option<Pos2>,
+    /// С этого нажатия можно тянуть поле (площадь, сота, циклический узел,
+    /// свободный слот).
+    pannable: bool,
+    /// Тяга поля решена (R5): цели нет, наведения нет до отпускания.
+    pub(crate) panning: bool,
 }
 
 /// Ввод экземпляра между кадрами.
@@ -99,6 +144,12 @@ impl InputMemory {
     #[must_use]
     pub(crate) fn pressed_target(&self) -> Option<TargetKey> {
         self.press.and_then(|p| p.target)
+    }
+
+    /// Идёт решённая тяга поля (R5).
+    #[must_use]
+    pub(crate) fn panning(&self) -> bool {
+        self.press.is_some_and(|p| p.panning)
     }
 }
 
@@ -121,6 +172,13 @@ pub(crate) struct InputOptions {
     /// всех целей, и поглощает нажатие без действия. Прямоугольник — описанный
     /// около диска квадрат (как у узлов: угол квадрата тоже поглощает).
     pub(crate) backdrop: Option<Rect>,
+    /// Квадрат поля при `HexField::pan(true)` (∩ обрезка): площадь тяги —
+    /// ниже всего, в том числе подложки.
+    pub(crate) pan: Option<Rect>,
+    /// Смещение раскладки этого кадра от прошлого (координаты слоя): цель
+    /// нажатия — `resolve(точка + shift)`, по тому, что видел пользователь
+    /// (спайк С7).
+    pub(crate) shift: Vec2,
 }
 
 /// Итог ввода кадра.
@@ -149,6 +207,17 @@ pub(crate) struct Interactions {
     /// Цели, кликнутые через AccessKit `Click` (не хаб): узлы с удержанием
     /// требуют второго подтверждения (`engine::controls`). Пуст без AccessKit.
     pub(crate) ak_clicks: Vec<TargetKey>,
+    /// Идёт тяга поля (R5): сдвиг от точки нажатия `pan_delta` (координаты
+    /// слоя). В кадре отпускания — ещё раз, с итоговым сдвигом.
+    pub(crate) panning: bool,
+    /// Сдвиг указателя от точки нажатия при тяге (`total_drag_delta`).
+    pub(crate) pan_delta: Vec2,
+    /// Двойной клик по пустому месту площади тяги (поле — домой).
+    pub(crate) pan_home: bool,
+    /// Одиночный клик по пустому месту площади тяги.
+    pub(crate) pan_clicked: bool,
+    /// Указатель над площадью тяги (квадрат поля при `pan(true)`).
+    pub(crate) over_pan: bool,
 }
 
 /// Виджет получил нажатие этого кадра (или клик, если нажатие и отпускание
@@ -162,7 +231,12 @@ impl Interactions {
     /// (`RadialOutput::pointer_over`).
     #[must_use]
     pub(crate) fn pointer_over(&self) -> bool {
-        self.hovered.is_some() || self.pressing || self.over_backdrop || self.over_list
+        self.hovered.is_some()
+            || self.pressing
+            || self.over_backdrop
+            || self.over_list
+            || self.over_pan
+            || self.panning
     }
 
     /// Ключ цели под указателем.
@@ -183,6 +257,8 @@ struct Pass {
     hover_rect: Option<Rect>,
     held: bool,
     pinned_seen: bool,
+    /// egui ведёт тягу закреплённого виджета (`Response::dragged`).
+    press_dragged: bool,
     out: Interactions,
 }
 
@@ -205,8 +281,7 @@ pub(crate) fn register(
     opts: &InputOptions,
     describe: &mut Describe<'_>,
 ) -> Interactions {
-    let hover = ui
-        .input(|i| i.pointer.hover_pos())
+    let hover = layer_pointer(ui)
         .and_then(|p| engine.resolve(p))
         .filter(|&k| !opts.hub_only || k == TargetKey::Hub);
     let mut pass = Pass {
@@ -216,8 +291,28 @@ pub(crate) fn register(
         hover_rect: None,
         held: false,
         pinned_seen: false,
+        press_dragged: false,
         out: Interactions::default(),
     };
+
+    // Площадь тяги поля — самой первой (ниже подложки и целей).
+    if let Some(rect) = opts.pan.filter(|r| r.is_positive()) {
+        let id = pan_area_id(instance);
+        let r = ui.interact(rect, id, node_sense());
+        pass.out.over_pan = r.contains_pointer();
+        pass.out.press_hit |= got_press(&r);
+        pass.out.pan_home = r.double_clicked();
+        pass.out.pan_clicked = r.clicked_by(PointerButton::Primary) && !pass.out.pan_home;
+        let down = r.is_pointer_button_down_on() || r.dragged();
+        pass.held |= down;
+        if down && mem.press.is_none() {
+            mem.press = Some(press_of(ui, id, rect, None, true));
+        }
+        if mem.press.is_some_and(|p| p.widget == id) {
+            pass.pinned_seen = true;
+            pass.press_dragged |= r.dragged();
+        }
+    }
 
     // Подложка — первой: виджеты, зарегистрированные позже, лежат выше.
     if let Some(rect) = opts.backdrop {
@@ -310,7 +405,11 @@ pub(crate) fn register(
     {
         let r = ui.interact(p.rect, p.widget, node_sense());
         pass.held |= r.is_pointer_button_down_on() || r.dragged();
+        pass.press_dragged |= r.dragged();
         pass.out.press_hit |= got_press(&r);
+    }
+    if opts.pan.is_some() {
+        pan(ui, mem, &mut pass);
     }
     if !pass.held {
         mem.press = None;
@@ -329,7 +428,53 @@ pub(crate) fn register(
         pass.out.hovered = Some((key, rect));
     }
     pass.out.pressing = mem.press.is_some();
+    if pass.out.panning {
+        // Пассивный ввод на время тяги (R6, С9): тянущийся виджет egui
+        // наводит — подсветку гасим.
+        pass.out.hovered = None;
+    }
     pass.out
+}
+
+/// Закрепить нажатие этого кадра на виджете `widget`.
+fn press_of(ui: &Ui, widget: Id, rect: Rect, target: Option<TargetKey>, pannable: bool) -> Press {
+    let origin_screen = ui.input(|i| i.pointer.press_origin());
+    let origin = origin_screen.map(|p| from_global(ui).map_or(p, |t| t * p));
+    Press {
+        widget,
+        rect,
+        target,
+        origin,
+        origin_screen,
+        pannable,
+        panning: false,
+    }
+}
+
+/// Решение тяги поля (R5, С1–С3) и её сдвиг. Зовётся после регистрации,
+/// до сброса отпущенного нажатия: в кадре отпускания решённая тяга отдаёт
+/// итоговый сдвиг от сохранённой точки нажатия.
+fn pan(ui: &Ui, mem: &mut InputMemory, pass: &mut Pass) {
+    let Some(p) = mem.press.as_mut() else {
+        return;
+    };
+    let (latest, max_click) = (
+        ui.input(|i| i.pointer.latest_pos()),
+        ui.ctx().options(|o| o.input_options.max_click_dist),
+    );
+    let moved = match (latest, p.origin_screen) {
+        (Some(a), Some(b)) => a - b,
+        _ => Vec2::ZERO,
+    };
+    if !p.panning && p.pannable && pass.held && pass.press_dragged && moved.length() > max_click {
+        p.panning = true;
+        p.target = None;
+    }
+    if p.panning {
+        let scale = from_global(ui).map_or(1.0, |t| t.scaling);
+        pass.out.panning = true;
+        pass.out.pan_delta = moved * scale;
+    }
 }
 
 /// Одна цель: регистрация, закрепление нажатия, фильтр клика, описание для
@@ -393,16 +538,19 @@ fn target(
     let down = r.is_pointer_button_down_on() || r.dragged();
     pass.held |= down;
     if down && mem.press.is_none() {
-        let origin = ui.input(|i| i.pointer.press_origin());
-        mem.press = Some(Press {
-            widget: id,
-            rect,
-            target: resolve_at(engine, opts, origin),
-            origin,
-        });
+        let pannable = matches!(
+            key,
+            TargetKey::Node(_) | TargetKey::Nav | TargetKey::Free(_)
+        );
+        let mut press = press_of(ui, id, rect, None, pannable);
+        press.target = resolve_at(engine, opts, press.origin);
+        mem.press = Some(press);
         // Закреплённый этим кадром виджет уже зарегистрирован: повторно (в
         // корне панели) его не регистрировать — у строки списка другой слой.
         pass.pinned_seen = true;
+    }
+    if mem.press.is_some_and(|p| p.widget == id) {
+        pass.press_dragged |= r.dragged();
     }
 
     let fired = if r.clicked_by(PointerButton::Primary) {
@@ -449,9 +597,10 @@ fn target(
     }
 }
 
-/// Цель по точной форме в точке `p` с учётом «только хаб».
+/// Цель нажатия по точной форме в точке `p` (координаты слоя) с учётом
+/// «только хаб» — по раскладке, которую видел пользователь (`shift`, С7).
 fn resolve_at(engine: &Engine, opts: &InputOptions, p: Option<Pos2>) -> Option<TargetKey> {
-    p.and_then(|p| engine.resolve(p))
+    p.and_then(|p| engine.resolve(p + opts.shift))
         .filter(|&k| !opts.hub_only || k == TargetKey::Hub)
 }
 
@@ -518,6 +667,8 @@ mod tests {
             hub_focusable,
             roving,
             backdrop: None,
+            pan: None,
+            shift: Vec2::ZERO,
         };
         register(ui, None, engine, mem, inst(), &opts, &mut |_, _, _, _| {})
     }

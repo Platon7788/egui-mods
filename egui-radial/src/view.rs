@@ -107,7 +107,6 @@ pub(crate) struct ViewOpts {
     pub(crate) kind: ViewKind,
     /// Свободные слоты (`slots(true)` у сот, R10).
     pub(crate) slots: bool,
-    #[cfg_attr(not(test), expect(dead_code, reason = "тяга поля — Task 9"))]
     pub(crate) pan: bool,
     pub(crate) lens: bool,
     pub(crate) parallax: bool,

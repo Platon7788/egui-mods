@@ -25,9 +25,10 @@ use crate::engine::Engine;
 use crate::engine::a11y::{self, PanelRole};
 use crate::engine::command::Command;
 use crate::engine::controls::{self, ControlsInput, ControlsMemory};
-use crate::engine::frame::{FrameInput, TargetKey};
+use crate::engine::frame::{FrameInput, Target, TargetKey};
 use crate::engine::input::{self, InputMemory, InputOptions};
 use crate::engine::keys::{self, KeyInput, KeyMemory};
+use crate::engine::pan::{self, PanMemory};
 use crate::geom::{self, Class};
 use crate::model::{Focus, Radial};
 use crate::paint::{self, PaintInput, PaintMemory};
@@ -102,6 +103,8 @@ struct Instance {
     keys: KeyMemory,
     controls: ControlsMemory,
     paint: PaintMemory,
+    /// Сдвиг поля сот (показанный, фильтр).
+    pan: PanMemory,
     class: Option<Class>,
     /// Проход, в котором экземпляр уже показан (обнаружение двойников).
     pass: Option<u64>,
@@ -290,6 +293,10 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
 
     /// Регистрация целей в корне панели `pui` с описанием для AccessKit,
     /// фильтр фокуса. Возвращает ввод кадра и «хаб в фокусе».
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "вход ввода — плоские данные кадра"
+    )]
     fn pointer(
         &self,
         pui: &mut Ui,
@@ -297,6 +304,8 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
         inst: &mut Instance,
         kin: &KeyInput,
         backdrop: Option<Rect>,
+        pan: Option<Rect>,
+        shift: Vec2,
     ) -> (input::Interactions, bool) {
         let ctx = self.ctx;
         let hub_focusable = keys::hub_focusable(ctx, kin);
@@ -308,6 +317,8 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
             hub_focusable,
             roving,
             backdrop,
+            pan,
+            shift,
         };
         let describer = a11y::Describer {
             radial: self.radial,
@@ -340,27 +351,47 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
 }
 
 /// Центр лупы поля сот (R3, спайк С8): указатель в координатах слоя панели —
-/// только пока egui наводит **наш** виджет клетки поля (сота, циклический
-/// узел, свободный слот). Чип, хаб, список, перекрытие поля другим слоем
-/// (`Area`, окно, popup — тогда egui не наводит ни одну соту) и выключенная
-/// панель лупу не включают. Хит лупа не видит: регистрация уже прошла.
+/// только пока egui наводит **наш** виджет поля (сота, циклический узел,
+/// свободный слот, пустое место площади тяги) и нет тяги (R6). Чип, хаб,
+/// список, перекрытие поля другим слоем (`Area`, окно, popup — тогда egui не
+/// наводит ни одну соту) и выключенная панель лупу не включают. Хит лупа не
+/// видит: регистрация уже прошла.
 fn lens_pointer(
-    ctx: &Context,
     pui: &Ui,
     opts: ViewOpts,
     live: bool,
     io: &input::Interactions,
 ) -> Option<egui::Pos2> {
-    if opts.kind != ViewKind::HexField || !live {
+    if opts.kind != ViewKind::HexField || !live || io.panning {
         return None;
     }
-    io.hovered_key()
-        .filter(|k| matches!(k, TargetKey::Node(_) | TargetKey::Nav | TargetKey::Free(_)))?;
-    let p = ctx.input(|i| i.pointer.hover_pos())?;
-    let p = ctx
-        .layer_transform_from_global(pui.layer_id())
-        .map_or(p, |t| t * p);
-    p.is_finite().then_some(p)
+    let cell = io
+        .hovered_key()
+        .is_some_and(|k| matches!(k, TargetKey::Node(_) | TargetKey::Nav | TargetKey::Free(_)));
+    if !cell && !(io.hovered.is_none() && io.over_pan) {
+        return None;
+    }
+    input::layer_pointer(pui)
+}
+
+/// Смещение клетки первого совпадения фильтра от центра поля (pt при 480):
+/// сам узел или, если совпал ребёнок, его родитель на поле (R8). `origin` —
+/// центр поля на экране, `k` — масштаб.
+fn first_match_cell<A>(
+    engine: &Engine,
+    radial: &Radial<'_, A>,
+    origin: egui::Pos2,
+    k: f32,
+) -> Option<(crate::model::RadialId, Vec2)> {
+    let frame = engine.frame();
+    let id = frame.first_match?;
+    let slot = |id| match frame.resolve_key(TargetKey::Node(id)) {
+        Some(Target::Slot(i)) => engine.slots().get(i),
+        _ => None,
+    };
+    let s = slot(id).or_else(|| radial.find(id).and_then(|v| v.parent).and_then(slot))?;
+    let c = (s.shape.bounds().center() - origin) / k;
+    (c.x.is_finite() && c.y.is_finite() && k > 0.0).then_some((id, c))
 }
 
 /// Кадр панели в квадрате `place.square`: движок, клавиатура и AccessKit,
@@ -425,6 +456,24 @@ pub(crate) fn panel<A: Clone>(
         .map_or(style.anim_speed, crate::style::sanitize_speed);
     style.anim_secs /= speed;
     style.stagger_ms /= speed;
+    // Сдвиг поля сот (R7): в состоянии — зажатый (мусор → 0), в раскладке —
+    // показанный (анимация возврата); во время тяги — сразу.
+    let field = opts.kind == ViewKind::HexField;
+    let pan_secs = if animation_on(core, &base) {
+        arrange::PAN_SECS / speed
+    } else {
+        0.0
+    };
+    let pan_before = state.pan;
+    let prev_shown = inst.pan.shown;
+    let shown = if field {
+        state.pan = arrange::clamp_pan(state.pan);
+        let dragging = inst.input.panning();
+        pan::shown(&ctx, &mut inst.pan, state.pan, dragging, pan_secs)
+    } else {
+        state.pan
+    };
+    let k = arrange::scale_k(d);
     let params = Params {
         center: square.center(),
         diameter: d,
@@ -432,7 +481,7 @@ pub(crate) fn panel<A: Clone>(
         collapsed: state.collapsed,
         chip_bounds: place.chip_bounds,
         list_bounds: place.list_bounds,
-        pan: state.pan,
+        pan: shown,
         positions: &[],
         hub_class: class == Class::Hub,
     };
@@ -486,6 +535,7 @@ pub(crate) fn panel<A: Clone>(
     };
 
     let roving_before = inst.keys.roving();
+    let roving_at_start = roving_before;
     if place.interactive {
         let mut cmds = Vec::new();
         if inst.engine.list().is_some() && list::lost_focus(&ctx, kin.hub, inst.keys.last_focus()) {
@@ -528,7 +578,18 @@ pub(crate) fn panel<A: Clone>(
             .list()
             .filter(|_| !kin.hub_only)
             .map(|l| list::ui(&ctx, instance, l, parent));
-        (io, focused) = p.pointer(&mut pui, lui.as_ref(), &mut inst, &kin, backdrop);
+        // Площадь тяги — квадрат поля (∩ обрезка) при `pan(true)` (R5).
+        let pan_rect = pan_area(field && opts.pan && !kin.hub_only, &inst.engine, square);
+        let shift = (shown - prev_shown) * k;
+        (io, focused) = p.pointer(
+            &mut pui,
+            lui.as_ref(),
+            &mut inst,
+            &kin,
+            backdrop,
+            pan_rect,
+            shift,
+        );
         // Нажатие «вне» — только то, что не досталось ни одному виджету панели
         // (поглощённое панелью миру не ушло и popup не закрывает).
         let (pressed, primary) = ctx.input(|i| {
@@ -547,11 +608,11 @@ pub(crate) fn panel<A: Clone>(
         // Чипы закрываются нажатием основной кнопкой вне панели (спека §7.5;
         // тот же признак «не досталось ни одному виджету панели», что у
         // popup). Popup закрывается целиком — у него это его правило.
+        // Клик по пустому месту площади тяги — тоже «мимо целей».
         if core.close_chips_on_click_outside
             && enabled
             && !place.hub_closes
-            && primary
-            && !io.press_hit
+            && ((primary && !io.press_hit) || io.pan_clicked)
             && state.open.is_some()
         {
             io.cmds.push(Command::CloseChips);
@@ -570,6 +631,8 @@ pub(crate) fn panel<A: Clone>(
             roving: inst.keys.roving(),
             pressed: inst.input.pressed_target(),
             wheel_step: core.wheel_step,
+            pointer: input::layer_pointer(&pui),
+            panning: io.panning,
         };
         let hold_frame = controls::after_register(
             &ctx,
@@ -591,6 +654,24 @@ pub(crate) fn panel<A: Clone>(
             .filter(|&(k, _)| !list::is_row(&inst.engine, k))
             .map(|(_, r)| r)
             .or(backdrop.filter(|_| io.over_backdrop));
+        if let Some(sq) = pan_rect {
+            // Квадрат поля — нарисованное **каждый кадр** (спайк С5): иначе
+            // колесо над пустым местом площади ушло бы `ScrollArea` мира, а
+            // клик поглощался. Цель за квадратом (чип) — своим прямоугольником.
+            extra.hot_rect = match extra.hot_rect {
+                Some(r) if !sq.contains_rect(r) => Some(r),
+                _ => Some(sq),
+            };
+            // Колесо над квадратом в том же слое (`show`/`show_in`) площадь
+            // не забирает — гасим сами (С6); шаг колесом уже посчитан.
+            if pui.rect_contains_pointer(sq) {
+                ctx.input_mut(|i| {
+                    i.smooth_scroll_delta = Vec2::ZERO;
+                    i.events
+                        .retain(|e| !matches!(e, egui::Event::MouseWheel { .. }));
+                });
+            }
+        }
         extra.pressing_hub = inst.input.pressing_hub();
     } else {
         // Не интерактивна (закрывается): незавершённое нажатие забывается,
@@ -604,6 +685,22 @@ pub(crate) fn panel<A: Clone>(
     if let Some(k) = inst.keys.roving().filter(|&k| Some(k) != roving_before) {
         let _ = inst.engine.scroll_list_to(k);
     }
+    let home = inst.keys.take_home();
+    if field {
+        let mut fp = FieldPan {
+            arr,
+            params: &params,
+            radial,
+            k,
+            prev_shown,
+            secs: pan_secs,
+        };
+        fp.run(&ctx, &mut inst, state, &io, home, focused, roving_at_start);
+    }
+    // Сдвиг изменён панелью (тяга, возврат, фильтр) — приложению кадр.
+    // По битам: `Vec2 ==` с NaN в debug паникует (emath).
+    changed |= state.pan.x.to_bits() != pan_before.x.to_bits()
+        || state.pan.y.to_bits() != pan_before.y.to_bits();
     if changed {
         // Ровно один кадр: приложение до панели видело старое состояние.
         ctx.request_repaint();
@@ -622,7 +719,7 @@ pub(crate) fn panel<A: Clone>(
         .list()
         .filter(|_| !kin.hub_only)
         .map(|l| egui::Painter::new(ctx.clone(), list::layer(instance), l.card));
-    let lens = lens_pointer(&ctx, &pui, opts, enabled && place.interactive, &io);
+    let lens = lens_pointer(&pui, opts, enabled && place.interactive, &io);
     let pin = PaintInput {
         instance,
         style: &style,
@@ -668,4 +765,97 @@ pub(crate) fn panel<A: Clone>(
     // Запись — на место, показ — в реестр окна, попутно уборка ушедших.
     ctx.data_mut(|d| registry::put_back(d, instance, inst, show));
     (out, extra)
+}
+
+/// Квадрат площади тяги поля (`HexField::pan`, R5): квадрат панели ∩
+/// обрезка раскладки; `None` — тяги нет.
+fn pan_area(on: bool, engine: &Engine, square: Rect) -> Option<Rect> {
+    if !on {
+        return None;
+    }
+    let r = engine.clip().map_or(square, |c| c.intersect(square));
+    r.is_positive().then_some(r)
+}
+
+/// Сдвиг поля сот после ввода кадра (R7, R8): тяга за рукой, возврат
+/// двойным кликом и Home, сдвиг фильтром, клетка roving — в кадр;
+/// показанный сдвиг и перекладка мест в том же кадре.
+struct FieldPan<'p, 'r, A> {
+    arr: &'static dyn Arrangement,
+    params: &'p Params<'p>,
+    radial: &'p Radial<'r, A>,
+    k: f32,
+    prev_shown: Vec2,
+    secs: f32,
+}
+
+impl<A> FieldPan<'_, '_, A> {
+    #[expect(clippy::too_many_arguments, reason = "вход кадра — плоские данные")]
+    fn run(
+        &mut self,
+        ctx: &Context,
+        inst: &mut Instance,
+        state: &mut RadialState,
+        io: &input::Interactions,
+        home: bool,
+        focused: bool,
+        roving_at_start: Option<TargetKey>,
+    ) {
+        let p = self.params;
+        let mem = &mut inst.pan;
+        // Тяга — от точки нажатия (С2): сдвиг, который пользователь видел
+        // в кадре нажатия, плюс путь руки.
+        if io.pressing && mem.at_press.is_none() {
+            mem.at_press = Some(self.prev_shown);
+        }
+        if io.panning
+            && let Some(at) = mem.at_press
+        {
+            state.pan = arrange::clamp_pan(at + io.pan_delta / self.k);
+        }
+        if !io.pressing {
+            mem.at_press = None;
+        }
+        if io.pan_home || home {
+            state.pan = Vec2::ZERO;
+            mem.filter_pan = None;
+        }
+        let origin = p.center + p.pan * self.k;
+        let fm = first_match_cell(&inst.engine, self.radial, origin, self.k);
+        let frame = inst.engine.frame();
+        let _ = pan::filter_shift(
+            mem,
+            fm,
+            frame.filter_active,
+            io.panning || inst.input.panning(),
+            &mut state.pan,
+        );
+        // Клавиатура увела roving на клетку за краем квадрата — подвинуть
+        // поле ровно настолько, чтобы она была видна целиком (к нулю).
+        if let Some(rect) = inst
+            .keys
+            .roving()
+            .filter(|&r| focused && Some(r) != roving_at_start && !io.panning)
+            .and_then(|r| match frame.resolve_key(r) {
+                Some(Target::Slot(i)) => inst.engine.slots().get(i),
+                _ => None,
+            })
+            .map(|s| s.shape.bounds())
+            && let Some(view) = inst.engine.clip()
+        {
+            let at_target = rect.translate((state.pan - p.pan) * self.k);
+            state.pan = pan::reveal(state.pan, at_target, view, self.k);
+        }
+        state.pan = arrange::clamp_pan(state.pan);
+        let shown = pan::shown(ctx, mem, state.pan, io.panning, self.secs);
+        if shown != p.pan {
+            inst.engine.relayout(
+                self.arr,
+                &Params {
+                    pan: shown,
+                    ..*self.params
+                },
+            );
+        }
+    }
 }

@@ -78,6 +78,8 @@ pub(crate) struct KeyMemory {
     /// Roving после последней ↑/↓: столбец действует, пока roving не сменили
     /// иначе (←/→/Home/End, AccessKit, пропажа цели, Esc, клик).
     column_at: Option<TargetKey>,
+    /// В этом кадре нажата Home (поле сот возвращает сдвиг к нулю, R9).
+    home: bool,
 }
 
 impl KeyMemory {
@@ -89,6 +91,11 @@ impl KeyMemory {
     /// Виджет в фокусе в конце прошлого кадра панели.
     pub(crate) fn last_focus(&self) -> Option<Id> {
         self.last_focus
+    }
+
+    /// Home в этом кадре (сбрасывает признак).
+    pub(crate) fn take_home(&mut self) -> bool {
+        std::mem::take(&mut self.home)
     }
 
     /// Второй Esc в этом кадре (сбрасывает признак).
@@ -236,6 +243,7 @@ pub(crate) fn before<A>(
 ) {
     mem.into_chips = None;
     mem.escaped = false;
+    mem.home = false;
     if !inp.enabled {
         return;
     }
@@ -304,6 +312,9 @@ pub(crate) fn before<A>(
             cmds.push(Command::Step { target: k, delta });
             mem.forget_column();
             continue;
+        }
+        if n > 0 && dir == Dir::Home {
+            mem.home = true;
         }
         for _ in 0..n {
             let hint = if matches!(dir, Dir::Up | Dir::Down) {

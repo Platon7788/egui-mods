@@ -135,6 +135,8 @@ pub(crate) struct PaintMemory {
     texts: TextCache,
     /// Сотовые виды: переиспользуемый путь тесселятора (R15).
     hex: hex::HexPaint,
+    /// Строка состояния поля сот — вверху (гистерезис, `paint::status`).
+    status_top: bool,
 }
 
 /// Вход рисования.
@@ -481,7 +483,13 @@ pub(crate) fn paint<A>(
             } else {
                 engine.chip_shapes()
             };
-            status::paint_status(&sc, chips, t.expand);
+            status::paint_status(
+                &sc,
+                chips,
+                engine.placeholders(),
+                &mut mem.status_top,
+                t.expand,
+            );
         }
     }
     mem.texts = tc.into_inner();
