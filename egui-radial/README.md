@@ -256,8 +256,12 @@ undone. A click on the empty part closes chips; a drag does not.
 
 **Ignored by `HexField`:** there is no hub, so `collapsed`, `movable` and
 `pinning` do nothing (also in the `Hub` size class). Keyboard entry is an
-invisible Tab stop on the centre cell that has no pointer hit area (the mouse
-never sees it; Tab, Enter, Space and AccessKit work). A collapsed HUD
+invisible focus anchor on the centre cell: `Sense::focusable_noninteractive()`
+with an empty hit rectangle, so the mouse never sees it and egui makes no fake
+click from it; Tab focuses it, Enter/Space act on the roving cell exactly once
+(including `hold_to_confirm`), AccessKit offers `Focus` but no `Click`. This
+relies on egui 0.37 behaviour; `tests/hex.rs::hexfield_focus_anchor_compat` is
+the first test to check after an egui upgrade. A collapsed HUD
 occupies the layout hub of its view. The `Hub` size class draws one hexagonal
 hub button (`HubClicked`). The field is clipped to the square: a cell outside
 it is neither drawn nor registered.
@@ -477,10 +481,14 @@ does not flicker at a boundary. Selection and page survive a class change.
   they are the engine's own chip targets registered in the list layer: focus,
   AccessKit (a `Menu` under the open node, rows are menu items; up to 64 rows
   are all in the tree), hold and wheel are shared with chips. The list closes
-  like chips (press outside, Esc with panel focus, page change) and also on Esc
-  when nothing has keyboard focus, on `WindowFocused(false)` and when keyboard
-  focus moves from the panel to another widget; it closes instantly, like a
-  menu, and opens with a stagger of the visible rows. No builder is needed.
+  like chips (press outside, Esc with panel focus, page change), on
+  `WindowFocused(false)` and when keyboard focus moves from the panel to another
+  widget; it closes instantly, like a menu, and opens with a stagger of the
+  visible rows. No builder is needed. An open list does **not** claim Esc: while
+  the panel has no keyboard focus (always with `Focus::Off`, the HUD default)
+  Esc stays with the world, so a game's Esc keeps working. If your app wants a
+  menu-like Esc without focus, do it yourself:
+  `if esc && out.class == Class::Tiny { state.set_open(None) }`.
 - Pages: with more nodes than `capacity` (default 8) the ring shows
   `capacity - 1` nodes plus one cycling node ("More" / "Back to start").
   `RadialEvent::PageChanged` reports changes.
@@ -501,7 +509,9 @@ does not flicker at a boundary. Selection and page survive a class change.
 - `Focus::Manual` (default for `show_popup`): focus only on
   `Orbit::request_focus(true)`, passed in the frame of an app shortcut.
 - `Focus::Off` (default for `show_hud`): the panel never takes focus and gives
-  it back after a click.
+  it back after a click. It never claims Esc either (not even with open chips
+  or a `Tiny` list, nor in the frame the mode switches to `Off`); only
+  `show_popup` keeps its own rule and closes on Esc without focus.
 
 **Why a HUD uses `Focus::Off`:** while any widget has egui focus,
 `egui_wants_keyboard_input()` is `true` and a game stops receiving WASD; arrows
@@ -603,7 +613,12 @@ dragged farther than `unpin_distance` (40 pt; raised to at least
 `threshold + pin::UNPIN_HYSTERESIS` so the magnet cannot pull a just-unpinned
 panel back to the same anchor); `Pinning::Grid { step }` snaps
 the square's corner to a grid. `Orbit::dock_request_key(Some(shortcut))` sends
-`DockRequested` (the app picks the slot and switches to `show`). Ghosts and the
+`DockRequested` (the app picks the slot and switches to `show`). A ghost has
+the shape of the view's own layout: `Orbit` - the hub circle (plus the outer
+circle of the nodes when expanded), `HexOrbit` - the drawn hexagonal hub card
+(plus, when expanded, a flat-top hexagon around its 12 cells); a collapsed HUD's
+ghost is exactly its footprint. The outline is one physical pixel and its
+anti-aliased outer edge is the edge of the shape. Ghosts and the
 magnet exist only during a drag and never request frames. The pure geometry is
 public in `egui_radial::pin`.
 
@@ -687,9 +702,15 @@ checks for panics, non-finite shapes and growth of live memory.
   is not affected.
 - **One-frame lag.** egui hit-tests with the rectangles of the *previous* pass.
   `ctx.is_pointer_over_egui()` can lag one frame after a pointer jump or a
-  layout change; the panel registers every visible node as a separate widget so
-  a click on the first frame of a press still lands, but prefer
-  `RadialOutput::pointer_over` over polling the context.
+  layout change, and read **before** the panel is called it cannot be fixed
+  from inside the crate; the panel registers every visible node as a separate
+  widget so a click on the first frame of a press still lands. Decide "panel or
+  world" with `RadialOutput::pointer_over` and handle the world's input
+  **after** the panels' UI (see `docs/RADIAL-INTEGRATION.md`).
+- **Idle needs a quiet app.** Rewriting the state with garbage every frame is
+  fine (one sync frame, then idle - the panel compares *effective* states), but
+  an app that changes valid state every frame or requests repaints itself is
+  not idle; the crate only guarantees it has no loop of its own.
 - **Touch is not claimed.** Taps are known to work on the first frame because
   every node is registered, but touch has not been tested on a device and is not
   part of the contract.
@@ -700,11 +721,10 @@ checks for panics, non-finite shapes and growth of live memory.
   (`animate_bool`/`animate_value`, a few dozen bytes per animated id) and the
   `Areas` entry of every HUD/popup/list layer forever, with no API to drop
   them. A fresh `hud_id` per session therefore still leaks a small fixed amount
-  inside egui; reuse ids where possible.
+  inside egui; give panels stable ids.
 - Stages 3-4 views (`Fan`, `Wheel`) are not implemented yet.
 - Honeycomb views (see [their section](#honeycomb-views-hexorbit-and-hexfield)):
-  pinning ghosts of a collapsed `HexOrbit` HUD are drawn as circles of the hub
-  size (stage 3, together with `Fan`); a hovered placeholder costs one
+  a hovered placeholder costs one
   allocation per frame with `lens(false)`; with `pan(true)` hovering the empty
   part of the square shifts the field by up to ~14 pt (lens and parallax work
   over the whole square) and the parallax stays on while dragging; the `Tiny`
