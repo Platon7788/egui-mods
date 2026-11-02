@@ -49,6 +49,19 @@ pub(super) struct HudMemory {
     moving: bool,
     /// Тяга решилась (призраки, «указатель над панелью»).
     dragging: bool,
+    /// Перелёт центра между положениями покоя (A3: локальный флаг).
+    glide: crate::anim::Flip,
+}
+
+impl HudMemory {
+    /// Тяги нет: захват и признаки тяги — к началу (перелёт центра идёт
+    /// дальше).
+    fn end_drag(&mut self) {
+        *self = Self {
+            glide: self.glide,
+            ..Self::default()
+        };
+    }
 }
 
 /// `Id` памяти HUD экземпляра `instance`.
@@ -137,7 +150,12 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
     } else {
         0.0
     };
-    let g = ctx.animate_bool_with_time(mem_id.with("glide"), expanded, glide_secs);
+    let (now, sdt) = ctx.input(|i| (i.time, i.stable_dt));
+    let g = hm.glide.get(expanded, now, sdt, glide_secs);
+    if 0.0 < g && g < 1.0 {
+        ctx.request_repaint();
+    }
+    let g = crate::anim::linear(g, expanded);
     let rest = if hm.grab.is_some() || g == f32::from(u8::from(expanded)) {
         rest_for(fd)
     } else {
@@ -279,7 +297,7 @@ fn drag(
         ..Drag::default()
     };
     let Some(grab) = hm.grab.filter(|_| movable) else {
-        *hm = HudMemory::default();
+        hm.end_drag();
         return out;
     };
     let (down, deciding, pos) = ctx.input(|i| {
@@ -357,7 +375,7 @@ fn drag(
             }
         }
         out.active = false;
-        *hm = HudMemory::default();
+        hm.end_drag();
     }
     out
 }

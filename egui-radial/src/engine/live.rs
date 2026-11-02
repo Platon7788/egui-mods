@@ -13,9 +13,9 @@
 //!   встрече узла и после «значения нет» (`None` → `Some`) значение
 //!   рисуется сразу, без развёртки от нуля;
 //! - бейдж — смена бейджа (число, вид, появление) у уже виденного узла
-//!   запускает одно затухающее значение «подпрыгивания» `1 → 0`
-//!   (`animate_value_with_time`); пока оно не дошло до нуля, кадры просит
-//!   egui, потом — ни одного.
+//!   запускает одно затухающее значение «подпрыгивания» `1 → 0` (локальный
+//!   переход записи, A3: закон `animate_value_with_time`); пока оно не дошло
+//!   до нуля, кадры просит запись, потом — ни одного.
 //!
 //! Таймеров и пульсаций нет: неизменные данные — ноль кадров. Сравнение
 //! идёт только у нарисованного: узел на другой странице, под фильтром или в
@@ -23,8 +23,10 @@
 //! время значение анимируется от того, что пользователь видел последним.
 //! Записи узлов, которых в модели больше нет, вычищаются при росте буфера.
 
+use egui::Context;
 use egui::emath::easing;
-use egui::{Context, Id};
+
+use crate::anim;
 
 use crate::model::{Badge, Radial, RadialId};
 
@@ -76,8 +78,10 @@ struct Entry {
     /// Цель кольца (с поправкой на `RING_EPS`).
     ring: Option<f32>,
     badge: Option<Badge>,
-    /// Идёт «подпрыгивание» бейджа (анимация ещё не дошла до нуля).
+    /// Идёт «подпрыгивание» бейджа (анимация ещё не дошла до нуля) и само
+    /// значение `1 → 0`.
     bumping: bool,
+    bump: anim::Tween,
     /// Развёртка кольца к цели: откуда, начало (`input.time`), длительность;
     /// `None` — стоит на цели.
     sweep: Option<Sweep>,
@@ -130,17 +134,12 @@ pub(crate) struct Live {
     pub(crate) bump: f32,
 }
 
-fn bump_id(instance: Id, key: LiveKey) -> Id {
-    instance.with(("egui-radial.live.bump", key))
-}
-
 impl LiveMemory {
     /// Элемент `key` нарисован с данными `ring`/`badge`: сравнить с прошлым
     /// увиденным и вернуть значения кадра.
     pub(crate) fn see(
         &mut self,
         ctx: &Context,
-        instance: Id,
         key: LiveKey,
         ring: Option<f32>,
         badge: Option<Badge>,
@@ -156,6 +155,7 @@ impl LiveMemory {
                         ring: None,
                         badge: None,
                         bumping: false,
+                        bump: anim::Tween::default(),
                         sweep: None,
                     },
                 );
@@ -164,7 +164,7 @@ impl LiveMemory {
         };
         let e = &mut self.entries[i];
 
-        let now = ctx.input(|i| i.time);
+        let (now, pdt) = ctx.input(|i| (i.time, i.predicted_dt));
         let ring = ring.filter(|v| v.is_finite()).map(|v| {
             match e.ring {
                 // Первая встреча или «значения не было»: сразу итоговое.
@@ -210,18 +210,21 @@ impl LiveMemory {
         // Сравнивается видимое: `Count(150)` и `Count(151)` оба «99+».
         let changed = !first && badge.is_some() && shown(badge) != shown(e.badge);
         e.badge = badge;
-        let bid = bump_id(instance, key);
         let bump = if changed && times.bump > 0.0 {
             e.bumping = true;
-            let _ = ctx.animate_value_with_time(bid, 1.0, 0.0);
-            ctx.animate_value_with_time(bid, 0.0, times.bump)
+            e.bump.restart(1.0, 0.0, now);
+            e.bump.get(now, pdt, times.bump)
         } else if e.bumping {
-            let b = ctx.animate_value_with_time(bid, 0.0, times.bump);
+            let b = e.bump.get(now, pdt, times.bump);
             e.bumping = b > 0.0;
             b
         } else {
             0.0
         };
+        if bump != 0.0 {
+            // Кадры — только пока бейдж «подпрыгивает».
+            ctx.request_repaint();
+        }
         Live {
             ring,
             bump: if badge.is_some() { bump } else { 0.0 },
@@ -309,13 +312,12 @@ mod tests {
             ring: 1.2,
             bump: 0.0,
         };
-        let id = Id::unique("live-retarget");
         let k = LiveKey::Hub;
         let mut see = |v: f32| {
             let mut out = 0.0;
             let fo = rig.frame(vec![], |ui| {
                 out = m
-                    .see(ui.ctx(), id, k, Some(v), None, t)
+                    .see(ui.ctx(), k, Some(v), None, t)
                     .ring
                     .unwrap_or(f32::NAN);
             });
@@ -374,12 +376,11 @@ mod tests {
             ring: 0.3,
             bump: 0.3,
         };
-        let id = Id::unique("live-test");
         let k = LiveKey::Hub;
-        let _ = m.see(&ctx, id, k, None, Some(Badge::Count(150)), t);
-        let l = m.see(&ctx, id, k, None, Some(Badge::Count(151)), t);
+        let _ = m.see(&ctx, k, None, Some(Badge::Count(150)), t);
+        let l = m.see(&ctx, k, None, Some(Badge::Count(151)), t);
         assert_eq!(l.bump, 0.0, "оба «99+» — без подпрыгивания");
-        let l = m.see(&ctx, id, k, None, Some(Badge::Count(5)), t);
+        let l = m.see(&ctx, k, None, Some(Badge::Count(5)), t);
         assert!(l.bump > 0.0, "видимое изменилось — подпрыгивание");
     }
 
@@ -393,6 +394,7 @@ mod tests {
                 ring: None,
                 badge: None,
                 bumping: false,
+                bump: anim::Tween::default(),
                 sweep: None,
             });
         }
@@ -401,6 +403,7 @@ mod tests {
             ring: None,
             badge: None,
             bumping: false,
+            bump: anim::Tween::default(),
             sweep: None,
         });
         m.entries.insert(
@@ -410,6 +413,7 @@ mod tests {
                 ring: None,
                 badge: None,
                 bumping: false,
+                bump: anim::Tween::default(),
                 sweep: None,
             },
         );

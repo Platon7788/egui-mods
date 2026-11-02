@@ -166,6 +166,9 @@ pub(crate) struct HexPaint {
     order: Vec<(f32, u16)>,
     /// Последний центр лупы: пока лупа гаснет, указатель уже не над полем.
     lens_at: Option<Pos2>,
+    /// Сила лупы и параллакса (A3: локальные флаги, `ease-out`).
+    lens: crate::anim::Flip,
+    parallax: crate::anim::Flip,
 }
 
 /// Меш `i` пула, пустой и с прежней ёмкостью (см. [`HexPaint::meshes`]).
@@ -257,11 +260,11 @@ pub(crate) fn field_lens(
     hp: &mut HexPaint,
     engine: &Engine,
 ) -> FieldLens {
-    let id = inp.instance.with("egui-radial.lens");
-    let id_par = inp.instance.with("egui-radial.parallax");
+    let (now, sdt) = ctx.input(|i| (i.time, i.stable_dt));
     if !(inp.lens_on || inp.parallax_on) {
-        let _ = ctx.animate_bool_with_time(id, false, 0.0);
-        let _ = ctx.animate_bool_with_time(id_par, false, 0.0);
+        // Выключены — ноль без хода и без вычислений.
+        hp.lens.set(false, now);
+        hp.parallax.set(false, now);
         hp.lens_at = None;
         return FieldLens::NONE;
     }
@@ -274,9 +277,15 @@ pub(crate) fn field_lens(
     } else {
         0.0
     };
-    let s = ctx.animate_bool_with_time_and_easing(id, inp.lens.is_some(), secs, easing::cubic_out);
-    let sp =
-        ctx.animate_bool_with_time_and_easing(id_par, at_now.is_some(), secs, easing::cubic_out);
+    let flip = |f: &mut crate::anim::Flip, on: bool| {
+        let v = f.get(on, now, sdt, secs);
+        if 0.0 < v && v < 1.0 {
+            ctx.request_repaint();
+        }
+        crate::anim::eased(v, on, easing::cubic_out)
+    };
+    let s = flip(&mut hp.lens, inp.lens.is_some());
+    let sp = flip(&mut hp.parallax, at_now.is_some());
     match hp.lens_at {
         Some(at) if s > 0.0 || sp > 0.0 => {
             let (origin, reach) = field_extent(engine, inp.square.center());
@@ -758,14 +767,7 @@ fn paint_hub_hex<A>(
         return;
     }
     let hub = sc.inp.hub;
-    let hl = lm.see(
-        ctx,
-        sc.inp.instance,
-        LiveKey::Hub,
-        hub.progress,
-        hub.badge,
-        lt,
-    );
+    let hl = lm.see(ctx, LiveKey::Hub, hub.progress, hub.badge, lt);
     let e = if hub_class { 0.0 } else { t.expand };
     if sc.inp.expand.is_some() && !hub_class && t.expand < 1.0 {
         // Popup появляется и исчезает целиком: карточка — вместе с раскрытием.
@@ -1072,7 +1074,6 @@ fn paint_cells<A>(
             Some(match data_of(item) {
                 Some(d) => lm.see(
                     ctx,
-                    sc.inp.instance,
                     LiveKey::Node(d.id()),
                     super::chip::ring_of(d),
                     d.badge(),

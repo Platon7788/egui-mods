@@ -2,13 +2,14 @@
 //! раскрытия, вылета страницы и вылета/закрытия чипов — для рисования,
 //! регистрации виджетов, разрешения нажатия, удержания и AccessKit.
 //!
-//! - [`timing`] — доли анимаций кадра из `animate_*` контекста (раскрытие —
-//!   `animate_bool`, страница — своё значение с перезапуском при смене
-//!   страницы; открытие чипов — локальный переход `anim::Tween`, A2).
-//!   Кадр размещения зовёт её дважды:
-//!   до регистрации (кадр движка до команд указателя) и в рисовании (после
-//!   них); перезапуск, уже сделанный в этом проходе, второй вызов не
-//!   повторяет и значение не перечитывает — оба вызова видят одно время.
+//! - [`timing`] — доли анимаций кадра из локальных переходов экземпляра
+//!   (A3: записи `animate_*` контекста egui не освобождает): раскрытие —
+//!   флаг `anim::Flip` (закон `animate_bool`), страница и открытие чипов —
+//!   `anim::Tween` (закон `animate_value`) с перезапуском при смене
+//!   страницы или раскрытого узла. Кадр размещения зовёт её дважды: до
+//!   регистрации (кадр движка до команд указателя) и в рисовании (после
+//!   них); значение — функция времени прохода, оба вызова видят одно, а
+//!   смена цели раскрытия командой этого прохода идёт с этого же кадра.
 //! - [`slot_pose`] / [`chip_pose`] — чистые функции позы цели: форма
 //!   попадания в полёте (центр по пружине `q(u) = 1 + 3(u−1)³ + 2(u−1)²`,
 //!   масштаб `0,2 + 0,8·q` у узла), доля появления `p`. Цель **показана**,
@@ -26,7 +27,7 @@
 //!   отдельно (`Frame::resolve_key`).
 
 use egui::emath::easing;
-use egui::{Id, Pos2, Rect, Vec2};
+use egui::{Pos2, Rect, Vec2};
 
 use crate::anim;
 use crate::arrange::{LIST_ROW_GAP, LIST_ROW_H, ListLayout};
@@ -114,7 +115,6 @@ impl Timing {
 /// Вход [`timing`] (то, что известно до регистрации).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TimingInput<'s> {
-    pub(crate) instance: Id,
     /// Стиль под диаметр, времена уже поделены на скорость.
     pub(crate) style: &'s RadialStyle,
     pub(crate) view: ViewKind,
@@ -134,35 +134,19 @@ pub(crate) struct TimingMemory {
     /// прошлом вызове.
     chips: anim::Tween,
     chips_secs: f32,
-    /// Страница, для которой запущен вылет узлов.
+    /// Раскрытие (A3).
+    expand: anim::Flip,
+    /// Страница, для которой запущен вылет узлов, и сам вылет.
     page: Option<usize>,
-    /// Значения, уже прочитанные (или перезапущенные) в этом проходе.
-    /// Повторный вызов в том же проходе берёт их, а не перечитывает анимацию:
-    /// `animate_value` сразу после перезапуска дал бы долю на полкадра
-    /// дальше — раскладка регистрации и рисования разошлись бы; перезапуск
-    /// по смене страницы делается и поверх них.
-    restarts: Restarts,
+    page_fly: anim::Tween,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Restarts {
-    pass: u64,
-    /// Цель и доля раскрытия, прочитанные в этом проходе.
-    expand: Option<(bool, f32)>,
-    page: Option<f32>,
-}
-
-/// `Id` анимации раскрытия экземпляра (popup сбрасывает её при открытии).
-#[must_use]
-pub(crate) fn expand_id(instance: Id) -> Id {
-    instance.with("egui-radial.expand")
-}
-
-/// Начать значение анимации `id` с `from` (нулевое время — без кадра) и
-/// вести к `to` за `secs`. Возвращает текущее значение.
-fn restart(ctx: &egui::Context, id: Id, from: f32, to: f32, secs: f32) -> f32 {
-    let _ = ctx.animate_value_with_time(id, from, 0.0);
-    ctx.animate_value_with_time(id, to, secs)
+impl TimingMemory {
+    /// Раскрытие — сразу в ноль без хода (popup: каждое открытие проигрывает
+    /// анимацию заново).
+    pub(crate) fn reset_expand(&mut self, now: f64) {
+        self.expand.set(false, now);
+    }
 }
 
 /// Строк списка, видимых одновременно (с частично видимыми по краям).
@@ -186,13 +170,7 @@ pub(crate) fn timing(
     mem: &mut TimingMemory,
 ) -> Timing {
     let st = inp.style;
-    let pass = ctx.cumulative_pass_nr();
-    if mem.restarts.pass != pass {
-        mem.restarts = Restarts {
-            pass,
-            ..Restarts::default()
-        };
-    }
+    let (now, pdt, sdt) = ctx.input(|i| (i.time, i.predicted_dt, i.stable_dt));
     let secs = |s: f32| if inp.animate { s } else { 0.0 };
     let n = frame.items.len().min(slots);
     let a = st.anim_secs;
@@ -207,37 +185,31 @@ pub(crate) fn timing(
     let ring_secs = a * RING_K;
     let total = node_span.max(ring_secs);
     let target = inp.expand.unwrap_or(!frame.collapsed);
-    let expand = match mem.restarts.expand {
-        _ if inp.class == Class::Hub => 0.0,
-        // Уже прочитано в этом проходе с той же целью: `animate_bool` второй
-        // раз не зовётся — в первом проходе экземпляра повторный вызов просит
-        // лишний кадр (измерено: `idle_after_expand_animation_finishes`), а
-        // значение за нулевое время то же.
-        Some((t, v)) if t == target => v,
-        // Цель сменила команда указателя этого прохода: при анимации значение
-        // за нулевое время то же (ход начнётся со следующего прохода), без
-        // анимации — сразу цель (итог в том же кадре).
-        _ => {
-            let v = ctx.animate_bool_with_time(expand_id(inp.instance), target, secs(total));
-            mem.restarts.expand = Some((target, v));
-            v
+    // Цель сменила команда указателя этого прохода — шаг этого же прохода
+    // уже в новую сторону (`anim::Flip`); без анимации — сразу цель.
+    let expand = if inp.class == Class::Hub {
+        0.0
+    } else {
+        let v = mem.expand.get(target, now, sdt, secs(total));
+        if 0.0 < v && v < 1.0 {
+            ctx.request_repaint();
         }
+        anim::linear(v, target)
     };
     let tt = expand * total;
 
     // Смена страницы: узлы новой страницы вылетают заново той же ступенькой.
-    let page_id = inp.instance.with("egui-radial.page");
-    let page = if mem.page.is_some_and(|p| p != frame.page) {
-        let v = restart(ctx, page_id, 0.0, 1.0, secs(node_span));
-        mem.restarts.page = Some(v);
-        v
-    } else if let Some(v) = mem.restarts.page {
-        v
-    } else {
-        let v = ctx.animate_value_with_time(page_id, 1.0, secs(node_span));
-        mem.restarts.page = Some(v);
-        v
-    };
+    // Первый показ — без вылета.
+    if mem.page.is_none() {
+        mem.page_fly = anim::Tween::at(1.0);
+    }
+    if mem.page.is_some_and(|p| p != frame.page) {
+        mem.page_fly.restart(0.0, 1.0, now);
+    }
+    let page = mem.page_fly.get(now, pdt, secs(node_span));
+    if page != mem.page_fly.target() {
+        ctx.request_repaint();
+    }
     mem.page = Some(frame.page);
 
     // Чипы: открытие раскрытого и закрытие прошлого — свои значения.
@@ -250,7 +222,6 @@ pub(crate) fn timing(
         frame.chips.len().min(visible_rows(l))
     }));
     let open_secs = secs(open_span);
-    let (now, pdt) = ctx.input(|i| (i.time, i.predicted_dt));
     // Значение прежнего перехода в момент `now` — до перезапуска (A2).
     let depart = mem.chips.get(now, pdt, mem.chips_secs);
     if frame.open != mem.chip_parent {

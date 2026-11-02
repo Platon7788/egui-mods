@@ -12,9 +12,11 @@
 //! приглушённое — 26 % непрозрачности; `fill_opacity` — только фоны
 //! (подложка, узлы, хаб, чипы), не значки, текст, контуры и бейджи.
 //!
-//! Анимация — на `animate_*` контекста (кадры просит сам egui и только пока
-//! значение не дошло до цели):
-//! - раскрытие — один `animate_bool_with_time` на `!collapsed`; кольцо, узлы
+//! Анимация — локальные переходы экземпляра (A3, `anim::Tween` — закон
+//! `animate_value`, `anim::Flip` — закон `animate_bool` egui 0.37; записей в
+//! `AnimationManager` контекста нет: их egui не освобождает). Кадры просит
+//! переход и только пока значение не дошло до цели:
+//! - раскрытие — один флаг на `!collapsed`; кольцо, узлы
 //!   (`anim::stagger` + пружина `anim::spring_overshoot_with`) и хаб берут
 //!   свою долю из него;
 //! - смена страницы — свой прогресс 0 → 1 (сброс с нулевым временем при
@@ -47,7 +49,7 @@ mod text;
 
 use egui::emath::easing;
 use egui::epaint::{CircleShape, PathShape};
-use egui::{Color32, Id, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, vec2};
+use egui::{Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Ui, vec2};
 
 use crate::anim;
 use crate::arrange::{BASE_DIAMETER, Slot};
@@ -114,8 +116,11 @@ impl Comet {
 pub(crate) struct PaintMemory {
     /// Анимации раскрытия, страницы и чипов (`crate::present`).
     pub(crate) timing: TimingMemory,
-    /// Перелёт кометы.
+    /// Перелёт кометы: углы, доля перелёта и видимость (A3: локальные
+    /// переходы).
     comet: Option<Comet>,
+    comet_k: anim::Tween,
+    comet_vis: anim::Flip,
     /// Комета полностью погасла в прошлом кадре (выбранного нет на странице).
     comet_hidden: bool,
     /// Живые значения: последнее увиденное у узлов и хаба.
@@ -131,7 +136,6 @@ pub(crate) struct PaintMemory {
 /// Вход рисования.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct PaintInput<'s, 'h> {
-    pub(crate) instance: Id,
     /// Стиль, уже приведённый `arrange::scaled_style` к диаметру.
     pub(crate) style: &'s RadialStyle,
     /// Стиль списка детей класса `Tiny` (масштаб 1); `None` — списка нет.
@@ -405,9 +409,7 @@ pub(crate) fn paint<A>(
     {
         let turn = if hub_class { 0.0 } else { t.expand };
         let hub = inp.hub;
-        let hl = mem
-            .live
-            .see(ctx, inp.instance, LiveKey::Hub, hub.progress, hub.badge, lt);
+        let hl = mem.live.see(ctx, LiveKey::Hub, hub.progress, hub.badge, lt);
         if inp.expand.is_some() && !hub_class && t.expand < 1.0 {
             // Popup появляется и исчезает целиком: хаб — вместе с раскрытием.
             let mut hp = painter.clone();
@@ -458,7 +460,6 @@ pub(crate) fn present_frame(
     inp: &PaintInput<'_, '_>,
 ) -> Timing {
     let tin = TimingInput {
-        instance: inp.instance,
         style: inp.style,
         view: inp.view,
         class: inp.class,
@@ -530,11 +531,17 @@ fn paint_comet<A>(
         .map(|(_, s)| s.angle);
     let st = sc.st;
     let secs = |s: f32| if sc.inp.animate { s } else { 0.0 };
-    let cid = sc.inp.instance.with("egui-radial.comet");
+    let (now, pdt, sdt) = ctx.input(|i| (i.time, i.predicted_dt, i.stable_dt));
     // Гаснет и появляется плавно только при смене страницы (идёт её
     // вылет); первый выбор и снятие выбора — сразу, как раньше.
     let fade_secs = if t.page < 1.0 { st.anim_secs } else { 0.0 };
-    let vis = ctx.animate_bool_with_time(cid.with("vis"), target.is_some(), secs(fade_secs));
+    let vis = mem
+        .comet_vis
+        .get(target.is_some(), now, sdt, secs(fade_secs));
+    if 0.0 < vis && vis < 1.0 {
+        ctx.request_repaint();
+    }
+    let vis = anim::linear(vis, target.is_some());
     let move_secs = secs(st.anim_secs * COMET_K);
     if let Some(target) = target {
         match mem.comet {
@@ -544,23 +551,23 @@ fn paint_comet<A>(
                     from: target,
                     to: target,
                 });
-                let _ = ctx.animate_value_with_time(cid, 1.0, 0.0);
+                mem.comet_k = anim::Tween::at(1.0);
             }
             Some(_) if mem.comet_hidden => {
                 mem.comet = Some(Comet {
                     from: target,
                     to: target,
                 });
-                let _ = ctx.animate_value_with_time(cid, 1.0, 0.0);
+                mem.comet_k = anim::Tween::at(1.0);
             }
             Some(c) if anim::shortest_angle_delta(c.to, target).abs() >= 1e-3 => {
                 // Новая цель: перелёт с текущего положения.
-                let cur = c.at(ctx.animate_value_with_time(cid, 1.0, move_secs));
+                let cur = c.at(mem.comet_k.get(now, pdt, move_secs));
                 mem.comet = Some(Comet {
                     from: cur,
                     to: anim::accumulate_angle(cur, target),
                 });
-                let _ = ctx.animate_value_with_time(cid, 0.0, 0.0);
+                mem.comet_k.restart(0.0, 1.0, now);
             }
             Some(_) => {}
         }
@@ -572,7 +579,10 @@ fn paint_comet<A>(
     if vis <= 0.0 {
         return;
     }
-    let k_move = ctx.animate_value_with_time(cid, 1.0, move_secs);
+    let k_move = mem.comet_k.get(now, pdt, move_secs);
+    if k_move != 1.0 {
+        ctx.request_repaint();
+    }
     let mut v = c.at(k_move);
     if k_move >= 1.0 && !(0.0..360.0).contains(&c.to) {
         // Комета стоит: вернуть угол в [0, 360) (видимый тот же).
@@ -646,14 +656,7 @@ fn paint_nodes<A>(
             ItemKind::Nav { .. } | ItemKind::Free { .. } => None,
         };
         let live = match data {
-            Some(d) => lm.see(
-                ctx,
-                sc.inp.instance,
-                LiveKey::Node(d.id()),
-                chip::ring_of(d),
-                d.badge(),
-                lt,
-            ),
+            Some(d) => lm.see(ctx, LiveKey::Node(d.id()), chip::ring_of(d), d.badge(), lt),
             None => Live {
                 ring: None,
                 bump: 0.0,

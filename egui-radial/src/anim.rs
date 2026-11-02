@@ -165,6 +165,110 @@ impl Tween {
     }
 }
 
+/// Флаг-переход `0 ↔ 1` в памяти экземпляра (A3) — закон
+/// `Context::animate_bool_with_time` egui 0.37, но без записи в
+/// `AnimationManager` контекста: значение интегрируется по проходам (шаг —
+/// время с прошлого шага, не больше `stable_dt`; нулевая длительность —
+/// сразу цель), первое чтение — сразу цель.
+///
+/// Отличие от egui (осознанное): смена цели посреди прохода (команда
+/// указателя после первого чтения) применяется к шагу **этого же** прохода —
+/// раскрытие, запущенное кликом, идёт с кадра клика, как запущенное
+/// клавишей (у egui второй вызов в проходе видит нулевой шаг, и ход
+/// начинался кадром позже). Повторное чтение в проходе с той же целью —
+/// то же значение.
+///
+/// Кадры просит вызывающий: пока значение строго между 0 и 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Flip {
+    /// Значение и момент шага.
+    value: f32,
+    tick: f64,
+    /// Уже читали (иначе первое чтение — сразу цель).
+    seen: bool,
+    /// Время прохода прошлого чтения, значение до шага этого прохода, шаг
+    /// и цель, с которой он сделан.
+    pass_time: f64,
+    before: f32,
+    elapsed: f32,
+    target: bool,
+}
+
+/// Шаг флага: как у egui — `v + (end − start)·elapsed/secs`, зажато в
+/// `0..=1`, не конечное — цель.
+fn flip_step(v: f32, target: bool, elapsed: f32, secs: f32) -> f32 {
+    let (start, end) = if target { (0.0, 1.0) } else { (1.0, 0.0) };
+    let nv = v + (end - start) * elapsed / secs;
+    if nv.is_finite() {
+        nv.clamp(0.0, 1.0)
+    } else {
+        end
+    }
+}
+
+impl Flip {
+    /// Значение в проходе с временем `now` при цели `target` (`stable_dt` —
+    /// `InputState::stable_dt`, `secs` — длительность хода `0 → 1`).
+    pub(crate) fn get(&mut self, target: bool, now: f64, stable_dt: f32, secs: f32) -> f32 {
+        if !self.seen {
+            let end = if target { 1.0 } else { 0.0 };
+            *self = Self {
+                value: end,
+                tick: now - f64::from(stable_dt),
+                seen: true,
+                pass_time: now,
+                before: end,
+                elapsed: 0.0,
+                target,
+            };
+            return end;
+        }
+        if now != self.pass_time {
+            let elapsed = ((now - self.tick) as f32).min(stable_dt);
+            self.before = self.value;
+            self.elapsed = elapsed;
+            self.value = flip_step(self.value, target, elapsed, secs);
+            self.tick = now;
+            self.pass_time = now;
+            self.target = target;
+        } else if target != self.target {
+            self.value = flip_step(self.before, target, self.elapsed, secs);
+            self.target = target;
+        }
+        self.value
+    }
+
+    /// Сразу на цели `target` без хода (popup: каждое открытие — с нуля;
+    /// выключенная лупа — ноль).
+    pub(crate) fn set(&mut self, target: bool, now: f64) {
+        let end = if target { 1.0 } else { 0.0 };
+        *self = Self {
+            value: end,
+            tick: now,
+            seen: true,
+            pass_time: now,
+            before: end,
+            elapsed: 0.0,
+            target,
+        };
+    }
+}
+
+/// Значение флага без плавности — как у `animate_bool_with_time` egui (к
+/// `false` — `1 − (1 − v)`, бит в бит).
+#[must_use]
+pub(crate) fn linear(v: f32, target: bool) -> f32 {
+    eased(v, target, |x| x)
+}
+
+/// Значение флага с плавностью `ease`, как у
+/// `animate_bool_with_time_and_easing` egui: к цели `true` — `ease(v)`, к
+/// `false` — `1 − ease(1 − v)`.
+#[must_use]
+pub(crate) fn eased(v: f32, target: bool, ease: fn(f32) -> f32) -> f32 {
+    if target { ease(v) } else { 1.0 - ease(1.0 - v) }
+}
+
 /// Кратчайшая разность углов `to - from` в градусах, в диапазоне `(-180, 180]`.
 /// Нефинитный ввод -> 0.
 #[must_use]

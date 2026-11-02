@@ -602,8 +602,9 @@ pub(crate) fn panel<A: Clone>(
         .run(arr, &params, radial, state, &fin, &[], &mut out.events);
     let norm = Effective::of(state, field);
     if place.reset {
-        // Чипы прошлого показа не доигрываются.
+        // Чипы прошлого показа не доигрываются; раскрытие — с нуля.
         inst.engine.end_chip_transitions();
+        inst.paint.timing.reset_expand(ctx.input(|i| i.time));
     }
     // В выключенном родительском `Ui` egui кликов виджетам не даёт: панель
     // рисуется приглушённо и команд не исполняет сама.
@@ -651,7 +652,6 @@ pub(crate) fn panel<A: Clone>(
     // Вход рисования без итогов ввода (наведение, фокус, удержание, лупа):
     // им же доли анимаций и позы считаются до регистрации (A1).
     let pin_base = PaintInput {
-        instance,
         style: &style,
         list_style: None,
         square,

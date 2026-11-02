@@ -29,7 +29,6 @@ use crate::engine::events::RadialEvent;
 use crate::engine::frame::TargetKey;
 use crate::engine::input::widget_id;
 use crate::model::{Focus, Radial};
-use crate::present::expand_id;
 use crate::state::RadialState;
 use crate::view::View;
 
@@ -82,10 +81,9 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
     if rising {
         pm.opened_at = Some(now);
         if !pm.shown {
-            // Анимация раскрытия — с нуля: «длительность» ~0 сбрасывает
-            // значение прошлого открытия. Кадр-продолжение просим сами
-            // (в этом кадре значение ещё ноль, egui кадра не попросит).
-            let _ = ctx.animate_bool_with_time(expand_id(instance), false, f32::MIN_POSITIVE);
+            // Анимация раскрытия — с нуля (`Place::reset`: панель сбросит
+            // раскрытие экземпляра). Кадр-продолжение просим сами (в этом
+            // кадре значение ещё ноль).
             ctx.request_repaint();
         }
         pm.prev_focus = (focus != Focus::Off)

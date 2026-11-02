@@ -48,16 +48,7 @@ pub(super) fn paint_chips<A>(
                 ring: None,
                 bump: 0.0,
             },
-            |d| {
-                lm.see(
-                    ctx,
-                    sc.inp.instance,
-                    LiveKey::Node(d.id()),
-                    ring_of(d),
-                    d.badge(),
-                    lt,
-                )
-            },
+            |d| lm.see(ctx, LiveKey::Node(d.id()), ring_of(d), d.badge(), lt),
         );
         let cs = ChipState {
             hot: sc.inp.enabled && sc.inp.hovered == Some(key),
@@ -195,16 +186,7 @@ pub(super) fn paint_list<A>(
                 ring: None,
                 bump: 0.0,
             },
-            |d| {
-                lm.see(
-                    ctx,
-                    sc.inp.instance,
-                    LiveKey::Node(d.id()),
-                    ring_of(d),
-                    d.badge(),
-                    lt,
-                )
-            },
+            |d| lm.see(ctx, LiveKey::Node(d.id()), ring_of(d), d.badge(), lt),
         );
         let cs = ChipState {
             hot: sc.inp.enabled && sc.inp.hovered == Some(key),
