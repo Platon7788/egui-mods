@@ -291,6 +291,42 @@ fn focus_off_does_not_set_wants_keyboard_input_after_click() {
     assert!(!s.rig.ctx().egui_wants_keyboard_input());
 }
 
+/// `Focus::Off` (A4): Esc панели не принадлежит — ни с открытыми мышью
+/// чипами, ни в кадре, где режим сменился на `Off` у панели в фокусе.
+#[test]
+fn focus_off_leaves_escape_to_world() {
+    let s = Scene::new(radial4);
+    s.focus.set(Focus::Off);
+    s.frame(vec![]);
+    s.frame(vec![]);
+    s.frame(ev::click(node_pos(2, 4), M));
+    assert_eq!(s.state.borrow().open_id(), Some(RadialId::new("mode")));
+    s.key(Key::Escape);
+    assert_eq!(
+        s.state.borrow().open_id(),
+        Some(RadialId::new("mode")),
+        "Off: Esc чипы не закрыл — он миру"
+    );
+
+    // Панель в фокусе с раскрытыми чипами, режим → Off в кадре Esc.
+    let s = Scene::new(radial4);
+    s.tab_to_hub();
+    for _ in 0..3 {
+        s.key(Key::ArrowRight);
+    }
+    s.key(Key::Enter);
+    assert_eq!(s.state.borrow().open_id(), Some(RadialId::new("mode")));
+    s.focus.set(Focus::Off);
+    s.key(Key::Escape);
+    assert_eq!(
+        s.state.borrow().open_id(),
+        Some(RadialId::new("mode")),
+        "после перехода в Off Esc не панели"
+    );
+    assert!(!s.focused.get());
+    assert!(!s.rig.ctx().egui_wants_keyboard_input());
+}
+
 #[test]
 fn home_end_wrap_and_page_node_reachable() {
     let s = Scene::new(radial10);

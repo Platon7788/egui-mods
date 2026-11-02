@@ -591,9 +591,11 @@ pub(crate) fn panel<A: Clone>(
         enabled,
         hub_only: p.hub_only(&inst.engine),
         shortcuts: core.shortcuts,
-        // Открытый список закрывается Esc и без фокуса панели, если фокуса
-        // нет ни у кого (как меню).
-        escape_unfocused: place.escape_unfocused || inst.engine.list().is_some(),
+        // Право на Esc без фокуса — только явное правило размещения (popup).
+        // Открытый список такого права не даёт (A4): без фокуса панели Esc
+        // принадлежит миру (игре); список закрывают фокус, клик вне и Esc
+        // панели в фокусе.
+        escape_unfocused: place.escape_unfocused,
         shift: arrange::pan_offset(&params),
     };
 

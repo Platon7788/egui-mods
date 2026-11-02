@@ -13,8 +13,8 @@ use std::time::Duration;
 use egui::accesskit::{self, Action, NodeId, Role, Toggled};
 use egui::{Color32, Event, Id, Key, Modifiers, Pos2, Rect, Sense, Ui, Vec2, Visuals, pos2, vec2};
 use egui_radial::{
-    Badge, Child, Class, Glyph, Host, Node, Orbit, Radial, RadialEvent, RadialId, RadialState,
-    RadialStyle,
+    Badge, Child, Class, Focus, Glyph, Host, Node, Orbit, Radial, RadialEvent, RadialId,
+    RadialState, RadialStyle,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -138,6 +138,10 @@ struct Scene {
     /// Второй HUD с подложкой поверх списка (показан с какого-то кадра).
     cover: Cell<Option<Rect>>,
     cover_state: RefCell<RadialState>,
+    /// Режим фокуса панели (`None` — умолчание размещения).
+    focus: Cell<Option<Focus>>,
+    /// Esc этого кадра дошёл до мира (панель его не съела).
+    world_esc: Cell<bool>,
 }
 
 impl Scene {
@@ -158,6 +162,8 @@ impl Scene {
             light: Cell::new(true),
             cover: Cell::new(None),
             cover_state: RefCell::default(),
+            focus: Cell::new(None),
+            world_esc: Cell::new(false),
         }
     }
 
@@ -176,7 +182,10 @@ impl Scene {
             self.thr.get(),
             self.light.get(),
         );
-        let o = Orbit::new("tiny").style(style());
+        let mut o = Orbit::new("tiny").style(style());
+        if let Some(f) = self.focus.get() {
+            o = o.focus(f);
+        }
         let out = match self.place.get() {
             Where::Inline(rect) => o.show_in(ui, rect, &r, &mut self.state.borrow_mut()),
             Where::Hud(at, host) => {
@@ -226,6 +235,7 @@ impl Scene {
         );
         self.button.set(Some(b.id));
         self.world_wheel.set(ui.input(|i| i.smooth_scroll_delta));
+        self.world_esc.set(ui.input(|i| i.key_pressed(Key::Escape)));
     }
 
     fn frame(&self, events: Vec<Event>) -> FrameOutput {
@@ -395,13 +405,65 @@ fn keyboard_reaches_all_32_rows_and_scrolls_them_into_view() {
     assert!(card.contains_rect(rect_of(&out, "Пункт 0")));
     let out = s.key(Key::End);
     assert!(card.expand(0.5).contains_rect(rect_of(&out, "Пункт 31")));
-    // Esc — закрыть и вернуть фокус родителю.
+    // Esc — закрыть и вернуть фокус родителю (Esc съеден панелью).
     let _ = s.key(Key::Escape);
+    assert!(!s.world_esc.get(), "Esc панели в фокусе — не миру");
     s.settle();
     assert_eq!(s.open(), None);
     assert!(s.focused.get(), "фокус остался у панели");
     let out = s.idle();
     assert!(card_absent(&out), "список закрыт сразу");
+}
+
+/// Esc и открытый список (A4): право на Esc даёт только фокус панели (или
+/// явное правило popup), а не сам открытый список. Таблица: размещение ×
+/// режим фокуса × чей фокус.
+#[test]
+fn esc_with_open_list_belongs_to_focus_owner() {
+    let hud = Where::Hud(pos2(500.0, 350.0), Host::Screen);
+    // (размещение, режим, открыть клавиатурой, Esc съеден панелью)
+    let table = [
+        (Where::Inline(dock()), None, false, false),
+        (Where::Inline(dock()), Some(Focus::Manual), false, false),
+        (Where::Inline(dock()), Some(Focus::Off), false, false),
+        (hud, Some(Focus::Off), false, false),
+        (hud, None, false, false),
+        (Where::Inline(dock()), None, true, true),
+    ];
+    for (place, focus, by_keys, eaten) in table {
+        let s = Scene::new(Model::Plain(4));
+        s.place.set(place);
+        s.focus.set(focus);
+        let _ = s.idle();
+        if by_keys {
+            open_by_keys(&s);
+        } else {
+            s.open_list();
+        }
+        let case = format!("{place:?} {focus:?} клавиатурой={by_keys}");
+        let _ = s.key(Key::Escape);
+        assert_eq!(!s.world_esc.get(), eaten, "{case}: Esc съеден");
+        assert_eq!(s.open().is_none(), eaten, "{case}: список закрыт");
+    }
+
+    // Чужое текстовое поле в фокусе: Esc снимает фокус с него (egui), а
+    // список не закрывает и панели не достаётся.
+    let s = Scene::new(Model::Plain(4));
+    s.open_list();
+    let b = s.button.get().expect("кнопка мира");
+    s.rig.ctx().memory_mut(|m| m.request_focus(b));
+    let _ = s.idle();
+    let _ = s.key(Key::Escape);
+    assert!(s.open().is_some(), "Esc у чужого фокуса список не закрыл");
+
+    // Режим сменился на `Off` в кадре Esc: панель в фокусе была, но Esc уже
+    // не её — он миру (фокус панель отдаёт сама).
+    let s = Scene::new(Model::Plain(4));
+    open_by_keys(&s);
+    s.focus.set(Some(Focus::Off));
+    let _ = s.key(Key::Escape);
+    assert!(s.world_esc.get(), "Esc после перехода в Off — миру");
+    assert!(!s.focused.get());
 }
 
 fn card_absent(out: &FrameOutput) -> bool {
@@ -588,18 +650,22 @@ fn list_stays_inside_screen_and_host_at_every_edge() {
 // G7: закрытие.
 
 #[test]
-fn list_closes_by_outside_click_esc_page_and_focus_loss() {
+fn list_closes_by_outside_click_page_and_focus_loss() {
     // Нажатие вне.
     let s = Scene::new(Model::Plain(4));
     s.open_list();
     let _ = s.click(pos2(600.0, 600.0));
     assert_eq!(s.open(), None, "нажатие вне");
 
-    // Esc без фокуса у кого-либо.
+    // Esc без фокуса панели — миру (A4): открытый список права на Esc не
+    // даёт; закрывает его фокус и клик вне.
     s.open_list();
     assert!(!s.focused.get());
     let _ = s.key(Key::Escape);
-    assert_eq!(s.open(), None, "Esc без фокуса");
+    assert!(s.world_esc.get(), "Esc без фокуса остался миру");
+    assert!(s.open().is_some(), "Esc без фокуса список не закрыл");
+    let _ = s.click(pos2(600.0, 600.0));
+    assert_eq!(s.open(), None);
 
     // Смена страницы приложением.
     s.open_list();

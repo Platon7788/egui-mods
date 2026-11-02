@@ -933,14 +933,30 @@ fn tiny_rows() -> Vec<TinyRow> {
             done: |s| s.open() && s.at("Пункт 3").y < 200.0,
         },
         TinyRow {
+            // Esc закрывает список панели в фокусе (A4: без фокуса Esc — миру).
             name: "список: Esc",
+            anim: A_NONE,
+            egui: 0.0,
+            setup: |s| {
+                s.open_list();
+                let _ = s.frame(ev::key(Key::Tab, M));
+                assert!(s.open(), "Tab список не закрыл");
+            },
+            trigger: |s| {
+                let _ = s.frame(ev::key(Key::Escape, M));
+            },
+            done: |s| !s.open(),
+        },
+        TinyRow {
+            // Без фокуса Esc — миру: панель кадров не просит, список открыт.
+            name: "список: Esc без фокуса",
             anim: A_NONE,
             egui: 0.0,
             setup: TinyScene::open_list,
             trigger: |s| {
                 let _ = s.frame(ev::key(Key::Escape, M));
             },
-            done: |s| !s.open(),
+            done: |s| s.open() && !s.focused.get(),
         },
         TinyRow {
             name: "список: смена страницы при открытом",

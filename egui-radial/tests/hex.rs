@@ -2832,6 +2832,187 @@ fn hexfield_hidden_hub_never_takes_pointer() {
     assert_eq!(actions(&s.take()), [0], "Enter — roving-цель");
 }
 
+/// Совместимость невидимого хаба поля с egui (A10): хаб — только якорь фокуса
+/// клавиатуры (`Sense::focusable_noninteractive`), без клика и тяги. Tab —
+/// одна остановка; Enter/Space — roving-цель ровно один раз (без fake-click
+/// egui); удержание Enter идёт обычным конвейером; указатель хаб не
+/// захватывает и в фокусе; AccessKit: роль `Group`, `Focus` без `Click`,
+/// `focus` дерева — хаб, `active_descendant` — roving-цель, запрос `Focus`
+/// фокусирует. При обновлении egui этот тест — первый сигнал.
+#[test]
+fn hexfield_focus_anchor_compat() {
+    use egui::accesskit::{Action, NodeId, Role};
+    // Модель: 0 — три узла от центра (второй — с удержанием); 1 — один
+    // узел, закреплённый в позиции 3 (центр пуст).
+    let model = Cell::new(0u8);
+    let rig = Rig::new([1000.0, 640.0]).with_accesskit().warmed_up();
+    let state = RefCell::new(RadialState::default());
+    let seen = RefCell::new(Seen::default());
+    let dragged = Cell::new(false);
+    let draw = |ui: &mut Ui| {
+        let canvas = ui.interact(ui.max_rect(), Id::unique("world"), Sense::click_and_drag());
+        let r = if model.get() == 0 {
+            Radial::new()
+                .node(Node::new("Центр", 0u32).id("a0"))
+                .node(
+                    Node::new("Держать", 1u32)
+                        .id("a1")
+                        .hold_to_confirm(Duration::from_millis(200)),
+                )
+                .node(Node::new("Два", 2u32).id("a2"))
+        } else {
+            Radial::new().node(Node::new("Один", 7u32).id("p0"))
+        };
+        let out = HexField::new("anchor")
+            .style(style())
+            .size(Size::Fixed(480.0))
+            .animate(false)
+            .show_in(ui, square(), &r, &mut state.borrow_mut());
+        let mut s = seen.borrow_mut();
+        s.canvas_clicked |= canvas.clicked();
+        dragged.set(dragged.get() | canvas.dragged());
+        s.events.extend(out.events);
+        s.focused = out.focused;
+    };
+    let frame = |e: Vec<egui::Event>| rig.frame(e, &draw);
+    let take = || std::mem::take(&mut seen.borrow_mut().events);
+    let focused = || seen.borrow().focused;
+    let tab_in = || {
+        for _ in 0..3 {
+            if !focused() {
+                let _ = frame(ev::key(egui::Key::Tab, M));
+                let _ = frame(vec![]);
+            }
+        }
+        assert!(focused(), "Tab — полю");
+    };
+    let ak = |out: &FrameOutput, label: &str| -> NodeId {
+        out.accesskit_update()
+            .expect("AccessKit")
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .map(|(id, _)| *id)
+            .unwrap_or_else(|| panic!("узел «{label}»"))
+    };
+
+    let _ = frame(vec![]);
+    tab_in();
+    // Одна остановка: следующий Tab уходит с панели.
+    let _ = frame(ev::key(egui::Key::Tab, M));
+    let _ = frame(vec![]);
+    assert!(!focused(), "у поля одна остановка Tab");
+    tab_in();
+
+    // AccessKit: хаб — группа «Поле сот» с `Focus`, без `Click`; фокус дерева
+    // на нём; конечные границы.
+    let out = frame(vec![]);
+    let upd = out.accesskit_update().expect("AccessKit");
+    let hub = ak(&out, "Поле сот");
+    let node = &upd.nodes.iter().find(|(id, _)| *id == hub).expect("хаб").1;
+    assert_eq!(node.role(), Role::Group);
+    assert!(node.supports_action(Action::Focus), "Focus");
+    assert!(!node.supports_action(Action::Click), "Click у якоря нет");
+    let b = node.bounds().expect("границы якоря");
+    assert!(b.x0.is_finite() && b.x1 > b.x0 && b.y1 > b.y0, "{b:?}");
+    assert_eq!(upd.focus, hub, "фокус дерева — хаб");
+    // Roving без цели встал на центр: `active_descendant` — «Центр».
+    assert_eq!(node.active_descendant(), Some(ak(&out, "Центр")));
+
+    // Enter и Space — roving-цель, ровно один раз.
+    let _ = take();
+    let _ = frame(ev::key(egui::Key::Enter, M));
+    let _ = frame(vec![]);
+    assert_eq!(actions(&take()), [0], "Enter — центр, один раз");
+    let _ = frame(ev::key(egui::Key::Space, M));
+    let _ = frame(vec![]);
+    assert_eq!(actions(&take()), [0], "Space — центр, один раз");
+
+    // AccessKit `Focus` на «Держать» — roving туда; удержание Enter —
+    // обычным конвейером (событие нажатия не съедено раньше него).
+    let out = frame(vec![]);
+    let target = ak(&out, "Держать");
+    let _ = frame(vec![egui::Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: target,
+            data: None,
+        },
+    )]);
+    let out = frame(vec![]);
+    assert!(focused());
+    let upd = out.accesskit_update().expect("AccessKit");
+    let hubn = &upd.nodes.iter().find(|(id, _)| *id == hub).expect("хаб").1;
+    assert_eq!(hubn.active_descendant(), Some(target));
+    let _ = take();
+    let _ = frame(vec![ev::key_event(egui::Key::Enter, true, M)]);
+    assert!(
+        take()
+            .iter()
+            .any(|e| matches!(e, RadialEvent::HoldProgress { t, .. } if *t == 0.0)),
+        "Enter начал удержание"
+    );
+    for _ in 0..30 {
+        let _ = frame(vec![]);
+    }
+    let _ = frame(vec![ev::key_event(egui::Key::Enter, false, M)]);
+    let _ = frame(vec![]);
+    assert_eq!(actions(&take()), [1], "удержание — одно действие");
+
+    // AccessKit `Focus` на сам хаб возвращает фокус после ухода. Roving —
+    // на «Два» (без удержания): Enter без фокуса его бы и выбрал.
+    let out = frame(vec![]);
+    let two = ak(&out, "Два");
+    let _ = frame(vec![egui::Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: two,
+            data: None,
+        },
+    )]);
+    let _ = frame(vec![]);
+    let _ = frame(ev::key(egui::Key::Tab, M));
+    let _ = frame(vec![]);
+    assert!(!focused());
+    // Без фокуса Enter якорю не принадлежит.
+    let _ = take();
+    let _ = frame(ev::key(egui::Key::Enter, M));
+    let _ = frame(vec![]);
+    assert!(actions(&take()).is_empty(), "Enter без фокуса — не полю");
+    let _ = frame(vec![egui::Event::AccessKitActionRequest(
+        egui::accesskit::ActionRequest {
+            action: Action::Focus,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: hub,
+            data: None,
+        },
+    )]);
+    let _ = frame(vec![]);
+    assert!(focused(), "AccessKit Focus — хабу");
+
+    // Указатель: центр пуст (узел в позиции 3), хаб в фокусе — клик и тяга
+    // над центром достаются миру.
+    model.set(1);
+    state.borrow_mut().slots = vec![
+        None,
+        None,
+        None,
+        Some(egui_radial::RadialId::new("p0").value()),
+    ];
+    let _ = frame(vec![]);
+    tab_in();
+    let _ = frame(vec![egui::Event::PointerMoved(C)]);
+    seen.borrow_mut().canvas_clicked = false;
+    let _ = frame(ev::click(C, M));
+    let _ = frame(vec![]);
+    assert!(seen.borrow().canvas_clicked, "клик над якорем — миру");
+    assert!(actions(&take()).is_empty());
+    let _ = rig.drag(C, C + vec2(40.0, 0.0), 4, M, &draw);
+    assert!(dragged.get(), "тяга над якорем — миру");
+}
+
 /// §7.5 при `pan(true)`: клик по пустому месту площади тяги закрывает чипы,
 /// тяга с него — нет.
 #[test]

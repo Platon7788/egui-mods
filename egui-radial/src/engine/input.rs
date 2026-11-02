@@ -9,6 +9,10 @@
 //! - Чувство — `Sense::CLICK | Sense::DRAG` **без** `FOCUSABLE` (поправка П1):
 //!   узлы не Tab-остановки и не включают `wants_keyboard_input`. Хаб при
 //!   `Focus::Tab` — `Sense::click() | Sense::DRAG` (единственная остановка Tab).
+//!   Невидимый хаб поля (`HubKind::FocusOnly`) — якорь фокуса
+//!   `Sense::focusable_noninteractive()` с пустым прямоугольником попадания:
+//!   указатель его не видит, Enter/Space в фокусе относятся к roving-цели
+//!   явно (fake-click egui у такого чувства нет).
 //! - Фильтр: клик засчитывается цели `resolve(точка нажатия)` по точным
 //!   формам; угол ограничивающего квадрата круга (`resolve` — ничего)
 //!   поглощает нажатие без действия. Какой из наших виджетов egui назвал
@@ -326,15 +330,17 @@ pub(crate) fn register(
     // видит (ниже), клик мышью достаётся клетке или миру.
     let decor = engine.decor();
     if decor.kind != HubKind::FocusOnly || opts.hub_focusable {
-        // Невидимый хаб указателю не цель **никогда** (R9): клип Ui на время
-        // регистрации — точка далеко за полем, и прямоугольник попадания
-        // egui (`clip ∩ rect`) пуст. Иначе над пустой центральной позицией
-        // (узлов нет или все закреплены в других, без `slots`) хаб поглощал
-        // клик и тягу мира и брал фокус кликом. Tab, Enter/Space и AccessKit
-        // попадания не требуют; AccessKit видит форму клетки (`rect`).
+        // Невидимый хаб — якорь фокуса клавиатуры (A10): чувство
+        // `focusable_noninteractive` (без клика и тяги — попадание egui его
+        // не видит, fake-click Enter/Space не делает; Enter/Space разбирает
+        // [`target`] сам). Пустой прямоугольник попадания (`clip ∩ rect` с
+        // `Rect::NOTHING`) — чтобы он и не наводился: иначе над пустой
+        // центральной позицией `hovered` якоря путал бы наведение. Интерес к
+        // фокусу у egui от прямоугольника не зависит (`create_widget`);
+        // AccessKit видит форму клетки (`rect`).
         let clip = ui.clip_rect();
         if decor.kind == HubKind::FocusOnly {
-            ui.set_clip_rect(Rect::from_min_size(Pos2::new(-1.0e9, -1.0e9), Vec2::ZERO));
+            ui.set_clip_rect(Rect::NOTHING);
         }
         target(
             ui,
@@ -525,7 +531,11 @@ fn target(
         }
         None => shape.bounds(),
     };
-    let sense = if key == TargetKey::Hub {
+    let focus_only = engine.decor().kind == HubKind::FocusOnly;
+    let anchor = key == TargetKey::Hub && focus_only;
+    let sense = if anchor {
+        Sense::focusable_noninteractive()
+    } else if key == TargetKey::Hub {
         hub_sense(opts.hub_focusable)
     } else {
         node_sense()
@@ -564,7 +574,15 @@ fn target(
         pass.press_dragged |= r.dragged();
     }
 
-    let fired = if r.clicked_by(PointerButton::Primary) {
+    let fired = if anchor {
+        // Якорь фокуса: Enter/Space в фокусе — к roving-цели (как fake-click
+        // egui у кнопки: по `key_pressed`, без поглощения — удержание
+        // `engine::controls` начинается по тому же событию нажатия). Без
+        // roving-цели и для AccessKit (`Click` у якоря нет) — ничего.
+        let keyed = ui.memory(|m| m.has_focus(id))
+            && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+        opts.roving.filter(|&t| keyed && t != TargetKey::Hub)
+    } else if r.clicked_by(PointerButton::Primary) {
         // Нажатие и отпускание в одном кадре (тап): нажатие не успели
         // закрепить — берём точку клика (она в пределах `max_click_dist`).
         let (t, at) = match mem.press.take() {
@@ -581,13 +599,9 @@ fn target(
     } else if r.clicked() {
         // AccessKit `Click` или Enter/Space на хабе в фокусе — без точки.
         // Enter/Space при текущей roving-цели относится к ней, не к хабу.
-        // Невидимый хаб (R9) сам ничего не делает: без roving-цели (и для
-        // AccessKit) клик пропадает.
         let accesskit = ui.input(|i| i.has_accesskit_action_request(id, Action::Click));
-        let focus_only = engine.decor().kind == HubKind::FocusOnly;
         match (key, opts.roving) {
             (TargetKey::Hub, Some(t)) if !accesskit => Some(t),
-            (TargetKey::Hub, _) if focus_only => None,
             _ => {
                 if accesskit && key != TargetKey::Hub {
                     pass.out.ak_clicks.push(key);
@@ -709,6 +723,15 @@ mod tests {
                 ui.memory_mut(|m| m.request_focus(hub_id));
             });
             assert!(rig.ctx().read_response(hub_id).is_some());
+            // Якорь фокуса указателя не видит вовсе: ни попадания, ни
+            // наведения над своей формой (A10, пустой прямоугольник попадания).
+            let at = engine.decor().hub.bounds().center();
+            let _ = rig.frame(vec![egui::Event::PointerMoved(at)], |ui| {
+                let _ = run_on(ui, &fo, &mut engine, &mut mem, roving, true);
+            });
+            let r = rig.ctx().read_response(hub_id).expect("якорь");
+            assert!(!r.contains_pointer() && !r.hovered(), "{r:?}");
+            assert_eq!(r.sense, Sense::focusable_noninteractive());
             let mut got = Interactions::default();
             let _ = rig.frame(ev::key(Key::Enter, Modifiers::NONE), |ui| {
                 got = run_on(ui, &fo, &mut engine, &mut mem, roving, true);

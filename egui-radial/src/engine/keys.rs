@@ -21,14 +21,17 @@
 //!   любой другой сменой roving.
 //! - **Невидимый хаб поля** (`HubKind::FocusOnly`, R9): при получении фокуса
 //!   roving без цели становится местом позиции 0 (центральная клетка), а не
-//!   хабом; Enter/Space на нём — к roving-цели (`engine::input`).
+//!   хабом; Enter/Space на нём — к roving-цели (`engine::input`: якорь
+//!   `focusable_noninteractive` без клика, клавиши разбираются явно).
 //! - **Enter/Space** egui превращает в клик хаба (он в фокусе); слой ввода
 //!   относит такой клик к roving-цели (`InputOptions::roving`). На узле с
 //!   детьми раскрытие уводит roving на первый чип ([`finish`]).
 //! - **Esc:** раскрыты чипы — закрыть и вернуть roving родителю; иначе —
 //!   отдать фокус (`surrender_focus`). Если фильтра ещё нет, egui снимает фокус
 //!   по Esc сам в `begin_pass`: признак «был в фокусе» берётся из прошлого
-//!   кадра, а при закрытии чипов фокус возвращается хабу.
+//!   кадра, а при закрытии чипов фокус возвращается хабу. Право на Esc —
+//!   только у панели в фокусе (или по явному правилу popup); открытый список
+//!   `Tiny` и `Focus::Off` его не дают — Esc остаётся миру (A4).
 //! - **Сочетания** узлов — opt-in (`Orbit::shortcuts(true)`), через
 //!   `egui_mods_core::shortcut::consume_first`: только пока экземпляр показан
 //!   и включён, независимо от сворачивания и страницы; сработавшее сочетание
@@ -266,8 +269,12 @@ pub(crate) fn before<A>(
     // без фокуса, если фокуса нет ни у кого (`escape_unfocused`) — и не было
     // в прошлом кадре: иначе этот Esc снял фокус с текстового поля мира
     // (egui в `begin_pass`) и закрывать popup им же нельзя.
+    // При `Focus::Off` фокус у панели не бывает: «был в фокусе в прошлом
+    // кадре» после смены режима владения Esc не возвращает (A4) — он миру,
+    // кроме явного правила popup.
     let unowned = nobody && mem.last_focus.is_none_or(|f| f == hub);
-    if (has || (had && nobody) || (inp.escape_unfocused && unowned))
+    let owner = inp.focus != Focus::Off && (has || (had && nobody));
+    if (owner || (inp.escape_unfocused && unowned))
         && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
     {
         match frame.open.filter(|_| !inp.hub_only) {
