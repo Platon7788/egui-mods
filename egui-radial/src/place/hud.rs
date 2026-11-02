@@ -35,7 +35,7 @@ use crate::geom::Class;
 use crate::model::{Focus, Radial};
 use crate::state::RadialState;
 use crate::style::RadialStyle;
-use crate::view::{Core, View};
+use crate::view::{View, ViewKind, arrangement};
 
 use super::pin::{self, Anchor, Host, Pinning, Placement};
 use super::{Place, layer, panel, place_square};
@@ -95,12 +95,16 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         .clone()
         .unwrap_or_else(|| RadialStyle::from_visuals(&ctx.global_style().visuals));
     let scaled = arrange::scaled_style(&base, d);
-    // Занятое: свёрнутая — только хаб (спека §6: остальное свободно).
-    let fd = if state.collapsed {
-        scaled.hub_size.min(d)
-    } else {
-        d
-    };
+    let kind = v.opts().kind;
+    // Поле сот не сворачивается (R9): `RadialState::collapsed` не читает.
+    let collapsed = state.collapsed && kind != ViewKind::HexField;
+    // Перенос и закрепление у поля сот игнорируются (R9: ручки нет), в том
+    // числе у кнопки-хаба класса `Hub`.
+    let movable = core.movable && kind != ViewKind::HexField;
+    // Занятое: свёрнутая — только хаб раскладки вида (круг `Orbit`,
+    // карточка `HexOrbit` 1,75·S; спека §6: остальное свободно).
+    let hub_fd = hub_footprint(kind, &scaled, d);
+    let fd = if collapsed { hub_fd } else { d };
     // Мусор в сохранённом положении (не конечные числа) — к начальному;
     // движок сделает то же в `clamp_to`, но центр нужен до него.
     if state.placement.is_some_and(|p| !p.is_finite()) {
@@ -124,7 +128,7 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
     // Центр плавно идёт между двумя положениями покоя за `anim_secs`
     // (не дольше анимации раскрытия — кадров сверх неё не просит);
     // во время тяги — сразу положение покоя.
-    let expanded = !state.collapsed;
+    let expanded = !collapsed;
     let glide_secs = if super::animation_on(core, &base) {
         let speed = core
             .animation_speed
@@ -138,7 +142,7 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         rest_for(fd)
     } else {
         let e = egui::emath::easing::cubic_in_out(g);
-        rest_for(scaled.hub_size.min(d)).lerp(rest_for(d), e)
+        rest_for(hub_fd).lerp(rest_for(d), e)
     };
 
     let mut events_before = Vec::new();
@@ -151,7 +155,7 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
 
     // Перенос — до раскладки: панель рисуется сразу под указателем.
     let pinning = core.pinning.sanitized();
-    let drag = drag(core, ctx, &mut hm, state, pinning, host, fd, rest);
+    let drag = drag(movable, ctx, &mut hm, state, pinning, host, fd, rest);
     let center = drag.center;
     if drag.unpinned {
         events_before.push(RadialEvent::Unpinned);
@@ -169,7 +173,7 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         // Призраки — под панелью, только во время тяги.
         let ghost = Ghost {
             style: scaled,
-            hub_only: state.collapsed,
+            hub_only: collapsed,
         };
         for &a in anchors.list() {
             let c = pin::anchor_point(a, host, fd, margin);
@@ -179,7 +183,7 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
     let (mut out, extra) = panel(core, v.opts(), &mut ui, instance, &place, radial, state);
     drop(ui);
 
-    if core.movable
+    if movable
         && hm.grab.is_none()
         && extra.pressing_hub
         && let Some(origin) = ctx.input(|i| i.pointer.press_origin())
@@ -204,11 +208,35 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         out.events.push(RadialEvent::Pinned(a));
     }
     out.pointer_over |= hm.dragging;
-    if state.collapsed || out.class == Class::Hub {
+    if collapsed || out.class == Class::Hub {
         out.used_rect = extra.hub_rect;
     }
     out.layer = Some(layer);
     out
+}
+
+/// Сторона занятого свёрнутой панелью: ограничивающий квадрат хаба
+/// раскладки вида (у `Orbit` — `hub_size`, у `HexOrbit` — карточка 1,75·S,
+/// она выше и шире круга), не больше диаметра `d`. Мусор — `hub_size`.
+fn hub_footprint(kind: ViewKind, style: &RadialStyle, d: f32) -> f32 {
+    let r = Rect::from_center_size(Pos2::ZERO, Vec2::splat(d));
+    let p = arrange::Params {
+        center: Pos2::ZERO,
+        diameter: d,
+        style,
+        collapsed: true,
+        chip_bounds: r,
+        list_bounds: r,
+        pan: Vec2::ZERO,
+        positions: &[],
+        hub_class: false,
+    };
+    let s = arrangement(kind).decor(&p).hub.bounds().size().max_elem();
+    if s.is_finite() && s > 0.0 {
+        s.min(d)
+    } else {
+        style.hub_size.min(d)
+    }
 }
 
 /// Тяга хаба за кадр: центр, магнит, закрепление и открепление.
@@ -219,7 +247,7 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
     reason = "вход тяги — плоские данные кадра"
 )]
 fn drag(
-    core: &Core<'_>,
+    movable: bool,
     ctx: &Context,
     hm: &mut HudMemory,
     state: &mut RadialState,
@@ -232,7 +260,7 @@ fn drag(
         center: rest,
         ..Drag::default()
     };
-    let Some(grab) = hm.grab.filter(|_| core.movable) else {
+    let Some(grab) = hm.grab.filter(|_| movable) else {
         *hm = HudMemory::default();
         return out;
     };

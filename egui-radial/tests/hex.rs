@@ -2787,3 +2787,172 @@ fn keyboard_roving_reveals_cell_beyond_square() {
     let _ = s.frame(vec![]);
     assert_eq!(actions(&s.take()), [19]);
 }
+
+// ---------------------------------------------------------------------------
+// Ревью этапа 2 (Task 13): регрессии.
+
+/// R9: невидимый хаб поля указателю не цель и над **пустой** центральной
+/// позицией (узлов нет; узел закреплён в другой позиции, без `slots`):
+/// клик уходит миру, фокус панель не берёт. Tab и Enter работают как прежде.
+#[test]
+fn hexfield_hidden_hub_never_takes_pointer() {
+    // Узлов нет: центр — заглушка без слотов.
+    let s = Scene::new(field_cfg(0));
+    s.frame(vec![]);
+    let evs = s.click(C);
+    assert!(evs.is_empty(), "{evs:?}");
+    assert!(s.seen.borrow().canvas_clicked, "пустой центр — миру");
+    assert!(!s.seen.borrow().focused, "клик фокус не берёт");
+    // Узел 0 закреплён в позиции 3: центр пуст.
+    let s = Scene::new(field_cfg(1));
+    s.state.borrow_mut().slots = vec![
+        None,
+        None,
+        None,
+        Some(egui_radial::RadialId::new(("h", 0u32)).value()),
+    ];
+    s.frame(vec![]);
+    assert_eq!(actions(&s.click(fcell(3))), [0], "узел — в позиции 3");
+    let evs = s.click(C);
+    assert!(evs.is_empty(), "{evs:?}");
+    assert!(s.seen.borrow().canvas_clicked, "пустой центр — миру");
+    assert!(!s.seen.borrow().focused, "клик фокус не берёт");
+    // Клавиатура: Tab — невидимый хаб, Enter — roving-цель (позиция 3).
+    // Холст мира тоже Tab-остановка: до поля — не больше двух нажатий.
+    for _ in 0..2 {
+        if !s.seen.borrow().focused {
+            s.frame(ev::key(egui::Key::Tab, M));
+            s.frame(vec![]);
+        }
+    }
+    assert!(s.seen.borrow().focused, "Tab — полю");
+    s.take();
+    s.frame(ev::key(egui::Key::Enter, M));
+    s.frame(vec![]);
+    assert_eq!(actions(&s.take()), [0], "Enter — roving-цель");
+}
+
+/// §7.5 при `pan(true)`: клик по пустому месту площади тяги закрывает чипы,
+/// тяга с него — нет.
+#[test]
+fn pan_area_click_closes_chips_drag_does_not() {
+    let s = PanScene::new(true);
+    let _ = s.calm();
+    let _ = s.click(fcell(2));
+    assert!(s.state.borrow().open.is_some(), "чипы узла 2 открыты");
+    let _ = s.click(AREA);
+    assert!(s.state.borrow().open.is_none(), "клик по площади — закрыты");
+    let _ = s.click(fcell(2));
+    assert!(s.state.borrow().open.is_some());
+    let _ = s.drag(AREA, AREA + vec2(20.0, 0.0), 4);
+    let _ = s.calm();
+    assert!(s.state.borrow().open.is_some(), "тяга чипы не закрывает");
+    assert!(near(s.pan(), vec2(20.0, 0.0), 0.01), "{:?}", s.pan());
+}
+
+/// HUD: занятое свёрнутой панели — хаб раскладки вида. Карточка `HexOrbit`
+/// у угла рамки целиком внутри; поле сот `collapsed` не читает и кладётся
+/// квадратом.
+#[test]
+fn hud_hex_footprint_follows_view() {
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 640.0));
+    let rig = rig();
+    let used = Cell::new(Rect::NOTHING);
+    let st = RefCell::new(RadialState::default());
+    st.borrow_mut().collapsed = true;
+    for _ in 0..3 {
+        rig.frame(vec![], |ui| {
+            let out = HexOrbit::new("c")
+                .style(style())
+                .size(Size::Fixed(480.0))
+                .align(egui::Align2::RIGHT_BOTTOM)
+                .animate(false)
+                .show_hud(
+                    ui.ctx(),
+                    Id::unique("hud-hexorbit"),
+                    &nodes(5),
+                    &mut st.borrow_mut(),
+                );
+            used.set(out.used_rect);
+        });
+    }
+    let card = hub_rect();
+    let u = used.get();
+    assert!(screen.contains_rect(u), "карточка в рамке: {u:?}");
+    assert!(
+        (u.width() - card.width()).abs() < 0.5 && (u.height() - card.height()).abs() < 0.5,
+        "занятое — карточка: {u:?}"
+    );
+    assert!(
+        (u.right() - screen.right()).abs() < 1.0 || (u.bottom() - screen.bottom()).abs() < 1.0,
+        "у угла: {u:?}"
+    );
+
+    let st = RefCell::new(RadialState::default());
+    st.borrow_mut().collapsed = true;
+    for _ in 0..3 {
+        rig.frame(vec![], |ui| {
+            let out = HexField::new("f")
+                .style(style())
+                .size(Size::Fixed(480.0))
+                .align(egui::Align2::RIGHT_BOTTOM)
+                .animate(false)
+                .show_hud(
+                    ui.ctx(),
+                    Id::unique("hud-hexfield"),
+                    &nodes(5),
+                    &mut st.borrow_mut(),
+                );
+            used.set(out.used_rect);
+        });
+    }
+    let u = used.get();
+    assert!(screen.contains_rect(u), "квадрат поля в рамке: {u:?}");
+    assert!((u.width() - 480.0).abs() < 0.5, "занятое — квадрат: {u:?}");
+}
+
+/// R9: перенос у поля сот игнорируется и у кнопки-хаба класса `Hub`.
+#[test]
+fn hud_hexfield_hub_class_is_not_movable() {
+    let rig = rig();
+    let st = RefCell::new(RadialState::default());
+    let events = RefCell::new(Vec::new());
+    let center = Pos2::new(500.0, 320.0);
+    let draw = |ui: &mut Ui| {
+        let out = HexField::new("f")
+            .style(style())
+            .size(Size::Fixed(120.0))
+            .movable(true)
+            .animate(false)
+            .show_hud(
+                ui.ctx(),
+                Id::unique("hud-hub"),
+                &nodes(5),
+                &mut st.borrow_mut(),
+            );
+        assert_eq!(out.class, Class::Hub);
+        events.borrow_mut().extend(out.events);
+    };
+    rig.frame(vec![egui::Event::PointerMoved(center)], draw);
+    rig.frame(ev::press(center, M), draw);
+    for i in 1..=8 {
+        rig.frame(
+            vec![egui::Event::PointerMoved(
+                center + vec2(10.0 * i as f32, 0.0),
+            )],
+            draw,
+        );
+    }
+    rig.frame(ev::release(center + vec2(80.0, 0.0), M), draw);
+    rig.frame(vec![], draw);
+    assert!(
+        st.borrow().placement.is_none(),
+        "{:?}",
+        st.borrow().placement
+    );
+    let evs = events.borrow();
+    assert!(
+        !evs.iter().any(|e| matches!(e, RadialEvent::Moved(_))),
+        "{evs:?}"
+    );
+}

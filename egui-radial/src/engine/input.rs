@@ -322,10 +322,20 @@ pub(crate) fn register(
     }
 
     // Хаб — ниже мест. Невидимый хаб `HubKind::FocusOnly` (R9) — только
-    // остановка Tab: без фокусируемости его нет вовсе; клетка под ним
-    // зарегистрирована позже (выше), клик мышью достаётся ей.
+    // остановка Tab: без фокусируемости его нет вовсе; указатель его не
+    // видит (ниже), клик мышью достаётся клетке или миру.
     let decor = engine.decor();
     if decor.kind != HubKind::FocusOnly || opts.hub_focusable {
+        // Невидимый хаб указателю не цель **никогда** (R9): клип Ui на время
+        // регистрации — точка далеко за полем, и прямоугольник попадания
+        // egui (`clip ∩ rect`) пуст. Иначе над пустой центральной позицией
+        // (узлов нет или все закреплены в других, без `slots`) хаб поглощал
+        // клик и тягу мира и брал фокус кликом. Tab, Enter/Space и AccessKit
+        // попадания не требуют; AccessKit видит форму клетки (`rect`).
+        let clip = ui.clip_rect();
+        if decor.kind == HubKind::FocusOnly {
+            ui.set_clip_rect(Rect::from_min_size(Pos2::new(-1.0e9, -1.0e9), Vec2::ZERO));
+        }
         target(
             ui,
             engine,
@@ -336,6 +346,7 @@ pub(crate) fn register(
             decor.hub,
             describe,
         );
+        ui.set_clip_rect(clip);
     }
     if !opts.hub_only {
         let frame = engine.frame();
