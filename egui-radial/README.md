@@ -4,16 +4,21 @@ Circular and honeycomb panels for [egui](https://github.com/emilk/egui): a ring
 of round nodes around a hub, a HUD that floats over a live world without
 stealing its input, a popup palette at the pointer.
 
-Stages 1 and 2 deliver **`Orbit`** (the ring layout) and the honeycomb views
-**`HexOrbit`** and **`HexField`**, all with the same four placements. The
-planned next stages reuse the same engine, model, input and accessibility code:
+Stages 1 to 3 deliver **`Orbit`** (the ring layout), the honeycomb views
+**`HexOrbit`** and **`HexField`**, and the **`Fan`** (faceted cells fanned out
+of a corner hub), all with the same four placements. The planned next stage
+reuses the same engine, model, input and accessibility code:
 
 | Stage | View | State |
 |-------|------|-------|
 | 1 | `Orbit` (ring of nodes around a hub) | done |
 | 2 | `HexOrbit` / `HexField` (honeycomb ring and pannable field) | done |
-| 3 | `Fan` (arc anchored in a corner) | planned |
-| 4 | `Wheel` (pie menu with a swipe gesture) | planned |
+| 3 | `Fan` (faceted cells fanned out of a corner hub) | built and accepted in a real window; **not yet reviewed** (the review wave over `3a52749..e4202e4` is still due); the public `Arrangement` trait is not published yet |
+| 4 | `Wheel` (pie menu with a swipe gesture) | planned, not started |
+
+Open work, in order: the one stage-3 review wave, then publishing
+`Arrangement` (`egui_radial::arrange`), then stage 4. Until then
+`Arrangement` stays `pub(crate)`.
 
 The crate is self-contained: it depends only on `egui`, `egui-mods-core` and
 `smallvec`. It is **independent of `egui-nav`** (no dependency in either
@@ -336,6 +341,115 @@ target continues from the value currently shown.
 it had to change it. An app that writes garbage into them **every** frame, or
 copies them back from a source that is not updated from `state`, makes an
 endless clamp-and-repaint loop. Write the state only when your data changes.
+
+## Fan view: `Fan`
+
+A third view over the same engine, model, state, output, size classes, focus,
+AccessKit and the four placements (`show`, `show_in`, `show_hud`,
+`show_popup`). It has **the same core builders as `Orbit`** (`style`, `size`,
+`selection`, `labels`, `capacity`, `filter`, `animate`, `hub`, `focus`, `host`,
+`movable`, `pinning`, ... and `forget`) and two of its own:
+
+| Builder | Values | Default |
+|---|---|---|
+| `Fan::corner(Corner)` | `TopLeft`, `TopRight`, `BottomLeft`, `BottomRight`, `Auto` | `Auto` |
+| `Fan::children(FanChildren)` | `Plates` (a column of bevelled plates at the side), `Row` (a second row of trapezoids over the cell), `Auto` (by rules) | `Plates` |
+
+Cell captions use the existing `Labels` (`Auto` by default). `Fan::new(id)`
+has capacity 7 (`capacity` is clamped to 3..=7 and to what fits).
+
+```rust
+use egui_radial::{Corner, Fan, FanChildren, Node, Radial, RadialState};
+
+# fn f(ui: &mut egui::Ui, rect: egui::Rect, state: &mut RadialState) {
+let radial: Radial<'_, u8> = Radial::new()
+    .node(Node::new("Scan", 1).id("scan"))
+    .node(Node::new("Mark", 2).id("mark"))
+    .node(Node::toggle("Auto", true).id("auto"));
+
+let out = Fan::new("tools")
+    .corner(Corner::BottomRight) // the fan opens from this corner of `rect`
+    .children(FanChildren::Row)  // children of an opened cell: a second row
+    .show_in(ui, rect, &radial, state);
+# let _ = out;
+# }
+```
+
+```rust
+use egui_radial::{Fan, Host, Node, Pinning, Radial, RadialEvent, RadialState};
+
+# fn f(ctx: &egui::Context, radar: egui::Rect, state: &mut RadialState) {
+let radial: Radial<'_, u8> = Radial::new().node(Node::new("Scan", 1).id("scan"));
+
+// A HUD: the corner follows the hub (Corner::Auto), the hub is the handle.
+let out = Fan::new("fan")
+    .movable(true)
+    .pinning(Pinning::snap())
+    .host(Host::Rect(radar)) // given every frame, before show_hud
+    .show_hud(ctx, egui::Id::new("fan-hud"), &radial, state);
+for event in &out.events {
+    if let RadialEvent::Moved(_hub_pos) = event {
+        // the position of the HUB in host coordinates, not of the square
+    }
+}
+# }
+```
+
+**Geometry.** The fan is built in a local quarter and mirrored (`Facing`), so
+all four corners are one code path. Cells are four-sided trapezoids on rays
+from the corner vertex (parallel sides, two straight chords, no corner cuts);
+the backing plate is an offset polygon with straight edges and an even margin
+(6 px from every cell vertex); the hub is a regular octagon in the
+corner. The name and hint of the hovered node sit on a card in the notch near
+the hub (when it does not fit, in the status line on the side opposite the
+fan). No arcs and no circles anywhere; hover, focus, selection and filter
+match are a colour change inside the shape plus a 1 px inner outline.
+`Shape::Poly` (convex, up to 8 vertices) and the 24-point `Plate` contour are
+the engine's new shape types; `Shape::Sector` is gone. The backing plate is
+tessellated by the crate itself (feather only on contour edges, shared strip
+vertices): `epaint`'s `Path::fill` leaves seams (0.826 coverage) and spills
+past the contour.
+
+**Corner and orientation.**
+`Corner::Auto` with `show` / `show_in` picks the corner nearest to
+`anchor`, else by `align` (`LEFT` / `TOP` mean left / top, otherwise right /
+bottom; `CENTER_CENTER` is bottom-right). In `show_hud` the panel is placed by
+its **hub**: `anchor` and the stored `RadialState::placement` are the hub
+position, the square shifts to fit the host. `Auto` there depends on where the
+hub is relative to the centre of the host (left of centre: the fan opens to
+the right; above: down) with a 16 pt hysteresis. Dragging the hub
+(`movable(true)`) turns an explicit corner into `Auto` (the placement becomes
+`Floating`) and the hub stays under the pointer when the orientation flips.
+Pinning (`pinning`) to a corner anchor fixes that corner; mid-side and centre
+anchors give `Auto`. Pinning ghosts are the outlines of the hub and the plate
+in the orientation of their anchor. A collapsed HUD is only the hub. `Moved`
+reports the **hub** position in host coordinates. In `show_popup` the hub is at
+the opening point and the fan opens toward the larger free space on each axis.
+A HUD anchor moved far off screen (1e4 was checked in acceptance) is ignored
+and the fan takes its default place (the centre); an anchor near an edge is
+clamped normally.
+
+**Children.** `Plates` are bevelled plates beside the opened cell (small cut
+of 3 px, a straight pointer line); when the column does not fit in the frame
+the fan falls back to a second row. `Row` is a second row of trapezoids over
+the cell, one caption mode for the whole row. `Auto` picks a row for up to 4
+children without steppers or toggles when the captions fit, plates for more
+than 4 children, long names, a stepper or a toggle, and a row with
+abbreviations when nothing else fits. More than 6 children are paged (a
+"more..." cell, from 7). The fan's square includes the second row even in
+`Plates` mode (see Known limits).
+
+**Keyboard.** Arrows walk the arc (the direction follows the fan); an arrow
+pointing outward goes into the children of the opened cell, inward goes back.
+Inside a row or a column of plates the engine steps +-1 around the ring; there
+is no choice of a child by angle. Home / End are the ends.
+
+**Sizes.** The square is 304 pt at scale 1 (`FAN_BASE` = 303.96) and
+shrinks with the area (`k` = side / 304). The size class is taken from `480 * k`,
+as for the other views: `Full` from `k` 0.75, `Compact` below it; for `k` below
+0.5 the class is at most `Tiny` (children as a list) and the smallest square
+is `Hub`. The demo has a `fan` tab with every corner, both children modes,
+HUD, pinning, hub drag and popup (see the variable list below).
 
 ## Model
 
@@ -684,7 +798,8 @@ the square's corner to a grid. `Orbit::dock_request_key(Some(shortcut))` sends
 `DockRequested` (the app picks the slot and switches to `show`). A ghost has
 the shape of the view's own layout: `Orbit` - the hub circle (plus the outer
 circle of the nodes when expanded), `HexOrbit` - the drawn hexagonal hub card
-(plus, when expanded, a flat-top hexagon around its 12 cells); a collapsed HUD's
+(plus, when expanded, a flat-top hexagon around its 12 cells), `Fan` - the hub
+octagon and the backing plate in the orientation of that anchor; a collapsed HUD's
 ghost is exactly its footprint. The outline is one physical pixel and its
 anti-aliased outer edge is the edge of the shape. Ghosts and the
 magnet exist only during a drag and never request frames. The pure geometry is
@@ -804,13 +919,74 @@ checks for panics, non-finite shapes and growth of live memory.
   records at all, but egui keeps the `Areas` entry of every HUD/popup/list
   layer forever, with no API to drop it. A fresh `hud_id` per session therefore
   still leaks a small fixed amount inside egui; give panels stable ids.
-- Stages 3-4 views (`Fan`, `Wheel`) are not implemented yet.
+- **Not done yet (stages 3-4).** The stage-3 review wave (diff `3a52749..e4202e4`)
+  has **not** been run; publishing `Arrangement` (`egui_radial::arrange`) has not
+  been done; the stage-4 view `Wheel` has not been started. Everything below
+  about `Fan` is therefore pre-review.
 - Honeycomb views (see [their section](#honeycomb-views-hexorbit-and-hexfield)):
   a hovered placeholder costs one
   allocation per frame with `lens(false)`; with `pan(true)` hovering the empty
   part of the square shifts the field by up to ~14 pt (lens and parallax work
   over the whole square) and the parallax stays on while dragging.
 - `Orbit::movable`, `host`, `placement`, `pinning` and `dock_request_key` apply to `show_hud` only.
+- `Fan` (see [its section](#fan-view-fan)):
+  - **Square size (`FAN_BASE`, open decision).** The square includes the second
+    row of children even in `Plates` mode, so that the fall-back plates -> row
+    at an edge fits the frame and the size does not jump when a node opens. In
+    frames narrower than 304 pt the fan is smaller than in the v7 mock-up
+    (300 x 260: k = 0.855 against 1.0; 220 x 480: 0.72 against 0.85), and the
+    card in 220 gives way to the status line. Rejected: a base by children mode
+    (breaks the fall-back), shrinking only on fall-back (the fan jumps under the
+    pointer), a base by model (changes the trait before it is published). A
+    complaint from a consumer with a narrow dock panel in `Plates` would
+    reopen it.
+  - **`show_in` absorption share** ("absorbed outside the shape") is 4.6 %
+    (exact oracle; earlier estimate 4.8 %) against a 5 % tolerance: 0.4 points
+    of slack, a geometry change can make that test flaky.
+  - **Narrow frames.** Below k = 0.75 (class `Compact`) cell badges disappear
+    (the icon does not shrink); in a 220 pt panel the children row is larger
+    than its parents; in `Tiny` the status line moves to the corner opposite the
+    fan.
+  - **Captions.** `Labels::Always` shows cell captions only if they fit in
+    *all* cells (otherwise icons only, as in v7); "Profiler" does not fit even
+    at k = 1; there is no "icon + abbreviation" mode in the row.
+  - **Pages of children** ("more...") have not been checked in a live window
+    (the demo has no node with more than 6 children); covered by the test
+    `kid_pages_follow_filter`.
+  - **Arrows.** Inside a row or plates the engine steps +-1 around the ring;
+    there is no child choice by angle. "Right" on cell 0 for bottom-right is a
+    radial move inward and does nothing (R-F9).
+  - **Pinning ghosts.** The tone in the dark theme was tuned by eye (line,
+    shifted 0.3 towards `fg_dim`); the nine ghosts on the radar overlap (a ghost
+    is the whole occupied shape); the active (magnet) ghost is hidden by the fan
+    itself; mid-side ghosts change orientation as the drag goes (correct by
+    R-F6, but surprising).
+  - **Seam raster at fractional `ppp` 1.25 / 1.5** has not been checked on a real
+    build (only a rasteriser model; orientations other than bottom-right are
+    checked by the mirror formulas); the seam of the row step at the concave
+    vertex runs along the bisector and has not been checked on a real GPU.
+  - **HUD anchor far off screen** (1e4 was tried) is ignored and the fan takes
+    the default place (the centre); an anchor near an edge is clamped. This is
+    not covered by a test.
+  - **Tones.** Fan plates use `node_bg` / `node_bg_hover` (as cells, mock-up
+    v7), honeycomb chips are unchanged; the backing plate is `bg` shifted 0.45
+    towards `node_bg`, opacity 0.78, a 1 px inner outline (`line` x 0.55) -
+    still faint on a very light or very dark radar background.
+  - **Corner punch in the HUD** (stage-3 step F1: corners of rectangles pass
+    input to the world) concerns the honeycombs too.
+- **Inherited from stages 1-2**, in one place: egui never frees `Areas` entries
+  by `Id` (use stable ids); `is_pointer_over_egui` lags a frame (read
+  `RadialOutput::pointer_over` after the panel); `Scene` reads the wheel before
+  the panel; the caption-galley cache of cells under the lens; touch has not
+  been tested; the CPU of the window on an idle machine has not been
+  re-measured; a native check in Vailcore has not been done.
+- **From the task reports (stage 3).** The demo's p99 frame in a window on
+  long runs is about 975 us (the panel p99 is <= 0.29 ms; the budget is
+  counted on the stand without a window); one 10-minute `fanhud` run stopped
+  (a repeat without a stop; the cause is unknown, put down to the
+  environment); the weak spot of the "click in the frame of fly-out" test was
+  strengthened in `e4202e4`; in Task 5 the tests were written after the code
+  and checked by mutations.
 
 ## Performance budget
 
@@ -888,7 +1064,7 @@ cargo run --release -p egui-radial --example radial-demo
 ```
 
 Tabs: orbit navigation (U1/U2), honeycomb ring and field (`hexorbit`,
-`hexfield`), two HUDs over a radar (U8), a palette on Ctrl+Space (U3), a narrow
+`hexfield`), the fan (`fan`), two HUDs over a radar (U8), a palette on Ctrl+Space (U3), a narrow
 dock panel with all size classes (U7), and panels in a host tab with movable
 pinned positions. The demo requests no frames of its own
 (the frame counter stands still while idle). Environment variables for
@@ -915,6 +1091,10 @@ reproducible screenshots:
 | `RADIAL_DEMO_HEX_CAPACITY=<1..12>`, `RADIAL_DEMO_FIELD_CAPACITY=<1..37>`, `RADIAL_DEMO_HEX_PAN=x,y` | honeycomb capacity, initial field offset (pt at 480) |
 | `RADIAL_DEMO_HEX_OPEN`, `RADIAL_DEMO_HEX_SELECT`, `RADIAL_DEMO_FIELD_OPEN`, `RADIAL_DEMO_FIELD_SELECT` | open / select a node in `HexOrbit` / `HexField` |
 | `RADIAL_DEMO_HUD_HEX=1`, `RADIAL_DEMO_DOCK_VIEW=hexorbit\|hexfield` | the autobattle HUD / the dock panel as honeycomb |
+| `RADIAL_DEMO_TAB=fan`, `RADIAL_DEMO_CORNER=tl\|tr\|bl\|br\|auto`, `RADIAL_DEMO_FAN_KIDS=row\|plates` | fan tab, its corner, children mode |
+| `RADIAL_DEMO_FAN_MANY`, `RADIAL_DEMO_FAN_HUD`, `RADIAL_DEMO_FAN_PIN`, `RADIAL_DEMO_FAN_MOVE`, `RADIAL_DEMO_FAN_AT` | many children / the fan as the autobattle HUD / pinning / hub drag / hub position |
+| `RADIAL_DEMO_POPUP_FAN`, `RADIAL_DEMO_POPUP_AT` | the popup palette as a fan, and its point |
+| `RADIAL_DEMO_PERF=fanhover\|fansoak\|fanhud`, `RADIAL_DEMO_PERF_NOPANEL` | fan measurement scenarios; the second variable runs them without the panel (baseline) |
 
 The README snippets are compile-checked as doc-tests of the crate
 (`cargo test -p egui-radial --all-features --doc`).
