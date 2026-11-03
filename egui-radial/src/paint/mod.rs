@@ -306,10 +306,15 @@ fn fill_shape(painter: &Painter, shape: Shape, fill: Color32, line: Color32) {
             let pts = geom::chamfer_pts(r, c).to_vec();
             painter.add(PathShape::convex_polygon(pts, fill, stroke));
         }
-        // TODO(этап 4): кольцевой сектор колеса; пока — ограничивающий
-        // прямоугольник.
-        Shape::Sector { .. } => {
-            painter.rect(shape.bounds(), 0.0, fill, stroke, StrokeKind::Inside);
+        // Заглушка до Task 5 (`paint::poly`): средняя линия контура — на
+        // 0,5 внутри каждой стороны, как у скошенной пилюли.
+        Shape::Poly(poly) => {
+            let inner = geom::poly_inset(&poly, 0.5).unwrap_or(poly);
+            painter.add(PathShape::convex_polygon(
+                inner.points().to_vec(),
+                fill,
+                stroke,
+            ));
         }
     }
 }

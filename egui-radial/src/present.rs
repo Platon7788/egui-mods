@@ -286,18 +286,21 @@ impl Pose {
     }
 }
 
-/// Центр формы: у круга и соты — их центр, иначе центр ограничивающего
-/// прямоугольника.
+/// Центр формы: у круга и соты — их центр, у многоугольника — центроид,
+/// иначе центр ограничивающего прямоугольника.
 #[must_use]
 pub(crate) fn center_of(shape: Shape) -> Pos2 {
     match shape {
         Shape::Circle { c, .. } | Shape::Hex { c, .. } => c,
+        Shape::Poly(poly) => poly.centroid(),
         other => other.bounds().center(),
     }
 }
 
 /// Форма, перенесённая центром в `pos` и масштабированная на `scale`
-/// (анимация вылета). Сектор не переносится (колесо — этап 4).
+/// (анимация вылета). Многоугольник масштабируется вокруг центроида; если
+/// образ вырожден (масштаб `0`, мусор) — только перенос, а при мусорном
+/// `pos` — исходная форма.
 #[must_use]
 pub(crate) fn placed(shape: Shape, pos: Pos2, scale: f32) -> Shape {
     match shape {
@@ -317,7 +320,14 @@ pub(crate) fn placed(shape: Shape, pos: Pos2, scale: f32) -> Shape {
             rect: Rect::from_center_size(pos, rect.size() * scale),
             cut: cut * scale,
         },
-        sector @ Shape::Sector { .. } => sector,
+        Shape::Poly(poly) => {
+            let c = poly.centroid();
+            let poly = poly
+                .map(|v| pos + (v - c) * scale)
+                .or_else(|| poly.map(|v| pos + (v - c)))
+                .unwrap_or(poly);
+            Shape::Poly(poly)
+        }
     }
 }
 
@@ -475,6 +485,9 @@ fn blend(a: Pose, b: Pose, e: f32) -> Pose {
                 cut: ca + (cb - ca) * e,
             }
         }
+        // Многоугольник — повершинно при равном числе вершин и выпуклой
+        // середине; иначе сразу целевая форма.
+        (Shape::Poly(pa), Shape::Poly(pb)) => pa.lerp(&pb, e).map_or(b.shape, Shape::Poly),
         (_, s) => s,
     };
     Pose {
@@ -786,6 +799,69 @@ mod tests {
             assert!((c.y + 124.0 * q).abs() < 1e-2, "k {k}: {c:?} q {q}");
             assert!((r - 25.0 * (0.2 + 0.8 * q)).abs() < 1e-3, "k {k}: {r}");
         }
+    }
+
+    /// Многоугольник: центр — центроид, `placed` масштабирует вокруг
+    /// центроида и переносит его в `pos`; `blend` — повершинно только при
+    /// равном числе вершин и выпуклом итоге, иначе — целевая форма.
+    #[test]
+    fn poly_placed_and_blend() {
+        let sq = |x: f32, y: f32, w: f32, h: f32| {
+            geom::Poly::new(&[
+                pos2(x, y),
+                pos2(x + w, y),
+                pos2(x + w, y + h),
+                pos2(x, y + h),
+            ])
+            .expect("прямоугольник")
+        };
+        let a = sq(0.0, 0.0, 10.0, 20.0);
+        let shape = Shape::Poly(a);
+        assert_eq!(center_of(shape), a.centroid());
+        assert!((center_of(shape) - pos2(5.0, 10.0)).length() < 1e-5);
+        let Shape::Poly(q) = placed(shape, pos2(100.0, 50.0), 0.5) else {
+            panic!("многоугольник");
+        };
+        assert!((q.centroid() - pos2(100.0, 50.0)).length() < 1e-4);
+        for (v, w) in a.points().iter().zip(q.points()) {
+            let want = pos2(100.0, 50.0) + (*v - a.centroid()) * 0.5;
+            assert!((*w - want).length() < 1e-4, "{w:?} vs {want:?}");
+        }
+        // Вырожденный масштаб — форма не теряется (перенос без масштаба).
+        let Shape::Poly(z) = placed(shape, pos2(1.0, 2.0), 0.0) else {
+            panic!("многоугольник");
+        };
+        assert!((z.centroid() - pos2(1.0, 2.0)).length() < 1e-4);
+
+        let b = sq(20.0, 0.0, 30.0, 20.0);
+        let mid = blend(settled(shape), settled(Shape::Poly(b)), 0.5);
+        let Shape::Poly(m) = mid.shape else {
+            panic!("многоугольник");
+        };
+        assert_eq!(m.points()[1], pos2(30.0, 0.0));
+        // Разное число вершин — целевая форма.
+        let oct = Shape::Poly(geom::octagon(pos2(5.0, 5.0), 8.0, 22.5));
+        assert_eq!(blend(settled(shape), settled(oct), 0.5).shape, oct);
+        // Вывернутая середина — целевая форма.
+        let c = Shape::Poly(
+            geom::Poly::new(&[
+                pos2(0.0, 0.0),
+                pos2(1.0, 0.0),
+                pos2(1.0, 4.0),
+                pos2(0.0, 4.0),
+            ])
+            .expect("c"),
+        );
+        let d = Shape::Poly(
+            geom::Poly::new(&[
+                pos2(4.0, 1.0),
+                pos2(0.0, 1.0),
+                pos2(0.0, 0.0),
+                pos2(4.0, 0.0),
+            ])
+            .expect("d"),
+        );
+        assert_eq!(blend(settled(c), settled(d), 0.5).shape, d);
     }
 
     /// Снимок другого прохода не отвечает: пользователь панель не видел.
