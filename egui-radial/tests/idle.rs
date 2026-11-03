@@ -37,8 +37,8 @@ use std::time::Duration;
 use egui::accesskit::{self, Action};
 use egui::{Event, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Ui, pos2, vec2};
 use egui_radial::{
-    Anchor, Badge, Child, Hub, Node, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId,
-    RadialState, Selection, Size,
+    Anchor, Badge, Child, Corner, Fan, FanChildren, Hub, Node, Orbit, Pinning, Placement, Radial,
+    RadialEvent, RadialId, RadialState, Selection, Size,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -2033,4 +2033,663 @@ fn own_change_without_event_requests_frame() {
     }
     assert_eq!(state.borrow().open, None, "клик мимо закрыл чипы");
     assert_eq!(n.get(), 1, "своя смена без события — один кадр панели");
+}
+
+// ---------------------------------------------------------------------------
+// Веер (этап 3): `Fan` — `show_in` (квадрат 480, `Corner::BottomRight`) и HUD
+// (`Size::Fixed(480)`, хаб в `FAN_A`, прижим включён). Каждая строка — на
+// свежей сцене. Геометрия макета v7 (k = 1): хаб в 38 от угла квадрата веера,
+// хорды ячеек 142 и 196, второй ряд 200..246.
+
+/// Хаб HUD-веера до тяги.
+const FAN_A: Pos2 = Pos2::new(700.0, 400.0);
+/// Хаб в верхнем левом углу (строки с переворотом ориентации).
+const FAN_TL: Pos2 = Pos2::new(150.0, 150.0);
+/// Точка мира вне веера (и вне HUD-веера).
+const FAN_WORLD: Pos2 = Pos2::new(100.0, 560.0);
+const FAN_INSET: f32 = 38.0;
+const FAN_A0: f32 = 142.0;
+const FAN_A1: f32 = 196.0;
+const FAN_KP0: f32 = 200.0;
+const FAN_KP1: f32 = 246.0;
+/// Раскрытие ряда из трёх и из шести детей: 0,45 + (k − 1) · 0,045 с.
+const A_KIDS3: f32 = 0.45 + 2.0 * 0.045;
+const A_KIDS6: f32 = 0.45 + 5.0 * 0.045;
+/// Смена страницы узлов (и фильтр, сдвигающий страницу): 0,55 + 6 · 0,04 с.
+const A_FAN_PAGE: f32 = 0.55 + 6.0 * 0.04;
+/// Закрытие ряда детей: чипы гаснут 0,2 с.
+const A_FAN_CLOSE: f32 = 0.2;
+/// Рамка `show_in` веера.
+fn fan_rect() -> Rect {
+    Rect::from_center_size(C, egui::Vec2::splat(480.0))
+}
+
+fn fan_signs(c: Corner) -> egui::Vec2 {
+    match c {
+        Corner::TopLeft => vec2(1.0, 1.0),
+        Corner::TopRight => vec2(-1.0, 1.0),
+        Corner::BottomLeft => vec2(1.0, -1.0),
+        _ => vec2(-1.0, -1.0),
+    }
+}
+
+fn fan_hub(r: Rect, c: Corner) -> Pos2 {
+    let s = fan_signs(c);
+    let corner = pos2(
+        if s.x > 0.0 { r.left() } else { r.right() },
+        if s.y > 0.0 { r.top() } else { r.bottom() },
+    );
+    corner + s * FAN_INSET
+}
+
+fn fan_at(r: Rect, c: Corner, v: egui::Vec2) -> Pos2 {
+    fan_hub(r, c) + fan_signs(c) * v
+}
+
+fn fan_u(deg: f32) -> egui::Vec2 {
+    egui::Vec2::angled(deg.to_radians())
+}
+
+struct FanScene {
+    rig: Rig,
+    animate: bool,
+    /// HUD (иначе `show_in`).
+    hud: bool,
+    corner: Cell<Corner>,
+    children: Cell<FanChildren>,
+    nodes: Cell<u32>,
+    side: Cell<f32>,
+    anchor: Cell<Pos2>,
+    count: Cell<u32>,
+    progress: Cell<f32>,
+    filter: RefCell<String>,
+    state: RefCell<RadialState>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    /// Квадрат веера в раскрытом виде (последний, пока не свёрнут).
+    geo: Cell<Rect>,
+    /// Последние `repaint`-ответы холста мира.
+    world_clicked: Cell<bool>,
+}
+
+impl FanScene {
+    fn new(animate: bool, hud: bool) -> Self {
+        Self {
+            rig: Rig::new(WIDE).warmed_up(),
+            animate,
+            hud,
+            corner: Cell::new(Corner::BottomRight),
+            children: Cell::new(FanChildren::Row),
+            nodes: Cell::new(6),
+            side: Cell::new(480.0),
+            anchor: Cell::new(FAN_A),
+            count: Cell::new(2),
+            progress: Cell::new(0.25),
+            filter: RefCell::default(),
+            state: RefCell::default(),
+            events: RefCell::default(),
+            geo: Cell::new(Rect::NOTHING),
+            world_clicked: Cell::new(false),
+        }
+    }
+
+    /// Узлы: 1 — бейдж и прогресс, 2 — три ребёнка, 3 — пять, 4 — восемь
+    /// (больше страницы детей).
+    fn radial(&self) -> Radial<'static, u32> {
+        let mut r = Radial::new();
+        for i in 0..self.nodes.get() {
+            let mut node = Node::new(format!("Узел {i}"), i).id(("fn", i));
+            if i == 1 {
+                node = node
+                    .badge(Badge::count(self.count.get()))
+                    .progress(self.progress.get());
+            }
+            let kids = match i {
+                2 => 3,
+                3 => 5,
+                4 => 8,
+                _ => 0,
+            };
+            for j in 0..kids {
+                node =
+                    node.child(Child::new(format!("Дитя {i}.{j}"), 100 * i + j).id(("fk", i, j)));
+            }
+            r.push(node);
+        }
+        r
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let world = ui.interact(
+            ui.max_rect(),
+            Id::unique("idle-fan-world"),
+            Sense::CLICK | Sense::DRAG,
+        );
+        self.world_clicked
+            .set(self.world_clicked.get() | world.clicked());
+        let filter = self.filter.borrow().clone();
+        let r = self.radial();
+        let fan = Fan::new("idle-fan")
+            .size(Size::Fixed(self.side.get()))
+            .corner(self.corner.get())
+            .children(self.children.get())
+            .filter(&filter)
+            .shortcuts(true)
+            .animate(self.animate);
+        let out = if self.hud {
+            let ctx = ui.ctx().clone();
+            fan.anchor(self.anchor.get())
+                .movable(true)
+                .pinning(Pinning::snap())
+                .show_hud(
+                    &ctx,
+                    Id::unique("idle-fan-layer"),
+                    &r,
+                    &mut self.state.borrow_mut(),
+                )
+        } else {
+            fan.show_in(ui, fan_rect(), &r, &mut self.state.borrow_mut())
+        };
+        if !self.state.borrow().collapsed && self.side.get() >= 480.0 {
+            self.geo.set(out.used_rect);
+        }
+        self.events.borrow_mut().extend(out.events);
+    }
+
+    fn frame(&self, events: Vec<Event>) -> FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    fn calm(&self) -> bool {
+        (0..=ANIM_BUDGET).any(|_| self.frame(vec![]).repaint_delay() == Duration::MAX)
+    }
+
+    fn to(&self, p: Pos2) {
+        let _ = self.frame(vec![Event::PointerMoved(p)]);
+    }
+
+    fn click(&self, p: Pos2) {
+        self.to(p);
+        let _ = self.frame(ev::click(p, M));
+    }
+
+    fn key(&self, k: Key) {
+        let _ = self.frame(ev::key(k, M));
+    }
+
+    fn has(&self, f: impl Fn(&RadialEvent<u32>) -> bool) -> bool {
+        self.events.borrow().iter().any(f)
+    }
+
+    /// Хаб раскрытого веера.
+    fn hub(&self) -> Pos2 {
+        fan_hub(self.geo.get(), self.corner.get())
+    }
+
+    /// Центр ячейки `i` из `n` (середина оси клина между хордами).
+    fn cell(&self, i: usize, n: usize) -> Pos2 {
+        let w = 90.0 / n.max(3) as f32;
+        fan_at(
+            self.geo.get(),
+            self.corner.get(),
+            fan_u((i as f32 + 0.5) * w) * (0.5 * (FAN_A0 + FAN_A1)),
+        )
+    }
+
+    /// Ребёнок `j` ряда у ячейки `cell`: ряд центрирован на родителе.
+    fn kid(&self, cell: usize, n: usize, j: usize, kids: usize) -> Pos2 {
+        let w = 90.0 / n.max(3) as f32;
+        let first = ((cell as f32 + 0.5) - 0.5 * (kids as f32 - 1.0) - 0.5)
+            .clamp(0.0, (n.max(3) as f32 - kids as f32).max(0.0));
+        fan_at(
+            self.geo.get(),
+            self.corner.get(),
+            fan_u((first + j as f32 + 0.5) * w) * (0.5 * (FAN_KP0 + FAN_KP1)),
+        )
+    }
+
+    /// Выемка подложки между хабом и ячейками: поглощает, формой не занята.
+    fn plate(&self) -> Pos2 {
+        fan_at(self.geo.get(), self.corner.get(), fan_u(30.0) * 90.0)
+    }
+
+    /// Тяга хаба из `from` в `to` с отпусканием.
+    fn drag(&self, from: Pos2, to: Pos2) {
+        self.to(from);
+        let _ = self.rig.drag(from, to, 8, M, |ui| self.draw(ui));
+    }
+}
+
+struct FanRow {
+    name: &'static str,
+    hud: bool,
+    anim: f32,
+    still: bool,
+    setup: fn(&FanScene),
+    trigger: fn(&FanScene),
+    done: fn(&FanScene) -> bool,
+}
+
+fn frow(
+    name: &'static str,
+    hud: bool,
+    anim: f32,
+    setup: fn(&FanScene),
+    trigger: fn(&FanScene),
+    done: fn(&FanScene) -> bool,
+) -> FanRow {
+    FanRow {
+        name,
+        hud,
+        anim,
+        still: false,
+        setup,
+        trigger,
+        done,
+    }
+}
+
+fn fan_nothing(_: &FanScene) {}
+
+fn fan_rows() -> Vec<FanRow> {
+    vec![
+        // --- Раскрытие, выбор.
+        frow(
+            "in_expand",
+            false,
+            A_EXPAND,
+            |s| s.state.borrow_mut().collapsed = true,
+            |s| s.click(fan_hub(fan_rect(), Corner::BottomRight)),
+            |s| !s.state.borrow().collapsed,
+        ),
+        frow(
+            "in_collapse",
+            false,
+            A_EXPAND,
+            fan_nothing,
+            |s| s.click(s.hub()),
+            |s| s.state.borrow().collapsed,
+        ),
+        frow(
+            "in_select",
+            false,
+            A_NONE,
+            fan_nothing,
+            |s| s.click(s.cell(1, 6)),
+            |s| s.has(|e| matches!(e, RadialEvent::Action(1))),
+        ),
+        frow(
+            "hud_expand",
+            true,
+            A_EXPAND,
+            |s| s.state.borrow_mut().collapsed = true,
+            |s| s.click(FAN_A),
+            |s| !s.state.borrow().collapsed,
+        ),
+        frow(
+            "hud_collapse",
+            true,
+            A_EXPAND,
+            fan_nothing,
+            |s| s.click(s.hub()),
+            |s| s.state.borrow().collapsed,
+        ),
+        frow(
+            "hud_select",
+            true,
+            A_NONE,
+            fan_nothing,
+            |s| s.click(s.cell(1, 6)),
+            |s| s.has(|e| matches!(e, RadialEvent::Action(1))),
+        ),
+        // --- Дети: ряд открыт/закрыт, выбор ребёнка, смена ряд <-> плашки.
+        frow(
+            "in_row_open",
+            false,
+            A_KIDS3,
+            fan_nothing,
+            |s| s.click(s.cell(2, 6)),
+            |s| s.state.borrow().open.is_some(),
+        ),
+        frow(
+            "in_row_close_world",
+            false,
+            A_FAN_CLOSE,
+            |s| s.click(s.cell(2, 6)),
+            |s| s.click(FAN_WORLD),
+            |s| s.state.borrow().open.is_none(),
+        ),
+        frow(
+            "in_row_close_esc",
+            false,
+            A_FAN_CLOSE,
+            |s| {
+                s.click(s.cell(2, 6));
+                s.key(Key::Tab);
+                s.key(Key::Tab);
+            },
+            |s| s.key(Key::Escape),
+            |s| s.state.borrow().open.is_none(),
+        ),
+        frow(
+            "in_row_kid_select",
+            false,
+            A_NONE,
+            |s| s.click(s.cell(2, 6)),
+            |s| s.click(s.kid(2, 6, 1, 3)),
+            |s| s.has(|e| matches!(e, RadialEvent::Action(201))),
+        ),
+        frow(
+            "hud_row_open",
+            true,
+            A_KIDS3,
+            fan_nothing,
+            |s| s.click(s.cell(2, 6)),
+            |s| s.state.borrow().open.is_some(),
+        ),
+        frow(
+            "hud_row_close_world",
+            true,
+            A_FAN_CLOSE,
+            |s| s.click(s.cell(2, 6)),
+            |s| s.click(FAN_WORLD),
+            |s| s.state.borrow().open.is_none(),
+        ),
+        frow(
+            "in_row_to_plates",
+            false,
+            A_NONE,
+            |s| s.click(s.cell(3, 6)),
+            |s| {
+                s.children.set(FanChildren::Plates);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.children.get() == FanChildren::Plates,
+        ),
+        frow(
+            "in_plates_to_row",
+            false,
+            A_NONE,
+            |s| {
+                s.children.set(FanChildren::Plates);
+                s.click(s.cell(3, 6));
+            },
+            |s| {
+                s.children.set(FanChildren::Row);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.children.get() == FanChildren::Row,
+        ),
+        frow(
+            "hud_row_to_plates",
+            true,
+            A_NONE,
+            |s| s.click(s.cell(3, 6)),
+            |s| {
+                s.children.set(FanChildren::Plates);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.children.get() == FanChildren::Plates,
+        ),
+        // --- Страницы: детей (больше шести) и узлов.
+        frow(
+            "in_kids_page",
+            false,
+            A_KIDS6,
+            |s| s.click(s.cell(4, 6)),
+            |s| s.click(s.kid(4, 6, 5, 6)),
+            |s| s.state.borrow().open.is_some(),
+        ),
+        frow(
+            "in_nodes_page",
+            false,
+            A_FAN_PAGE,
+            |s| {
+                s.nodes.set(10);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.click(s.cell(6, 7)),
+            |s| s.state.borrow().page == 1,
+        ),
+        frow(
+            "hud_nodes_page",
+            true,
+            A_FAN_PAGE,
+            |s| {
+                s.nodes.set(10);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.click(s.cell(6, 7)),
+            |s| s.state.borrow().page == 1,
+        ),
+        // --- Фильтр, бейдж и прогресс.
+        frow(
+            "in_filter",
+            false,
+            A_FAN_PAGE,
+            |s| {
+                s.nodes.set(10);
+                let _ = s.frame(vec![]);
+            },
+            |s| {
+                *s.filter.borrow_mut() = "Узел 9".into();
+                let _ = s.frame(ev::text("9"));
+            },
+            |s| s.filter.borrow().as_str() == "Узел 9",
+        ),
+        frow(
+            "hud_filter",
+            true,
+            A_NONE,
+            fan_nothing,
+            |s| {
+                *s.filter.borrow_mut() = "Узел 3".into();
+                let _ = s.frame(ev::text("3"));
+            },
+            |s| s.filter.borrow().as_str() == "Узел 3",
+        ),
+        frow(
+            "in_badge_progress",
+            false,
+            A_LIVE,
+            fan_nothing,
+            |s| {
+                s.count.set(7);
+                s.progress.set(0.8);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.count.get() == 7,
+        ),
+        frow(
+            "hud_badge_progress",
+            true,
+            A_LIVE,
+            fan_nothing,
+            |s| {
+                s.count.set(7);
+                s.progress.set(0.8);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.count.get() == 7,
+        ),
+        // --- HUD: тяга хаба с переворотом ориентации, закрепление.
+        frow(
+            "hud_drag_flip_release",
+            true,
+            A_NONE,
+            |s| {
+                s.corner.set(Corner::Auto);
+                s.anchor.set(FAN_TL);
+            },
+            |s| s.drag(FAN_TL, pos2(850.0, 490.0)),
+            |s| s.state.borrow().placement.is_some(),
+        ),
+        frow(
+            "hud_drag_stay_release",
+            true,
+            A_NONE,
+            fan_nothing,
+            |s| s.drag(FAN_A, FAN_A + vec2(-40.0, -30.0)),
+            |s| s.state.borrow().placement.is_some(),
+        ),
+        frow(
+            "hud_pin",
+            true,
+            A_NONE,
+            fan_nothing,
+            |s| {
+                s.drag(
+                    FAN_A,
+                    pos2(1000.0 - 12.0 - 38.0 - 5.0, 600.0 - 12.0 - 38.0 - 5.0),
+                )
+            },
+            |s| s.has(|e| matches!(e, RadialEvent::Pinned(_))),
+        ),
+        frow(
+            "hud_unpin",
+            true,
+            A_NONE,
+            |s| {
+                s.state.borrow_mut().placement = Some(Placement::Pinned {
+                    anchor: Anchor::BottomRight,
+                    margin: 12.0,
+                });
+            },
+            |s| {
+                let hub = pos2(1000.0 - 12.0 - 38.0, 600.0 - 12.0 - 38.0);
+                s.drag(hub, hub + vec2(-250.0, -150.0));
+            },
+            |s| s.has(|e| matches!(e, RadialEvent::Unpinned)),
+        ),
+        // --- Смена угла, размера и класса.
+        frow(
+            "in_corner_change",
+            false,
+            A_NONE,
+            fan_nothing,
+            |s| {
+                s.corner.set(Corner::TopLeft);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.corner.get() == Corner::TopLeft,
+        ),
+        frow(
+            "hud_corner_change",
+            true,
+            A_NONE,
+            fan_nothing,
+            |s| {
+                s.corner.set(Corner::TopLeft);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.corner.get() == Corner::TopLeft,
+        ),
+        frow(
+            "in_size_class_change",
+            false,
+            A_NONE,
+            fan_nothing,
+            |s| {
+                s.side.set(150.0);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.side.get() == 150.0,
+        ),
+        frow(
+            "hud_size_class_change",
+            true,
+            A_NONE,
+            fan_nothing,
+            |s| {
+                s.side.set(150.0);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.side.get() == 150.0,
+        ),
+        frow(
+            "hud_size_change_same_class",
+            true,
+            A_NONE,
+            fan_nothing,
+            |s| {
+                s.side.set(560.0);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.side.get() == 560.0,
+        ),
+        // --- Неподвижный указатель над подложкой, над ячейкой.
+        FanRow {
+            name: "in_still_pointer_over_plate",
+            hud: false,
+            anim: A_NONE,
+            still: true,
+            setup: |s| s.to(s.plate()),
+            trigger: fan_nothing,
+            done: |_| true,
+        },
+        FanRow {
+            name: "hud_still_pointer_over_plate",
+            hud: true,
+            anim: A_NONE,
+            still: true,
+            setup: |s| s.to(s.plate()),
+            trigger: fan_nothing,
+            done: |_| true,
+        },
+        FanRow {
+            name: "hud_still_pointer_over_cell",
+            hud: true,
+            anim: A_NONE,
+            still: true,
+            setup: |s| s.to(s.cell(1, 6)),
+            trigger: fan_nothing,
+            done: |_| true,
+        },
+    ]
+}
+
+/// Простой после триггеров веера: `show_in` и HUD, с анимацией и без. Бюджет
+/// строки — длительность самой длинной анимации триггера; неподвижный
+/// указатель над подложкой и ячейкой — кадры самого egui.
+#[test]
+fn idle_after_fan_triggers() {
+    let mut fails = Vec::new();
+    for animate in [false, true] {
+        for row in fan_rows() {
+            let anim = if animate {
+                (row.anim * 60.0).ceil() as usize
+            } else {
+                0
+            };
+            let limit = anim + EGUI_SLACK;
+            let s = FanScene::new(animate, row.hud);
+            assert!(s.calm(), "«{}»: сцена не успокоилась", row.name);
+            (row.setup)(&s);
+            if !s.calm() {
+                fails.push(format!("«{}»: подготовка не успокоилась", row.name));
+                continue;
+            }
+            let _ = std::mem::take(&mut *s.events.borrow_mut());
+            (row.trigger)(&s);
+            let idle_after = (1..=limit).find(|_| s.frame(vec![]).repaint_delay() == Duration::MAX);
+            if !(row.done)(&s) {
+                fails.push(format!("«{}»: триггер не сработал", row.name));
+                continue;
+            }
+            match idle_after {
+                None => fails.push(format!(
+                    "«{}» (анимация {animate}): кадры идут дольше {limit}",
+                    row.name
+                )),
+                Some(n) => {
+                    if row.still && n != 1 {
+                        fails.push(format!("«{}»: кадр без причины ({n})", row.name));
+                    }
+                    if (0..3).any(|_| s.frame(vec![]).repaint_delay() != Duration::MAX) {
+                        fails.push(format!("«{}»: снова кадр", row.name));
+                    }
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "простой нарушен:\n{}", fails.join("\n"));
 }

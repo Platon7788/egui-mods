@@ -1645,3 +1645,354 @@ fn a5_slot_filled_during_press_does_not_inherit_it() {
     frame(ev::click(p, M), &mut st, &mut evs);
     assert_eq!(actions(&evs), [3]);
 }
+
+// ---------------------------------------------------------------------------
+// Веер (этап 3): `Fan` над миром — HUD и `show_in`.
+//
+// Сцена: экран 600 × 600, мир — `ScrollArea` с кликабельным холстом (или
+// холст на весь экран); веер `Size::Fixed(480)` (k = 1, квадрат 304) в углу
+// `BottomRight` квадрата 480 с центром (300, 300): хаб в (502, 502), хорды
+// ячеек 142 и 196, подложка до 202 от хаба. Числа — макет v7.
+
+const FAN_A0: f32 = 142.0;
+const FAN_A1: f32 = 196.0;
+const FAN_PAD: f32 = 6.0;
+const FAN_GAP: f32 = 4.0;
+/// Хаб `BottomRight` в 38 от угла квадрата 480.
+const FAN_HUB: Pos2 = Pos2::new(540.0 - 38.0, 540.0 - 38.0);
+
+#[derive(Clone, Copy, PartialEq)]
+enum FanHost {
+    Hud,
+    In,
+}
+
+/// Экранная точка локальной четверти `BottomRight` (оси вверх и влево).
+fn fan_at(v: Vec2) -> Pos2 {
+    FAN_HUB - v
+}
+
+fn fan_u(deg: f32) -> Vec2 {
+    Vec2::angled(deg.to_radians())
+}
+
+/// Центр ячейки `i` из `n` (середина оси клина между хордами).
+fn fan_cell(i: usize, n: usize) -> Pos2 {
+    let w = 90.0 / n.max(3) as f32;
+    fan_at(fan_u((i as f32 + 0.5) * w) * (0.5 * (FAN_A0 + FAN_A1)))
+}
+
+/// Выемка подложки между хабом и ячейками.
+fn fan_plate() -> Pos2 {
+    fan_at(fan_u(30.0) * 90.0)
+}
+
+/// Дальний угол ограничивающего прямоугольника ячейки 2 из 6 (с отступом 1):
+/// внутри прямоугольника, вне ячейки и вне подложки.
+fn fan_bbox_corner() -> Pos2 {
+    let w = 15.0_f32;
+    fan_at(vec2(
+        FAN_A1 * (2.0 * w).to_radians().cos() - 1.0,
+        FAN_A1 * (3.0 * w).to_radians().sin() - 1.0,
+    ))
+}
+
+/// Вне подложки (приближённо): за внешней хордой или за боковыми сторонами.
+fn fan_outside_plate(p: Pos2) -> bool {
+    let v = FAN_HUB - p;
+    v.x < -(FAN_PAD - 0.5 * FAN_GAP)
+        || v.y < -(FAN_PAD - 0.5 * FAN_GAP)
+        || v.length() > FAN_A1 + FAN_PAD
+}
+
+struct FanFix {
+    rig: Rig,
+    host: FanHost,
+    focus: Option<egui_radial::Focus>,
+    /// Якорь HUD (хаб до прижима к рамке).
+    anchor: Pos2,
+    scroll: bool,
+    state: RefCell<RadialState>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    world_clicked: Cell<bool>,
+    world_key_w: Cell<bool>,
+    offset: Cell<f32>,
+    pointer_over: Cell<bool>,
+    over_egui: Cell<bool>,
+    focused: Cell<bool>,
+    used: Cell<Rect>,
+}
+
+impl FanFix {
+    fn new(host: FanHost) -> Self {
+        Self {
+            rig: rig(),
+            host,
+            focus: None,
+            anchor: FAN_HUB,
+            scroll: true,
+            state: RefCell::default(),
+            events: RefCell::default(),
+            world_clicked: Cell::new(false),
+            world_key_w: Cell::new(false),
+            offset: Cell::new(0.0),
+            pointer_over: Cell::new(false),
+            over_egui: Cell::new(false),
+            focused: Cell::new(false),
+            used: Cell::new(Rect::NOTHING),
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        if self.scroll {
+            let so = egui::ScrollArea::vertical()
+                .id_salt("fan-world")
+                .max_height(600.0)
+                .show(ui, |ui| {
+                    let (_, canvas) = ui.allocate_exact_size(vec2(590.0, 3000.0), Sense::click());
+                    self.world_clicked
+                        .set(self.world_clicked.get() | canvas.clicked());
+                });
+            self.offset.set(so.state.clamped_offset().y);
+        } else {
+            let canvas = ui.interact(ui.max_rect(), Id::unique("fan-canvas"), Sense::click());
+            self.world_clicked
+                .set(self.world_clicked.get() | canvas.clicked());
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::W)) {
+            self.world_key_w.set(true);
+        }
+        let mut r = Radial::new();
+        for i in 0..6u32 {
+            r.push(Node::new(format!("Узел {i}"), i).id(("fp", i)));
+        }
+        let ctx = ui.ctx().clone();
+        let mut fan = egui_radial::Fan::new("pass-fan")
+            .size(Size::Fixed(480.0))
+            .corner(egui_radial::Corner::BottomRight)
+            .animate(false);
+        if let Some(f) = self.focus {
+            fan = fan.focus(f);
+        }
+        let st = &mut self.state.borrow_mut();
+        let out = match self.host {
+            FanHost::Hud => {
+                fan.anchor(self.anchor)
+                    .show_hud(&ctx, Id::unique("fan-pass-layer"), &r, st)
+            }
+            FanHost::In => fan.show_in(ui, square(), &r, st),
+        };
+        self.pointer_over.set(out.pointer_over);
+        self.over_egui.set(ctx.is_pointer_over_egui());
+        self.focused.set(out.focused);
+        self.used.set(out.used_rect);
+        self.events.borrow_mut().extend(out.events);
+    }
+
+    fn frame(&self, events: Vec<Event>) -> egui_test_rig::FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    /// Указатель в `p` и ещё кадр: ответы виджетов успевают обновиться.
+    fn to(&self, p: Pos2) {
+        let _ = self.frame(vec![Event::PointerMoved(p)]);
+        let _ = self.frame(vec![]);
+    }
+
+    /// Клик в `p`: событий панели и «миру пришёл клик».
+    fn click(&self, p: Pos2) -> (Vec<RadialEvent<u32>>, bool) {
+        self.to(p);
+        self.events.borrow_mut().clear();
+        self.world_clicked.set(false);
+        let _ = self.frame(ev::click(p, M));
+        let _ = self.frame(vec![]);
+        (
+            std::mem::take(&mut self.events.borrow_mut()),
+            self.world_clicked.get(),
+        )
+    }
+
+    /// Колесо над `p`: на сколько точек прокрутился мир.
+    fn wheel(&self, p: Pos2) -> f32 {
+        self.to(p);
+        let before = self.offset.get();
+        let _ = self.frame(vec![ev::wheel(vec2(0.0, -80.0), M)]);
+        for _ in 0..30 {
+            let _ = self.frame(vec![]);
+        }
+        self.offset.get() - before
+    }
+}
+
+/// Веер в HUD: за внешней хордой подложки и в углу прямоугольника ячейки вне
+/// форм пустое место отдаёт миру клик и колесо (прокол, Ф1); ячейка — нет.
+#[test]
+fn hud_fan_empty_space_passes_click_and_wheel() {
+    let corner = fan_bbox_corner();
+    let beyond = fan_at(fan_u(45.0) * (FAN_A1 + FAN_PAD + 20.0));
+    assert!(fan_outside_plate(corner), "{corner:?}");
+    assert!(fan_outside_plate(beyond), "{beyond:?}");
+    for p in [corner, beyond, pos2(60.0, 60.0)] {
+        let s = FanFix::new(FanHost::Hud);
+        let _ = s.frame(vec![]);
+        let (evs, world) = s.click(p);
+        assert!(evs.is_empty(), "{p:?}: {evs:?}");
+        assert!(world, "{p:?}: клик ушёл миру");
+        assert!(!s.pointer_over.get(), "{p:?}: панель не занята");
+        let s = FanFix::new(FanHost::Hud);
+        let _ = s.frame(vec![]);
+        assert!(s.wheel(p) > 1.0, "{p:?}: колесо крутит мир");
+    }
+    // Контроль: ячейка поглощает клик и колесо.
+    let s = FanFix::new(FanHost::Hud);
+    let _ = s.frame(vec![]);
+    let (evs, world) = s.click(fan_cell(2, 6));
+    assert_eq!(actions(&evs), [2]);
+    assert!(!world, "ячейка поглотила клик");
+    let s = FanFix::new(FanHost::Hud);
+    let _ = s.frame(vec![]);
+    assert!(s.wheel(fan_cell(2, 6)) < 1.0, "ячейка поглотила колесо");
+}
+
+/// Подложка (выемка между хабом и ячейками) и хаб поглощают клик в HUD и во
+/// встроенном веере: мир его не получает.
+#[test]
+fn hud_fan_plate_absorbs_without_world() {
+    for host in [FanHost::Hud, FanHost::In] {
+        let s = FanFix::new(host);
+        let _ = s.frame(vec![]);
+        let (evs, world) = s.click(fan_plate());
+        assert!(evs.is_empty(), "{evs:?}");
+        assert!(!world, "подложка — нарисованное, мир клика не получает");
+        assert!(s.pointer_over.get(), "над подложкой панель занята");
+        let s = FanFix::new(host);
+        let _ = s.frame(vec![]);
+        let (_, world) = s.click(FAN_HUB);
+        assert!(!world, "хаб поглотил клик");
+        assert!(s.state.borrow().collapsed, "клик по хабу свернул веер");
+    }
+}
+
+/// `show_in`: углы прямоугольников вне форм поглощаются (R-C3, один слой). Доля
+/// площади «поглощено, но вне формы» в квадрате 246 × 246 от хаба — оценка
+/// спайка (`docs/RADIAL-SPIKE.md`, «Этап 3: веер»): частями подложки 4,6 %,
+/// ожидание плана ≤ 5 %. Здесь — на настоящем виде.
+#[test]
+fn show_in_fan_bbox_corner_absorbed_documented() {
+    // Один угол: поглощён.
+    let s = FanFix::new(FanHost::In);
+    let _ = s.frame(vec![]);
+    let (evs, world) = s.click(fan_bbox_corner());
+    assert!(evs.is_empty(), "{evs:?}");
+    assert!(!world, "угол прямоугольника ячейки в show_in поглощён");
+    // Доля по сетке.
+    let mut s = FanFix::new(FanHost::In);
+    s.scroll = false;
+    let _ = s.frame(vec![]);
+    let step = 6.0;
+    let mut total = 0usize;
+    let mut slop = 0usize;
+    let mut y = 0.0;
+    while y < 246.0 {
+        let mut x = 0.0;
+        while x < 246.0 {
+            let v = vec2(x + 0.5 * step, y + 0.5 * step);
+            let p = fan_at(v);
+            x += step;
+            // Хаб (сворачивает веер) и его кромку не трогаем.
+            if v.length() < 34.0 {
+                continue;
+            }
+            total += 1;
+            let in_plate = !fan_outside_plate(p);
+            let (_, world) = s.click(p);
+            if !world && !in_plate {
+                slop += 1;
+            }
+        }
+        y += step;
+    }
+    let share = slop as f32 / total as f32;
+    eprintln!("доля show_in: {slop}/{total} = {:.1} %", share * 100.0);
+    assert!(share > 0.0, "углы прямоугольников поглощаются: {share}");
+    assert!(share <= 0.05, "доля {:.1} % выше 5 %", share * 100.0);
+}
+
+/// `ctx.is_pointer_over_egui()` и `RadialOutput::pointer_over`: над ячейкой и
+/// подложкой — истина, за подложкой (в HUD — и в углу прямоугольника) — ложь.
+#[test]
+fn is_pointer_over_egui_over_cell_true_beyond_plate_false() {
+    for host in [FanHost::Hud, FanHost::In] {
+        let mut s = FanFix::new(host);
+        s.scroll = false;
+        let _ = s.frame(vec![]);
+        // Встроенный веер живёт в корневом слое: `is_pointer_over_egui` над
+        // ним ложна всегда; слой HUD — истинен над нарисованным.
+        let hud = host == FanHost::Hud;
+        for p in [fan_cell(2, 6), fan_plate()] {
+            s.to(p);
+            assert!(s.pointer_over.get(), "{p:?}: pointer_over");
+            assert_eq!(s.over_egui.get(), hud, "{p:?}: is_pointer_over_egui");
+        }
+        let beyond = fan_at(fan_u(45.0) * (FAN_A1 + FAN_PAD + 20.0));
+        for p in [beyond, fan_bbox_corner(), pos2(60.0, 60.0)] {
+            s.to(p);
+            assert!(!s.pointer_over.get(), "{p:?}: pointer_over");
+            assert!(!s.over_egui.get(), "{p:?}: is_pointer_over_egui");
+        }
+    }
+}
+
+/// `Focus::Off` (по умолчанию в HUD): клик по ячейке фокус не берёт, WASD
+/// и Tab остаются миру.
+#[test]
+fn fan_focus_off_keeps_world_keyboard() {
+    let s = FanFix::new(FanHost::Hud);
+    let _ = s.frame(vec![]);
+    let (evs, _) = s.click(fan_cell(1, 6));
+    assert_eq!(actions(&evs), [1]);
+    let _ = s.frame(vec![]);
+    assert!(!s.rig.ctx().egui_wants_keyboard_input());
+    assert!(!s.focused.get());
+    let _ = s.frame(ev::key(egui::Key::W, M));
+    assert!(s.world_key_w.get(), "W дошла до мира");
+    let _ = s.frame(ev::key(egui::Key::Tab, M));
+    let _ = s.frame(vec![]);
+    assert!(!s.focused.get(), "Tab хаб не фокусирует");
+}
+
+/// Хаб HUD-веера прижат к углу экрана (якорь за краем): рамка обрезает
+/// квадрат, хаб встаёт в 38 от угла экрана. Пустое место и угол
+/// прямоугольника ячейки вне форм по-прежнему отдают миру клик и колесо,
+/// ячейка и подложка поглощают.
+#[test]
+fn hud_fan_hub_in_screen_corner_passes_empty_space() {
+    let hub = pos2(600.0 - 38.0, 600.0 - 38.0);
+    let at = |v: Vec2| hub - v;
+    let corner = at(vec2(
+        FAN_A1 * 30.0_f32.to_radians().cos() - 1.0,
+        FAN_A1 * 45.0_f32.to_radians().sin() - 1.0,
+    ));
+    let beyond = at(fan_u(45.0) * (FAN_A1 + FAN_PAD + 20.0));
+    let cell = at(fan_u(37.5) * (0.5 * (FAN_A0 + FAN_A1)));
+    let plate = at(fan_u(30.0) * 90.0);
+    let make = || {
+        let mut s = FanFix::new(FanHost::Hud);
+        s.anchor = pos2(599.0, 599.0);
+        let _ = s.frame(vec![]);
+        let _ = s.frame(vec![]);
+        s
+    };
+    for p in [corner, beyond] {
+        let s = make();
+        let (evs, world) = s.click(p);
+        assert!(evs.is_empty(), "{p:?}: {evs:?}");
+        assert!(world, "{p:?}: клик ушёл миру");
+        assert!(make().wheel(p) > 1.0, "{p:?}: колесо крутит мир");
+    }
+    let (evs, world) = make().click(cell);
+    assert_eq!(actions(&evs), [2], "ячейка в углу экрана");
+    assert!(!world);
+    let (evs, world) = make().click(plate);
+    assert!(evs.is_empty() && !world, "подложка поглощает");
+}
