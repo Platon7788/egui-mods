@@ -14,6 +14,7 @@ use egui::epaint::Mesh;
 use egui::{
     Align2, Color32, Id, Modifiers, Pos2, Rect, Sense, Shape, Ui, Vec2, Visuals, pos2, vec2,
 };
+use egui_radial::pin::{self, Anchor, Host, Pinning, Placement};
 use egui_radial::{
     Badge, Child, Class, Corner, Fan, FanChildren, Labels, Node, Radial, RadialEvent, RadialId,
     RadialState, RadialStyle, Size,
@@ -843,6 +844,564 @@ fn two_fans_independent() {
     rig.frame(vec![], draw);
     assert_eq!(*focused.borrow(), [false, true]);
     let _ = Badge::Dot;
+}
+
+// ---------------------------------------------------------------------------
+// HUD и popup веера (R-F5, R-F6): положение по хабу, `Auto` по хабу с
+// гистерезисом 16, перенос хаба, закрепление, призраки, popup у края. Рамка —
+// окно 1000 × 640 (центр 500, 320), квадрат веера 303,96 (`k = 1`), хаб в 38
+// от его угла.
+
+const LINE: Color32 = Color32::from_rgb(90, 91, 92);
+const HUD_SIDE: f32 = 303.961_3;
+const MARGIN: f32 = pin::DEFAULT_MARGIN;
+
+fn hud_host() -> Rect {
+    Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 640.0))
+}
+
+fn hud_style() -> RadialStyle {
+    let mut s = style();
+    s.line = LINE;
+    s
+}
+
+struct Hud {
+    rig: Rig,
+    corner: Corner,
+    anchor: Option<Pos2>,
+    pinning: Pinning<'static>,
+    host: Host,
+    state: RefCell<RadialState>,
+    used: std::cell::Cell<Rect>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+}
+
+impl Hud {
+    fn new(corner: Corner, anchor: Option<Pos2>, pinning: Pinning<'static>) -> Self {
+        Self {
+            rig: Rig::new([1000.0, 640.0]).warmed_up(),
+            corner,
+            anchor,
+            pinning,
+            host: Host::Screen,
+            state: RefCell::default(),
+            used: std::cell::Cell::new(Rect::NOTHING),
+            events: RefCell::default(),
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let mut f = Fan::new("hud")
+            .style(hud_style())
+            .size(Size::Fixed(480.0))
+            .corner(self.corner)
+            .host(self.host)
+            .movable(true)
+            .pinning(self.pinning)
+            .animate(false);
+        if let Some(a) = self.anchor {
+            f = f.anchor(a);
+        }
+        let out = f.show_hud(
+            &ctx,
+            Id::unique("fan-hud"),
+            &nodes(6),
+            &mut self.state.borrow_mut(),
+        );
+        self.used.set(out.used_rect);
+        self.events.borrow_mut().extend(out.events);
+    }
+
+    fn frame(&self, events: Vec<egui::Event>) -> FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    fn mv(&self, p: Pos2) -> FrameOutput {
+        self.frame(vec![egui::Event::PointerMoved(p)])
+    }
+
+    fn take(&self) -> Vec<RadialEvent<u32>> {
+        std::mem::take(&mut self.events.borrow_mut())
+    }
+
+    /// Ориентация и хаб по квадрату веера: угол, чей хаб ближе всего к `p`
+    /// (хабы разных углов квадрата — в 228 pt друг от друга).
+    fn orient_near(&self, p: Pos2) -> (Corner, Pos2) {
+        let used = self.used.get();
+        CORNERS
+            .iter()
+            .map(|&c| (c, hub(used, c)))
+            .min_by(|a, b| a.1.distance(p).total_cmp(&b.1.distance(p)))
+            .expect("углы")
+    }
+
+    fn click(&self, p: Pos2) -> Vec<RadialEvent<u32>> {
+        self.mv(p);
+        self.take();
+        self.frame(ev::click(p, M));
+        self.frame(vec![]);
+        self.take()
+    }
+}
+
+/// Хаб якоря `a` у угла: угол рамки, отступ 12, хаб в 38 от угла квадрата.
+fn corner_anchor_hub(host: Rect, c: Corner) -> Pos2 {
+    corner_of(host.shrink(MARGIN), c) + signs(c) * INSET
+}
+
+/// Тяга хаба из `from` в `to` за `n` шагов: на каждом шаге — `check(шаг,
+/// точка)`; без отпускания.
+fn drag_hub(h: &Hud, from: Pos2, to: Pos2, n: usize, mut check: impl FnMut(usize, Pos2)) {
+    h.frame(ev::press(from, M));
+    for i in 1..=n {
+        let p = from.lerp(to, i as f32 / n as f32);
+        h.mv(p);
+        check(i, p);
+    }
+}
+
+#[test]
+fn fan_auto_flip_keeps_hub_under_pointer() {
+    let from = pos2(150.0, 150.0);
+    let to = pos2(850.0, 490.0);
+    let h = Hud::new(Corner::Auto, Some(from), Pinning::Off);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    let (c0, hub0) = h.orient_near(from);
+    assert_eq!(c0, Corner::TopLeft);
+    assert!(hub0.distance(from) < 0.5, "{hub0:?}");
+    let mut seq = vec![c0];
+    drag_hub(&h, from, to, 40, |i, p| {
+        let (c, hb) = h.orient_near(p);
+        assert!(
+            hb.distance(p) <= 0.5,
+            "шаг {i}: хаб {hb:?} не под {p:?} ({c:?})"
+        );
+        if *seq.last().expect("есть") != c {
+            seq.push(c);
+        }
+    });
+    h.frame(ev::release(to, M));
+    h.frame(vec![]);
+    // Ровно одна смена на ось: x за 516, затем y за 336.
+    assert_eq!(
+        seq,
+        [Corner::TopLeft, Corner::TopRight, Corner::BottomRight]
+    );
+    let (c, hb) = h.orient_near(to);
+    assert_eq!(c, Corner::BottomRight);
+    assert!(hb.distance(to) <= 0.5);
+    // Нарисовано и ловит ввод именно так: ячейка 0 в новой ориентации.
+    let used = h.used.get();
+    let evs = h.click(cell(used, Corner::BottomRight, 0, 6));
+    assert_eq!(actions(&evs), [0], "{evs:?}");
+}
+
+#[test]
+fn fan_auto_no_flicker_in_band() {
+    let from = pos2(150.0, 150.0);
+    let mid = pos2(500.0, 320.0);
+    let h = Hud::new(Corner::Auto, Some(from), Pinning::Off);
+    h.frame(vec![]);
+    drag_hub(&h, from, mid, 16, |_, _| {});
+    for k in 0..24 {
+        let s = if k % 2 == 0 { 1.0 } else { -1.0 };
+        let p = mid + vec2(10.0 * s, -10.0 * s);
+        h.mv(p);
+        let (c, hb) = h.orient_near(p);
+        assert_eq!(c, Corner::TopLeft, "дрожь {k}: {p:?}");
+        assert!(hb.distance(p) <= 0.5, "дрожь {k}: {hb:?} {p:?}");
+    }
+    h.frame(ev::release(mid, M));
+    for _ in 0..3 {
+        h.frame(vec![]);
+        assert_eq!(h.orient_near(mid).0, Corner::TopLeft);
+    }
+    // За полосой — смена.
+    let h2 = Hud::new(Corner::Auto, Some(from), Pinning::Off);
+    h2.frame(vec![]);
+    drag_hub(&h2, from, pos2(520.0, 340.0), 16, |_, _| {});
+    assert_eq!(h2.orient_near(pos2(520.0, 340.0)).0, Corner::BottomRight);
+}
+
+#[test]
+fn fan_drag_switches_fixed_corner_to_auto() {
+    let from = pos2(150.0, 150.0);
+    let to = pos2(800.0, 150.0);
+    let h = Hud::new(Corner::TopLeft, Some(from), Pinning::Off);
+    h.frame(vec![]);
+    assert_eq!(h.orient_near(from).0, Corner::TopLeft);
+    drag_hub(&h, from, to, 20, |i, p| {
+        assert!(h.orient_near(p).1.distance(p) <= 0.5, "шаг {i}");
+    });
+    assert_eq!(h.orient_near(to).0, Corner::TopRight);
+    h.take();
+    h.frame(ev::release(to, M));
+    let evs = h.take();
+    let moved: Vec<Pos2> = evs
+        .iter()
+        .filter_map(|e| match e {
+            RadialEvent::Moved(p) => Some(*p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(moved.len(), 1, "{evs:?}");
+    assert!(moved[0].distance(to) < 0.5, "Moved — хаб: {moved:?}");
+    assert!(matches!(
+        h.state.borrow().placement,
+        Some(Placement::Floating { .. })
+    ));
+    for _ in 0..3 {
+        h.frame(vec![]);
+        let (c, hb) = h.orient_near(to);
+        assert_eq!(c, Corner::TopRight);
+        assert!(hb.distance(to) < 0.5, "{hb:?}");
+    }
+}
+
+#[test]
+fn fan_pin_corner_sets_corner() {
+    let host = hud_host();
+    let from = pos2(150.0, 150.0);
+    // Угол: отпускание у правого нижнего якоря.
+    let h = Hud::new(Corner::Auto, Some(from), Pinning::snap());
+    h.frame(vec![]);
+    let want = corner_anchor_hub(host, Corner::BottomRight);
+    let near = want - vec2(5.0, 5.0);
+    drag_hub(&h, from, near, 24, |_, _| {});
+    // Магнит: хаб у якоря, веер раскрыт к центру рамки.
+    let (c, hb) = h.orient_near(want);
+    assert_eq!(c, Corner::BottomRight);
+    assert!(hb.distance(want) < 0.5, "{hb:?} ≠ {want:?}");
+    h.take();
+    h.frame(ev::release(near, M));
+    let evs = h.take();
+    assert!(
+        evs.contains(&RadialEvent::Pinned(Anchor::BottomRight)),
+        "{evs:?}"
+    );
+    assert_eq!(
+        h.state.borrow().placement,
+        Some(Placement::Pinned {
+            anchor: Anchor::BottomRight,
+            margin: MARGIN
+        })
+    );
+    h.frame(vec![]);
+    let (c, hb) = h.orient_near(want);
+    assert_eq!(c, Corner::BottomRight);
+    assert!(hb.distance(want) < 0.5);
+    let used = h.used.get();
+    assert!(host.contains_rect(used), "{used:?}");
+
+    // Середина верхней стороны: `Auto` по хабу с прошлой ориентацией.
+    let h = Hud::new(Corner::Auto, Some(from), Pinning::snap());
+    h.frame(vec![]);
+    let top = pin::anchor_point(Anchor::Top, host, HUD_SIDE, MARGIN);
+    let want = corner_of(
+        Rect::from_center_size(top, Vec2::splat(HUD_SIDE)),
+        Corner::TopLeft,
+    ) + vec2(INSET, INSET);
+    let near = want + vec2(4.0, 5.0);
+    drag_hub(&h, from, near, 16, |_, _| {});
+    h.take();
+    h.frame(ev::release(near, M));
+    let evs = h.take();
+    assert!(evs.contains(&RadialEvent::Pinned(Anchor::Top)), "{evs:?}");
+    h.frame(vec![]);
+    let (c, hb) = h.orient_near(want);
+    assert_eq!(c, Corner::TopLeft);
+    assert!(hb.distance(want) < 0.5, "{hb:?} ≠ {want:?}");
+}
+
+/// Контур полосы `outline_inside`: вершины колец (край α 0, два сплошных,
+/// внутреннее α 0).
+struct Ring {
+    edge: Vec<Pos2>,
+    solid: Vec<Pos2>,
+    inner: Vec<Pos2>,
+}
+
+/// Призраки кадра: меши только цветов призрака; первый контур — хаб
+/// (восьмиугольник, 8 вершин), остальное — подложка.
+fn fan_ghosts(out: &FrameOutput) -> Vec<(Ring, Option<Ring>)> {
+    let cold = LINE.gamma_multiply(0.35);
+    let ours = |c: Color32| c == cold || c == FOCUS_RING;
+    let ring = |v: &[egui::epaint::Vertex]| {
+        let n = v.len() / 4;
+        Ring {
+            edge: v[..n].iter().map(|x| x.pos).collect(),
+            solid: v[n..3 * n].iter().map(|x| x.pos).collect(),
+            inner: v[3 * n..].iter().map(|x| x.pos).collect(),
+        }
+    };
+    meshes(out)
+        .into_iter()
+        .filter(|m| {
+            !m.vertices.is_empty()
+                && m.vertices
+                    .iter()
+                    .all(|v| v.color == Color32::TRANSPARENT || ours(v.color))
+                && m.vertices.iter().any(|v| ours(v.color))
+        })
+        .map(|m| {
+            let v = &m.vertices;
+            let hub = ring(&v[..32.min(v.len())]);
+            let plate = (v.len() > 32).then(|| ring(&v[32..]));
+            (hub, plate)
+        })
+        .collect()
+}
+
+/// Точка внутри многоугольника (чётность).
+fn in_poly(pts: &[Pos2], p: Pos2) -> bool {
+    let mut inside = false;
+    let mut j = pts.len() - 1;
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i], pts[j]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Расстояние от точки до контура.
+fn to_edge(pts: &[Pos2], p: Pos2) -> f32 {
+    let n = pts.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            let e = b - a;
+            let t = ((p - a).dot(e) / e.length_sq()).clamp(0.0, 1.0);
+            (p - (a + e * t)).length()
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
+#[test]
+fn fan_ghosts_follow_anchor_orientation() {
+    let host = hud_host();
+    for ppp in [1.0, 2.0] {
+        let start = pos2(300.0, 200.0);
+        let h = Hud::new(Corner::Auto, Some(start), Pinning::snap());
+        h.rig.ctx().set_pixels_per_point(ppp);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        h.frame(ev::press(start, M));
+        h.mv(start + vec2(40.0, 30.0));
+        let out = h.mv(start + vec2(41.0, 30.0));
+        h.frame(ev::release(start + vec2(41.0, 30.0), M));
+        let g = fan_ghosts(&out);
+        assert_eq!(g.len(), 9, "ppp {ppp}: призрак у каждого якоря");
+        // Без дуг: ни одного круга цветов призрака.
+        let cold = LINE.gamma_multiply(0.35);
+        assert!(!out.flat().iter().any(|s| matches!(s,
+            Shape::Circle(c) if c.stroke.color == cold || c.stroke.color == FOCUS_RING)));
+        let b = 1.0 / ppp;
+        for (hub, plate) in &g {
+            for r in std::iter::once(hub).chain(plate.as_ref()) {
+                // Полоса 1 px внутри формы: сплошные вершины внутри края,
+                // внутреннее кольцо не дальше 2 физических пикселей (у
+                // вогнутой вершины выреза — митра, до 1,1 раза дальше).
+                for &p in r.solid.iter().chain(&r.inner) {
+                    assert!(
+                        in_poly(&r.edge, p) || to_edge(&r.edge, p) < 1e-3,
+                        "ppp {ppp}: вершина {p:?} вне формы"
+                    );
+                    assert!(to_edge(&r.edge, p) <= 2.2 * b + 0.02, "ppp {ppp}: {p:?}");
+                }
+            }
+        }
+        for corner in CORNERS {
+            let ah = corner_anchor_hub(host, corner);
+            let (hub, plate) = g
+                .iter()
+                .find(|(hb, _)| hb.edge.iter().all(|p| p.distance(ah) < 28.2))
+                .unwrap_or_else(|| panic!("ppp {ppp}: нет призрака хаба у {corner:?} {ah:?}"));
+            // Хаб — восьмиугольник апофемы 26 вокруг хаба якоря.
+            assert_eq!(hub.edge.len(), 8);
+            for p in &hub.edge {
+                let d = p.distance(ah);
+                assert!((26.0 - 0.01..=28.15).contains(&d), "{corner:?}: {d}");
+            }
+            // Подложка развёрнута к центру рамки и лежит в квадрате якоря.
+            let plate = plate.as_ref().expect("раскрытая — с подложкой");
+            let sq = Rect::from_center_size(
+                ah - signs(corner) * (INSET - 0.5 * HUD_SIDE),
+                Vec2::splat(HUD_SIDE),
+            );
+            let mid = (plate.edge.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2())
+                / plate.edge.len() as f32)
+                .to_pos2();
+            let s = signs(corner);
+            assert!(
+                (mid.x - ah.x) * s.x > 60.0 && (mid.y - ah.y) * s.y > 60.0,
+                "{corner:?}: подложка {mid:?} не к центру от {ah:?}"
+            );
+            for p in &plate.edge {
+                assert!(sq.expand(0.01).contains(*p), "{corner:?}: {p:?} вне {sq:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn fan_hub_clamped_so_fan_fits() {
+    let host = hud_host();
+    for (anchor, corner, want_c, want) in [
+        (
+            pos2(10.0, 200.0),
+            Corner::Auto,
+            Corner::TopLeft,
+            pos2(INSET, 200.0),
+        ),
+        (
+            pos2(990.0, 630.0),
+            Corner::Auto,
+            Corner::BottomRight,
+            pos2(1000.0 - INSET, 640.0 - INSET),
+        ),
+        (
+            pos2(10.0, 200.0),
+            Corner::TopRight,
+            Corner::TopRight,
+            pos2(HUD_SIDE - INSET, 200.0),
+        ),
+    ] {
+        let h = Hud::new(corner, Some(anchor), Pinning::Off);
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let used = h.used.get();
+        assert!(
+            host.expand(0.01).contains_rect(used),
+            "{anchor:?}: {used:?}"
+        );
+        let (c, hb) = h.orient_near(want);
+        assert_eq!(c, want_c, "{anchor:?}");
+        assert!(hb.distance(want) < 0.5, "{anchor:?}: {hb:?} ≠ {want:?}");
+    }
+    // Вырожденные входы — без паник, квадрат конечный.
+    for (anchor, host, size) in [
+        (pos2(f32::NAN, 5.0), Host::Screen, Size::Fixed(480.0)),
+        (pos2(5.0, 5.0), Host::Rect(Rect::ZERO), Size::Fixed(480.0)),
+        (
+            pos2(f32::INFINITY, -1.0e9),
+            Host::Rect(Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 900.0))),
+            Size::Fixed(0.0),
+        ),
+    ] {
+        let h = Hud::new(Corner::Auto, Some(anchor), Pinning::snap());
+        let draw = |ui: &mut Ui| {
+            let ctx = ui.ctx().clone();
+            let out = Fan::new("deg")
+                .style(hud_style())
+                .size(size)
+                .host(host)
+                .anchor(anchor)
+                .movable(true)
+                .pinning(Pinning::snap())
+                .show_hud(
+                    &ctx,
+                    Id::unique("deg"),
+                    &nodes(6),
+                    &mut h.state.borrow_mut(),
+                );
+            assert!(out.used_rect.is_finite(), "{anchor:?} {host:?}");
+        };
+        h.rig.frame(vec![], draw);
+        h.rig.frame(ev::press(pos2(20.0, 20.0), M), draw);
+        h.rig
+            .frame(vec![egui::Event::PointerMoved(pos2(300.0, 300.0))], draw);
+        h.rig.frame(ev::release(pos2(300.0, 300.0), M), draw);
+    }
+}
+
+#[test]
+fn fan_popup_opens_toward_room() {
+    for (at, want_c, want) in [
+        (pos2(960.0, 600.0), Corner::BottomRight, pos2(960.0, 600.0)),
+        (
+            pos2(995.0, 635.0),
+            Corner::BottomRight,
+            pos2(1000.0 - INSET, 640.0 - INSET),
+        ),
+        (pos2(100.0, 100.0), Corner::TopLeft, pos2(100.0, 100.0)),
+        (pos2(900.0, 80.0), Corner::TopRight, pos2(900.0, 80.0)),
+    ] {
+        let rig = Rig::new([1000.0, 640.0]).warmed_up();
+        let state = RefCell::new(RadialState::default());
+        let used = std::cell::Cell::new(Rect::NOTHING);
+        let events = RefCell::new(Vec::new());
+        let open = std::cell::Cell::new(true);
+        let draw = |ui: &mut Ui| {
+            let ctx = ui.ctx().clone();
+            let out = Fan::new("pop")
+                .style(hud_style())
+                .size(Size::Fixed(480.0))
+                .animate(false)
+                .show_popup(&ctx, at, open.get(), &nodes(6), &mut state.borrow_mut());
+            used.set(out.used_rect);
+            events.borrow_mut().extend(out.events);
+        };
+        rig.frame(vec![], draw);
+        rig.frame(vec![], draw);
+        let u = used.get();
+        let (c, hb) = CORNERS
+            .iter()
+            .map(|&c| (c, hub(u, c)))
+            .min_by(|a, b| a.1.distance(want).total_cmp(&b.1.distance(want)))
+            .expect("углы");
+        assert_eq!(c, want_c, "{at:?}");
+        assert!(hb.distance(want) < 0.5, "{at:?}: {hb:?} ≠ {want:?}");
+        assert!(hud_host().expand(0.01).contains_rect(u), "{u:?}");
+        // «×» закрывает.
+        events.borrow_mut().clear();
+        rig.frame(vec![egui::Event::PointerMoved(want)], draw);
+        rig.frame(ev::click(want, M), draw);
+        rig.frame(vec![], draw);
+        assert!(
+            events.borrow().contains(&RadialEvent::Closed),
+            "{at:?}: {:?}",
+            events.borrow()
+        );
+    }
+}
+
+#[test]
+fn fan_collapsed_hud_by_hub() {
+    let at = pos2(300.0, 200.0);
+    let h = Hud::new(Corner::Auto, Some(at), Pinning::Off);
+    h.frame(vec![]);
+    assert!(h.orient_near(at).1.distance(at) < 0.5);
+    h.state.borrow_mut().collapsed = true;
+    h.frame(vec![]);
+    h.frame(vec![]);
+    let used = h.used.get();
+    assert!(
+        used.center().distance(at) < 0.5,
+        "свёрнутый — хаб: {used:?}"
+    );
+    assert!(used.width() < 60.0, "{used:?}");
+    // Тяга свёрнутого хаба и раскрытие — веер у того же хаба.
+    let to = pos2(700.0, 400.0);
+    drag_hub(&h, at, to, 12, |_, p| {
+        assert!(h.used.get().center().distance(p) < 0.5);
+    });
+    h.frame(ev::release(to, M));
+    h.state.borrow_mut().collapsed = false;
+    h.frame(vec![]);
+    h.frame(vec![]);
+    let (c, hb) = h.orient_near(to);
+    assert_eq!(c, Corner::BottomRight);
+    assert!(hb.distance(to) < 0.5, "{hb:?}");
+    // И обратно: свёрнутый — у того же хаба.
+    h.state.borrow_mut().collapsed = true;
+    h.frame(vec![]);
+    assert!(h.used.get().center().distance(to) < 0.5);
 }
 
 // ---------------------------------------------------------------------------

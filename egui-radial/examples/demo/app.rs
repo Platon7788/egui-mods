@@ -162,6 +162,18 @@ pub struct App {
     fan_focus: bool,
     /// HUD автобоя видом «орбита из сот» (`RADIAL_DEMO_HUD_HEX=1`).
     hud_hex: bool,
+    /// HUD веера над радаром вместо автобоя (`RADIAL_DEMO_FAN_HUD=1`):
+    /// состояние, перенос хаба (`RADIAL_DEMO_FAN_MOVE=0` — выкл), закрепление
+    /// (`RADIAL_DEMO_FAN_PIN=off|nine|corners|grid`), хаб в начале
+    /// (`RADIAL_DEMO_FAN_AT=x,y` от левого верхнего угла радара).
+    hud_fan: bool,
+    fan_hud_state: RadialState,
+    fan_hud_movable: bool,
+    fan_hud_pin: PinMode,
+    fan_hud_at: Vec2,
+    /// Палитра у указателя — веер (`RADIAL_DEMO_POPUP_FAN=1`); точка
+    /// открытия без указателя — `RADIAL_DEMO_POPUP_AT=x,y`.
+    popup_fan: bool,
     /// Вид док-панели (`RADIAL_DEMO_DOCK_VIEW=orbit|hexorbit|hexfield`).
     dock_view: DockView,
     /// Вкладка-родитель: активная внутренняя вкладка, состояния и `Id`
@@ -232,6 +244,16 @@ impl App {
                 .filter(|v| v.is_finite())
                 .unwrap_or(d)
         };
+        // Пара чисел `x,y`.
+        let pair = |name: &str| {
+            let v = env(name)?;
+            let (x, y) = v.split_once(',')?;
+            Some(vec2(
+                x.trim().parse::<f32>().ok()?,
+                y.trim().parse::<f32>().ok()?,
+            ))
+            .filter(|v| v.is_finite())
+        };
 
         let mut nav_state = RadialState::default();
         nav_state.collapsed = flag("RADIAL_DEMO_COLLAPSED");
@@ -296,11 +318,8 @@ impl App {
             field_state.select(RadialId::new(sel.as_str()));
         }
         // Начальный сдвиг поля, pt при 480: `RADIAL_DEMO_HEX_PAN=x,y`.
-        if let Some((x, y)) = env("RADIAL_DEMO_HEX_PAN").and_then(|v| {
-            let (x, y) = v.split_once(',')?;
-            Some((x.trim().parse::<f32>().ok()?, y.trim().parse::<f32>().ok()?))
-        }) {
-            field_state.pan = egui::vec2(x, y);
+        if let Some(v) = pair("RADIAL_DEMO_HEX_PAN") {
+            field_state.pan = v;
         }
         let perf = Perf::from_env();
         let mut model = Model::new();
@@ -385,6 +404,17 @@ impl App {
             field_capacity: num("RADIAL_DEMO_FIELD_CAPACITY", 37.0).clamp(1.0, 37.0) as usize,
             field_class: Class::Full,
             hud_hex: flag("RADIAL_DEMO_HUD_HEX"),
+            hud_fan: flag("RADIAL_DEMO_FAN_HUD"),
+            fan_hud_state: RadialState::default(),
+            fan_hud_movable: env("RADIAL_DEMO_FAN_MOVE").as_deref() != Some("0"),
+            fan_hud_pin: match env("RADIAL_DEMO_FAN_PIN").as_deref() {
+                Some("off") => PinMode::Off,
+                Some("corners") => PinMode::Corners,
+                Some("grid") => PinMode::Grid,
+                _ => PinMode::Nine,
+            },
+            fan_hud_at: pair("RADIAL_DEMO_FAN_AT").unwrap_or(vec2(70.0, 70.0)),
+            popup_fan: flag("RADIAL_DEMO_POPUP_FAN"),
             dock_view: match env("RADIAL_DEMO_DOCK_VIEW").as_deref() {
                 Some("hexorbit") => DockView::HexOrbit,
                 Some("hexfield") => DockView::HexField,
@@ -405,7 +435,8 @@ impl App {
                 _ => PinMode::Nine,
             },
             popup_open: flag("RADIAL_DEMO_POPUP"),
-            popup_anchor: pos2(f32::NAN, f32::NAN),
+            popup_anchor: pair("RADIAL_DEMO_POPUP_AT")
+                .map_or(pos2(f32::NAN, f32::NAN), |v| v.to_pos2()),
             battle_id: Id::unique(("radial-demo.battle", 1)),
             quick_id: Id::unique(("radial-demo.quick", 1)),
             camera: Camera::default(),
@@ -766,6 +797,19 @@ impl App {
                 .on_hover_text("HexField::parallax: картинка поля едет к указателю");
             ui.checkbox(&mut self.hud_hex, "HUD из сот")
                 .on_hover_text("Автобой над радаром — HexOrbit вместо Orbit");
+            ui.checkbox(&mut self.hud_fan, "HUD веера")
+                .on_hover_text("Над радаром — веер вместо автобоя (угол — с вкладки «Веер»)");
+            ui.checkbox(&mut self.fan_hud_movable, "перенос веера")
+                .on_hover_text("Fan::movable: тяга хаба, угол — по хабу");
+            egui::ComboBox::from_id_salt("fan-hud-pin")
+                .selected_text(self.fan_hud_pin.title())
+                .show_ui(ui, |ui| {
+                    for m in [PinMode::Nine, PinMode::Corners, PinMode::Grid, PinMode::Off] {
+                        ui.selectable_value(&mut self.fan_hud_pin, m, m.title());
+                    }
+                });
+            ui.checkbox(&mut self.popup_fan, "палитра-веер")
+                .on_hover_text("Ctrl+Space открывает веер у указателя вместо орбиты");
             ui.checkbox(&mut self.live, "живой радар")
                 .on_hover_text("Мир HUD перерисовывается каждый кадр, как игра");
         });
@@ -804,6 +848,7 @@ impl App {
                 self.hex_state = RadialState::default();
                 self.field_state = RadialState::default();
                 self.fan_state = RadialState::default();
+                self.fan_hud_state = RadialState::default();
                 self.model = Model::new();
                 self.log.clear();
             }
@@ -1335,6 +1380,51 @@ impl App {
         let battle_d = self
             .hud_d
             .unwrap_or_else(|| 360.0_f32.min(r.height() - 40.0).max(160.0));
+        if self.hud_fan {
+            // Веер занимает радар один: закрепление в любом углу не
+            // перекрывается быстрыми действиями.
+            self.fan_hud(ctx, r);
+        } else {
+            self.battle_hud(ctx, r, battle_d);
+            self.quick_hud(ctx, r);
+        }
+    }
+
+    /// HUD веера над радаром (`RADIAL_DEMO_FAN_HUD=1`): хаб — положение,
+    /// угол по хабу, перенос и закрепление — с пульта.
+    fn fan_hud(&mut self, ctx: &Context, r: Rect) {
+        let radial = self.model.fan(self.fan_many);
+        let hub = egui_radial::Hub::new()
+            .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
+            .badge(egui_radial::Badge::count(self.model.downloads.max(1)));
+        let view = Fan::new("fan-hud")
+            .style(self.style())
+            .size(Size::Fixed(480.0))
+            .corner(self.fan_corner)
+            .children(self.fan_children)
+            .labels(self.labels)
+            .animate(self.animate)
+            .animation_speed(self.speed())
+            .movable(self.fan_hud_movable)
+            .host(Host::Rect(r))
+            .pinning(self.fan_hud_pin.pinning())
+            .hub(hub)
+            .anchor(r.min + self.fan_hud_at);
+        let id = self.battle_id.with("fan");
+        let out = timed(&mut self.perf, || {
+            view.show_hud(ctx, id, &radial, &mut self.fan_hud_state)
+        });
+        self.log_events("веер-HUD", &radial, &out.events);
+        self.trace_hud(0, &radial, &out);
+        for e in &out.events {
+            if let RadialEvent::Action(a) = e {
+                self.last_action = Some(*a);
+            }
+        }
+    }
+
+    /// HUD автобоя (орбита или орбита из сот).
+    fn battle_hud(&mut self, ctx: &Context, r: Rect, battle_d: f32) {
         let radial = self.model.battle();
         let anchor = pos2(r.left() + battle_d * 0.5 + 24.0, r.center().y);
         let out = if self.hud_hex {
@@ -1381,7 +1471,10 @@ impl App {
         self.log_events("автобой", &radial, &out.events);
         self.trace_hud(0, &radial, &out);
         self.apply_battle(&out.events);
+    }
 
+    /// HUD быстрых действий у правого нижнего угла радара.
+    fn quick_hud(&mut self, ctx: &Context, r: Rect) {
         let quick_d = 300.0_f32.min(r.height() * 0.5).max(160.0);
         let radial = self.model.quick();
         let orbit = Orbit::new("quick")
@@ -1459,21 +1552,39 @@ impl App {
         } else {
             ctx.content_rect().center()
         };
-        let out = Orbit::new("palette")
-            .style(self.style())
-            .size(Size::Fixed(380.0))
-            .selection(Selection::Momentary)
-            .labels(Labels::Always)
-            .backdrop(true)
-            .animate(self.animate)
-            .animation_speed(self.speed())
-            .show_popup(
-                ctx,
-                anchor,
-                self.popup_open,
-                &radial,
-                &mut self.palette_state,
-            );
+        let out = if self.popup_fan {
+            // Хаб — в точке открытия, веер — в сторону большего места.
+            Fan::new("palette-fan")
+                .style(self.style())
+                .size(Size::Fixed(480.0))
+                .selection(Selection::Momentary)
+                .labels(self.labels)
+                .animate(self.animate)
+                .animation_speed(self.speed())
+                .show_popup(
+                    ctx,
+                    anchor,
+                    self.popup_open,
+                    &radial,
+                    &mut self.palette_state,
+                )
+        } else {
+            Orbit::new("palette")
+                .style(self.style())
+                .size(Size::Fixed(380.0))
+                .selection(Selection::Momentary)
+                .labels(Labels::Always)
+                .backdrop(true)
+                .animate(self.animate)
+                .animation_speed(self.speed())
+                .show_popup(
+                    ctx,
+                    anchor,
+                    self.popup_open,
+                    &radial,
+                    &mut self.palette_state,
+                )
+        };
         self.log_events("палитра", &radial, &out.events);
         for e in &out.events {
             match e {

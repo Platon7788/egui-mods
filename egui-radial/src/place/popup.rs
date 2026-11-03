@@ -24,13 +24,17 @@
 use egui::{Context, Id, LayerId, Order, Pos2, Rect, Vec2};
 
 use crate::RadialOutput;
+use crate::arrange::Quadrant;
 use crate::engine::a11y::PanelRole;
 use crate::engine::events::RadialEvent;
 use crate::engine::frame::TargetKey;
 use crate::engine::input::widget_id;
+use crate::fan::Corner;
 use crate::model::{Focus, Radial};
 use crate::state::RadialState;
+use crate::style::RadialStyle;
 use crate::view::View;
+use crate::view::{ViewKind, arrangement};
 
 use super::layer;
 use super::pin::clamp_to_host;
@@ -110,8 +114,15 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
     let layer = LayerId::new(core.order.unwrap_or(Order::Foreground), instance);
     let content = ctx.content_rect();
     let d = core.size.diameter(content.size());
-    let square = Rect::from_center_size(clamp_to_host(anchor, d, content), Vec2::splat(d));
+    let kind = v.opts().kind;
+    let (square, quadrant) = if matches!(kind, ViewKind::Fan(_)) {
+        fan_square(core, v.opts().corner, kind, ctx, anchor, d, content)
+    } else {
+        let c = clamp_to_host(anchor, d, content);
+        (Rect::from_center_size(c, Vec2::splat(d)), None)
+    };
     let place = Place {
+        quadrant,
         request_focus: core.request_focus || (rising && focus != Focus::Off),
         escape_unfocused: true,
         hub_closes: true,
@@ -149,4 +160,38 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
     ctx.data_mut(|m| *m.get_temp_mut_or_default::<PopupMemory>(mem_id) = pm);
     out.layer = Some(layer);
     out
+}
+
+/// Квадрат и ориентация веера у popup (R-F5): хаб — в точке открытия `at`
+/// (с прижимом квадрата вида к окну), `Auto` — в сторону большего места по
+/// каждой оси. Мусорная точка — центр окна.
+fn fan_square(
+    core: &crate::view::Core<'_>,
+    corner: Corner,
+    kind: ViewKind,
+    ctx: &Context,
+    at: Pos2,
+    d: f32,
+    content: Rect,
+) -> (Rect, Option<Quadrant>) {
+    let content = super::pin::sanitize_rect(content, Rect::ZERO);
+    let at = if at.is_finite() { at } else { content.center() };
+    let q = match corner {
+        Corner::Auto => Quadrant::from_sides(
+            content.max.x - at.x >= at.x - content.min.x,
+            content.max.y - at.y >= at.y - content.min.y,
+        ),
+        c => super::quadrant_for(c, None, at, content, None),
+    };
+    let arr = arrangement(kind);
+    let vs = super::view_scale(d, arr.base_side());
+    let base = core
+        .style
+        .clone()
+        .unwrap_or_else(|| RadialStyle::from_visuals(&ctx.global_style().visuals));
+    let scaled = crate::arrange::scaled_style(&base, d);
+    let off = arr.hub_offset(&super::probe_params(&scaled, d, vs.k, q, false, 0));
+    let off = if off.is_finite() { off } else { Vec2::ZERO };
+    let c = clamp_to_host(at - off, vs.side, content);
+    (Rect::from_center_size(c, Vec2::splat(vs.side)), Some(q))
 }

@@ -24,14 +24,17 @@
 //!   `unpin_distance`; сетка. События — `Moved` (координаты рамки),
 //!   `Pinned`, `Unpinned`; `Orbit::dock_request_key` — `DockRequested`.
 
-use egui::{Context, Id, LayerId, Order, Painter, Pos2, Rect, Stroke, Vec2};
+use egui::epaint::Mesh;
+use egui::{Context, Id, LayerId, Order, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 use egui_mods_core::shortcut::consume_first;
 
 use crate::RadialOutput;
-use crate::arrange;
+use crate::arrange::{self, Quadrant};
 use crate::engine::a11y::PanelRole;
 use crate::engine::events::RadialEvent;
+use crate::fan::Corner;
 use crate::geom::Class;
+use crate::geom::Plate;
 use crate::model::{Focus, Radial};
 use crate::state::RadialState;
 use crate::style::RadialStyle;
@@ -51,16 +54,120 @@ pub(super) struct HudMemory {
     dragging: bool,
     /// Перелёт центра между положениями покоя (A3: локальный флаг).
     glide: crate::anim::Flip,
+    /// Ориентация веера прошлого кадра (гистерезис `Auto`, R-F5).
+    pub(super) orient: Option<Quadrant>,
+    /// Мест в прошлом кадре (подложка призраков веера).
+    cells: usize,
 }
 
 impl HudMemory {
-    /// Тяги нет: захват и признаки тяги — к началу (перелёт центра идёт
-    /// дальше).
+    /// Тяги нет: захват и признаки тяги — к началу (перелёт центра,
+    /// ориентация и число мест остаются).
     fn end_drag(&mut self) {
         *self = Self {
             glide: self.glide,
+            orient: self.orient,
+            cells: self.cells,
             ..Self::default()
         };
+    }
+}
+
+/// Занятое HUD и точка переноса за кадр. Точка — то, что держит указатель и
+/// что хранит положение: у веера — хаб (R-F5), у остальных — центр квадрата.
+/// Центр квадрата — точка минус сдвиг хаба по ориентации, квадрат стороны
+/// `side` прижат к рамке целиком; точка — от прижатого центра («сдвигается,
+/// чтобы влезть»).
+#[derive(Clone, Copy, Debug)]
+struct Occupy {
+    host: Rect,
+    /// Сторона квадрата прижима.
+    side: f32,
+    /// Сторона меры положения (`to_rel`/`to_abs`): у веера — хаб (одна
+    /// точка для свёрнутого и раскрытого), у остальных — `side`.
+    pd: f32,
+    /// Хаб − центр по ориентации ([`Quadrant::index`]); `None` — не веер.
+    offs: Option<[Vec2; 4]>,
+    /// Угол вида (`Auto` без якоря уже разрешён по `align`, R-F4).
+    corner: Corner,
+}
+
+impl Occupy {
+    /// Не веер: квадрат `fd` с центром в точке.
+    fn plain(host: Rect, fd: f32) -> Self {
+        Self {
+            host,
+            side: fd,
+            pd: fd,
+            offs: None,
+            corner: Corner::Auto,
+        }
+    }
+
+    fn off(&self, q: Quadrant) -> Vec2 {
+        self.offs.map_or(Vec2::ZERO, |o| o[q.index()])
+    }
+
+    /// Ориентация для положения `placement` и хаба `hub` (R-F6); не веер —
+    /// умолчание (не читается).
+    fn quadrant(
+        &self,
+        placement: Option<Placement>,
+        hub: Pos2,
+        prev: Option<Quadrant>,
+    ) -> Quadrant {
+        if self.offs.is_some() {
+            super::quadrant_for(self.corner, placement, hub, self.host, prev)
+        } else {
+            Quadrant::default()
+        }
+    }
+
+    /// Точка `p` в ориентации `q`: `(точка, ориентация)` после прижима.
+    fn settle(&self, p: Pos2, q: Quadrant) -> (Pos2, Quadrant) {
+        let c = pin::clamp_to_host(p - self.off(q), self.side, self.host);
+        (c + self.off(q), q)
+    }
+
+    /// Центр квадрата для точки `p` в ориентации `q` (точка уже прижата).
+    fn center(&self, p: Pos2, q: Quadrant) -> Pos2 {
+        p - self.off(q)
+    }
+
+    /// Точка и ориентация у якоря `a` (R-F6): квадрат — у якоря; у угла —
+    /// его ориентация, у середины стороны и центра — `Auto` по хабу с
+    /// прошлой ориентацией.
+    fn anchor(&self, a: Anchor, margin: f32, prev: Option<Quadrant>) -> (Pos2, Quadrant) {
+        let c = pin::anchor_point(a, self.host, self.side, margin);
+        let pinned = Some(Placement::Pinned { anchor: a, margin });
+        let q0 = prev.unwrap_or_else(|| self.quadrant(pinned, c, None));
+        let q = self.quadrant(pinned, c + self.off(q0), Some(q0));
+        (c + self.off(q), q)
+    }
+
+    /// Ближайший к точке `p` якорь из `anchors` в пределах `threshold`
+    /// (включительно; при равных — первый): `(якорь, точка, ориентация)`.
+    fn nearest(
+        &self,
+        p: Pos2,
+        margin: f32,
+        anchors: &[Anchor],
+        threshold: f32,
+        prev: Option<Quadrant>,
+    ) -> Option<(Anchor, (Pos2, Quadrant))> {
+        if !p.is_finite() {
+            return None;
+        }
+        let threshold = egui_mods_core::sanitize::non_negative_or(threshold, 0.0);
+        let mut best: Option<(Anchor, (Pos2, Quadrant), f32)> = None;
+        for &a in anchors {
+            let at = self.anchor(a, margin, prev);
+            let dist = p.distance(at.0);
+            if dist <= threshold && best.is_none_or(|(_, _, b)| dist < b) {
+                best = Some((a, at, dist));
+            }
+        }
+        best.map(|(a, at, _)| (a, at))
     }
 }
 
@@ -72,13 +179,14 @@ pub(super) fn memory_id(instance: Id) -> Id {
 /// Итог тяги за кадр.
 #[derive(Clone, Copy, Debug, Default)]
 struct Drag {
-    /// Центр после тяги (или покоя).
-    center: Pos2,
+    /// Точка ([`Occupy`]) после тяги (или покоя) и ориентация веера.
+    point: Pos2,
+    quadrant: Quadrant,
     /// Идёт решившаяся тяга (рисовать призраков).
     active: bool,
     /// Якорь магнита этого кадра.
     magnet: Option<Anchor>,
-    /// Центр в координатах рамки при отпускании сдвинутой панели.
+    /// Точка в координатах рамки при отпускании сдвинутой панели.
     moved: Option<Pos2>,
     /// Закреплена при отпускании.
     pinned: Option<Anchor>,
@@ -123,18 +231,51 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
     if state.placement.is_some_and(|p| !p.is_finite()) {
         state.placement = None;
     }
-    let rest_for = |fd: f32| match state.placement.or(core.placement) {
-        Some(p) => pin::to_abs(p, host, fd),
-        None => pin::clamp_to_host(
-            core.anchor
-                .unwrap_or_else(|| place_square(host, fd, core.align).center())
-                + core.offset,
-            fd,
-            host,
-        ),
-    };
     let mem_id = memory_id(instance);
     let mut hm: HudMemory = ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default();
+    // Веер (R-F5): точка — хаб, одна для свёрнутого и раскрытого (свёрнутый
+    // занимает хаб там же, где он у раскрытого); прижим — квадратом вида в
+    // ориентации кадра. `Auto` без якоря — угол по `align` (R-F4).
+    let fan = matches!(kind, ViewKind::Fan(_));
+    let vs = super::view_scale(d, arrangement(kind).base_side());
+    let fan_occ = fan.then(|| {
+        let offs = Quadrant::ALL.map(|q| {
+            let p = super::probe_params(&scaled, d, vs.k, q, false, hm.cells);
+            let o = arrangement(kind).hub_offset(&p);
+            if o.is_finite() { o } else { Vec2::ZERO }
+        });
+        let corner =
+            match v.opts().corner {
+                Corner::Auto if core.anchor.is_none() => super::corner_of(
+                    crate::fan::quadrant_for(Corner::Auto, core.align, None, host),
+                ),
+                c => c,
+            };
+        Occupy {
+            host,
+            side: vs.side,
+            pd: hub_fd,
+            offs: Some(offs),
+            corner,
+        }
+    });
+    let occ_for = |fd: f32| fan_occ.unwrap_or_else(|| Occupy::plain(host, fd));
+    let prev = hm.orient;
+    let rest_for = |occ: &Occupy| match state.placement.or(core.placement) {
+        Some(Placement::Pinned { anchor, margin }) => occ.anchor(anchor, margin, prev),
+        Some(p) => {
+            let h = pin::to_abs(p, host, occ.pd);
+            occ.settle(h, occ.quadrant(Some(p), h, prev))
+        }
+        None => {
+            let h = core.anchor.unwrap_or_else(|| {
+                // Без якоря угол уже явный: ориентация от хаба не зависит.
+                let q = occ.quadrant(None, Pos2::ZERO, prev);
+                place_square(host, occ.side, core.align).center() + occ.off(q)
+            }) + core.offset;
+            occ.settle(h, occ.quadrant(None, h, prev))
+        }
+    };
     // Сворачивание и раскрытие меняют занятое (квадрат ↔ хаб), и центр у
     // края рамки или якоря смещается на `(d − хаб)/2` по оси: без
     // перелёта хаб прыгал бы из-под указателя в угол (приёмка T19).
@@ -156,12 +297,14 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         ctx.request_repaint();
     }
     let g = crate::anim::linear(g, expanded);
-    let rest = if hm.grab.is_some() || g == f32::from(u8::from(expanded)) {
-        rest_for(fd)
+    let rest = if fan || hm.grab.is_some() || g == f32::from(u8::from(expanded)) {
+        rest_for(&occ_for(fd))
     } else {
         let e = egui::emath::easing::cubic_in_out(g);
-        rest_for(hub_fd).lerp(rest_for(d), e)
+        let (a, b) = (rest_for(&occ_for(hub_fd)), rest_for(&occ_for(d)));
+        (a.0.lerp(b.0, e), b.1)
     };
+    let occ = occ_for(fd);
 
     let mut events_before = Vec::new();
     if let Some(key) = core.dock_request_key
@@ -186,20 +329,24 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         &mut hm,
         state,
         pinning,
-        (host, from.unwrap_or_default()),
-        fd,
+        from.unwrap_or_default(),
+        &occ,
         rest,
     );
-    let center = drag.center;
+    let center = occ.center(drag.point, drag.quadrant);
+    hm.orient = fan.then_some(drag.quadrant);
     if drag.unpinned {
         events_before.push(RadialEvent::Unpinned);
     }
 
-    let square = Rect::from_center_size(center, Vec2::splat(d));
+    // Квадрат размещения: у веера — сам квадрат вида (ориентация решена
+    // здесь), у остальных — квадрат `d`.
+    let square = Rect::from_center_size(center, Vec2::splat(if fan { occ.side } else { d }));
     let focus = core.focus.unwrap_or(Focus::Off);
     let place = Place {
         // Ф1: углы прямоугольников вне форм — миру.
         puncture: true,
+        quadrant: fan.then_some(drag.quadrant),
         ..Place::layer(core, square, host, PanelRole::Toolbar, focus)
     };
     let mut ui = layer::layer_ui(ctx, layer, host);
@@ -209,15 +356,20 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         } = pinning
     {
         // Призраки — под панелью, только во время тяги; форма — от раскладки
-        // вида (A9).
-        let ghost = Ghost::new(kind, &scaled, d, collapsed);
+        // вида (A9), у веера — в ориентации своего якоря (R-F6).
+        let mut ghosts: [Option<Ghost>; 4] = [None; 4];
         for &a in anchors.list() {
-            let c = pin::anchor_point(a, host, fd, margin);
-            ghost.paint(ui.painter(), c, drag.magnet == Some(a));
+            let (p, q) = occ.anchor(a, margin, hm.orient);
+            let ghost = *ghosts[q.index()].get_or_insert_with(|| {
+                let probe = super::probe_params(&scaled, d, vs.k, q, collapsed, hm.cells);
+                Ghost::new(kind, &probe, collapsed)
+            });
+            ghost.paint(ui.painter(), occ.center(p, q), drag.magnet == Some(a));
         }
     }
     let (mut out, extra) = panel(core, v.opts(), &mut ui, instance, &place, radial, state);
     drop(ui);
+    hm.cells = extra.cells;
 
     if movable
         && hm.grab.is_none()
@@ -225,8 +377,9 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         && let Some(t) = from
         && let Some(origin) = ctx.input(|i| i.pointer.press_origin())
     {
-        // Захват — в координатах слоя: `grab_l = T⁻¹·p_нажатия − c`.
-        hm.grab = Some(t * origin - center).filter(|g| g.is_finite());
+        // Захват — в координатах слоя относительно точки (у веера — хаба,
+        // R-F5): `grab_l = T⁻¹·p_нажатия − точка`.
+        hm.grab = Some(t * origin - drag.point).filter(|g| g.is_finite());
     }
     let hot = extra
         .hot_rect
@@ -257,23 +410,8 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
 /// раскладки вида (у `Orbit` — `hub_size`, у `HexOrbit` — карточка 1,75·S,
 /// она выше и шире круга), не больше диаметра `d`. Мусор — `hub_size`.
 fn hub_footprint(kind: ViewKind, style: &RadialStyle, d: f32) -> f32 {
-    let r = Rect::from_center_size(Pos2::ZERO, Vec2::splat(d));
-    let p = arrange::Params {
-        center: Pos2::ZERO,
-        diameter: d,
-        style,
-        collapsed: true,
-        chip_bounds: r,
-        list_bounds: r,
-        pan: Vec2::ZERO,
-        positions: &[],
-        hub_class: false,
-        chip_width: None,
-        scale: super::view_scale(d, arrangement(kind).base_side()).k,
-        quadrant: crate::arrange::Quadrant::default(),
-        children: crate::arrange::ChildrenStyle::default(),
-        count: 0,
-    };
+    let k = super::view_scale(d, arrangement(kind).base_side()).k;
+    let p = super::probe_params(style, d, k, Quadrant::default(), true, 0);
     let s = arrangement(kind).decor(&p).hub.bounds().size().max_elem();
     if s.is_finite() && s > 0.0 {
         s.min(d)
@@ -282,11 +420,13 @@ fn hub_footprint(kind: ViewKind, style: &RadialStyle, d: f32) -> f32 {
     }
 }
 
-/// Тяга хаба за кадр: центр, магнит, закрепление и открепление.
-/// `rest` — центр покоя (из положения); `d` — сторона занятого (у
-/// свёрнутой — хаб); `host` и центр — в координатах слоя, `from` — экран →
-/// слой этого кадра (каждая точка указателя переводится им, A8); состояние
-/// пишется сразу.
+/// Тяга хаба за кадр: точка, ориентация, магнит, закрепление и открепление.
+/// `rest` — точка покоя (из положения) и её ориентация; `occ` — занятое (у
+/// свёрнутой не веера — хаб); рамка и точки — в координатах слоя, `from` —
+/// экран → слой этого кадра (каждая точка указателя переводится им, A8);
+/// состояние пишется сразу. Захват — относительно точки (у веера — хаба):
+/// при смене ориентации хаб остаётся под указателем, центр квадрата
+/// пересчитывается от него (R-F5).
 #[expect(
     clippy::too_many_arguments,
     reason = "вход тяги — плоские данные кадра"
@@ -297,12 +437,14 @@ fn drag(
     hm: &mut HudMemory,
     state: &mut RadialState,
     pinning: Pinning<'_>,
-    (host, from): (Rect, egui::emath::TSTransform),
-    d: f32,
-    rest: Pos2,
+    from: egui::emath::TSTransform,
+    occ: &Occupy,
+    rest: (Pos2, Quadrant),
 ) -> Drag {
+    let host = occ.host;
     let mut out = Drag {
-        center: rest,
+        point: rest.0,
+        quadrant: rest.1,
         ..Drag::default()
     };
     let Some(grab) = hm.grab.filter(|_| movable) else {
@@ -321,7 +463,13 @@ fn drag(
     {
         hm.dragging = true;
         out.active = down;
-        let raw = pin::clamp_to_host(p - grab, d, host);
+        // Свободная точка — `Auto` по хабу (R-F6: тяга переключает угол).
+        let want = p - grab;
+        let floating_at = Placement::Floating {
+            frac: Vec2::ZERO,
+            offset: Vec2::ZERO,
+        };
+        let raw = occ.settle(want, occ.quadrant(Some(floating_at), want, hm.orient));
         let mut target = raw;
         let mut floating = true;
         match (pinning, state.placement.and_then(Placement::pinned)) {
@@ -333,8 +481,8 @@ fn drag(
                 },
                 Some(a),
             ) => {
-                let ap = pin::anchor_point(a, host, d, margin);
-                if raw.distance(ap) > unpin_distance {
+                let ap = occ.anchor(a, margin, hm.orient);
+                if raw.0.distance(ap.0) > unpin_distance {
                     out.unpinned = true;
                 } else {
                     // В пределах открепления панель стоит у якоря.
@@ -352,30 +500,33 @@ fn drag(
                 },
                 None,
             ) => {
-                if let Some(a) =
-                    pin::nearest_anchor(raw, host, d, margin, anchors.list(), threshold)
+                if let Some((a, at)) =
+                    occ.nearest(raw.0, margin, anchors.list(), threshold, hm.orient)
                 {
-                    target = pin::anchor_point(a, host, d, margin);
+                    target = at;
                     out.magnet = Some(a);
                 }
             }
             (Pinning::Grid { step }, pinned) => {
-                target = pin::snap_to_grid(raw, d, host, step);
-                out.unpinned = pinned.is_some() && target != rest;
+                // Сетка — по углу квадрата (центр − точка у не веера равны).
+                let q = raw.1;
+                let c = pin::snap_to_grid(occ.center(raw.0, q), occ.side, host, step);
+                target = (c + (raw.0 - occ.center(raw.0, q)), q);
+                out.unpinned = pinned.is_some() && target.0 != rest.0;
             }
-            (_, pinned) => out.unpinned = pinned.is_some() && target != rest,
+            (_, pinned) => out.unpinned = pinned.is_some() && target.0 != rest.0,
         }
-        if floating && (target != rest || out.unpinned) {
-            out.center = target;
-            state.placement = Some(pin::to_rel(target, host, d));
+        if floating && (target.0 != rest.0 || out.unpinned) {
+            (out.point, out.quadrant) = target;
+            state.placement = Some(pin::to_rel(target.0, host, occ.pd));
             hm.moving = true;
         } else if !floating {
-            out.center = target;
+            (out.point, out.quadrant) = target;
         }
     }
     if !down {
         if hm.moving {
-            out.moved = Some((out.center - host.min).to_pos2());
+            out.moved = Some((out.point - host.min).to_pos2());
             if let (Pinning::Snap { margin, .. }, Some(a)) = (pinning, out.magnet)
                 && state.placement.and_then(Placement::pinned) != Some(a)
             {
@@ -402,6 +553,9 @@ enum Outline {
     /// Шестигранник радиуса описанной окружности `s`: «острием вверх»
     /// (карточка) или «гранью вверх» (`flat`, огибающая кольца сот).
     Hex { s: f32, flat: bool },
+    /// Многоугольник (вершины относительно центра квадрата): хаб-восьмиугольник
+    /// и подложка веера в ориентации якоря — прямые рёбра, без дуг.
+    Poly(Plate),
 }
 
 /// Призрак панели у якоря (A9): форма — от раскладки вида (хаб — из
@@ -418,39 +572,35 @@ struct Ghost {
 }
 
 impl Ghost {
-    /// Призрак вида `kind` диаметра `d` со стилем `style` (уже под `d`).
-    fn new(kind: ViewKind, style: &RadialStyle, d: f32, collapsed: bool) -> Self {
-        let r = Rect::from_center_size(Pos2::ZERO, Vec2::splat(d));
-        let p = arrange::Params {
-            center: Pos2::ZERO,
-            diameter: d,
-            style,
-            collapsed,
-            chip_bounds: r,
-            list_bounds: r,
-            pan: Vec2::ZERO,
-            positions: &[],
-            hub_class: false,
-            chip_width: None,
-            scale: 1.0,
-            quadrant: crate::arrange::Quadrant::default(),
-            children: crate::arrange::ChildrenStyle::default(),
-            count: 0,
-        };
+    /// Призрак вида `kind` по входу раскладки `p` (центр в нуле, стиль уже
+    /// под диаметр, у веера — ориентация якоря и число ячеек).
+    fn new(kind: ViewKind, p: &arrange::Params<'_>, collapsed: bool) -> Self {
+        let style = p.style;
         let arr = arrangement(kind);
-        let hub = match arr.decor(&p).hub {
+        let fan = matches!(kind, ViewKind::Fan(_));
+        let hub = match arr.decor(p).hub {
             crate::geom::Shape::Hex { s, .. } => Outline::Hex {
                 s: s * arrange::HEX_DRAW,
                 flat: false,
             },
+            crate::geom::Shape::Poly(poly) => match Plate::new(poly.points()) {
+                Some(pl) => Outline::Poly(pl),
+                None => Outline::Circle(0.0),
+            },
             other => Outline::Circle(other.bounds().size().max_elem() * 0.5),
         };
         let outer = (!collapsed).then(|| {
+            if fan {
+                // Веер — контур его подложки (огранённый, прямые рёбра).
+                let mut b = arrange::Backdrop::default();
+                arr.backdrop(p, &mut b);
+                return b.outline.map_or(Outline::Circle(0.0), Outline::Poly);
+            }
             // Места с позициями (соты) — огибающая «гранью вверх» около всех
             // нарисованных клеток; кольцо — внешний круг мест.
             let mut cells = Vec::new();
-            if arr.positions(&p) > 0 {
-                arr.placeholders(&[], usize::MAX, &p, &mut cells);
+            if arr.positions(p) > 0 {
+                arr.placeholders(&[], usize::MAX, p, &mut cells);
             }
             envelope(&cells).unwrap_or(Outline::Circle(style.ring_radius + style.node_size * 0.5))
         });
@@ -471,9 +621,32 @@ impl Ghost {
         let f = b;
         let stroke = Stroke::new(b, color);
         let inset = 0.5 * (b + f);
+        let mut mesh = Mesh::default();
         for o in std::iter::once(self.hub).chain(self.outer) {
-            outline(painter, c, o, inset, stroke);
+            match o {
+                // Многоугольник — своей полосой 1 px целиком внутри формы
+                // (внешняя кромка растушёвки — край формы, как у ячеек).
+                Outline::Poly(pl) => poly_outline(&mut mesh, &pl, c, b, color),
+                _ => outline(painter, c, o, inset, stroke),
+            }
         }
+        if !mesh.is_empty() {
+            painter.add(Shape::mesh(mesh));
+        }
+    }
+}
+
+/// Контур многоугольника `pl`, сдвинутого в `c`, полосой `b` (1 физический
+/// пиксель, растушёвка тоже `b`) внутри формы в меш.
+fn poly_outline(mesh: &mut Mesh, pl: &Plate, c: Pos2, b: f32, color: egui::Color32) {
+    let src = pl.points();
+    let mut buf = [Pos2::ZERO; crate::geom::PLATE_MAX];
+    let n = src.len().min(buf.len());
+    for (o, s) in buf.iter_mut().zip(src) {
+        *o = *s + c.to_vec2();
+    }
+    if buf[..n].iter().all(|p| p.is_finite()) {
+        crate::paint::poly::outline_inside(mesh, &buf[..n], b, color, b);
     }
 }
 
@@ -528,5 +701,7 @@ fn outline(painter: &Painter, c: Pos2, o: Outline, inset: f32, stroke: Stroke) {
                 .collect();
             painter.add(egui::epaint::PathShape::closed_line(pts, stroke));
         }
+        // Многоугольники рисует `poly_outline` (полосой в меш).
+        Outline::Poly(_) => {}
     }
 }

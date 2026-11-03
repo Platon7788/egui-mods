@@ -1219,3 +1219,99 @@ fn ghost_outline_follows_view_hub_and_footprint() {
         }
     }
 }
+
+/// Веер в HUD (R-F5, R-F6): положение — хаб. Закреплённый у угла остаётся у
+/// угла своей ориентацией при любом размере рамки; свободный держит долю
+/// хода хаба (мера — хаб 52 pt) и разворачивается по хабу.
+#[test]
+fn fan_hud_hub_placement_follows_host() {
+    use egui_radial::{Corner, Fan};
+    const SIDE: f32 = 303.961_3;
+    const INSET: f32 = 38.0;
+    let rig = rig();
+    let host = Cell::new(tab_a());
+    let st = RefCell::new(RadialState::default());
+    let used = Cell::new(Rect::NOTHING);
+    let events = RefCell::new(Vec::new());
+    let mut f = |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let out = Fan::new("fan")
+            .style(style())
+            .size(Size::Fixed(480.0))
+            .corner(Corner::BottomRight)
+            .host(Host::Rect(host.get()))
+            .movable(true)
+            .pinning(Pinning::snap())
+            .animate(false)
+            .show_hud(&ctx, Id::unique("fan-pin"), &radial(), &mut st.borrow_mut());
+        used.set(out.used_rect);
+        events.borrow_mut().extend(out.events);
+    };
+    // Ориентация нарисованного и ввода: клик в центр ячейки 0 из 4 (клин
+    // 22,5°, середина хорд 169) у хаба `hub` в четверти `(sx, sy)` — действие 1.
+    fn cell0(
+        rig: &Rig,
+        f: &mut impl FnMut(&mut Ui),
+        events: &RefCell<Vec<RadialEvent<u32>>>,
+        (hub, sx, sy): (Pos2, f32, f32),
+    ) {
+        let a = 11.25_f32.to_radians();
+        let p = hub + vec2(sx * a.cos(), sy * a.sin()) * 169.0;
+        rig.frame(vec![Event::PointerMoved(p)], &mut *f);
+        events.borrow_mut().clear();
+        rig.frame(ev::click(p, M), &mut *f);
+        rig.frame(vec![], &mut *f);
+        let ev = std::mem::take(&mut *events.borrow_mut());
+        assert!(
+            ev.contains(&RadialEvent::Action(1)),
+            "{hub:?} ({sx}, {sy}): {ev:?}"
+        );
+    }
+    // Хаб угла `(sx, sy)` квадрата.
+    let hub_at = |r: Rect, sx: f32, sy: f32| {
+        pos2(
+            if sx > 0.0 {
+                r.left() + INSET
+            } else {
+                r.right() - INSET
+            },
+            if sy > 0.0 {
+                r.top() + INSET
+            } else {
+                r.bottom() - INSET
+            },
+        )
+    };
+    st.borrow_mut().placement = Some(Placement::Pinned {
+        anchor: Anchor::TopLeft,
+        margin: MARGIN,
+    });
+    let small = Rect::from_min_max(pos2(100.0, 100.0), pos2(500.0, 450.0));
+    for h in [tab_a(), small, screen()] {
+        host.set(h);
+        rig.settle(2, &mut f);
+        let u = used.get();
+        assert!((u.width() - SIDE).abs() < 0.01, "{u:?}");
+        let want = h.min + Vec2::splat(MARGIN + INSET);
+        assert!(close(hub_at(u, 1.0, 1.0), want), "{h:?}: {u:?}");
+        cell0(&rig, &mut f, &events, (want, 1.0, 1.0));
+    }
+    // Свободный хаб в правой нижней четверти — веер раскрыт к центру.
+    host.set(tab_a());
+    st.borrow_mut().placement = Some(Placement::Floating {
+        frac: vec2(0.9, 0.8),
+        offset: Vec2::ZERO,
+    });
+    for h in [tab_a(), screen()] {
+        host.set(h);
+        rig.settle(2, &mut f);
+        let want = pin::to_abs(st.borrow().placement.unwrap(), h, 52.0);
+        let u = used.get();
+        assert!(
+            hub_at(u, -1.0, -1.0).distance(want) < 0.01,
+            "{h:?}: {u:?} {want:?}"
+        );
+        assert!(h.contains_rect(u));
+        cell0(&rig, &mut f, &events, (want, -1.0, -1.0));
+    }
+}

@@ -45,7 +45,7 @@
 mod chip;
 mod fan;
 mod hex;
-mod poly;
+pub(crate) mod poly;
 mod status;
 mod text;
 

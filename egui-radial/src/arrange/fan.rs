@@ -340,7 +340,6 @@ pub(crate) struct FanFrame {
     pub(crate) n: usize,
     pub(crate) wedge: f32,
     pub(crate) span: f32,
-    #[cfg_attr(not(test), expect(dead_code, reason = "размещения веера — Task 6"))]
     pub(crate) square: Rect,
 }
 
@@ -1478,6 +1477,12 @@ impl Arrangement for FanArrangement {
 
     fn base_side(&self) -> f32 {
         FAN_BASE
+    }
+
+    /// Хаб в `inset` от угла квадрата по ориентации: `±(inset − side/2)`.
+    fn hub_offset(&self, p: &Params<'_>) -> Vec2 {
+        let fr = fan_frame(p, p.count);
+        fr.hub() - fr.square.center()
     }
 
     fn backdrop(&self, p: &Params<'_>, out: &mut Backdrop) {

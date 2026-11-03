@@ -181,6 +181,44 @@ impl Quadrant {
         };
         geom::Facing { origin, sx, sy }
     }
+
+    /// Ориентация по сторонам вершины: `left` — хаб у левого края (веер
+    /// раскрыт вправо), `top` — у верхнего.
+    #[must_use]
+    pub(crate) const fn from_sides(left: bool, top: bool) -> Self {
+        match (left, top) {
+            (true, true) => Self::TopLeft,
+            (false, true) => Self::TopRight,
+            (true, false) => Self::BottomLeft,
+            (false, false) => Self::BottomRight,
+        }
+    }
+
+    /// Вершина у левого края.
+    #[must_use]
+    pub(crate) const fn left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::BottomLeft)
+    }
+
+    /// Вершина у верхнего края.
+    #[must_use]
+    pub(crate) const fn top(self) -> bool {
+        matches!(self, Self::TopLeft | Self::TopRight)
+    }
+
+    /// Все четыре (индекс — [`Self::index`]).
+    pub(crate) const ALL: [Self; 4] = [
+        Self::TopLeft,
+        Self::TopRight,
+        Self::BottomLeft,
+        Self::BottomRight,
+    ];
+
+    /// Номер в [`Self::ALL`].
+    #[must_use]
+    pub(crate) const fn index(self) -> usize {
+        self as usize
+    }
 }
 
 /// Вид детей колеса (R-W5): плитки над сектором или выноски сбоку. Публичным
@@ -425,6 +463,12 @@ pub(crate) trait Arrangement {
     /// габарит, остальные — 480 (метрики стиля).
     fn base_side(&self) -> f32 {
         BASE_DIAMETER
+    }
+
+    /// Хаб − центр квадрата вида (R-F5): HUD и popup веера ставят панель по
+    /// хабу. По умолчанию хаб в центре.
+    fn hub_offset(&self, _p: &Params<'_>) -> Vec2 {
+        Vec2::ZERO
     }
 
     /// Подложка вида (R-C2): контур и выпуклые части в `out`. По умолчанию —

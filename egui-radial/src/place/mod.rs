@@ -16,11 +16,11 @@ pub mod pin;
 pub(crate) mod popup;
 pub(crate) mod registry;
 
-use egui::{Align2, Context, Id, Rect, Ui, UiBuilder, Vec2, vec2};
+use egui::{Align2, Context, Id, Pos2, Rect, Ui, UiBuilder, Vec2, vec2};
 use egui_mods_core::sanitize::{finite_or, non_negative_or, positive_or};
 
 use crate::RadialOutput;
-use crate::arrange::{self, Arrangement, HubKind, Params};
+use crate::arrange::{self, Arrangement, HubKind, Params, Quadrant};
 use crate::engine::Engine;
 use crate::engine::a11y::{self, PanelRole};
 use crate::engine::command::Command;
@@ -29,6 +29,7 @@ use crate::engine::frame::{FrameInput, Target, TargetKey};
 use crate::engine::input::{self, InputMemory, InputOptions};
 use crate::engine::keys::{self, KeyInput, KeyMemory};
 use crate::engine::pan::{self, PanMemory};
+use crate::fan::Corner;
 use crate::geom::{self, Class};
 use crate::model::{Focus, Radial};
 use crate::paint::{self, PaintInput, PaintMemory};
@@ -138,6 +139,110 @@ pub(crate) fn place_square(area: Rect, d: f32, align: Align2) -> Rect {
     let min = egui::pos2(finite_or(area.min.x, 0.0), finite_or(area.min.y, 0.0));
     let frame = Rect::from_min_size(min, vec2(side(area.width()), side(area.height())));
     align.align_size_within_rect(Vec2::splat(d), frame)
+}
+
+/// Гистерезис ориентации веера у HUD, pt (R-F5): сторона по оси меняется,
+/// только когда хаб ушёл за центр рамки дальше этого.
+pub(crate) const ORIENT_HYST: f32 = 16.0;
+
+/// Ориентация `Auto` веера по хабу `hub` в рамке `host` (R-F5): хаб левее
+/// центра — вершина у левого края (веер раскрыт вправо), выше — у верхнего.
+/// С прошлой ориентацией `prev` сторона по оси держится, пока хаб не ушёл за
+/// центр дальше [`ORIENT_HYST`]; без неё — строгое сравнение (на центре —
+/// правая/нижняя, как `Corner::Auto` у `show`). Мусор в хабе — прошлая
+/// ориентация по этой оси (её нет — правая/нижняя); мусорная рамка — нулевая.
+#[must_use]
+pub(crate) fn fan_orient(hub: Pos2, host: Rect, prev: Option<Quadrant>) -> Quadrant {
+    let c = pin::sanitize_rect(host, Rect::ZERO).center();
+    let side = |v: f32, mid: f32, was: Option<bool>| {
+        if !v.is_finite() {
+            return was.unwrap_or(false);
+        }
+        match was {
+            Some(true) => v <= mid + ORIENT_HYST,
+            Some(false) => v < mid - ORIENT_HYST,
+            None => v < mid,
+        }
+    };
+    Quadrant::from_sides(
+        side(hub.x, c.x, prev.map(Quadrant::left)),
+        side(hub.y, c.y, prev.map(Quadrant::top)),
+    )
+}
+
+/// Ориентация веера у HUD (R-F6, без нового состояния): положения нет —
+/// [`Corner`] вида (`Auto` — по хабу, [`fan_orient`]); `Floating` (после
+/// тяги хаба) — `Auto` по хабу; `Pinned` у угла рамки — этот угол, у
+/// середины стороны и центра — `Auto` по хабу с прошлой ориентацией.
+#[must_use]
+pub(crate) fn quadrant_for(
+    corner: Corner,
+    placement: Option<pin::Placement>,
+    hub: Pos2,
+    host: Rect,
+    prev: Option<Quadrant>,
+) -> Quadrant {
+    use pin::Anchor as A;
+    let auto = || fan_orient(hub, host, prev);
+    match placement {
+        None => match corner {
+            Corner::TopLeft => Quadrant::TopLeft,
+            Corner::TopRight => Quadrant::TopRight,
+            Corner::BottomLeft => Quadrant::BottomLeft,
+            Corner::BottomRight => Quadrant::BottomRight,
+            Corner::Auto => auto(),
+        },
+        Some(pin::Placement::Floating { .. }) => auto(),
+        Some(pin::Placement::Pinned { anchor, .. }) => match anchor {
+            A::TopLeft => Quadrant::TopLeft,
+            A::TopRight => Quadrant::TopRight,
+            A::BottomLeft => Quadrant::BottomLeft,
+            A::BottomRight => Quadrant::BottomRight,
+            A::Top | A::Left | A::Center | A::Right | A::Bottom => auto(),
+        },
+    }
+}
+
+/// Угол веера по ориентации (обратное [`quadrant_for`] для явного угла).
+#[must_use]
+pub(crate) const fn corner_of(q: Quadrant) -> Corner {
+    match q {
+        Quadrant::TopLeft => Corner::TopLeft,
+        Quadrant::TopRight => Corner::TopRight,
+        Quadrant::BottomLeft => Corner::BottomLeft,
+        Quadrant::BottomRight => Corner::BottomRight,
+    }
+}
+
+/// Вход раскладки вне кадра панели — центр в нуле, квадрат `d` (стиль уже
+/// под `d`), масштаб вида `k`, ориентация `quadrant`, `count` мест: форма
+/// хаба и подложки для занятого свёрнутой панели, сдвига хаба и призраков.
+#[must_use]
+pub(crate) fn probe_params<'s>(
+    style: &'s RadialStyle,
+    d: f32,
+    k: f32,
+    quadrant: Quadrant,
+    collapsed: bool,
+    count: usize,
+) -> Params<'s> {
+    let r = Rect::from_center_size(Pos2::ZERO, Vec2::splat(d));
+    Params {
+        center: Pos2::ZERO,
+        diameter: d,
+        style,
+        collapsed,
+        chip_bounds: r,
+        list_bounds: r,
+        pan: Vec2::ZERO,
+        positions: &[],
+        hub_class: false,
+        chip_width: None,
+        scale: k,
+        quadrant,
+        children: arrange::ChildrenStyle::default(),
+        count,
+    }
 }
 
 /// Память экземпляра между кадрами (в `Memory` по `Id` экземпляра).
@@ -256,6 +361,9 @@ pub(crate) struct Place {
     /// Прокол углов прямоугольников (Ф1): HUD — углы вне форм пропускают
     /// ввод миру; встроенные и popup — поглощают (R-C3).
     pub(crate) puncture: bool,
+    /// Ориентация веера, решённая размещением (HUD, popup — R-F5): квадрат
+    /// вида — сам `square`. `None` — по углу вида в области (R-F4).
+    pub(crate) quadrant: Option<Quadrant>,
 }
 
 impl Place {
@@ -276,6 +384,7 @@ impl Place {
             expand: None,
             reset: false,
             puncture: false,
+            quadrant: None,
         }
     }
 
@@ -318,6 +427,8 @@ pub(crate) struct Extra {
     pub(crate) pressed_outside: bool,
     /// Доля раскрытия после рисования.
     pub(crate) expand: f32,
+    /// Мест в кадре (ячеек веера — подложка призраков HUD).
+    pub(crate) cells: usize,
 }
 
 impl Default for Extra {
@@ -330,6 +441,7 @@ impl Default for Extra {
             hub_pressed: false,
             pressed_outside: false,
             expand: 0.0,
+            cells: 0,
         }
     }
 }
@@ -539,7 +651,9 @@ pub(crate) fn panel<A: Clone>(
     // Веер (R-F4): квадрат — в углу области вида по ориентации, дети — во
     // всей области (и в границах чипов размещения).
     let fan = matches!(opts.kind, ViewKind::Fan(_));
-    let quadrant = if fan {
+    let quadrant = if let Some(q) = place.quadrant.filter(|_| fan) {
+        q
+    } else if fan {
         crate::fan::quadrant_for(opts.corner, core.align, core.anchor, place.area)
     } else {
         arrange::Quadrant::default()
@@ -987,6 +1101,7 @@ pub(crate) fn panel<A: Clone>(
     // Снимок нарисованного — цели нажатия и наведения следующего прохода.
     inst.engine.seal(pass_nr);
     extra.hub_rect = inst.engine.decor().hub.bounds();
+    extra.cells = inst.engine.frame().items.len();
 
     out.first_match = inst.engine.frame().first_match;
     out.pointer_over = io.pointer_over();
