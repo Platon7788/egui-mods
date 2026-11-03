@@ -6,9 +6,11 @@
 //!
 //! Сцена: экран 400 × 400, квадрат панели 100..300, четыре узла 40 × 40 по
 //! сторонам света вокруг центра (200, 200); центр — пустое место панели.
-//! Тесты `s2_*` — спайк этапа 2 (соты), сцена описана у их раздела.
+//! Тесты `s2_*` — спайк этапа 2 (соты), `s3_*` — этапа 3 (веер); сцены
+//! описаны у их разделов.
 
 use std::cell::{Cell, RefCell};
+use std::sync::Arc;
 
 use egui::accesskit::{self, Action, NodeId, Role};
 use egui::emath::TSTransform;
@@ -2610,4 +2612,1543 @@ fn s2_hex_mesh_via_reused_path_allocs_constant() {
     assert!(p49 >= p12 + 37, "convex_polygon — выделение на соту");
     assert_eq!(w12, w49, "кадр целиком с тесселяцией тоже не растёт");
     assert!(pw49 > pw12, "у convex_polygon кадр растёт");
+}
+
+// ===========================================================================
+// Этап 3: веер (`Fan`). Итоги — `docs/RADIAL-SPIKE.md`, раздел «Этап 3:
+// веер».
+//
+// Голый egui-код, формы — копии формул утверждённого макета v7
+// (`v5_core.js`: `rayChord`, `facetQuad`, `fanPlate`, `hubPoly`;
+// `v7_build.py`: `bevelSel` — углы подложки «ровный отступ»). Веер строится
+// в локальной четверти (φ = 0 — вдоль горизонтального края, 90 — вдоль
+// вертикального), экран = хаб + (sx·x, sy·y); угол `BottomRight` —
+// (−1, −1). Ячейки — четырёхугольники (трапеции без срезов), хаб —
+// правильный восьмиугольник, подложка — оффсет-многоугольник, невыпуклый
+// (вырез вокруг хаба), с покрытием выпуклыми частями: клинья между
+// лучами-швами из вершины (лучи границ ячеек и лучи через вершины выреза).
+// Регистрация — ограничивающие прямоугольники (`ui.interact`), цель —
+// `resolve` по точным формам; холст мира `CLICK | DRAG` в корне, HUD с
+// `Areas::set_state` или тот же слой (`show_in`).
+
+/// Зазор между формами и отступ подложки от форм, pt при `k = 1`; `m` —
+/// отступ боковых сторон подложки от крайних лучей (`p − g/2`).
+const F_G: f32 = 4.0;
+const F_P: f32 = 6.0;
+const F_M: f32 = F_P - 0.5 * F_G;
+/// Внутренняя и внешняя хорды ячеек (`fanDims5`: 142 и 142 + 54).
+const F_A0: f32 = 142.0;
+const F_A1: f32 = 196.0;
+/// Апофема хаба-восьмиугольника и отступ его центра от угла квадрата.
+const F_HUB_A: f32 = 26.0;
+const F_HUB_INSET: f32 = 38.0;
+/// Малый срез `c` (карточка, скошенные плашки).
+const F_CUT: f32 = 3.0;
+/// Угол `BottomRight`: знаки отражения локальной четверти.
+const F_BR: Vec2 = Vec2::new(-1.0, -1.0);
+/// Вершин у выпуклой части с запасом (без выделений в рисовании).
+const PART_MAX: usize = 16;
+
+fn u_deg(deg: f32) -> Vec2 {
+    Vec2::angled(deg.to_radians())
+}
+
+fn cross(a: Vec2, b: Vec2) -> f32 {
+    a.x * b.y - a.y * b.x
+}
+
+/// `rayChord`: точка на прямой, параллельной лучу `b` и сдвинутой по его
+/// нормали на `h`, чья проекция на направление `f` равна `a`.
+fn ray_chord(b: f32, h: f32, f: f32, a: f32) -> Vec2 {
+    let (ub, n, uf) = (u_deg(b), u_deg(b + 90.0), u_deg(f));
+    let t = (a - h * n.dot(uf)) / ub.dot(uf);
+    ub * t + n * h
+}
+
+/// `lineX`: пересечение прямых `v·u(fa) = aa` и `v·u(fb) = ab`.
+fn line_x(fa: f32, aa: f32, fb: f32, ab: f32) -> Vec2 {
+    let (a, b) = (u_deg(fa), u_deg(fb));
+    let det = cross(a, b);
+    Vec2::new((aa * b.y - ab * a.y) / det, (a.x * ab - b.x * aa) / det)
+}
+
+/// `facetQuad`: четырёхугольник клина `[b0, b1]` — стороны параллельны
+/// лучам и сдвинуты внутрь на `g/2`, хорды перпендикулярны `f` на `a0`, `a1`.
+fn facet_quad(b0: f32, b1: f32, f: f32, a0: f32, a1: f32, g: f32) -> [Vec2; 4] {
+    let h = 0.5 * g;
+    [
+        ray_chord(b0, h, f, a0),
+        ray_chord(b0, h, f, a1),
+        ray_chord(b1, -h, f, a1),
+        ray_chord(b1, -h, f, a0),
+    ]
+}
+
+/// Правильный восьмиугольник с апофемой `a`, стороны — к осям и диагоналям
+/// (`hubPoly('oct', a, 45)`: вершины на 67,5° + 45°·i).
+fn octagon(a: f32) -> [Vec2; 8] {
+    let r = a / 22.5_f32.to_radians().cos();
+    std::array::from_fn(|i| u_deg(67.5 + 45.0 * i as f32) * r)
+}
+
+/// `lineConvex`: выход прямой `p0 + t·d` из выпуклого многоугольника.
+fn line_convex(poly: &[Vec2], p0: Vec2, d: Vec2) -> Vec2 {
+    let mut tb = f32::NEG_INFINITY;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        let e = b - a;
+        let den = cross(d, e);
+        if den.abs() < 1e-12 {
+            continue;
+        }
+        let w = a - p0;
+        let (t, s) = (cross(w, e) / den, cross(w, d) / den);
+        if (-1e-9..=1.0 + 1e-9).contains(&s) && t > tb {
+            tb = t;
+        }
+    }
+    p0 + d * tb
+}
+
+/// `bevelSel` (v7, «ровный отступ»): выпуклая вершина маски заменяется
+/// фаской, стоящей ровно в `p` от вершины формы внутри.
+fn bevel_sel(pts: &[Vec2], mask: &[bool], p: f32) -> Vec<Vec2> {
+    let n = pts.len();
+    let mut out = Vec::with_capacity(2 * n);
+    for (i, &v) in pts.iter().enumerate() {
+        if !mask[i] {
+            out.push(v);
+            continue;
+        }
+        let (a, b) = (pts[(i + n - 1) % n], pts[(i + 1) % n]);
+        let (la, lb) = ((a - v).length(), (b - v).length());
+        let (ua, ub) = ((a - v) / la, (b - v) / lb);
+        let h = ua.dot(ub).clamp(-1.0, 1.0).acos() * 0.5;
+        if h > 75_f32.to_radians() {
+            out.push(v);
+            continue;
+        }
+        let leg = ((p / h.sin() - p) / h.cos()).min(la * 0.4).min(lb * 0.4);
+        out.push(v + ua * leg);
+        out.push(v + ub * leg);
+    }
+    out
+}
+
+/// Прямоугольник со срезом `c` на всех углах (8 вершин).
+fn chamfer_rect(r: Rect, c: f32) -> [Pos2; 8] {
+    let (a, b) = (r.min, r.max);
+    [
+        Pos2::new(a.x + c, a.y),
+        Pos2::new(b.x - c, a.y),
+        Pos2::new(b.x, a.y + c),
+        Pos2::new(b.x, b.y - c),
+        Pos2::new(b.x - c, b.y),
+        Pos2::new(a.x + c, b.y),
+        Pos2::new(a.x, b.y - c),
+        Pos2::new(a.x, a.y + c),
+    ]
+}
+
+/// Удвоенная ориентированная площадь.
+fn area2(pts: &[Pos2]) -> f32 {
+    (0..pts.len())
+        .map(|i| cross(pts[i].to_vec2(), pts[(i + 1) % pts.len()].to_vec2()))
+        .sum()
+}
+
+/// Попадание в выпуклый многоугольник полуплоскостями (граница включена) —
+/// копия будущего `Shape::Poly::contains` (R-C1).
+fn convex_contains(pts: &[Pos2], p: Pos2) -> bool {
+    let s = area2(pts).signum();
+    (0..pts.len()).all(|i| {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        s * cross(b - a, p - a) >= 0.0
+    })
+}
+
+/// Оракул: точка в многоугольнике по чётности пересечений (`pip` макета).
+fn parity_contains(pts: &[Pos2], p: Pos2) -> bool {
+    let mut inside = false;
+    let mut j = pts.len() - 1;
+    for i in 0..pts.len() {
+        let (a, b) = (pts[i], pts[j]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn edge_dist(pts: &[Pos2], p: Pos2) -> f32 {
+    (0..pts.len())
+        .map(|i| seg_dist(p, pts[i], pts[(i + 1) % pts.len()]))
+        .fold(f32::INFINITY, f32::min)
+}
+
+fn bbox(pts: &[Pos2]) -> Rect {
+    Rect::from_points(pts)
+}
+
+/// Отсечение многоугольника полуплоскостью `d(v) ≥ 0` (Сазерленд — Ходжмен).
+/// Точки с `|d| ≤ ε` — на прямой (копируются как есть); пересечение —
+/// только при строгой смене знака. Соседний клин считает ту же точку шва с
+/// `−d` и получает её побитово той же (`(−x)/(−y) = x/y`).
+fn clip_half(poly: &[Vec2], d: impl Fn(Vec2) -> f32) -> Vec<Vec2> {
+    const EPS: f32 = 1e-3;
+    let mut out = Vec::with_capacity(poly.len() + 2);
+    for i in 0..poly.len() {
+        let (a, b) = (poly[(i + poly.len() - 1) % poly.len()], poly[i]);
+        let (da, db) = (d(a), d(b));
+        let cut = |da: f32, db: f32| a + (b - a) * (da / (da - db));
+        if db >= -EPS {
+            if da < -EPS && db > EPS {
+                out.push(cut(da, db));
+            }
+            out.push(b);
+        } else if da > EPS {
+            out.push(cut(da, db));
+        }
+    }
+    out
+}
+
+/// Выпуклая часть подложки: вершины на экране и маска рёбер (`true` —
+/// ребро `i → i+1` лежит на контуре подложки, `false` — внутренний шов).
+#[derive(Clone, Debug)]
+struct Part {
+    pts: Vec<Pos2>,
+    edge: Vec<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FanHit {
+    Cell(usize),
+    Hub,
+    /// Подложка: индекс выпуклой части.
+    Plate(usize),
+}
+
+/// Виджет регистрации веера.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FanW {
+    Part(usize),
+    /// Подложка одним прямоугольником.
+    Plate,
+    Hub,
+    Cell(usize),
+}
+
+impl FanW {
+    fn id(self) -> Id {
+        match self {
+            Self::Part(i) => Id::unique(("s3_part", i)),
+            Self::Plate => Id::unique("s3_plate"),
+            Self::Hub => Id::unique("s3_hub"),
+            Self::Cell(j) => Id::unique(("s3_cell", j)),
+        }
+    }
+}
+
+/// Веер в координатах слоя (копии формул макета v7).
+#[derive(Clone, Debug)]
+struct Fan3 {
+    hub: Pos2,
+    sign: Vec2,
+    /// Нарисованные ячейки: четырёхугольник с зазором `g`.
+    cells: Vec<[Pos2; 4]>,
+    /// Хит ячейки — вся клетка полярного разбиения (R-C3): между её лучами
+    /// от `a0 − p` до внешнего края подложки `a1 + p`.
+    hits: Vec<[Pos2; 4]>,
+    hub_poly: [Pos2; 8],
+    plate: Vec<Pos2>,
+    parts: Vec<Part>,
+    /// Вынос подложки от хаба по осям четверти (`E` макета).
+    extent: f32,
+}
+
+impl Fan3 {
+    fn new(n: usize, hub: Pos2, sign: Vec2) -> Self {
+        let sg = 90.0 / n as f32;
+        let to_s = |v: Vec2| hub + Vec2::new(sign.x * v.x, sign.y * v.y);
+        let cells = (0..n)
+            .map(|j| {
+                let b0 = j as f32 * sg;
+                facet_quad(b0, b0 + sg, b0 + 0.5 * sg, F_A0, F_A1, F_G).map(to_s)
+            })
+            .collect();
+        let hits = (0..n)
+            .map(|j| {
+                let b0 = j as f32 * sg;
+                facet_quad(b0, b0 + sg, b0 + 0.5 * sg, F_A0 - F_P, F_A1 + F_P, 0.0).map(to_s)
+            })
+            .collect();
+
+        // Контур подложки (`fanPlate` без второго ряда, `bevelSel`).
+        let (m, a) = (F_M, F_A1 + F_P);
+        let cut = octagon(F_HUB_A + F_G);
+        let mut pts = vec![line_convex(&cut, Vec2::new(0.0, -m), Vec2::X)];
+        let mut mask = vec![false];
+        pts.push(ray_chord(0.0, -m, 0.5 * sg, a));
+        mask.push(true);
+        for j in 0..n - 1 {
+            let f = (j as f32 + 0.5) * sg;
+            pts.push(line_x(f, a, f + sg, a));
+            mask.push(true);
+        }
+        pts.push(ray_chord(90.0, m, 90.0 - 0.5 * sg, a));
+        mask.push(true);
+        pts.push(line_convex(&cut, Vec2::new(-m, 0.0), Vec2::Y));
+        mask.push(false);
+        let mut inner: Vec<Vec2> = cut
+            .iter()
+            .copied()
+            .filter(|v| v.x > -m + 0.01 && v.y > -m + 0.01)
+            .collect();
+        inner.sort_by(|p, q| q.y.atan2(q.x).total_cmp(&p.y.atan2(p.x)));
+        mask.extend(inner.iter().map(|_| false));
+        pts.extend(inner);
+        let local = bevel_sel(&pts, &mask, F_P);
+
+        // Швы — лучи границ ячеек и лучи через вершины выреза (луч из центра
+        // правильного восьмиугольника через вершину — биссектриса её угла):
+        // у вершины контура шов делит угол пополам, иначе контур в точке шва
+        // прямой — внутренняя вершина полосы растушёвки у обеих частей одна.
+        let mut seams: Vec<f32> = (1..n).map(|j| j as f32 * sg).collect();
+        seams.extend([22.5, 67.5]);
+        seams.sort_by(f32::total_cmp);
+        seams.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+        let mut bounds = vec![-45.0];
+        bounds.extend(seams.iter().copied());
+        bounds.push(135.0);
+        // Шов, на котором лежит точка (ребро-шов — оба конца на одном луче).
+        let on_seam = |v: Vec2| {
+            seams.iter().position(|&s| {
+                let u = u_deg(s);
+                cross(u, v).abs() <= 1e-2 && u.dot(v) > 0.0
+            })
+        };
+        let mut parts = Vec::new();
+        for w in bounds.windows(2) {
+            let (ua, ub) = (u_deg(w[0]), u_deg(w[1]));
+            let p1 = clip_half(&local, |v| cross(ua, v));
+            let p2 = clip_half(&p1, |v| -cross(ub, v));
+            if p2.len() < 3 {
+                continue;
+            }
+            let edge = (0..p2.len())
+                .map(|i| {
+                    let a = on_seam(p2[i]);
+                    a.is_none() || a != on_seam(p2[(i + 1) % p2.len()])
+                })
+                .collect();
+            parts.push(Part {
+                pts: p2.into_iter().map(to_s).collect(),
+                edge,
+            });
+        }
+        let half = 0.5 * sg;
+        let extent = (a + m * half.to_radians().sin()) / half.to_radians().cos();
+        Self {
+            hub,
+            sign,
+            cells,
+            hits,
+            hub_poly: octagon(F_HUB_A).map(to_s),
+            plate: local.into_iter().map(to_s).collect(),
+            parts,
+            extent,
+        }
+    }
+
+    /// Квадрат веера: от хаба на `inset` назад и на `E + 4` вперёд по осям.
+    fn square(&self) -> Rect {
+        let span = |c: f32, s: f32| {
+            let (a, b) = (c - s * F_HUB_INSET, c + s * (self.extent + 4.0));
+            (a.min(b), a.max(b))
+        };
+        let (x0, x1) = span(self.hub.x, self.sign.x);
+        let (y0, y1) = span(self.hub.y, self.sign.y);
+        Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1))
+    }
+
+    /// Точный `resolve`: хит ячеек, хаб, части подложки.
+    fn resolve(&self, p: Pos2) -> Option<FanHit> {
+        if let Some(j) = self.hits.iter().position(|h| convex_contains(h, p)) {
+            return Some(FanHit::Cell(j));
+        }
+        if convex_contains(&self.hub_poly, p) {
+            return Some(FanHit::Hub);
+        }
+        self.parts
+            .iter()
+            .position(|q| convex_contains(&q.pts, p))
+            .map(FanHit::Plate)
+    }
+
+    fn hit_rect(&self, h: FanHit) -> Rect {
+        match h {
+            FanHit::Cell(j) => bbox(&self.hits[j]),
+            FanHit::Hub => bbox(&self.hub_poly),
+            FanHit::Plate(i) => bbox(&self.parts[i].pts),
+        }
+    }
+
+    /// Виджеты в порядке регистрации: подложка (частями или одним
+    /// прямоугольником), хаб, ячейки.
+    fn widgets(&self, one_rect: bool) -> Vec<(FanW, Rect)> {
+        let mut w = Vec::new();
+        if one_rect {
+            w.push((FanW::Plate, bbox(&self.plate)));
+        } else {
+            w.extend(
+                self.parts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, q)| (FanW::Part(i), bbox(&q.pts))),
+            );
+        }
+        w.push((FanW::Hub, bbox(&self.hub_poly)));
+        w.extend(
+            self.hits
+                .iter()
+                .enumerate()
+                .map(|(j, h)| (FanW::Cell(j), bbox(h))),
+        );
+        w
+    }
+}
+
+#[derive(Clone, Copy)]
+struct FanSetup {
+    t: Option<TSTransform>,
+    same_layer: bool,
+    one_rect: bool,
+    /// «Прокол»: если `resolve` точки наведения пуст и кнопки отпущены,
+    /// виджеты, чей прямоугольник её содержит, регистрируются пустым
+    /// прямоугольником (`Rect::NOTHING` — хит-тест его пропускает,
+    /// hit_test.rs:68).
+    punch: bool,
+}
+
+impl FanSetup {
+    fn hud() -> Self {
+        Self {
+            t: None,
+            same_layer: false,
+            one_rect: false,
+            punch: false,
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+struct FanSeen {
+    canvas_clicked: bool,
+    clicked: Vec<FanW>,
+    click_pos: Vec<Pos2>,
+    contains: Vec<FanW>,
+}
+
+fn fan_body(
+    ui: &mut Ui,
+    fan: &Fan3,
+    setup: FanSetup,
+    hover: Option<Pos2>,
+    seen: &RefCell<FanSeen>,
+) {
+    let punch = setup.punch
+        && !ui.input(|i| i.pointer.any_down())
+        && hover.is_some_and(|p| fan.resolve(p).is_none());
+    let mut s = seen.borrow_mut();
+    s.contains.clear();
+    for (w, rect) in fan.widgets(setup.one_rect) {
+        let rect = if punch && hover.is_some_and(|p| rect.contains(p)) {
+            Rect::NOTHING
+        } else {
+            rect
+        };
+        let r = ui.interact(rect, w.id(), node_sense());
+        if r.clicked() {
+            s.clicked.push(w);
+            s.click_pos.extend(r.interact_pointer_pos());
+        }
+        if r.contains_pointer() {
+            s.contains.push(w);
+        }
+    }
+}
+
+/// Кадр сцены веера: холст мира, затем веер в слое HUD (`set_state` —
+/// прямоугольник формы под курсором по `resolve`) или в том же слое.
+fn fan_scene<'a>(
+    fan: &'a Fan3,
+    setup: FanSetup,
+    seen: &'a RefCell<FanSeen>,
+) -> impl FnMut(&mut Ui) + 'a {
+    move |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let r = ui.interact(
+            ui.max_rect(),
+            Id::unique("s3_canvas"),
+            Sense::click_and_drag(),
+        );
+        seen.borrow_mut().canvas_clicked |= r.clicked();
+        if setup.same_layer {
+            fan_body(ui, fan, setup, hover_pos(&ctx), seen);
+            return;
+        }
+        if let Some(t) = setup.t {
+            ctx.set_transform_layer(hud_layer(), t);
+        }
+        let from = ctx
+            .layer_transform_from_global(hud_layer())
+            .unwrap_or(TSTransform::IDENTITY);
+        let hover = hover_pos(&ctx).map(|p| from * p);
+        let _ = show_hud(&ctx, hud_layer(), |hud| {
+            fan_body(hud, fan, setup, hover, seen)
+        });
+        let hot = hover.and_then(|p| fan.resolve(p)).map(|h| fan.hit_rect(h));
+        set_hud_state(&ctx, hud_layer(), hot);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// (а) Попадание в повёрнутые четырёхугольники и огранённые формы.
+
+/// Слой HUD ×1,5 со сдвигом; хаб веера — в точке слоя (300, 300), на экране
+/// (370, 370); веер `BottomRight` занимает на экране ~60..430.
+fn s3_layer_t() -> TSTransform {
+    TSTransform {
+        scaling: 1.5,
+        translation: Vec2::new(-80.0, -80.0),
+    }
+}
+
+const S3_HUB_L: Pos2 = Pos2::new(300.0, 300.0);
+
+/// Формы проверки (а) в координатах слоя: имя, вершины, выпуклая ли.
+fn s3_shapes(fan: &Fan3) -> Vec<(String, Vec<Pos2>, bool)> {
+    let mut v: Vec<(String, Vec<Pos2>, bool)> = Vec::new();
+    for (j, c) in fan.cells.iter().enumerate() {
+        v.push((format!("ячейка {j}"), c.to_vec(), true));
+    }
+    for (j, c) in fan.hits.iter().enumerate() {
+        v.push((format!("хит {j}"), c.to_vec(), true));
+    }
+    v.push(("хаб".into(), fan.hub_poly.to_vec(), true));
+    let card = Rect::from_center_size(fan.hub - Vec2::splat(70.0), Vec2::new(84.0, 36.0));
+    v.push(("карточка".into(), chamfer_rect(card, F_CUT).to_vec(), true));
+    let chip = Rect::from_center_size(Pos2::new(130.0, 330.0), Vec2::new(124.0, 24.0));
+    v.push(("плашка".into(), chamfer_rect(chip, F_CUT).to_vec(), true));
+    for (i, q) in fan.parts.iter().enumerate() {
+        v.push((format!("часть {i}"), q.pts.clone(), true));
+    }
+    v.push(("подложка".into(), fan.plate.clone(), false));
+    v
+}
+
+/// (1) Сетка 0,5 pt по экрану: попадание полуплоскостями в координатах слоя
+/// (через обратное преобразование egui) = оракул чётности по образам вершин
+/// на экране, для каждой формы вне полосы ±0,5 pt у её рёбер; подложка —
+/// объединение выпуклых частей. (2) Кадры с указателем в центрах пикселей:
+/// `contains_pointer` виджета цели `resolve`, `is_pointer_over_egui` ровно
+/// над формами (`set_state` по `resolve`).
+#[test]
+fn s3_rotated_trapezoid_hit_matches_oracle() {
+    let TSTransform {
+        scaling,
+        translation,
+    } = s3_layer_t();
+    assert_eq!((scaling, translation), (1.5, Vec2::new(-80.0, -80.0)));
+    let fan = Fan3::new(7, S3_HUB_L, F_BR);
+    let shapes = s3_shapes(&fan);
+    for (name, pts, convex) in &shapes {
+        if *convex {
+            let s = area2(pts).signum();
+            let n = pts.len();
+            assert!(
+                (0..n).all(|i| s * cross(
+                    pts[(i + 1) % n] - pts[i],
+                    pts[(i + 2) % n] - pts[(i + 1) % n]
+                ) >= -1e-3),
+                "{name}: выпуклая"
+            );
+        }
+    }
+    assert_eq!(fan.cells[0].len(), 4, "ячейка — четырёхугольник без срезов");
+    assert!(
+        fan.plate.len() <= 24,
+        "подложка ≤ PLATE_MAX: {}",
+        fan.plate.len()
+    );
+    assert!(
+        fan.parts.iter().all(|q| q.pts.len() <= 8),
+        "часть ≤ POLY_MAX"
+    );
+
+    let rig = Rig::new([480.0, 480.0]).warmed_up();
+    let seen = RefCell::new(FanSeen::default());
+    let setup = FanSetup {
+        t: Some(s3_layer_t()),
+        ..FanSetup::hud()
+    };
+    let mut f = fan_scene(&fan, setup, &seen);
+    rig.settle(3, &mut f);
+    let t = s3_layer_t();
+    let from = rig
+        .ctx()
+        .layer_transform_from_global(hud_layer())
+        .expect("преобразование слоя");
+    assert_eq!(from, t.inverse());
+    let screen: Vec<(Vec<Pos2>, Rect)> = shapes
+        .iter()
+        .map(|(_, pts, _)| {
+            let s: Vec<Pos2> = pts.iter().map(|&p| t * p).collect();
+            let b = bbox(&s).expand(1.0);
+            (s, b)
+        })
+        .collect();
+    let field = screen
+        .iter()
+        .fold(Rect::NOTHING, |a, (_, b)| a.union(*b))
+        .expand(2.0);
+    let (mut checked, mut y) = (0usize, field.min.y);
+    while y <= field.max.y {
+        let mut x = field.min.x;
+        while x <= field.max.x {
+            let p = Pos2::new(x, y);
+            let lp = from * p;
+            for (k, (name, pts, convex)) in shapes.iter().enumerate() {
+                let (sp, sb) = &screen[k];
+                if !sb.contains(p) || edge_dist(sp, p) < 0.5 {
+                    continue;
+                }
+                let oracle = parity_contains(sp, p);
+                let hp = if *convex {
+                    convex_contains(pts, lp)
+                } else {
+                    fan.parts.iter().any(|q| convex_contains(&q.pts, lp))
+                };
+                assert_eq!(hp, oracle, "{name}: p={p:?}");
+                checked += 1;
+            }
+            x += 0.5;
+        }
+        y += 0.5;
+    }
+
+    // (2) Кадры: центры пикселей с шагом 6 pt по вееру.
+    let fan_screen = t * bbox(&fan.plate).union(bbox(&fan.hub_poly));
+    let mut frames = 0usize;
+    let mut y = fan_screen.min.y;
+    while y <= fan_screen.max.y {
+        let mut x = fan_screen.min.x;
+        while x <= fan_screen.max.x {
+            let p = Pos2::new(x.floor() + 0.5, y.floor() + 0.5);
+            rig.frame(vec![Event::PointerMoved(p)], &mut f);
+            frames += 1;
+            let lp = from * p;
+            let near = screen
+                .iter()
+                .any(|(sp, sb)| sb.contains(p) && edge_dist(sp, p) < 0.5);
+            if !near {
+                let ctx = rig.ctx();
+                assert_eq!(hover_pos(ctx), Some(p), "InputState — экранные координаты");
+                let target = fan.resolve(lp);
+                let w = match target {
+                    Some(FanHit::Cell(j)) => Some(FanW::Cell(j)),
+                    Some(FanHit::Hub) => Some(FanW::Hub),
+                    Some(FanHit::Plate(i)) => Some(FanW::Part(i)),
+                    None => None,
+                };
+                if let Some(w) = w {
+                    assert!(
+                        seen.borrow().contains.contains(&w),
+                        "p={p:?}: {w:?} содержит указатель"
+                    );
+                }
+                assert_eq!(
+                    ctx.is_pointer_over_egui(),
+                    target.is_some(),
+                    "p={p:?}: set_state"
+                );
+            }
+            x += 6.0;
+        }
+        y += 6.0;
+    }
+    println!(
+        "s3 (а): форм {}, проверок сетки {checked}, кадров {frames}, вершин подложки {}, частей {}",
+        shapes.len(),
+        fan.plate.len(),
+        fan.parts.len()
+    );
+    assert!(checked > 300_000 && frames > 2_000);
+}
+
+/// Точка в ограничивающем прямоугольнике ячейки A (зарегистрирована позже) и
+/// внутри формы B: egui называет A (последний из прямых попаданий,
+/// hit_test.rs:430), `resolve` по точной форме — B.
+#[test]
+fn s3_bbox_corner_of_neighbor_resolves_by_shape() {
+    let fan = Fan3::new(7, S3_HUB_L, F_BR);
+    let t = s3_layer_t();
+    // Ищем точку: форма B, прямоугольник A > B, вдали от рёбер.
+    let mut found = None;
+    'search: for a in 1..fan.hits.len() {
+        let ra = bbox(&fan.hits[a]);
+        for b in 0..a {
+            let mut y = ra.min.y + 2.0;
+            while y < ra.max.y - 2.0 {
+                let mut x = ra.min.x + 2.0;
+                while x < ra.max.x - 2.0 {
+                    let p = Pos2::new(x, y);
+                    if convex_contains(&fan.hits[b], p) && edge_dist(&fan.hits[b], p) > 2.0 {
+                        found = Some((a, b, p));
+                        break 'search;
+                    }
+                    x += 1.0;
+                }
+                y += 1.0;
+            }
+        }
+    }
+    let (a, b, lp) = found.expect("прямоугольник соседа накрывает чужую форму");
+    assert_eq!(fan.resolve(lp), Some(FanHit::Cell(b)));
+    let rig = Rig::new([480.0, 480.0]).warmed_up();
+    let seen = RefCell::new(FanSeen::default());
+    let setup = FanSetup {
+        t: Some(t),
+        ..FanSetup::hud()
+    };
+    let mut f = fan_scene(&fan, setup, &seen);
+    rig.settle(2, &mut f);
+    let _ = click_at(&rig, &mut f, t * lp);
+    let s = seen.borrow();
+    println!(
+        "s3 (а) угол: точка {lp:?} в форме {b}, в прямоугольнике {a}; egui: {:?}",
+        s.clicked
+    );
+    assert_eq!(
+        s.clicked,
+        [FanW::Cell(a)],
+        "egui: последний зарегистрированный"
+    );
+    let target = s.click_pos.first().and_then(|&p| fan.resolve(p));
+    assert_eq!(target, Some(FanHit::Cell(b)), "resolve по форме — B");
+    assert!(!s.canvas_clicked);
+}
+
+/// R-C2: части подложки точно покрывают контур — растр 0,25 pt: точка в
+/// контуре по чётности ⇔ точка в объединении частей (вне полосы 0,05 pt у
+/// контура); сумма площадей частей = площадь контура; части выпуклые, у
+/// каждого шва — двойник в соседней части с побитово теми же концами (нет
+/// Т-стыков). Для 3–7 ячеек.
+#[test]
+fn s3_plate_parts_cover_contour() {
+    for n in 3..=7 {
+        let fan = Fan3::new(n, Pos2::new(330.0, 330.0), F_BR);
+        let total: f32 = fan.parts.iter().map(|q| area2(&q.pts).abs()).sum();
+        let whole = area2(&fan.plate).abs();
+        assert!(
+            (total - whole).abs() < 1e-3 * whole,
+            "n={n}: {total} / {whole}"
+        );
+        for (i, q) in fan.parts.iter().enumerate() {
+            let k = q.pts.len();
+            for e in 0..k {
+                if q.edge[e] {
+                    continue;
+                }
+                let (a, b) = (q.pts[e], q.pts[(e + 1) % k]);
+                let twin = fan.parts.iter().enumerate().any(|(j, r)| {
+                    j != i
+                        && (0..r.pts.len()).any(|g| {
+                            !r.edge[g] && r.pts[g] == b && r.pts[(g + 1) % r.pts.len()] == a
+                        })
+                });
+                assert!(twin, "n={n}: шов {i}:{e} без двойника");
+            }
+        }
+        let b = bbox(&fan.plate).expand(1.0);
+        let (mut y, mut checked) = (b.min.y, 0usize);
+        while y <= b.max.y {
+            let mut x = b.min.x;
+            while x <= b.max.x {
+                let p = Pos2::new(x, y);
+                if edge_dist(&fan.plate, p) > 0.05 {
+                    let union = fan.parts.iter().any(|q| convex_contains(&q.pts, p));
+                    assert_eq!(union, parity_contains(&fan.plate, p), "n={n} p={p:?}");
+                    checked += 1;
+                }
+                x += 0.25;
+            }
+            y += 0.25;
+        }
+        println!(
+            "s3 R-C2 n={n}: вершин контура {}, частей {}, вершин в части ≤ {}, точек {checked}",
+            fan.plate.len(),
+            fan.parts.len(),
+            fan.parts.iter().map(|q| q.pts.len()).max().unwrap_or(0)
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// (б) Сквозной ввод подложки.
+
+/// Веер `BottomRight` с хабом в (330, 330) на экране 400 × 400, без
+/// преобразования слоя.
+fn s3_fan_b() -> Fan3 {
+    Fan3::new(7, Pos2::new(330.0, 330.0), F_BR)
+}
+
+/// Расстояние от точки до границы прямоугольника.
+fn rect_edge_dist(r: Rect, p: Pos2) -> f32 {
+    if r.contains(p) {
+        (p.x - r.min.x)
+            .min(r.max.x - p.x)
+            .min(p.y - r.min.y)
+            .min(r.max.y - p.y)
+    } else {
+        r.distance_to_pos(p)
+    }
+}
+
+fn over_egui_at(rig: &Rig, f: &mut impl FnMut(&mut Ui), p: Pos2) -> bool {
+    rig.frame(vec![Event::PointerMoved(p)], &mut *f);
+    rig.ctx().is_pointer_over_egui()
+}
+
+/// HUD с `set_state` по `resolve`, подложка частями. Внутри контура —
+/// поглощено; в прямоугольнике подложки вне всех прямоугольников частей —
+/// миру; в прямоугольнике части вне контура — **поглощено** (egui видит
+/// прямоугольник, `set_state` хит-тест не фильтрует, hit_test.rs:62–80), хотя
+/// `is_pointer_over_egui` там ложен. «Прокол» чинит это для мыши; нажатие с
+/// прыжком указателя в том же кадре (тап) — поглощено.
+#[test]
+fn s3_plate_parts_absorb_hud_passes_outside() {
+    let fan = s3_fan_b();
+    let rects: Vec<Rect> = fan.widgets(false).iter().map(|w| w.1).collect();
+    let p_in = fan.hub - Vec2::splat(64.0);
+    assert!(
+        matches!(fan.resolve(p_in), Some(FanHit::Plate(_))),
+        "p_in — подложка"
+    );
+    let p_far = fan.hub - Vec2::splat(190.0);
+    assert!(bbox(&fan.plate).contains(p_far) && fan.resolve(p_far).is_none());
+    assert!(
+        rects
+            .iter()
+            .all(|r| rect_edge_dist(*r, p_far) > 6.0 && !r.contains(p_far))
+    );
+    // Точка в прямоугольнике части, вне контура, вдали от всех краёв.
+    let sq = fan.square();
+    let mut p_slop = None;
+    let mut y = sq.min.y;
+    'find: while y < sq.max.y {
+        let mut x = sq.min.x;
+        while x < sq.max.x {
+            let p = Pos2::new(x, y);
+            let in_part = fan.parts.iter().any(|q| bbox(&q.pts).contains(p));
+            if in_part
+                && fan.resolve(p).is_none()
+                && rects.iter().all(|r| rect_edge_dist(*r, p) > 6.0)
+                && edge_dist(&fan.plate, p) > 6.0
+            {
+                p_slop = Some(p);
+                break 'find;
+            }
+            x += 1.0;
+        }
+        y += 1.0;
+    }
+    let p_slop = p_slop.expect("угол прямоугольника части вне контура");
+
+    let run = |punch: bool| {
+        let rig = rig();
+        let seen = RefCell::new(FanSeen::default());
+        let setup = FanSetup {
+            punch,
+            ..FanSetup::hud()
+        };
+        let mut f = fan_scene(&fan, setup, &seen);
+        rig.settle(2, &mut f);
+        let mut click = |p: Pos2| {
+            *seen.borrow_mut() = FanSeen::default();
+            let _ = click_at(&rig, &mut f, p);
+            let s = seen.borrow();
+            (s.canvas_clicked, s.clicked.clone())
+        };
+        let r_in = click(p_in);
+        let r_far = click(p_far);
+        let r_slop = click(p_slop);
+        let over = (
+            over_egui_at(&rig, &mut f, p_in),
+            over_egui_at(&rig, &mut f, p_slop),
+        );
+        // Прыжок: наведение над подложкой, затем в одном кадре — сдвиг в
+        // p_slop, нажатие и отпускание (тап, быстрый клик).
+        rig.frame(vec![Event::PointerMoved(p_in)], &mut f);
+        *seen.borrow_mut() = FanSeen::default();
+        rig.frame(ev::click(p_slop, M), &mut f);
+        let r_jump = {
+            let s = seen.borrow();
+            (s.canvas_clicked, s.clicked.clone())
+        };
+        (r_in, r_far, r_slop, over, r_jump)
+    };
+
+    let (r_in, r_far, r_slop, over, _) = run(false);
+    println!(
+        "s3 (б) HUD без прокола: in {r_in:?}, far {r_far:?}, slop {p_slop:?} {r_slop:?}, over_egui {over:?}"
+    );
+    assert!(
+        !r_in.0 && matches!(r_in.1[..], [FanW::Part(_)]),
+        "внутри — поглощено"
+    );
+    assert!(r_far.0 && r_far.1.is_empty(), "вне прямоугольников — миру");
+    assert!(
+        !r_slop.0 && !r_slop.1.is_empty(),
+        "прямоугольник части вне контура — поглощено"
+    );
+    assert_eq!(over, (true, false), "is_pointer_over_egui по set_state");
+
+    let (r_in, r_far, r_slop, over, r_jump) = run(true);
+    println!(
+        "s3 (б) HUD с проколом: in {r_in:?}, far {r_far:?}, slop {r_slop:?}, over_egui {over:?}, прыжок {r_jump:?}"
+    );
+    assert!(!r_in.0 && matches!(r_in.1[..], [FanW::Part(_)]));
+    assert!(r_far.0 && r_far.1.is_empty());
+    assert!(
+        r_slop.0 && r_slop.1.is_empty(),
+        "прокол: вне контура — миру"
+    );
+    assert_eq!(over, (true, false));
+    assert!(
+        !r_jump.0 && !r_jump.1.is_empty(),
+        "прыжок в кадре нажатия — поглощено"
+    );
+}
+
+/// `show_in` (тот же слой): доля площади квадрата «поглощено, но вне формы»
+/// при регистрации подложки одним прямоугольником и частями (сетка 0,5 pt);
+/// egui подтверждает на сетке 8 pt (точки дальше 6 pt от краёв
+/// прямоугольников): клик миру ⇔ точка вне всех прямоугольников; с проколом
+/// (мышь, наведение до нажатия) — ⇔ вне форм.
+#[test]
+fn s3_show_in_plate_slop_area() {
+    let fan = s3_fan_b();
+    let sq = fan.square();
+    let slop = |one_rect: bool| {
+        let rects: Vec<Rect> = fan.widgets(one_rect).iter().map(|w| w.1).collect();
+        let (mut n, mut total, mut y) = (0usize, 0usize, sq.min.y + 0.25);
+        while y < sq.max.y {
+            let mut x = sq.min.x + 0.25;
+            while x < sq.max.x {
+                let p = Pos2::new(x, y);
+                total += 1;
+                if rects.iter().any(|r| r.contains(p)) && fan.resolve(p).is_none() {
+                    n += 1;
+                }
+                x += 0.5;
+            }
+            y += 0.5;
+        }
+        n as f32 / total as f32
+    };
+    let (one, parts) = (slop(true), slop(false));
+    println!(
+        "s3 (б) show_in: квадрат {:.0}×{:.0}, «поглощено вне формы» — одним прямоугольником {:.1} %, частями {:.1} %",
+        sq.width(),
+        sq.height(),
+        one * 100.0,
+        parts * 100.0
+    );
+    assert!(parts <= 0.05, "частями ≤ 5 %: {parts}");
+    assert!(one > parts);
+
+    for (one_rect, punch) in [(true, false), (false, false), (false, true)] {
+        let rects: Vec<Rect> = fan.widgets(one_rect).iter().map(|w| w.1).collect();
+        let rig = rig();
+        let seen = RefCell::new(FanSeen::default());
+        let setup = FanSetup {
+            same_layer: true,
+            one_rect,
+            punch,
+            ..FanSetup::hud()
+        };
+        let mut f = fan_scene(&fan, setup, &seen);
+        rig.settle(2, &mut f);
+        let (mut checked, mut y) = (0usize, sq.min.y + 4.0);
+        while y < sq.max.y {
+            let mut x = sq.min.x + 4.0;
+            while x < sq.max.x {
+                let p = Pos2::new(x, y);
+                x += 8.0;
+                if rects.iter().any(|r| rect_edge_dist(*r, p) <= 6.0) {
+                    continue;
+                }
+                let absorbed = if punch {
+                    fan.resolve(p).is_some()
+                } else {
+                    rects.iter().any(|r| r.contains(p))
+                };
+                *seen.borrow_mut() = FanSeen::default();
+                rig.frame(vec![Event::PointerMoved(p)], &mut f);
+                rig.frame(ev::click(p, M), &mut f);
+                let s = seen.borrow();
+                assert_eq!(
+                    s.canvas_clicked, !absorbed,
+                    "one_rect={one_rect} punch={punch} p={p:?}: {:?}",
+                    s.clicked
+                );
+                assert_eq!(s.clicked.is_empty(), !absorbed);
+                checked += 1;
+            }
+            y += 8.0;
+        }
+        println!("s3 (б) show_in egui: one_rect={one_rect} punch={punch}, точек {checked}");
+        assert!(checked > 200);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// (в) Меш подложки без швов: растушёвка только по контуру.
+
+const PLATE_FILL: Color32 = Color32::from_rgb(71, 72, 73);
+const CELL_FILL: Color32 = Color32::from_rgb(81, 82, 83);
+
+/// Внутренний многоугольник части: рёбра маски сдвинуты внутрь на `f`,
+/// швы — на месте; вершина — пересечение соседних сдвинутых прямых.
+fn inner_poly(pts: &[Pos2], mask: &[bool], f: f32) -> [Pos2; PART_MAX] {
+    let n = pts.len();
+    let s = area2(pts).signum();
+    let mut q = [Pos2::ZERO; PART_MAX];
+    for (i, qi) in q.iter_mut().enumerate().take(n) {
+        let ip = (i + n - 1) % n;
+        let (p0, p1, p2) = (pts[ip], pts[i], pts[(i + 1) % n]);
+        let (d0, d1) = ((p1 - p0).normalized(), (p2 - p1).normalized());
+        // Левая нормаль (−y, x): при положительной `area2` — внутрь.
+        let left = |d: Vec2| Vec2::new(-d.y, d.x);
+        let (n0, n1) = (s * left(d0), s * left(d1));
+        let (o0, o1) = (
+            if mask[ip] { f } else { 0.0 },
+            if mask[i] { f } else { 0.0 },
+        );
+        let (a0, a1) = (p1 + n0 * o0, p1 + n1 * o1);
+        let c = cross(d0, d1);
+        *qi = if c.abs() < 1e-6 {
+            a1
+        } else {
+            a0 + d0 * (cross(a1 - a0, d1) / c)
+        };
+    }
+    q
+}
+
+/// Сдвинутая внутрь на `f` прямая ребра `a → b` многоугольника с
+/// ориентацией `s` (знак `area2`): точка и направление.
+fn offset_line(a: Pos2, b: Pos2, s: f32, f: f32) -> (Pos2, Vec2) {
+    let d = (b - a).normalized();
+    (a + s * Vec2::new(-d.y, d.x) * f, d)
+}
+
+/// Пересечение прямых `a0 + t·d0` и `a1 + u·d1` (не параллельных).
+fn line_meet((a0, d0): (Pos2, Vec2), (a1, d1): (Pos2, Vec2)) -> Pos2 {
+    let c = cross(d0, d1);
+    if c.abs() < 1e-6 {
+        a1
+    } else {
+        a0 + d0 * (cross(a1 - a0, d1) / c)
+    }
+}
+
+/// Внутренние вершины полосы растушёвки части подложки — **общие** для
+/// частей у шва (одни и те же входы и порядок операций, побитово равны):
+/// вершина контура — пересечение сдвинутых прямых двух рёбер контура
+/// (у неё шов — биссектриса, точка лежит на шве); точка шва на прямом ребре
+/// контура — пересечение сдвинутой прямой этого ребра с лучом шва из хаба;
+/// внутренняя точка (оба ребра — швы) — на месте. Без выделений.
+fn plate_inner(fan: &Fan3, part: &Part, f: f32) -> [Pos2; PART_MAX] {
+    let (c, k) = (&fan.plate, fan.plate.len());
+    let s = area2(c).signum();
+    let n = part.pts.len();
+    let mut q = [Pos2::ZERO; PART_MAX];
+    for (i, qi) in q.iter_mut().enumerate().take(n) {
+        let v = part.pts[i];
+        *qi = if !part.edge[(i + n - 1) % n] && !part.edge[i] {
+            v
+        } else if let Some(j) = c.iter().position(|&w| w == v) {
+            line_meet(
+                offset_line(c[(j + k - 1) % k], v, s, f),
+                offset_line(v, c[(j + 1) % k], s, f),
+            )
+        } else {
+            let e = (0..k)
+                .min_by(|&a, &b| {
+                    let da = seg_dist(v, c[a], c[(a + 1) % k]);
+                    da.total_cmp(&seg_dist(v, c[b], c[(b + 1) % k]))
+                })
+                .unwrap_or(0);
+            line_meet(
+                offset_line(c[e], c[(e + 1) % k], s, f),
+                (v, (v - fan.hub).normalized()),
+            )
+        };
+    }
+    q
+}
+
+/// R-C2: выпуклая часть в меш — непрозрачный внутренний многоугольник `q`
+/// веером и полоса растушёвки у каждого ребра маски: внешний край — само
+/// ребро (α = 0), внутренний — сдвинутое на `f` (α = 1). Полоса целиком
+/// внутри части; у шва растушёвки нет.
+fn fill_convex_masked(mesh: &mut Mesh, pts: &[Pos2], mask: &[bool], q: &[Pos2], color: Color32) {
+    let n = pts.len();
+    let base = mesh.vertices.len() as u32;
+    for &v in &q[..n] {
+        mesh.colored_vertex(v, color);
+    }
+    for i in 1..n as u32 - 1 {
+        mesh.add_triangle(base, base + i, base + i + 1);
+    }
+    for i in 0..n {
+        if !mask[i] {
+            continue;
+        }
+        let j = (i + 1) % n;
+        let b = mesh.vertices.len() as u32;
+        mesh.colored_vertex(pts[i], Color32::TRANSPARENT);
+        mesh.colored_vertex(pts[j], Color32::TRANSPARENT);
+        mesh.add_triangle(b, b + 1, base + j as u32);
+        mesh.add_triangle(b, base + j as u32, base + i as u32);
+    }
+}
+
+/// Меш `i` пула, пустой, с прежней ёмкостью (как `paint::hex::pool_mesh`).
+fn s3_pool_mesh(pool: &mut Vec<Arc<Mesh>>, i: usize) -> &mut Mesh {
+    while pool.len() <= i {
+        pool.push(Arc::new(Mesh::default()));
+    }
+    if Arc::get_mut(&mut pool[i]).is_none() {
+        pool[i] = Arc::new(Mesh::default());
+    }
+    let m = Arc::get_mut(&mut pool[i]).expect("единственная ссылка");
+    m.indices.clear();
+    m.vertices.clear();
+    m
+}
+
+/// Подложка (меш 0 пула) и ячейки с хабом (меш 1) веера.
+fn paint_fan(painter: &egui::Painter, pool: &mut Vec<Arc<Mesh>>, fan: &Fan3, f: f32) {
+    let m = s3_pool_mesh(pool, 0);
+    for q in &fan.parts {
+        let inner = plate_inner(fan, q, f);
+        fill_convex_masked(m, &q.pts, &q.edge, &inner, PLATE_FILL);
+    }
+    let m = s3_pool_mesh(pool, 1);
+    for c in &fan.cells {
+        fill_convex_masked(m, c, &[true; 4], &inner_poly(c, &[true; 4], f), CELL_FILL);
+    }
+    let hub = inner_poly(&fan.hub_poly, &[true; 8], f);
+    fill_convex_masked(m, &fan.hub_poly, &[true; 8], &hub, CELL_FILL);
+    for m in pool.iter().take(2) {
+        painter.add(Shape::Mesh(Arc::clone(m)));
+    }
+}
+
+/// Для сравнения: части через `Path::fill` egui — растушёвка по всем
+/// рёбрам, полосой по обе стороны ребра (`0,5·f` наружу,
+/// epaint tessellator.rs:913).
+fn naive_plate_mesh(fan: &Fan3, f: f32) -> Mesh {
+    let (mut path, mut mesh) = (Path::default(), Mesh::default());
+    for q in &fan.parts {
+        path.clear();
+        path.add_line_loop(&q.pts);
+        path.fill(f, PLATE_FILL, &mut mesh);
+    }
+    mesh
+}
+
+fn write_tri(path: &std::path::Path, mesh: &Mesh) {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    for t in mesh.triangles() {
+        for i in t {
+            let v = mesh.vertices[i as usize];
+            let [r, g, b, a] = v.color.to_array();
+            let _ = write!(s, "{} {} {r} {g} {b} {a} ", v.pos.x, v.pos.y);
+        }
+        s.push('\n');
+    }
+    std::fs::write(path, s).expect("запись .tri");
+}
+
+fn write_geo(path: &std::path::Path, fan: &Fan3) {
+    use std::fmt::Write as _;
+    let mut s = String::from("C");
+    for p in &fan.plate {
+        let _ = write!(s, " {} {}", p.x, p.y);
+    }
+    for q in &fan.parts {
+        s.push_str("\nP");
+        for p in &q.pts {
+            let _ = write!(s, " {} {}", p.x, p.y);
+        }
+        s.push_str(" ;");
+        for &e in &q.edge {
+            s.push_str(if e { " 1" } else { " 0" });
+        }
+    }
+    s.push('\n');
+    std::fs::write(path, s).expect("запись .geo");
+}
+
+/// Кадр: рисование веера пулом; возвращает (выделений рисования, выделений
+/// кадра целиком с тесселяцией) в установившемся режиме и меш подложки
+/// последнего кадра (как его отдаёт `FrameOutput`: тесселятор копирует
+/// `Shape::Mesh` как есть, epaint tessellator.rs:1597).
+fn fan_paint_frames(n: usize, ppp: f32) -> (u64, u64, Mesh) {
+    let rig = rig();
+    rig.ctx().set_pixels_per_point(ppp);
+    let fan = s3_fan_b();
+    let fan = if n == 7 {
+        fan
+    } else {
+        Fan3::new(n, fan.hub, F_BR)
+    };
+    let pool = RefCell::new(Vec::<Arc<Mesh>>::new());
+    let draw = Cell::new(0u64);
+    let measure_draw = Cell::new(true);
+    let mut f = |ui: &mut Ui| {
+        let feather = 1.0 / ui.ctx().pixels_per_point();
+        let painter = ui.painter();
+        let paint = || paint_fan(painter, &mut pool.borrow_mut(), &fan, feather);
+        if measure_draw.get() {
+            draw.set(alloc_count::count(paint).1);
+        } else {
+            paint();
+        }
+    };
+    for _ in 0..5 {
+        let out = rig.frame(vec![], &mut f);
+        let _ = rig.ctx().tessellate(out.shapes, ppp);
+    }
+    measure_draw.set(false);
+    let (_, whole) = alloc_count::count(|| {
+        let out = rig.frame(vec![], &mut f);
+        rig.ctx().tessellate(out.shapes, ppp).len()
+    });
+    let out = rig.frame(vec![], &mut f);
+    let plate = out
+        .flat()
+        .into_iter()
+        .find_map(|s| match s {
+            Shape::Mesh(m) if m.vertices.first().is_some_and(|v| v.color == PLATE_FILL) => {
+                Some((*m).clone())
+            }
+            _ => None,
+        })
+        .expect("меш подложки");
+    (draw.get(), whole, plate)
+}
+
+/// R-C2: подложка из выпуклых частей с растушёвкой только по контуру через
+/// меш пула. Проверки здесь — геометрия (вершины полосы внутри контура,
+/// внутренние вершины полосы у шва совпадают у обеих частей) и выделения
+/// (не зависят от числа ячеек); покрытие растра — `scratchpad/p34_raster.py`
+/// по выгрузке (`RADIAL_SPIKE_DUMP=<папка>`): треугольники меша при ppp 1 /
+/// 1,25 / 1,5 / 2, для сравнения — те же части через `Path::fill`.
+#[test]
+fn s3_plate_selective_feather_mesh() {
+    let dump = std::env::var_os("RADIAL_SPIKE_DUMP").map(std::path::PathBuf::from);
+    let mut allocs = Vec::new();
+    for n in [3, 7] {
+        let fan = Fan3::new(n, s3_fan_b().hub, F_BR);
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let f = 1.0 / ppp;
+            let (draw, whole, plate) = fan_paint_frames(n, ppp);
+            if ppp == 1.0 {
+                allocs.push((n, draw, whole));
+            }
+            // Ничего не выходит за контур: все вершины меша — в контуре.
+            for v in &plate.vertices {
+                assert!(
+                    parity_contains(&fan.plate, v.pos) || edge_dist(&fan.plate, v.pos) < 1e-3,
+                    "n={n} ppp={ppp}: вершина {:?} вне контура",
+                    v.pos
+                );
+            }
+            // Швы: внутренняя вершина полосы у конца шва на контуре — побитово
+            // та же у обеих частей (общее ребро без Т-стыка, растушёвка вдоль
+            // шва совпадает).
+            let inners: Vec<[Pos2; PART_MAX]> =
+                fan.parts.iter().map(|q| plate_inner(&fan, q, f)).collect();
+            let mut seams = 0;
+            for (i, q) in fan.parts.iter().enumerate() {
+                let k = q.pts.len();
+                for e in 0..k {
+                    if q.edge[e] {
+                        continue;
+                    }
+                    for (end, &v) in [(e, &q.pts[e]), ((e + 1) % k, &q.pts[(e + 1) % k])] {
+                        let on_contour = q.edge[(end + k - 1) % k] || q.edge[end];
+                        if !on_contour {
+                            continue;
+                        }
+                        for (j, r) in fan.parts.iter().enumerate() {
+                            if j == i {
+                                continue;
+                            }
+                            if let Some(g) = r.pts.iter().position(|&w| w == v) {
+                                assert_eq!(
+                                    inners[i][end], inners[j][g],
+                                    "n={n} ppp={ppp}: шов {i}/{j} у {v:?}"
+                                );
+                                seams += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(
+                seams >= 2 * (n - 1),
+                "n={n}: концов швов на контуре {seams}"
+            );
+            if let Some(dir) = &dump {
+                let tag = (ppp * 100.0).round() as u32;
+                write_tri(&dir.join(format!("p34_plate_{n}_{tag}.tri")), &plate);
+                write_tri(
+                    &dir.join(format!("p34_naive_{n}_{tag}.tri")),
+                    &naive_plate_mesh(&fan, f),
+                );
+                write_geo(&dir.join(format!("p34_geo_{n}.txt")), &fan);
+            }
+        }
+    }
+    println!("s3 (в) выделения (n, рисование, кадр+тесселяция): {allocs:?}");
+    assert_eq!(
+        allocs[0].1, allocs[1].1,
+        "рисование не растёт с числом ячеек"
+    );
+    assert_eq!(allocs[0].1, 0, "меш пула — без выделений");
+    assert_eq!(allocs[0].2, allocs[1].2, "кадр целиком не растёт");
+}
+
+// ---------------------------------------------------------------------------
+// (г) Тяга HUD с захватом относительно хаба (R-F5).
+
+/// Сторона квадрата веера при `k = 1` (`FAN_BASE`) и полоса гистерезиса
+/// ориентации.
+const S3_SIDE: f32 = 317.0;
+const S3_HYST: f32 = 16.0;
+
+/// Ориентация `Auto` по положению хаба относительно центра рамки:
+/// знаки четверти, куда раскрывается веер, с гистерезисом.
+fn s3_orient(hub: Pos2, c: Pos2, prev: Vec2) -> Vec2 {
+    let axis = |h: f32, c: f32, p: f32| {
+        if h > c + S3_HYST {
+            -1.0
+        } else if h < c - S3_HYST {
+            1.0
+        } else {
+            p
+        }
+    };
+    Vec2::new(axis(hub.x, c.x, prev.x), axis(hub.y, c.y, prev.y))
+}
+
+/// `hub_offset`: хаб − центр квадрата (хаб — в углу, противоположном
+/// раскрытию, на `inset` от его краёв).
+fn s3_hub_offset(sign: Vec2) -> Vec2 {
+    -sign * (0.5 * S3_SIDE - F_HUB_INSET)
+}
+
+#[derive(Default)]
+struct GrabState {
+    /// Захват в координатах слоя: относительно хаба и относительно центра
+    /// (в кадре нажатия); тянет один из них.
+    grab: Option<(Vec2, Vec2)>,
+    dragging: bool,
+    hub: Pos2,
+    sign: Vec2,
+    center: Pos2,
+}
+
+#[derive(Default, Debug)]
+struct GrabFrame {
+    /// Экранная точка захваченной точки хаба (`T·(хаб + grab_хаба)`) и
+    /// указатель.
+    grabbed: Option<Pos2>,
+    pointer: Option<Pos2>,
+    dragged: bool,
+    decided: bool,
+    sign: Vec2,
+    center: Pos2,
+}
+
+/// Тяга хаба веера в HUD ×1,25. `rebase`: хаб = `T⁻¹·p − grab_хаба`,
+/// центр = хаб − `hub_offset(ориентация)`; иначе (как сейчас `place::hud`)
+/// центр = `T⁻¹·p − grab_центра`, хаб = центр + `hub_offset`.
+fn grab_run(rebase: bool) -> Vec<GrabFrame> {
+    let t = TSTransform {
+        scaling: 1.25,
+        translation: Vec2::new(40.0, 30.0),
+    };
+    let rig = Rig::new([1000.0, 800.0]).warmed_up();
+    let host = t.inverse() * rig.screen_rect();
+    let start = Pos2::new(host.min.x + 120.0, host.min.y + 120.0);
+    let st = RefCell::new(GrabState {
+        hub: start,
+        sign: s3_orient(start, host.center(), Vec2::splat(1.0)),
+        ..GrabState::default()
+    });
+    let log = RefCell::new(Vec::<GrabFrame>::new());
+    let hub_id = Id::unique("s3_drag_hub");
+    let mut f = |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        ctx.set_transform_layer(hud_layer(), t);
+        let from = ctx
+            .layer_transform_to_global(hud_layer())
+            .map_or(TSTransform::IDENTITY, |g| g.inverse());
+        let (down, decided, latest) = ctx.input(|i| {
+            (
+                i.pointer.primary_down(),
+                i.pointer.is_decidedly_dragging(),
+                i.pointer.latest_pos(),
+            )
+        });
+        let mut s = st.borrow_mut();
+        // Перенос — до регистрации (как `place::hud::drag`).
+        if let (Some(g), Some(p)) = (s.grab, latest)
+            && (decided || s.dragging)
+        {
+            s.dragging = true;
+            let lp = from * p;
+            if rebase {
+                s.hub = lp - g.0;
+            } else {
+                let center = lp - g.1;
+                s.hub = center + s3_hub_offset(s.sign);
+            }
+        }
+        s.sign = s3_orient(s.hub, host.center(), s.sign);
+        s.center = s.hub - s3_hub_offset(s.sign);
+        let hub = s.hub;
+        let mut dragged = false;
+        let _ = show_hud(&ctx, hud_layer(), |hud| {
+            let r = hud.interact(
+                Rect::from_center_size(hub, Vec2::splat(2.0 * F_HUB_A)),
+                hub_id,
+                node_sense(),
+            );
+            dragged = r.dragged();
+            if s.grab.is_none()
+                && r.is_pointer_button_down_on()
+                && let Some(o) = ctx.input(|i| i.pointer.press_origin())
+            {
+                let o = from * o;
+                s.grab = Some((o - hub, o - s.center));
+            }
+        });
+        set_hud_state(
+            &ctx,
+            hud_layer(),
+            Some(Rect::from_center_size(hub, Vec2::splat(2.0 * F_HUB_A))),
+        );
+        let grabbed = s.grab.map(|g| t * (s.hub + g.0));
+        log.borrow_mut().push(GrabFrame {
+            grabbed: grabbed.filter(|_| s.dragging),
+            pointer: latest,
+            dragged,
+            decided,
+            sign: s.sign,
+            center: s.center,
+        });
+        if !down {
+            s.grab = None;
+            s.dragging = false;
+        }
+    };
+    rig.settle(2, &mut f);
+    // Нажатие в стороне от центра хаба, путь через центр рамки по диагонали
+    // и назад; шаг 7 pt экрана.
+    let p0 = t * (start + Vec2::new(6.0, -4.0));
+    rig.frame(vec![Event::PointerMoved(p0)], &mut f);
+    rig.frame(ev::press(p0, M), &mut f);
+    log.borrow_mut().clear();
+    let end = t * (host.max - Vec2::splat(140.0));
+    let steps = ((end - p0).length() / 7.0).ceil() as usize;
+    let mut path: Vec<Pos2> = (1..=steps)
+        .map(|i| p0 + (end - p0) * (i as f32 / steps as f32))
+        .collect();
+    let back: Vec<Pos2> = path.iter().rev().skip(1).copied().collect();
+    path.extend(back);
+    for p in &path {
+        rig.frame(vec![Event::PointerMoved(*p)], &mut f);
+    }
+    let last = *path.last().expect("путь");
+    rig.frame(ev::release(last, M), &mut f);
+    log.into_inner()
+}
+
+/// R-F5: при смене ориентации посреди тяги центр квадрата пересчитывается от
+/// хаба, захват — относительно хаба: захваченная точка хаба под указателем
+/// на каждом кадре после решения тяги (± 0,5 pt), egui не теряет тягу
+/// (`dragged()` каждый кадр), указатель `latest_pos` — экранный, перевод в
+/// слой — `T⁻¹`. Захват относительно центра (как `place::hud` сейчас)
+/// уводит хаб из-под указателя на вектор смены `hub_offset`.
+#[test]
+fn s3_hud_drag_grab_rebase_keeps_point_under_pointer() {
+    let frames = grab_run(true);
+    let decided_at = frames.iter().position(|g| g.decided).expect("тяга решена");
+    let mut flips = 0;
+    let mut max_err = 0.0_f32;
+    let mut max_jump = 0.0_f32;
+    for w in frames.windows(2) {
+        if w[1].sign != w[0].sign {
+            flips += 1;
+            max_jump = max_jump.max(w[1].center.distance(w[0].center));
+        }
+    }
+    for (k, g) in frames.iter().enumerate().take(frames.len() - 1) {
+        if k < decided_at {
+            continue;
+        }
+        let (Some(a), Some(p)) = (g.grabbed, g.pointer) else {
+            panic!("кадр {k}: нет захвата или указателя: {g:?}");
+        };
+        max_err = max_err.max(a.distance(p));
+        assert!(a.distance(p) <= 0.5, "кадр {k}: {a:?} / {p:?}");
+        assert!(g.dragged, "кадр {k}: egui держит тягу");
+    }
+    assert!(flips >= 2, "ориентация менялась туда и обратно: {flips}");
+    assert!(
+        max_jump > 200.0,
+        "центр квадрата прыгает на смене: {max_jump}"
+    );
+
+    let naive = grab_run(false);
+    let mut naive_err = 0.0_f32;
+    let mut naive_dragged = true;
+    for g in naive.iter().take(naive.len() - 1).skip(decided_at) {
+        if let (Some(a), Some(p)) = (g.grabbed, g.pointer) {
+            naive_err = naive_err.max(a.distance(p));
+        }
+        naive_dragged &= g.dragged;
+    }
+    println!(
+        "s3 (г): кадров {}, решение тяги на {decided_at}, смен ориентации {flips}, прыжок центра {max_jump:.1} pt слоя, \
+         ошибка точки хаба {max_err:.3} pt; захват центра — точка хаба уходит на {naive_err:.1} pt экрана, dragged каждый кадр {naive_dragged}",
+        frames.len()
+    );
+    assert!(max_err <= 0.5);
+    assert!(naive_err > 100.0, "захват центра уводит хаб: {naive_err}");
+    assert!(
+        naive_dragged,
+        "egui держит тягу и когда виджет ушёл из-под указателя"
+    );
 }
