@@ -181,6 +181,7 @@ impl<'a> View<'a> for HexField<'a> {
             pan: self.pan,
             lens: self.lens,
             parallax: self.parallax,
+            corner: crate::fan::Corner::Auto,
         }
     }
 }

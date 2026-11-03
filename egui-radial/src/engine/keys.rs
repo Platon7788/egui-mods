@@ -530,6 +530,7 @@ mod tests {
                 pan: false,
                 lens: false,
                 parallax: false,
+                corner: crate::fan::Corner::Auto,
             }
         }
     }

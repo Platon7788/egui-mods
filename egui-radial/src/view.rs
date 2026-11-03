@@ -103,7 +103,6 @@ pub(crate) enum ViewKind {
     /// Поле сот: до 37 клеток `ring(0..=3)` от центра.
     HexField,
     /// Веер из угла (спека §9.3) с выбором детей (`Fan::children`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "вид Fan — Task 5"))]
     Fan(FanChildren),
 }
 
@@ -116,6 +115,8 @@ pub(crate) struct ViewOpts {
     pub(crate) pan: bool,
     pub(crate) lens: bool,
     pub(crate) parallax: bool,
+    /// Угол веера (`Fan::corner`; остальные виды — `Auto`, не читают).
+    pub(crate) corner: crate::fan::Corner,
 }
 
 /// Вид: общее ядро билдера и набор возможностей.

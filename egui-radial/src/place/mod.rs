@@ -228,6 +228,9 @@ fn animation_on(core: &Core<'_>, base: &RadialStyle) -> bool {
 pub(crate) struct Place {
     /// Квадрат панели.
     pub(crate) square: Rect,
+    /// Область вида: квадрат веера встаёт в её угол (R-F4), дети веера
+    /// занимают её (`show_in` — весь прямоугольник; иначе — квадрат).
+    pub(crate) area: Rect,
     /// Роль корня AccessKit.
     pub(crate) role: PanelRole,
     /// Границы прижима чипов (квадрат; у HUD/popup — `content_rect`).
@@ -261,6 +264,7 @@ impl Place {
     pub(crate) fn inline(core: &Core<'_>, square: Rect, screen: Rect) -> Self {
         Self {
             square,
+            area: square,
             role: PanelRole::Navigation,
             chip_bounds: square,
             list_bounds: screen,
@@ -532,10 +536,25 @@ pub(crate) fn panel<A: Clone>(
     // габарита — квадрат вида ужимается к центру квадрата размещения.
     let arr = arrangement(opts.kind);
     let vs = view_scale(place.square.width(), arr.base_side());
-    let square = if vs.own_base {
+    // Веер (R-F4): квадрат — в углу области вида по ориентации, дети — во
+    // всей области (и в границах чипов размещения).
+    let fan = matches!(opts.kind, ViewKind::Fan(_));
+    let quadrant = if fan {
+        crate::fan::quadrant_for(opts.corner, core.align, core.anchor, place.area)
+    } else {
+        arrange::Quadrant::default()
+    };
+    let square = if fan {
+        crate::fan::corner_square(place.area, vs.side, quadrant)
+    } else if vs.own_base {
         Rect::from_center_size(place.square.center(), Vec2::splat(vs.side))
     } else {
         place.square
+    };
+    let chip_bounds = if fan {
+        place.chip_bounds.union(place.area)
+    } else {
+        place.chip_bounds
     };
     // Запись экземпляра забирается из своего места `IdTypeMap` и в конце
     // кладётся обратно (без `remove_temp`/`insert_temp`: те упаковывали бы
@@ -612,20 +631,38 @@ pub(crate) fn panel<A: Clone>(
                 paint::chamfer_chip_width(&texts, &measure_painter, &style, d, c.data())
             })
     };
+    // Веер: ширина ребёнка — ширина его имени (правило подписей ряда, R-F7).
+    let kid_font = paint::FAN_KID_FONT * arrange::fan_fit(vs.side).s;
+    let measure_name = |node: usize, child: usize| {
+        radial
+            .nodes_slice()
+            .get(node)
+            .and_then(|n| n.children().get(child))
+            .map_or(0.0, |c| {
+                paint::text_width(&texts, &measure_painter, c.data().label(), kid_font)
+            })
+    };
     let chamfer = matches!(opts.kind, ViewKind::HexOrbit | ViewKind::HexField);
+    let chip_width = if chamfer {
+        Some(arrange::ChipWidth(&measure))
+    } else if fan {
+        Some(arrange::ChipWidth(&measure_name))
+    } else {
+        None
+    };
     let params = Params {
         center: square.center(),
         diameter: d,
         style: &style,
         collapsed: state.collapsed,
-        chip_bounds: place.chip_bounds,
+        chip_bounds,
         list_bounds: place.list_bounds,
         pan: shown,
         positions: &[],
         hub_class: class == Class::Hub,
-        chip_width: chamfer.then_some(arrange::ChipWidth(&measure)),
+        chip_width,
         scale: vs.k,
-        quadrant: arrange::Quadrant::default(),
+        quadrant,
         children: arrange::ChildrenStyle::default(),
         count: 0,
     };
@@ -680,6 +717,7 @@ pub(crate) fn panel<A: Clone>(
     }
     // Приведение к составу (и автопереход фильтра) — без команд; кадр о
     // нём решает `wake` в конце по эффективным состояниям.
+    inst.engine.set_kids_clamp(fan.then_some(chip_bounds));
     let _ = inst
         .engine
         .run(arr, &params, radial, state, &fin, &[], &mut out.events);
@@ -756,6 +794,7 @@ pub(crate) fn panel<A: Clone>(
         parallax_on: opts.parallax,
         speed,
         pan_rest: false,
+        fan: fan.then(|| fan_frame_of(&params, inst.engine.frame().items.len())),
     };
     let mut io = input::Interactions::default();
     let mut focused = false;
@@ -930,6 +969,7 @@ pub(crate) fn panel<A: Clone>(
         lens,
         pan_hold,
         pan_rest: arrange::clamp_pan(state.pan).length() < PAN_REST,
+        fan: fan.then(|| fan_frame_of(&params, inst.engine.frame().items.len())),
         ..pin_base
     };
     inst.paint.put_texts(&texts);
@@ -1052,4 +1092,16 @@ impl<A> FieldPan<'_, '_, A> {
             );
         }
     }
+}
+
+/// Веер кадра с `n` ячейками (рисование веера: нарисованные ячейки, бейджи,
+/// размеры) — та же функция, что у раскладки.
+fn fan_frame_of(params: &Params<'_>, n: usize) -> arrange::FanFrame {
+    arrange::fan_frame(
+        &Params {
+            count: n,
+            ..*params
+        },
+        n,
+    )
 }

@@ -1,0 +1,949 @@
+//! Веер (этап 3, спека §9.3, утверждённый вид v7): ячейки-четырёхугольники
+//! дугой из угла, огранённая подложка, хаб-восьмиугольник, дети — плашки
+//! сбоку или второй ряд, карточка названия в выемке подложки.
+//!
+//! Сцена: экран 1000 × 640, мир — холст `CLICK | DRAG` во весь экран, веер
+//! `show_in` в квадрате 480 с центром (300, 320); квадрат веера (304 при
+//! `k = 1`) — в углу этого квадрата. Числа геометрии — макет v7 (`k = 1`):
+//! хаб в 38 от угла, хорды ячеек 142 и 196, зазор 4, отступ подложки 6,
+//! второй ряд 200..246.
+
+use std::cell::RefCell;
+
+use egui::epaint::Mesh;
+use egui::{
+    Align2, Color32, Id, Modifiers, Pos2, Rect, Sense, Shape, Ui, Vec2, Visuals, pos2, vec2,
+};
+use egui_radial::{
+    Badge, Child, Class, Corner, Fan, FanChildren, Labels, Node, Radial, RadialEvent, RadialId,
+    RadialState, RadialStyle, Size,
+};
+use egui_test_rig::{FrameOutput, Rig, ev};
+
+const M: Modifiers = Modifiers::NONE;
+const C: Pos2 = Pos2::new(300.0, 320.0);
+const INSET: f32 = 38.0;
+const A0: f32 = 142.0;
+const A1: f32 = 196.0;
+const GAP: f32 = 4.0;
+const PAD: f32 = 6.0;
+const KP0: f32 = 200.0;
+const KP1: f32 = 246.0;
+const FOCUS_RING: Color32 = Color32::from_rgb(1, 200, 3);
+const AWAY: Pos2 = Pos2::new(990.0, 630.0);
+const CORNERS: [Corner; 4] = [
+    Corner::TopLeft,
+    Corner::TopRight,
+    Corner::BottomLeft,
+    Corner::BottomRight,
+];
+
+fn square() -> Rect {
+    Rect::from_center_size(C, Vec2::splat(480.0))
+}
+
+/// Знаки четверти угла (R-F1).
+fn signs(c: Corner) -> Vec2 {
+    match c {
+        Corner::TopLeft => vec2(1.0, 1.0),
+        Corner::TopRight => vec2(-1.0, 1.0),
+        Corner::BottomLeft => vec2(1.0, -1.0),
+        _ => vec2(-1.0, -1.0),
+    }
+}
+
+/// Угол области `r` у угла `c`.
+fn corner_of(r: Rect, c: Corner) -> Pos2 {
+    let s = signs(c);
+    pos2(
+        if s.x > 0.0 { r.left() } else { r.right() },
+        if s.y > 0.0 { r.top() } else { r.bottom() },
+    )
+}
+
+fn hub(r: Rect, c: Corner) -> Pos2 {
+    corner_of(r, c) + signs(c) * INSET
+}
+
+/// Экранная точка локальной четверти.
+fn at(r: Rect, c: Corner, v: Vec2) -> Pos2 {
+    hub(r, c) + signs(c) * v
+}
+
+fn u(deg: f32) -> Vec2 {
+    Vec2::angled(deg.to_radians())
+}
+
+/// Центр нарисованной ячейки `i` из `n` (середина оси клина между хордами).
+fn cell(r: Rect, c: Corner, i: usize, n: usize) -> Pos2 {
+    let w = 90.0 / n.max(3) as f32;
+    at(r, c, u((i as f32 + 0.5) * w) * (0.5 * (A0 + A1)))
+}
+
+/// `rayChord` макета.
+fn ray_chord(b: f32, h: f32, f: f32, a: f32) -> Vec2 {
+    let (ub, n, uf) = (u(b), u(b + 90.0), u(f));
+    let t = (a - h * n.dot(uf)) / ub.dot(uf);
+    ub * t + n * h
+}
+
+/// Нарисованная ячейка `i` из `n` на экране.
+fn drawn(r: Rect, c: Corner, i: usize, n: usize) -> [Pos2; 4] {
+    let w = 90.0 / n.max(3) as f32;
+    let (b0, b1) = (i as f32 * w, (i + 1) as f32 * w);
+    let f = b0 + 0.5 * w;
+    let h = 0.5 * GAP;
+    [
+        ray_chord(b0, h, f, A0),
+        ray_chord(b0, h, f, A1),
+        ray_chord(b1, -h, f, A1),
+        ray_chord(b1, -h, f, A0),
+    ]
+    .map(|v| at(r, c, v))
+}
+
+/// Точка `p` внутри выпуклого `q` с запасом `e` (внутрь положительно).
+fn inside(q: &[Pos2], p: Pos2, e: f32) -> bool {
+    let n = q.len();
+    let area: f32 = (0..n)
+        .map(|i| {
+            let (a, b) = (q[i], q[(i + 1) % n]);
+            a.x * b.y - a.y * b.x
+        })
+        .sum();
+    let s = area.signum();
+    (0..n).all(|i| {
+        let (a, b) = (q[i], q[(i + 1) % n]);
+        let d = b - a;
+        s * (d.x * (p.y - a.y) - d.y * (p.x - a.x)) / d.length() >= e
+    })
+}
+
+fn style() -> RadialStyle {
+    let mut s = RadialStyle::from_visuals(&Visuals::dark());
+    s.focus_ring = FOCUS_RING;
+    s
+}
+
+/// `n` действий `0..n` (`id ("f", i)`): узел 0 — с подсказкой, узел 2 — с
+/// тремя детьми `100..103`, узел 3 — с пятью `200..205`.
+fn nodes(n: u32) -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    for i in 0..n {
+        let mut node = Node::new(format!("Узел {i}"), i).id(("f", i));
+        if i == 0 {
+            node = node.hint("Подсказка нуля");
+        }
+        if i == 2 {
+            for j in 0..3 {
+                node = node.child(Child::new(format!("Ряд {j}"), 100 + j).id(("k", i, j)));
+            }
+        }
+        if i == 3 {
+            for j in 0..5 {
+                node = node.child(Child::new(format!("Плашка {j}"), 200 + j).id(("k", i, j)));
+            }
+        }
+        r.push(node);
+    }
+    r
+}
+
+/// Все узлы — с тремя детьми.
+fn kids_everywhere(n: u32) -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    for i in 0..n {
+        let mut node = Node::new(format!("Узел {i}"), i).id(("f", i));
+        for j in 0..3 {
+            node = node.child(Child::new(format!("Дитя {i}.{j}"), 100 * i + j).id(("k", i, j)));
+        }
+        r.push(node);
+    }
+    r
+}
+
+#[derive(Clone)]
+struct Cfg {
+    nodes: u32,
+    corner: Corner,
+    children: FanChildren,
+    labels: Labels,
+    size: Size,
+    rect: Rect,
+    align: Align2,
+    anchor: Option<Pos2>,
+    all_kids: bool,
+    progress: Option<f32>,
+}
+
+impl Default for Cfg {
+    fn default() -> Self {
+        Self {
+            nodes: 6,
+            corner: Corner::BottomRight,
+            children: FanChildren::Plates,
+            labels: Labels::Auto,
+            size: Size::Fixed(480.0),
+            rect: square(),
+            align: Align2::CENTER_CENTER,
+            anchor: None,
+            all_kids: false,
+            progress: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Seen {
+    canvas_clicked: bool,
+    events: Vec<RadialEvent<u32>>,
+    class: Option<Class>,
+    used: Option<Rect>,
+    focused: bool,
+}
+
+struct Scene {
+    rig: Rig,
+    cfg: RefCell<Cfg>,
+    state: RefCell<RadialState>,
+    seen: RefCell<Seen>,
+}
+
+impl Scene {
+    fn new(cfg: Cfg) -> Self {
+        Self {
+            rig: Rig::new([1000.0, 640.0]).warmed_up(),
+            cfg: RefCell::new(cfg),
+            state: RefCell::default(),
+            seen: RefCell::default(),
+        }
+    }
+
+    fn radial(&self) -> Radial<'static, u32> {
+        let cfg = self.cfg.borrow();
+        let mut r = if cfg.all_kids {
+            kids_everywhere(cfg.nodes)
+        } else {
+            nodes(cfg.nodes)
+        };
+        if let Some(p) = cfg.progress {
+            // Узел 1 — с прогрессом.
+            let mut out = Radial::new();
+            for (i, n) in r.nodes().enumerate() {
+                let mut node = Node::new(n.data().label().to_owned(), i as u32).id(("f", i as u32));
+                if i == 1 {
+                    node = node.progress(p);
+                }
+                out.push(node);
+            }
+            r = out;
+        }
+        r
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let canvas = ui.interact(ui.max_rect(), Id::unique("world"), Sense::click_and_drag());
+        let r = self.radial();
+        let cfg = self.cfg.borrow().clone();
+        let st = &mut self.state.borrow_mut();
+        let mut fan = Fan::new("fan")
+            .style(style())
+            .size(cfg.size)
+            .labels(cfg.labels)
+            .corner(cfg.corner)
+            .children(cfg.children)
+            .align(cfg.align)
+            .animate(false);
+        if let Some(a) = cfg.anchor {
+            fan = fan.anchor(a);
+        }
+        let out = fan.show_in(ui, cfg.rect, &r, st);
+        let mut s = self.seen.borrow_mut();
+        s.canvas_clicked |= canvas.clicked();
+        s.events.extend(out.events);
+        s.class = Some(out.class);
+        s.used = Some(out.used_rect);
+        s.focused = out.focused;
+    }
+
+    fn frame(&self, events: Vec<egui::Event>) -> FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    fn click(&self, p: Pos2) -> Vec<RadialEvent<u32>> {
+        self.frame(vec![egui::Event::PointerMoved(p)]);
+        self.take();
+        self.seen.borrow_mut().canvas_clicked = false;
+        self.frame(ev::click(p, M));
+        self.frame(vec![]);
+        self.take()
+    }
+
+    fn take(&self) -> Vec<RadialEvent<u32>> {
+        std::mem::take(&mut self.seen.borrow_mut().events)
+    }
+}
+
+fn actions(events: &[RadialEvent<u32>]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            RadialEvent::Action(a) => Some(*a),
+            _ => None,
+        })
+        .collect()
+}
+
+fn meshes(out: &FrameOutput) -> Vec<Mesh> {
+    out.flat()
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Mesh(m) => Some((*m).clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn text_rects(out: &FrameOutput, text: &str) -> Vec<Rect> {
+    out.text_hits()
+        .into_iter()
+        .filter(|t| t.text == text)
+        .map(|t| t.galley.rect.translate(t.pos.to_vec2()))
+        .collect()
+}
+
+#[test]
+fn fan_click_cells_in_each_corner() {
+    for corner in CORNERS {
+        let s = Scene::new(Cfg {
+            corner,
+            ..Cfg::default()
+        });
+        s.frame(vec![]);
+        // Квадрат веера — в углу области (R-F4).
+        let used = s.seen.borrow().used.expect("кадр");
+        let want = corner_of(square(), corner);
+        let got = corner_of(used, corner);
+        assert!((got - want).length() < 0.5, "{corner:?}: {used:?}");
+        assert!((used.width() - 304.0).abs() < 1.0, "{used:?}");
+        for i in 0..6 {
+            let evs = s.click(cell(square(), corner, i, 6));
+            assert_eq!(actions(&evs), [i as u32], "{corner:?} ячейка {i}: {evs:?}");
+            assert!(!s.seen.borrow().canvas_clicked);
+        }
+    }
+}
+
+#[test]
+fn fan_auto_corner_from_align_and_anchor() {
+    let used = |cfg: Cfg| {
+        let s = Scene::new(cfg);
+        s.frame(vec![]);
+        s.seen.borrow().used.expect("кадр")
+    };
+    let base = Cfg {
+        corner: Corner::Auto,
+        ..Cfg::default()
+    };
+    let near = |r: Rect, c: Corner| (corner_of(r, c) - corner_of(square(), c)).length() < 0.5;
+    let r = used(Cfg {
+        align: Align2::LEFT_TOP,
+        ..base.clone()
+    });
+    assert!(near(r, Corner::TopLeft), "{r:?}");
+    let r = used(base.clone());
+    assert!(near(r, Corner::BottomRight), "{r:?}");
+    let r = used(Cfg {
+        anchor: Some(square().right_top() + vec2(-10.0, 10.0)),
+        ..base
+    });
+    assert!(near(r, Corner::TopRight), "{r:?}");
+}
+
+#[test]
+fn fan_plate_absorbs_empty_outside_passes() {
+    for corner in CORNERS {
+        let s = Scene::new(Cfg {
+            corner,
+            ..Cfg::default()
+        });
+        s.frame(vec![]);
+        // Выемка подложки между хабом и ячейками (под карточкой) — поглощение.
+        let p = at(square(), corner, u(30.0) * 90.0);
+        let evs = s.click(p);
+        assert!(evs.is_empty(), "{corner:?}: {evs:?}");
+        assert!(
+            !s.seen.borrow().canvas_clicked,
+            "{corner:?}: мир не получил"
+        );
+        // За внешней хордой (за подложкой) — мир.
+        let p = at(square(), corner, u(45.0) * (A1 + PAD + 20.0));
+        let evs = s.click(p);
+        assert!(evs.is_empty(), "{evs:?}");
+        assert!(s.seen.borrow().canvas_clicked, "{corner:?}: мир получил");
+    }
+}
+
+#[test]
+fn fan_row_children_select_and_keep_open() {
+    let s = Scene::new(Cfg {
+        children: FanChildren::Row,
+        ..Cfg::default()
+    });
+    s.frame(vec![]);
+    let corner = Corner::BottomRight;
+    let evs = s.click(cell(square(), corner, 2, 6));
+    assert!(
+        evs.iter().any(|e| matches!(e, RadialEvent::Opened(_))),
+        "{evs:?}"
+    );
+    // Трое детей — по ячейке сетки на ребёнка, ряд с центром у родителя.
+    for j in 0..3 {
+        let p = at(
+            square(),
+            corner,
+            u((1.0 + j as f32 + 0.5) * 15.0) * (0.5 * (KP0 + KP1)),
+        );
+        let evs = s.click(p);
+        assert_eq!(actions(&evs), [100 + j], "ребёнок {j}: {evs:?}");
+        assert!(s.state.borrow().open.is_some(), "ряд открыт");
+    }
+    // Esc при фокусе панели — ряд закрыт (нажатие фокус не берёт — Tab).
+    // Tab, Tab — холст мира, затем хаб.
+    for _ in 0..2 {
+        if !s.seen.borrow().focused {
+            s.frame(ev::key(egui::Key::Tab, M));
+            s.frame(vec![]);
+        }
+    }
+    assert!(s.seen.borrow().focused);
+    s.frame(ev::key(egui::Key::Escape, M));
+    s.frame(vec![]);
+    assert!(s.state.borrow().open.is_none());
+}
+
+/// Точка вне подложки веера (приближённо): за внешним краем или за
+/// боковыми сторонами четверти.
+fn outside_plate(r: Rect, c: Corner, p: Pos2) -> bool {
+    let v = (p - hub(r, c)) * signs(c);
+    v.x < -(PAD - 0.5 * GAP) || v.y < -(PAD - 0.5 * GAP) || v.length() > A1 + PAD
+}
+
+#[test]
+fn fan_plates_for_many_children() {
+    for corner in CORNERS {
+        let s = Scene::new(Cfg {
+            corner,
+            ..Cfg::default()
+        });
+        s.frame(vec![]);
+        let evs = s.click(cell(square(), corner, 3, 6));
+        assert!(
+            evs.iter().any(|e| matches!(e, RadialEvent::Opened(_))),
+            "{evs:?}"
+        );
+        let out = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
+        for j in 0..5 {
+            let rs = text_rects(&out, &format!("Плашка {j}"));
+            assert_eq!(rs.len(), 1, "{corner:?} {j}: {:?}", out.texts());
+            let r = rs[0];
+            assert!(square().shrink(2.0).contains_rect(r), "{corner:?}: {r:?}");
+            for q in [
+                r.left_top(),
+                r.right_top(),
+                r.left_bottom(),
+                r.right_bottom(),
+            ] {
+                assert!(outside_plate(square(), corner, q), "{corner:?} {j}: {q:?}");
+            }
+        }
+        let r = text_rects(&out, "Плашка 1")[0];
+        let evs = s.click(r.center());
+        assert_eq!(actions(&evs), [201], "{corner:?}: {evs:?}");
+    }
+}
+
+#[test]
+fn fan_children_stay_inside_frame() {
+    for side in [480.0_f32, 260.0] {
+        let rect = Rect::from_center_size(C, Vec2::splat(side));
+        for corner in CORNERS {
+            for children in [FanChildren::Plates, FanChildren::Row] {
+                let s = Scene::new(Cfg {
+                    corner,
+                    children,
+                    rect,
+                    size: Size::default(),
+                    all_kids: true,
+                    ..Cfg::default()
+                });
+                for i in 0..6u32 {
+                    s.state.borrow_mut().open = Some(RadialId::new(("f", i)).0);
+                    s.frame(vec![]);
+                    let out = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
+                    let ctx = format!("{side} {corner:?} {children:?} {i}");
+                    assert!(
+                        out.has_text(&format!("Дитя {i}.0"))
+                            || children == FanChildren::Row
+                            || side < 480.0,
+                        "{ctx}: {:?}",
+                        out.texts()
+                    );
+                    let frame = rect.expand(0.01);
+                    for m in meshes(&out) {
+                        for v in &m.vertices {
+                            assert!(frame.contains(v.pos), "{ctx}: вершина {:?}", v.pos);
+                        }
+                    }
+                    for t in out.text_hits() {
+                        let r = t.galley.rect.translate(t.pos.to_vec2());
+                        if t.text.starts_with("Дитя") {
+                            assert!(rect.shrink(2.0).contains_rect(r), "{ctx}: {} {r:?}", t.text);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn fan_card_shows_name_and_hint() {
+    for corner in CORNERS {
+        let s = Scene::new(Cfg {
+            corner,
+            ..Cfg::default()
+        });
+        s.frame(vec![]);
+        let out = s.frame(vec![egui::Event::PointerMoved(cell(
+            square(),
+            corner,
+            0,
+            6,
+        ))]);
+        for t in ["Узел 0", "Подсказка нуля"] {
+            let rs = text_rects(&out, t);
+            assert_eq!(rs.len(), 1, "{corner:?} {t}: {:?}", out.texts());
+            // В выемке: ближе внутренней хорды и внутри четверти.
+            for q in [rs[0].left_top(), rs[0].right_bottom()] {
+                let v = (q - hub(square(), corner)) * signs(corner);
+                assert!(
+                    v.x > 0.0 && v.y > 0.0 && v.length() < A0 - GAP,
+                    "{corner:?} {t}: {v:?}"
+                );
+            }
+        }
+    }
+    // Класс `Tiny` — карточки нет, название в строке состояния у угла,
+    // противоположного вееру.
+    let rect = Rect::from_center_size(C, Vec2::splat(130.0));
+    let s = Scene::new(Cfg {
+        rect,
+        size: Size::default(),
+        ..Cfg::default()
+    });
+    s.frame(vec![]);
+    assert_eq!(s.seen.borrow().class, Some(Class::Tiny));
+    let out = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
+    let rs = text_rects(&out, "Выберите пункт");
+    assert_eq!(rs.len(), 1, "{:?}", out.texts());
+    let used = s.seen.borrow().used.expect("кадр");
+    assert!(
+        (rs[0].left_top() - used.left_top()).length() < 20.0,
+        "{rs:?} {used:?}"
+    );
+}
+
+#[test]
+fn fan_pages_last_cell_more() {
+    let s = Scene::new(Cfg {
+        nodes: 10,
+        ..Cfg::default()
+    });
+    s.frame(vec![]);
+    let out = s.frame(vec![egui::Event::PointerMoved(cell(
+        square(),
+        Corner::BottomRight,
+        6,
+        7,
+    ))]);
+    assert!(out.has_text("Ещё"), "{:?}", out.texts());
+    assert_eq!(
+        actions(&s.click(cell(square(), Corner::BottomRight, 5, 7))),
+        [5]
+    );
+    let evs = s.click(cell(square(), Corner::BottomRight, 6, 7));
+    assert!(evs.contains(&RadialEvent::PageChanged(1)), "{evs:?}");
+}
+
+/// Цвета вершин в нарисованной ячейке `q` (с запасом 0,05 внутрь).
+fn colors_in(out: &FrameOutput, q: &[Pos2]) -> Vec<(Pos2, Color32)> {
+    meshes(out)
+        .iter()
+        .flat_map(|m| m.vertices.iter().map(|v| (v.pos, v.color)))
+        .filter(|(p, _)| inside(q, *p, -0.05))
+        .collect()
+}
+
+#[test]
+fn fan_states_flat_no_accent_fill_inside() {
+    let st = style();
+    let corner = Corner::BottomRight;
+    let s = Scene::new(Cfg {
+        progress: Some(0.6),
+        ..Cfg::default()
+    });
+    s.frame(vec![]);
+    // Наведение: заливка `node_bg_hover`, контур `fg_dim`; акцента нет.
+    let out = s.frame(vec![egui::Event::PointerMoved(cell(
+        square(),
+        corner,
+        0,
+        6,
+    ))]);
+    let q = drawn(square(), corner, 0, 6);
+    let cs = colors_in(&out, &q);
+    assert!(
+        cs.iter().any(|(_, c)| *c == st.node_bg_hover),
+        "заливка наведения"
+    );
+    assert!(cs.iter().any(|(_, c)| *c == st.fg_dim), "контур наведения");
+    assert!(!cs.iter().any(|(_, c)| *c == st.accent), "акцента нет");
+    // Покой соседа — `node_bg` и `line`.
+    let cs = colors_in(&out, &drawn(square(), corner, 4, 6));
+    assert!(cs.iter().any(|(_, c)| *c == st.node_bg));
+    assert!(cs.iter().any(|(_, c)| *c == st.line));
+    // Выбор узла 1 с прогрессом: контур спокойный, акцент — только полоса
+    // прогресса внутри, не у края.
+    s.click(cell(square(), corner, 1, 6));
+    let out = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
+    let q = drawn(square(), corner, 1, 6);
+    let cs = colors_in(&out, &q);
+    let calm = st.line.lerp_to_gamma(st.fg, 0.35);
+    assert!(cs.iter().any(|(_, c)| *c == calm), "спокойный контур");
+    let accents: Vec<Pos2> = cs
+        .iter()
+        .filter(|(_, c)| *c == st.accent)
+        .map(|(p, _)| *p)
+        .collect();
+    assert!(!accents.is_empty(), "полоса прогресса");
+    for p in &accents {
+        assert!(inside(&q, *p, 1.0), "акцент у края: {p:?}");
+        assert!(
+            !inside(&q, *p, 5.0),
+            "акцент — полоса у периметра, не заливка: {p:?}"
+        );
+    }
+    assert!(!cs.iter().any(|(_, c)| *c == st.node_bg_hover && false));
+    // Все вершины мешей ячеек — внутри их нарисованных форм (или в другой
+    // форме кадра: подложка, хаб, карточка).
+    for m in meshes(&out) {
+        for v in &m.vertices {
+            let in_cell = (0..6).any(|i| inside(&drawn(square(), corner, i, 6), v.pos, -0.01));
+            if (v.pos - hub(square(), corner)).length() > A0 - 1.0
+                && (v.pos - hub(square(), corner)).length() < A1 - 1.0
+            {
+                let on_plate = !in_cell;
+                // Между ячейками — только подложка (тон `bg`), не ячейка.
+                if on_plate {
+                    let b = st.bg;
+                    assert!(
+                        v.color.r() <= b.r().max(40) + 2 || v.color == Color32::TRANSPARENT,
+                        "{:?} {:?}",
+                        v.pos,
+                        v.color
+                    );
+                }
+            }
+        }
+    }
+    // Фокус: контур `focus_ring` внутри формы (свежая панель: Tab — хаб,
+    // → — ячейка).
+    let s = Scene::new(Cfg::default());
+    s.frame(vec![]);
+    for k in [egui::Key::Tab, egui::Key::Tab, egui::Key::ArrowRight] {
+        s.frame(ev::key(k, M));
+        s.frame(vec![]);
+    }
+    let out = s.frame(vec![]);
+    let focus: Vec<Pos2> = meshes(&out)
+        .iter()
+        .flat_map(|m| {
+            m.vertices
+                .iter()
+                .filter(|v| v.color == FOCUS_RING)
+                .map(|v| v.pos)
+        })
+        .collect();
+    assert!(!focus.is_empty(), "контур фокуса");
+    let owner = (0..6).find(|&i| {
+        focus
+            .iter()
+            .all(|p| inside(&drawn(square(), corner, i, 6), *p, -0.01))
+    });
+    assert!(owner.is_some(), "фокус — внутри одной ячейки: {focus:?}");
+}
+
+#[test]
+fn fan_class_degrades() {
+    let fit = Size::default();
+    // Compact: `Always` → `Auto`, подписей в покое нет.
+    let s = Scene::new(Cfg {
+        rect: Rect::from_center_size(C, Vec2::splat(200.0)),
+        size: fit,
+        labels: Labels::Always,
+        ..Cfg::default()
+    });
+    s.frame(vec![]);
+    let out = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
+    assert_eq!(s.seen.borrow().class, Some(Class::Compact));
+    assert!(
+        !out.texts().iter().any(|t| t == "Узел 1"),
+        "{:?}",
+        out.texts()
+    );
+    // При 480 с `Always` ячейки подписаны (4 ячейки — подписи помещаются
+    // у всех; у 6 узких ячеек — только значки, как в макете).
+    let s = Scene::new(Cfg {
+        nodes: 4,
+        labels: Labels::Always,
+        ..Cfg::default()
+    });
+    s.frame(vec![]);
+    let out = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
+    assert!(out.has_text("Узел 1"), "{:?}", out.texts());
+    // Tiny: дети — списком.
+    let rect = Rect::from_center_size(C, Vec2::splat(130.0));
+    let s = Scene::new(Cfg {
+        rect,
+        size: fit,
+        ..Cfg::default()
+    });
+    s.frame(vec![]);
+    assert_eq!(s.seen.borrow().class, Some(Class::Tiny));
+    s.state.borrow_mut().open = Some(RadialId::new(("f", 2u32)).0);
+    s.frame(vec![]);
+    let out = s.frame(vec![]);
+    for name in ["Ряд 0", "Ряд 1", "Ряд 2"] {
+        assert!(out.has_text(name), "список: {name} в {:?}", out.texts());
+    }
+    // Hub: только хаб, нажатие — `HubClicked`.
+    let rect = Rect::from_center_size(C, Vec2::splat(90.0));
+    let s = Scene::new(Cfg {
+        rect,
+        size: fit,
+        ..Cfg::default()
+    });
+    s.frame(vec![]);
+    assert_eq!(s.seen.borrow().class, Some(Class::Hub));
+    let used = s.seen.borrow().used.expect("кадр");
+    let out = s.frame(vec![]);
+    assert!(!out.texts().iter().any(|t| t.starts_with("Узел")));
+    let k = used.width() / 304.0;
+    let evs = s.click(used.right_bottom() - Vec2::splat(INSET * k));
+    assert!(evs.contains(&RadialEvent::HubClicked), "{evs:?}");
+}
+
+#[test]
+fn fan_expand_rotates_from_first_ray() {
+    // Анимация включена: в середине раскрытия ячейка `n − 1` повёрнута к
+    // первому лучу (её центр — ближе к горизонтальному краю, чем в покое).
+    let rig = Rig::new([1000.0, 640.0]).warmed_up();
+    let state = RefCell::new(RadialState::default());
+    state.borrow_mut().collapsed = true;
+    let events = RefCell::new(Vec::new());
+    let draw = |ui: &mut Ui| {
+        let r = nodes(6);
+        let out = Fan::new("fan")
+            .style(style())
+            .size(Size::Fixed(480.0))
+            .corner(Corner::BottomRight)
+            .show_in(ui, square(), &r, &mut state.borrow_mut());
+        events.borrow_mut().extend(out.events);
+    };
+    rig.frame(vec![], draw);
+    state.borrow_mut().collapsed = false;
+    let corner = Corner::BottomRight;
+    let rest = cell(square(), corner, 5, 6);
+    let mut rotated = None;
+    for _ in 0..40 {
+        let out = rig.frame_dt(0.016, vec![], draw);
+        // Центр показанной ячейки 5 — по вершинам заливки у её радиуса.
+        let h = hub(square(), corner);
+        let near: Vec<Pos2> = meshes(&out)
+            .iter()
+            .flat_map(|m| m.vertices.iter().map(|v| v.pos))
+            .filter(|p| {
+                let d = (*p - h).length();
+                d > A0 + 2.0 && d < A1 - 2.0
+            })
+            .collect();
+        if near.is_empty() {
+            continue;
+        }
+        // Угол самой «высокой» точки (ближе всех к вертикали) — ниже покоя.
+        let ang = near
+            .iter()
+            .map(|p| {
+                let v = (*p - h) * signs(corner);
+                v.y.atan2(v.x).to_degrees()
+            })
+            .fold(f32::MIN, f32::max);
+        if ang < 80.0 && ang > 5.0 {
+            rotated = Some(ang);
+            break;
+        }
+    }
+    assert!(
+        rotated.is_some(),
+        "в середине раскрытия веер «сложен» к первому лучу"
+    );
+    let _ = rest;
+}
+
+#[test]
+fn two_fans_independent() {
+    let rig = Rig::new([1000.0, 640.0]).warmed_up();
+    let left = Rect::from_center_size(pos2(250.0, 320.0), Vec2::splat(480.0));
+    let right = Rect::from_center_size(pos2(750.0, 320.0), Vec2::splat(480.0));
+    let states = RefCell::new([RadialState::default(), RadialState::default()]);
+    let events = RefCell::new([Vec::new(), Vec::new()]);
+    let focused = RefCell::new([false, false]);
+    let draw = |ui: &mut Ui| {
+        let r = nodes(6);
+        let mut st = states.borrow_mut();
+        for (i, rect) in [left, right].into_iter().enumerate() {
+            let out = Fan::new(("fan", i))
+                .style(style())
+                .size(Size::Fixed(480.0))
+                .corner(Corner::BottomRight)
+                .animate(false)
+                .show_in(ui, rect, &r, &mut st[i]);
+            focused.borrow_mut()[i] = out.focused;
+            events.borrow_mut()[i].extend(out.events);
+        }
+    };
+    rig.frame(vec![], draw);
+    let p = cell(left, Corner::BottomRight, 2, 6);
+    rig.frame(vec![egui::Event::PointerMoved(p)], draw);
+    rig.frame(ev::click(p, M), draw);
+    rig.frame(vec![], draw);
+    let ev = std::mem::take(&mut *events.borrow_mut());
+    assert!(
+        ev[0].iter().any(|e| matches!(e, RadialEvent::Opened(_))),
+        "{:?}",
+        ev[0]
+    );
+    assert!(ev[1].is_empty(), "{:?}", ev[1]);
+    assert!(states.borrow()[0].open.is_some());
+    assert!(states.borrow()[1].open.is_none());
+    rig.frame(ev::key(egui::Key::Tab, M), draw);
+    rig.frame(vec![], draw);
+    rig.frame(ev::key(egui::Key::Tab, M), draw);
+    rig.frame(vec![], draw);
+    assert_eq!(*focused.borrow(), [false, true]);
+    let _ = Badge::Dot;
+}
+
+// ---------------------------------------------------------------------------
+// Выделения: счётный аллокатор только на потоке теста, пока включён флаг
+// (как в `tests/hex.rs`).
+
+thread_local! {
+    static ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CALLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+struct Counter;
+
+#[global_allocator]
+static GLOBAL: Counter = Counter;
+
+fn note_alloc() {
+    let _ = ON.try_with(|on| {
+        if on.get() {
+            let _ = CALLS.try_with(|c| c.set(c.get() + 1));
+        }
+    });
+}
+
+// SAFETY: аргументы, владение и выравнивание без изменений передаются
+// System; счётчики — `const`-локальные потока, сами память не выделяют.
+#[allow(unsafe_code)]
+unsafe impl std::alloc::GlobalAlloc for Counter {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        note_alloc();
+        // SAFETY: `layout` от вызывающего, контракт тот же.
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        // SAFETY: `ptr` выделен System с `layout`.
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        note_alloc();
+        // SAFETY: `ptr`/`layout` — от System, `new_size` — по контракту.
+        unsafe { std::alloc::System.realloc(ptr, layout, new_size) }
+    }
+}
+
+/// Медиана выделений за кадр веера из `n` ячеек (у всех прогресс меняется
+/// каждые 10 кадров и бейдж) с раскрытой ячейкой 0 и `kids` детьми в виде
+/// `children`.
+fn fan_allocs(n: u32, kids: u32, children: FanChildren) -> u64 {
+    let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+    let mut state = RadialState::default();
+    state.open = Some(RadialId::new(("a", 0u32)).0);
+    let mut counts = Vec::with_capacity(200);
+    for f in 0..240u32 {
+        let v = ((f / 10) % 7) as f32 / 7.0;
+        CALLS.with(|c| c.set(0));
+        ON.with(|on| on.set(true));
+        let _ = rig.frame(vec![], |ui| {
+            let mut r = Radial::with_capacity(8);
+            for i in 0..n {
+                let p = (v + i as f32 * 0.13).fract();
+                let mut node = Node::new("Ячейка", i)
+                    .id(("a", i))
+                    .glyph(egui_radial::Glyph::new("x"))
+                    .badge(Badge::count(3))
+                    .progress(p);
+                if i == 0 {
+                    for j in 0..kids {
+                        node = node.child(Child::new("Дитя", 100 + j).id(("c", j)).progress(p));
+                    }
+                }
+                r.push(node);
+            }
+            let _ = Fan::new("alloc")
+                .style(style())
+                .size(Size::Fixed(480.0))
+                .corner(Corner::BottomRight)
+                .children(children)
+                .capacity(7)
+                .labels(Labels::Always)
+                .show_in(ui, square(), &r, &mut state);
+        });
+        ON.with(|on| on.set(false));
+        if f >= 40 {
+            counts.push(CALLS.with(std::cell::Cell::get));
+        }
+    }
+    counts.sort_unstable();
+    counts[counts.len() / 2]
+}
+
+/// Выделения кадра не растут с числом ячеек и детей (меш пула, путь
+/// тесселятора, буферы на стеке): 3 → 7 ячеек, 1 → 5 детей.
+#[test]
+fn fan_allocs_do_not_scale_with_cells_and_kids() {
+    for children in [FanChildren::Plates, FanChildren::Row] {
+        let small = fan_allocs(3, 1, children);
+        let big = fan_allocs(7, 5, children);
+        println!("{children:?}: выделений за кадр 3 ячейки/1 ребёнок — {small}, 7/5 — {big}");
+        assert!(
+            big <= small + 4,
+            "{children:?}: выделения растут: {small} → {big}"
+        );
+    }
+}

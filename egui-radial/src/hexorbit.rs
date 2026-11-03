@@ -79,6 +79,7 @@ impl<'a> View<'a> for HexOrbit<'a> {
             pan: false,
             lens: false,
             parallax: false,
+            corner: crate::fan::Corner::Auto,
         }
     }
 }

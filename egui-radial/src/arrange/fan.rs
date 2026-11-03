@@ -117,23 +117,20 @@ pub(crate) enum Cutout {
     Step,
 }
 
-/// Дети веера (`Fan::children`, утверждённый дизайн): по умолчанию плашки.
+/// Дети раскрытой ячейки веера ([`crate::Fan::children`], утверждённый вид).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum FanChildren {
-    /// Столбец скошенных плашек сбоку (места нет — второй ряд).
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum FanChildren {
+    /// Столбец скошенных плашек сбоку веера с прямой линией-указателем (не
+    /// помещается в области — второй ряд). Умолчание.
     #[default]
     Plates,
-    /// Второй ряд над ячейкой.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "настройка Fan::children — Task 5")
-    )]
+    /// Второй ряд четырёхугольников над ячейкой на ступени подложки.
     Row,
-    /// По правилам R-F7 ([`auto_children`]).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "настройка Fan::children — Task 5")
-    )]
+    /// По правилам: второй ряд — до 4 детей без переключателей и шагов,
+    /// если подписи помещаются целиком; иначе плашки, если столбец
+    /// помещается; иначе второй ряд с сокращениями.
     Auto,
 }
 
@@ -343,10 +340,7 @@ pub(crate) struct FanFrame {
     pub(crate) n: usize,
     pub(crate) wedge: f32,
     pub(crate) span: f32,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "рисование и размещения — Task 5–6")
-    )]
+    #[cfg_attr(not(test), expect(dead_code, reason = "размещения веера — Task 6"))]
     pub(crate) square: Rect,
 }
 
@@ -396,7 +390,6 @@ pub(crate) fn fan_frame(p: &Params<'_>, n: usize) -> FanFrame {
 
 /// Нарисованная ячейка `i` из `n` — четырёхугольник с зазором (без срезов,
 /// утверждённый дизайн).
-#[cfg_attr(not(test), expect(dead_code, reason = "рисование веера — Task 5"))]
 #[must_use]
 pub(crate) fn cell_drawn(i: usize, n: usize, d: &FanDims, f: &Facing) -> Option<Poly> {
     let wedge = 90.0 / n.clamp(FAN_CAP_MIN, FAN_N_MAX) as f32;
@@ -1275,7 +1268,6 @@ fn badge_in(cell: &Poly, corner: usize, size: Vec2, avoid: Rect, inset: f32) -> 
 
 /// Бейдж ячейки `i`: у внешнего угла со стороны большего угла веера, затем
 /// у другого внешнего (`orig[2]`, `orig[1]` макета).
-#[cfg_attr(not(test), expect(dead_code, reason = "рисование веера — Task 5"))]
 #[must_use]
 pub(crate) fn cell_badge(fr: &FanFrame, i: usize, size: Vec2, avoid: Rect) -> Option<Rect> {
     let (b0, b1, fc) = fr.cell(i);

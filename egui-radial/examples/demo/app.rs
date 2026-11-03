@@ -11,8 +11,9 @@ use egui::{
     Panel, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Anchors, Class, HexField, HexOrbit, Host, Labels, Orbit, Pinning, Placement, Radial,
-    RadialEvent, RadialId, RadialOutput, RadialState, RadialStyle, Selection, Size,
+    Anchor, Anchors, Class, Corner, Fan, FanChildren, HexField, HexOrbit, Host, Labels, Orbit,
+    Pinning, Placement, Radial, RadialEvent, RadialId, RadialOutput, RadialState, RadialStyle,
+    Selection, Size,
 };
 
 use crate::model::{Act, Camera, Mode, Model};
@@ -30,6 +31,7 @@ enum Tab {
     Orbit,
     HexOrbit,
     HexField,
+    Fan,
     Hud,
     Popup,
     Dock,
@@ -84,6 +86,7 @@ impl Tab {
             Self::Orbit => "Орбита во вкладке",
             Self::HexOrbit => "Орбита из сот",
             Self::HexField => "Сотовое поле",
+            Self::Fan => "Веер",
             Self::Hud => "HUD над радаром",
             Self::Popup => "Попап по Ctrl+Space",
             Self::Dock => "Узкая док-панель",
@@ -144,6 +147,19 @@ pub struct App {
     field_parallax: bool,
     field_capacity: usize,
     field_class: Class,
+    /// Веер: состояние, угол (`RADIAL_DEMO_CORNER=tl|tr|bl|br|auto`), дети
+    /// (`RADIAL_DEMO_FAN_KIDS=row|plates|auto`: вид и модель с 3 / 5 детьми
+    /// профайлера), ёмкость (`RADIAL_DEMO_FAN_CAPACITY`), окно сцены
+    /// (`RADIAL_DEMO_FAN_W`/`_H`, по умолчанию 480 × 480), класс.
+    fan_state: RadialState,
+    fan_corner: Corner,
+    fan_children: FanChildren,
+    fan_many: bool,
+    fan_capacity: usize,
+    fan_area: Vec2,
+    fan_class: Class,
+    /// Фокус клавиатуры вееру в первом кадре (`RADIAL_DEMO_FAN_FOCUS=1`).
+    fan_focus: bool,
     /// HUD автобоя видом «орбита из сот» (`RADIAL_DEMO_HUD_HEX=1`).
     hud_hex: bool,
     /// Вид док-панели (`RADIAL_DEMO_DOCK_VIEW=orbit|hexorbit|hexfield`).
@@ -249,6 +265,21 @@ impl App {
         if let Some(open) = env("RADIAL_DEMO_DOCK_OPEN") {
             dock_state.set_open(Some(RadialId::new(open.as_str())));
         }
+        let mut fan_state = RadialState::default();
+        fan_state.collapsed = flag("RADIAL_DEMO_COLLAPSED");
+        if let Some(open) = env("RADIAL_DEMO_FAN_OPEN") {
+            fan_state.open = Some(RadialId::new(format!("fan.{open}")).value());
+        }
+        fan_state.selected = Some(
+            RadialId::new(format!(
+                "fan.{}",
+                env("RADIAL_DEMO_FAN_SELECT")
+                    .as_deref()
+                    .unwrap_or("profiler")
+            ))
+            .value(),
+        );
+        let fan_kids = env("RADIAL_DEMO_FAN_KIDS");
         let mut hex_state = RadialState::default();
         hex_state.collapsed = flag("RADIAL_DEMO_COLLAPSED");
         if let Some(open) = env("RADIAL_DEMO_HEX_OPEN") {
@@ -289,6 +320,7 @@ impl App {
                 Some("hud") => Tab::Hud,
                 Some("hexorbit") => Tab::HexOrbit,
                 Some("hexfield") => Tab::HexField,
+                Some("fan") => Tab::Fan,
                 Some("popup") => Tab::Popup,
                 Some("dock") => Tab::Dock,
                 Some("host") => Tab::Host,
@@ -321,6 +353,27 @@ impl App {
             palette_state: RadialState::default(),
             dock_state,
             hex_state,
+            fan_state,
+            fan_corner: match env("RADIAL_DEMO_CORNER").as_deref() {
+                Some("tl") => Corner::TopLeft,
+                Some("tr") => Corner::TopRight,
+                Some("bl") => Corner::BottomLeft,
+                Some("br") => Corner::BottomRight,
+                _ => Corner::Auto,
+            },
+            fan_children: match fan_kids.as_deref() {
+                Some("row") => FanChildren::Row,
+                Some("auto") => FanChildren::Auto,
+                _ => FanChildren::Plates,
+            },
+            fan_many: fan_kids.as_deref() == Some("plates"),
+            fan_capacity: num("RADIAL_DEMO_FAN_CAPACITY", 7.0).clamp(3.0, 7.0) as usize,
+            fan_area: vec2(
+                num("RADIAL_DEMO_FAN_W", 480.0),
+                num("RADIAL_DEMO_FAN_H", 480.0),
+            ),
+            fan_class: Class::Full,
+            fan_focus: flag("RADIAL_DEMO_FAN_FOCUS"),
             hex_slots: flag("RADIAL_DEMO_SLOTS")
                 || perf.as_ref().is_some_and(Perf::wants_field_pan),
             hex_capacity: num("RADIAL_DEMO_HEX_CAPACITY", 12.0).clamp(1.0, 12.0) as usize,
@@ -419,6 +472,7 @@ impl App {
             Tab::Orbit => self.orbit_tab(ui),
             Tab::HexOrbit => self.hexorbit_tab(ui),
             Tab::HexField => self.hexfield_tab(ui),
+            Tab::Fan => self.fan_tab(ui),
             Tab::Hud => self.radar(ui),
             Tab::Popup => popup_help(ui),
             Tab::Dock => self.dock_tab(ui),
@@ -657,10 +711,38 @@ impl App {
                 ui.add(egui::Slider::new(&mut self.field_capacity, 1..=37).text("клеток"));
                 ui.end_row();
 
+                ui.label("Ёмкость веера");
+                ui.add(egui::Slider::new(&mut self.fan_capacity, 3..=7).text("ячеек"));
+                ui.end_row();
+
+                ui.label("Угол веера");
+                ui.horizontal_wrapped(|ui| {
+                    for (c, t) in [
+                        (Corner::TopLeft, "ЛВ"),
+                        (Corner::TopRight, "ПВ"),
+                        (Corner::BottomLeft, "ЛН"),
+                        (Corner::BottomRight, "ПН"),
+                        (Corner::Auto, "Auto"),
+                    ] {
+                        ui.radio_value(&mut self.fan_corner, c, t);
+                    }
+                });
+                ui.end_row();
+
+                ui.label("Дети веера");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.fan_children, FanChildren::Plates, "Плашки");
+                    ui.radio_value(&mut self.fan_children, FanChildren::Row, "Ряд");
+                    ui.radio_value(&mut self.fan_children, FanChildren::Auto, "Auto");
+                    ui.checkbox(&mut self.fan_many, "5 детей");
+                });
+                ui.end_row();
+
                 ui.label("Размер");
                 let class = match self.tab {
                     Tab::HexOrbit => self.hex_class,
                     Tab::HexField => self.field_class,
+                    Tab::Fan => self.fan_class,
                     _ => self.nav_class,
                 };
                 ui.add(
@@ -721,6 +803,7 @@ impl App {
                 self.dock_state = RadialState::default();
                 self.hex_state = RadialState::default();
                 self.field_state = RadialState::default();
+                self.fan_state = RadialState::default();
                 self.model = Model::new();
                 self.log.clear();
             }
@@ -794,6 +877,7 @@ impl App {
                 Tab::Orbit,
                 Tab::HexOrbit,
                 Tab::HexField,
+                Tab::Fan,
                 Tab::Hud,
                 Tab::Popup,
                 Tab::Dock,
@@ -955,6 +1039,63 @@ impl App {
         self.trace_hex("поле", &radial, &out, self.field_state.pan);
         self.log_events("поле", &radial, &out.events);
         self.apply_field(&out.events);
+    }
+
+    /// Веер в «сцене» вкладки (`show_in` в окне `fan_area`, по умолчанию
+    /// 480 × 480, как сцена макета): угол, дети, подписи, ёмкость, фильтр —
+    /// с пульта.
+    fn fan_tab(&mut self, ui: &mut Ui) {
+        let radial = self.model.fan(self.fan_many);
+        let action = self.last_action.map_or("—", Act::name);
+        ui.label(format!(
+            "Последнее действие: {action} · класс: {:?} · угол: {:?} · дети: {:?}",
+            self.fan_class, self.fan_corner, self.fan_children
+        ));
+        let avail = ui.available_rect_before_wrap();
+        let size = vec2(
+            self.fan_area.x.min(avail.width()),
+            self.fan_area.y.min(avail.height()),
+        );
+        let rect = Rect::from_min_size(avail.min + vec2(2.0, 2.0), size);
+        // Сцена — тон мира с тонкой рамкой (подложка веера читается на ней,
+        // как в макете).
+        let p = ui.painter();
+        p.rect(
+            rect,
+            CornerRadius::same(6),
+            ui.visuals().extreme_bg_color,
+            Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+            StrokeKind::Outside,
+        );
+        let hub = egui_radial::Hub::new()
+            .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
+            .badge(egui_radial::Badge::count(self.model.downloads.max(1)));
+        let view = Fan::new("fan")
+            .style(self.style())
+            .size(Size::Fit {
+                min: 160.0,
+                max: self.size_pt,
+            })
+            .corner(self.fan_corner)
+            .children(self.fan_children)
+            .labels(self.labels)
+            .capacity(self.fan_capacity)
+            .filter(&self.query)
+            .animate(self.animate)
+            .animation_speed(self.speed())
+            .shortcuts(self.shortcuts)
+            .request_focus(std::mem::take(&mut self.fan_focus))
+            .hub(hub);
+        let out = timed(&mut self.perf, || {
+            view.show_in(ui, rect, &radial, &mut self.fan_state)
+        });
+        self.fan_class = out.class;
+        self.log_events("веер", &radial, &out.events);
+        for e in &out.events {
+            if let RadialEvent::Action(a) = e {
+                self.last_action = Some(*a);
+            }
+        }
     }
 
     /// События сотового поля: как у орбиты из сот, свои id элементов и

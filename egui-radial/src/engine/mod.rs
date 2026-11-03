@@ -108,6 +108,8 @@ pub(crate) struct Engine {
     list_clip: Rect,
     /// Слой корня панели последнего кадра (цели мест и хаба).
     panel_layer: Option<LayerId>,
+    /// Прижим детей (веер: вся область вида, а не квадрат; `None` — квадрат).
+    kids_clamp: Option<Rect>,
 }
 
 impl Default for Engine {
@@ -127,6 +129,7 @@ impl Default for Engine {
             backdrop: Backdrop::default(),
             child_deco: ChildDeco::default(),
             folds: Vec::new(),
+            kids_clamp: None,
             chip_fx: present::ChipFx::default(),
             chip_keys: Vec::new(),
             list: None,
@@ -367,6 +370,17 @@ impl Engine {
         &self.backdrop
     }
 
+    /// Как появляются места последней раскладки (`Arrangement::fold`).
+    pub(crate) fn folds(&self) -> &[Fold] {
+        &self.folds
+    }
+
+    /// Область прижима детей (веер — вся область вида); `None` — квадрат
+    /// панели. Зовётся до [`Self::present`].
+    pub(crate) fn set_kids_clamp(&mut self, area: Option<Rect>) {
+        self.kids_clamp = area.filter(|r| r.is_finite() && r.is_positive());
+    }
+
     /// Декор детей раскрытого узла последней раскладки.
     pub(crate) fn child_deco(&self) -> &ChildDeco {
         &self.child_deco
@@ -450,6 +464,8 @@ impl Engine {
     /// по текущей раскладке; без выделений после первого кадра.
     pub(crate) fn present(&mut self, t: &Timing, square: Rect, hub_fades: bool) {
         let center = square.center();
+        // Дети прижимаются к своей области (веер), иначе — к квадрату.
+        let clamp = self.kids_clamp.unwrap_or(square);
         let n = self.frame.items.len().min(self.slots.len());
         let sh = &mut self.shown;
         sh.slots.clear();
@@ -508,7 +524,7 @@ impl Engine {
             for (j, &shape) in self.chip_shapes.iter().enumerate() {
                 let p = anim::stagger(t.chips, j, m, t.chip_per);
                 sh.chips
-                    .push(present::chip_pose(p, from, shape, square, t.chip_spring));
+                    .push(present::chip_pose(p, from, shape, clamp, t.chip_spring));
             }
         }
         // Уход и возврат по ключам (A2): по составу этого кадра против
@@ -529,7 +545,7 @@ impl Engine {
             t,
             self.list.is_some(),
             from,
-            square,
+            clamp,
             &self.chip_keys,
             &mut sh.chips,
             &mut sh.exits,

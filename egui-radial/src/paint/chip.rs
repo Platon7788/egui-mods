@@ -39,6 +39,7 @@ pub(super) fn paint_chips<A>(
 ) {
     let frame = sc.frame;
     let nodes = sc.radial.nodes_slice();
+    let (hub, row_shift) = fan_row(sc, engine);
     // Позы — общие с регистрацией (A1, `Engine::present`).
     for (pose, ch) in engine.presentation().chips.iter().zip(&frame.chips) {
         let data = nodes
@@ -61,6 +62,8 @@ pub(super) fn paint_chips<A>(
             hold: hold_of(sc.inp, key),
             live,
             label: more_label(ch.kind),
+            stack: row_shift,
+            hub,
         };
         chip(sc, *pose, ch.flags, cs, data);
     }
@@ -78,6 +81,8 @@ pub(super) fn paint_chips<A>(
             },
             // Ушедший «ещё…» — служебный id, данных нет.
             label: data.is_none().then_some(TEXT_KIDS_MORE),
+            stack: None,
+            hub,
         };
         chip(sc, pose, flags, cs, data);
     }
@@ -210,6 +215,8 @@ pub(super) fn paint_list<A>(
             hold: hold_of(sc.inp, key),
             live,
             label: more_label(ch.kind),
+            stack: None,
+            hub: Pos2::ZERO,
         };
         let row = RowPaint {
             rect,
@@ -487,6 +494,10 @@ struct ChipState {
     live: Live,
     /// Своя подпись вместо данных ребёнка (чип «ещё…» детей, R-C4).
     label: Option<&'static str>,
+    /// Ряд детей веера: сдвиг столбца «значок над подписью» вдоль оси
+    /// (`None` — только значки) и хаб (начало осей).
+    stack: Option<f32>,
+    hub: Pos2,
 }
 
 /// Значение кольца данных: индикатор — его доля, иначе прогресс.
@@ -527,6 +538,17 @@ fn chip<A>(
 ) {
     let (st, k, tc) = (sc.st, sc.k, sc.tc);
     let (hot, focused) = (cs.hot, cs.focused);
+    // Дети веера: плашки (скошенный прямоугольник, 8 вершин) — художник
+    // скошенных чипов сот; ряд (четырёхугольник) — свой.
+    if let Shape::Poly(p) = pose.shape {
+        if p.points().len() == 8 {
+            let r = p.bounds();
+            chamfer_chip(sc, pose, (r, Vec2::splat(plate_cut(&p))), f, cs, data);
+        } else {
+            kid_quad(sc, pose, &p, f, cs, data);
+        }
+        return;
+    }
     if let Shape::Chamfer { rect, cut } = pose.shape {
         chamfer_chip(sc, pose, (rect, cut), f, cs, data);
         return;
@@ -790,6 +812,7 @@ fn chamfer_place(rect: Rect, cut: Vec2, u: f32, parts: &Parts, size_pt: f32) -> 
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
 /// Части содержимого ребёнка `d` при масштабе панели `k` и позы `scale`
 /// (кегль `size_pt`, высота чипа `h`).
 fn chamfer_parts<A>(
@@ -800,6 +823,7 @@ fn chamfer_parts<A>(
     h: f32,
     d: Option<&NodeData<'_, A>>,
     size_pt: f32,
+    fan: bool,
 ) -> Parts {
     let u = k * scale;
     let kind = d.map(|d| d.kind());
@@ -821,9 +845,14 @@ fn chamfer_parts<A>(
         _ if stepper => 0.0,
         _ => width(d.map_or("", |d| d.label())),
     };
-    let badge = d
-        .and_then(|d| d.badge())
-        .map(|b| super::text::badge_half(tc, painter, b, u));
+    let badge = d.and_then(|d| d.badge()).map(|b| {
+        if fan {
+            // Веер: прямоугольный бейдж (макет v7) с полем 1.
+            super::fan::badge_size(tc, painter, b, u) * 0.5 + Vec2::splat(u)
+        } else {
+            super::text::badge_half(tc, painter, b, u)
+        }
+    });
     Parts {
         lead,
         text_w,
@@ -850,7 +879,7 @@ pub(super) fn chamfer_chip_width<A>(
     let h = st.chip_h;
     let cut = geom::chamfer_cut(h);
     let size_pt = chip_font(k);
-    let parts = chamfer_parts(tc, painter, st, (k, 1.0), h, Some(d), size_pt);
+    let parts = chamfer_parts(tc, painter, st, (k, 1.0), h, Some(d), size_pt, false);
     let (ml, mr) = chamfer_margins(h, cut, k, &parts, size_pt);
     (ml + parts.text_w + mr).ceil()
 }
@@ -1047,7 +1076,8 @@ fn chamfer_chip<A>(
     );
     let size_pt = (chip_font(sc.k) * pose.scale * 2.0).round() * 0.5;
     let ks = (sc.k, pose.scale);
-    let parts = chamfer_parts(tc, sc.painter, st, ks, rect.height(), data, size_pt);
+    let fan = matches!(sc.inp.view, crate::view::ViewKind::Fan(_));
+    let parts = chamfer_parts(tc, sc.painter, st, ks, rect.height(), data, size_pt, fan);
     let pl = chamfer_place(rect, cut, u, &parts, size_pt);
     let fg = mul(ink.icon, a);
     let kind = data.map(|d| d.kind());
@@ -1131,6 +1161,204 @@ fn chamfer_chip<A>(
         // Бейдж — внутри формы у верхнего правого угла (с учётом среза),
         // кольцо-вырез — цветом заливки чипа (на контур бейдж не садится).
         let ub = u * live::bump_scale(cs.live.bump, super::BUMP_AMP);
-        super::text::badge_ringed(tc, sc.painter, at, b, st, ub, a, bg.to_opaque());
+        if fan {
+            let size = super::fan::badge_size(tc, sc.painter, b, u);
+            let r = Rect::from_center_size(at, size);
+            super::fan::rect_badge(tc, sc.painter, st, r, b, u, a);
+        } else {
+            super::text::badge_ringed(tc, sc.painter, at, b, st, ub, a, bg.to_opaque());
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Дети веера (ряд и плашки)
+// ---------------------------------------------------------------------------
+
+/// Срез плашки веера (скошенный прямоугольник из 8 вершин): половина
+/// разницы ширины формы и её верхней стороны.
+fn plate_cut(p: &geom::Poly) -> f32 {
+    let r = p.bounds();
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for q in p.points().iter().filter(|q| (q.y - r.top()).abs() < 1e-3) {
+        lo = lo.min(q.x);
+        hi = hi.max(q.x);
+    }
+    let c = 0.5 * (r.width() - (hi - lo));
+    if c.is_finite() { c.max(0.0) } else { 0.0 }
+}
+
+/// Ряд детей веера: хаб (начало осей) и общий для ряда сдвиг столбца
+/// «значок над подписью» (подписи помещаются у всех детей ряда; `None` —
+/// только значки, R-F7). Не ряд — `None`.
+fn fan_row<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine) -> (Pos2, Option<f32>) {
+    let hub = match engine.decor().hub {
+        Shape::Poly(p) => p.centroid(),
+        s => s.bounds().center(),
+    };
+    if engine.child_deco().mode != crate::arrange::ChildMode::Row {
+        return (hub, None);
+    }
+    let nodes = sc.radial.nodes_slice();
+    let size = super::FAN_KID_FONT * sc.k;
+    let mut forms: smallvec::SmallVec<[(geom::Poly, Pos2, Vec2, f32); 8]> =
+        smallvec::SmallVec::new();
+    for (shape, ch) in engine.chip_shapes().iter().zip(&sc.frame.chips) {
+        let Shape::Poly(p) = *shape else {
+            return (hub, None);
+        };
+        let Some(inner) = geom::poly_inset(&p, 2.0) else {
+            return (hub, None);
+        };
+        let label = more_label(ch.kind).unwrap_or_else(|| {
+            nodes
+                .get(ch.node_index)
+                .and_then(|nd| nd.children().get(ch.child_index))
+                .map_or("", |c| c.data().label())
+        });
+        let c = p.centroid();
+        let w = super::fan::text_w(sc.tc, sc.painter, label, size);
+        forms.push((inner, c, (c - hub).normalized(), w));
+    }
+    // Подпись под значком — у всего ряда или ни у кого (макет `rowStack`).
+    (hub, super::fan::stack_shift(&forms, sc.st.icon_size, sc.k))
+}
+
+/// Ребёнок ряда веера — четырёхугольник (макет v7): заливка `node_bg`
+/// (наведение — `node_bg_hover`), контур или фокус 1 px внутри, прогресс
+/// (доля индикатора, удержание) по периметру; значок, подпись под ним (если
+/// помещается у всего ряда), у шага — значение, у переключателя — отметка,
+/// бейдж у внешнего угла. Состояния — только цветом внутри формы (B1).
+fn kid_quad<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    pose: Pose,
+    p: &geom::Poly,
+    f: Flags,
+    cs: ChipState,
+    data: Option<&NodeData<'_, A>>,
+) {
+    if !pose.shown() {
+        return;
+    }
+    let (st, tc, k) = (sc.st, sc.tc, sc.k);
+    let bg_a = pose.chip_alpha() * sc.fade;
+    let a = bg_a * if f.dimmed { DIM } else { 1.0 };
+    let ink = compose(
+        st,
+        Marks {
+            selected: f.selected,
+            matched: f.matched && !f.dimmed,
+            focused: cs.focused,
+            hovered: cs.hot,
+            enabled: f.enabled,
+            checked: f.checked == Some(true),
+            progress: cs.live.ring,
+        },
+    );
+    let bg = if cs.hot { st.node_bg_hover } else { st.node_bg };
+    let bg = mul(
+        bg,
+        st.fill_opacity * bg_a * if f.enabled { 1.0 } else { NODE_DISABLED_BG },
+    );
+    let feather = 1.0 / sc.painter.pixels_per_point().max(0.1);
+    {
+        let mut am = sc.arcs.borrow_mut();
+        let ArcMeshes {
+            path, meshes, next, ..
+        } = &mut *am;
+        let i = *next;
+        *next += 1;
+        if let Some(mesh) = super::hex::pool_mesh(meshes, i) {
+            let pts = p.points();
+            super::poly::fill_convex(mesh, pts, bg, feather, u32::MAX);
+            let line = ink.focus.map_or(mul(ink.border, a), |c| mul(c, bg_a));
+            super::poly::outline_inside(mesh, pts, 1.0, line, feather);
+            let prog = match (cs.hold, cs.live.ring) {
+                (Some(h), _) => Some((h, mul(st.fg_hover, a))),
+                (None, Some(v)) => Some((v, mul(ink.progress, a))),
+                (None, None) => None,
+            };
+            if let Some((v, col)) = prog {
+                let start = super::fan::outer_edge(p, cs.hub);
+                let w = super::poly::PROGRESS_W;
+                super::poly::perimeter_progress(path, mesh, p, start, v, w, col, feather);
+            }
+        }
+        super::hex::flush_mesh(sc.painter, meshes, i);
+    }
+    let c = p.centroid();
+    let dir = (c - cs.hub).normalized();
+    let ich = st.icon_size * pose.scale;
+    let (ic, lc) = match cs.stack {
+        Some(d) => {
+            let b = c + dir * d;
+            (
+                b - Vec2::new(0.0, 6.0 * k),
+                Some(b + Vec2::new(0.0, 10.0 * k)),
+            )
+        }
+        None => (c, None),
+    };
+    let fg = mul(ink.icon, a);
+    let kind = data.map(|d| d.kind());
+    match (kind, data) {
+        (Some(&NodeKind::Stepper { value, step, .. }), _) => {
+            let rr = 0.4 * p.bounds().size().min_elem();
+            let dim = mul(st.fg_dim, a);
+            super::text::stepper_face(tc, sc.painter, ic, rr, (value, step), k, (fg, dim), 1.0);
+        }
+        (_, Some(d)) => {
+            if let Some(g) = super::text::icon_galley(tc, sc.painter, d.glyph(), d.label(), ich) {
+                super::text::icon_ink_galley(sc.painter, ic, g, fg);
+            }
+            if let Some(&NodeKind::Toggle { on }) = kind {
+                let at = ic + Vec2::new(0.0, 0.5 * ich + 4.0 * k);
+                toggle_mark(sc.painter, at, 2.5 * k, on, st, a);
+            }
+        }
+        (_, None) => {
+            for dx in [-5.0, 0.0, 5.0] {
+                sc.painter
+                    .circle_filled(ic + Vec2::new(dx * k, 0.0), 1.5 * k, fg);
+            }
+        }
+    }
+    if let Some(lc) = lc {
+        let label = cs.label.or(data.map(|d| d.label())).unwrap_or("");
+        let col = mul(if f.enabled { st.fg } else { st.fg_disabled }, a);
+        let size = super::FAN_KID_FONT * k;
+        text(
+            tc,
+            sc.painter,
+            lc,
+            Align2::CENTER_CENTER,
+            label,
+            size,
+            None,
+            col,
+            f32::INFINITY,
+        );
+    }
+    if let Some(b) = data.and_then(|d| d.badge()) {
+        let size = super::fan::badge_size(tc, sc.painter, b, k);
+        let corner = p
+            .points()
+            .iter()
+            .enumerate()
+            .max_by(|x, y| {
+                (*x.1 - cs.hub)
+                    .length_sq()
+                    .total_cmp(&(*y.1 - cs.hub).length_sq())
+            })
+            .map_or(0, |(i, _)| i);
+        let mut avoid = Rect::from_center_size(ic, Vec2::splat(ich));
+        if let Some(lc) = lc {
+            let label = cs.label.or(data.map(|d| d.label())).unwrap_or("");
+            let w = super::fan::text_w(tc, sc.painter, label, super::FAN_KID_FONT * k);
+            avoid = avoid.union(Rect::from_center_size(lc, Vec2::new(w, 13.0 * k)));
+        }
+        if let Some(r) = crate::arrange::badge_box(p, corner, size, avoid) {
+            super::fan::rect_badge(tc, sc.painter, st, r, b, k, a);
+        }
     }
 }

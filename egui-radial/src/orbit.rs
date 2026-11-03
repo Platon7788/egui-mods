@@ -71,6 +71,7 @@ impl<'a> View<'a> for Orbit<'a> {
             pan: false,
             lens: false,
             parallax: false,
+            corner: crate::fan::Corner::Auto,
         }
     }
 }

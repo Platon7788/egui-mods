@@ -33,7 +33,13 @@
 //! `RADIAL_DEMO_SLOTS=1`, `RADIAL_DEMO_PAN=1` (тяга поля), `RADIAL_DEMO_HEX_PAN=x,y`
 //! (начальный сдвиг поля, pt при 480), `RADIAL_DEMO_LENS=0`, `RADIAL_DEMO_PARALLAX=0`,
 //! `RADIAL_DEMO_HUD_HEX=1` (автобой над радаром — `HexOrbit`),
-//! `RADIAL_DEMO_DOCK_VIEW=hexorbit|hexfield` (вид узкой док-панели).
+//! `RADIAL_DEMO_DOCK_VIEW=hexorbit|hexfield` (вид узкой док-панели). Веер:
+//! `RADIAL_DEMO_TAB=fan`, `RADIAL_DEMO_CORNER=tl|tr|bl|br|auto`,
+//! `RADIAL_DEMO_FAN_KIDS=row|plates|auto` (вид детей; `plates` — у профайлера
+//! 5 детей, иначе 3), `RADIAL_DEMO_FAN_OPEN=<id>` / `RADIAL_DEMO_FAN_SELECT=<id>`
+//! (`profiler`, `overview`, …), `RADIAL_DEMO_FAN_CAPACITY=<3..7>`,
+//! `RADIAL_DEMO_FAN_W` / `RADIAL_DEMO_FAN_H` (окно сцены, по умолчанию 480 × 480),
+//! `RADIAL_DEMO_FAN_FOCUS=1` (фокус клавиатуры вееру в первом кадре).
 //!
 //! Приёмка (Task 19): `RADIAL_DEMO_TRACE=<файл>` — покадровый журнал
 //! (`pointer_over`, `is_pointer_over_egui`, фокус, счётчики мира, события),

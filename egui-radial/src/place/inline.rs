@@ -46,7 +46,14 @@ pub(crate) fn show_in<'a, V: View<'a>, A: Clone>(
     let instance = ui.scope_id().with_salt(core.salt);
     let d = core.size.diameter(rect.size());
     let square = place_square(rect, d, core.align);
-    let place = Place::inline(core, square, window_in_layer(ui));
+    let place = Place {
+        area: if rect.is_finite() && rect.is_positive() {
+            rect
+        } else {
+            square
+        },
+        ..Place::inline(core, square, window_in_layer(ui))
+    };
     panel(core, v.opts(), ui, instance, &place, radial, state).0
 }
 

@@ -425,6 +425,101 @@ impl Model {
         r
     }
 
+    /// Веер (модель макета v7): обзор, поиск, слои, профайлер с детьми и
+    /// индикатором, закладки, загрузки с бейджем, ещё два узла — «Ещё» на
+    /// седьмой ячейке. `many` — у профайлера 5 детей (иначе 3).
+    pub fn fan(&self, many: bool) -> Radial<'static, Act> {
+        use egui_icons::icons::{ICON_HOME, ICON_MONITOR_HEART, ICON_VIEW_QUILT, ICON_WATER_DROP};
+        let leaks = Child::new("Утечки", Act::Leaks)
+            .id("fan.prof.leaks")
+            .glyph(glyph(ICON_WATER_DROP));
+        let leaks = if self.leaks_warn {
+            leaks.badge(Badge::warning())
+        } else {
+            leaks
+        };
+        let mut profiler = Node::new("Профайлер", Act::Profiler)
+            .id("fan.profiler")
+            .glyph(glyph(ICON_MONITOR_HEART))
+            .progress(self.profiler)
+            .hint("Захват идёт")
+            .child(
+                Child::new("Кадры", Act::Journal)
+                    .id("fan.prof.frames")
+                    .glyph(glyph(ICON_VIEW_QUILT))
+                    .badge(Badge::count(60)),
+            )
+            .child(
+                Child::new("Память", Act::Heaps)
+                    .id("fan.prof.memory")
+                    .glyph(glyph(ICON_MEMORY))
+                    .progress(0.62)
+                    .hint("индикатор 62 %"),
+            )
+            .child(leaks);
+        if many {
+            profiler = profiler
+                .child(
+                    Child::new("Стеки", Act::Stacks)
+                        .id("fan.prof.stacks")
+                        .glyph(glyph(ICON_STACKS)),
+                )
+                .child(
+                    Child::new("Снимки", Act::Snapshots)
+                        .id("fan.prof.snap")
+                        .glyph(glyph(ICON_ANALYTICS)),
+                );
+        }
+        let downloads = Node::new("Загрузки", Act::Downloads)
+            .id("fan.downloads")
+            .glyph(glyph(ICON_DOWNLOAD))
+            .hint("Файлы в очереди");
+        let downloads = if self.downloads > 0 {
+            downloads.badge(Badge::count(self.downloads))
+        } else {
+            downloads
+        };
+        Radial::new()
+            .node(
+                Node::new("Обзор", Act::Overview)
+                    .id("fan.overview")
+                    .glyph(glyph(ICON_HOME))
+                    .hint("Сводка сессии")
+                    .child(Child::new("Сводка", Act::Summary).id("fan.overview.sum"))
+                    .child(Child::new("Журнал", Act::Journal).id("fan.overview.log")),
+            )
+            .node(
+                Node::new("Поиск", Act::Search)
+                    .id("fan.search")
+                    .glyph(glyph(ICON_SEARCH))
+                    .hint("По проекту"),
+            )
+            .node(
+                Node::new("Слои", Act::Layers)
+                    .id("fan.layers")
+                    .glyph(glyph(ICON_LAYERS)),
+            )
+            .node(profiler)
+            .node(
+                Node::new("Закладки", Act::Bookmarks)
+                    .id("fan.bookmarks")
+                    .glyph(glyph(ICON_BOOKMARK)),
+            )
+            .node(downloads)
+            .node(
+                Node::new("Карта", Act::Map)
+                    .id("fan.map")
+                    .glyph(glyph(ICON_MAP)),
+            )
+            .node(
+                Node::new("Отладка", Act::Debug)
+                    .id("fan.debug")
+                    .glyph(glyph(ICON_BUG_REPORT))
+                    .enabled(false)
+                    .hint("Нет процесса"),
+            )
+    }
+
     /// Сотовое поле: 24 узла от центра — с детьми (в том числе в кольце 2),
     /// бейджем, прогрессом, переключатель, шаг, выключенный; узлы,
     /// добавленные в свободные слоты, — в конце (позицию ставит

@@ -24,6 +24,7 @@
 mod anim;
 mod arrange;
 mod engine;
+mod fan;
 mod geom;
 mod hexfield;
 mod hexorbit;
@@ -37,6 +38,7 @@ pub mod style;
 mod view;
 
 pub use engine::events::{RadialEvent, RadialOutput};
+pub use fan::{Corner, Fan, FanChildren};
 pub use geom::Class;
 pub use hexfield::HexField;
 pub use hexorbit::HexOrbit;

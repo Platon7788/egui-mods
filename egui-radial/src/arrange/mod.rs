@@ -21,7 +21,10 @@ use crate::style::RadialStyle;
 mod fan;
 mod hex;
 
-pub(crate) use fan::{FanChildren, fan_arrangement};
+pub use fan::FanChildren;
+pub(crate) use fan::{
+    FanFrame, badge_box, cell_badge, cell_drawn, fan_arrangement, fan_fit, fan_frame,
+};
 pub(crate) use hex::{
     FieldFx, HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HexFieldArrangement, HexOrbitArrangement,
     LENS_SECS, PAN_SECS, Picture, clamp_pan, field_activation, filter_pan, pan_offset, picture,
@@ -156,11 +159,8 @@ pub(crate) struct Decor {
 /// её не читают.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Quadrant {
-    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4–6"))]
     TopLeft,
-    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4–6"))]
     TopRight,
-    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4–6"))]
     BottomLeft,
     /// Умолчание (`Corner::Auto` без подсказки — правый нижний угол, R-F4).
     #[default]

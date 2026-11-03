@@ -43,9 +43,13 @@
 //! состояние рисуется в том же кадре.
 
 mod chip;
+mod fan;
 mod hex;
+mod poly;
 mod status;
 mod text;
+
+pub(crate) use fan::FAN_LABEL_FONT as FAN_KID_FONT;
 
 use egui::emath::easing;
 use egui::epaint::{CircleShape, PathShape};
@@ -137,6 +141,8 @@ pub(crate) struct PaintMemory {
     arcs: ArcMeshes,
     /// Меш затухания краёв списка `Tiny` (пул на один меш, B3).
     fade: Vec<std::sync::Arc<egui::epaint::Mesh>>,
+    /// Веер: путь тесселятора и пул мешей (R15).
+    fan: fan::FanPaint,
 }
 
 /// Вход рисования.
@@ -182,6 +188,9 @@ pub(crate) struct PaintInput<'s, 'h> {
     /// Сдвиг поля сот (`RadialState::pan`, приведённый) — ноль: строка
     /// состояния без столкновения возвращается вниз (B3).
     pub(crate) pan_rest: bool,
+    /// Веер кадра (`ViewKind::Fan`): размеры, ориентация, число ячеек —
+    /// нарисованные ячейки и бейджи считаются по нему.
+    pub(crate) fan: Option<crate::arrange::FanFrame>,
 }
 
 /// Кэш текстов кадра для измерения (волна 5): размещение берёт кэш
@@ -213,6 +222,13 @@ pub(crate) fn chamfer_chip_width<A>(
     d: &NodeData<'_, A>,
 ) -> f32 {
     chip::chamfer_chip_width(texts, painter, st, scale_of(diameter), d)
+}
+
+/// Ширина текста `s` кеглем `size` (кэш галлей `texts`): имя ребёнка веера
+/// для правила подписей ряда (R-F7).
+#[must_use]
+pub(crate) fn text_width(texts: &Texts, painter: &Painter, s: &str, size: f32) -> f32 {
+    fan::text_w(texts, painter, s, size)
 }
 
 /// Радиус подложки площади: вписанный круг квадрата (под ним кольцо, подписи
@@ -582,7 +598,11 @@ pub(crate) fn paint<A>(
         radial,
         tc: &tc,
         center: inp.square.center(),
-        k: scale_of(inp.square.width()),
+        // Веер — свой масштаб текстов и значков (`s`, макет: кегли не
+        // мельчают с подгонкой `k`).
+        k: inp
+            .fan
+            .map_or_else(|| scale_of(inp.square.width()), |f| f.d.s),
         fade: if inp.enabled { 1.0 } else { PANEL_DISABLED },
         arcs: &arcs,
     };
@@ -602,8 +622,7 @@ pub(crate) fn paint<A>(
             paint_nodes(ctx, &sc, &mut mem.live, lt);
         }
         ViewKind::Orbit => {}
-        // Рисование веера — Task 5.
-        ViewKind::Fan(_) => {}
+        ViewKind::Fan(_) => fan::paint_fan(ctx, &sc, engine, &mut mem.live, &mut mem.fan, lt, t),
     }
     if let Shape::Circle { c, r } = engine.decor().hub
         && inp.view == ViewKind::Orbit
@@ -629,11 +648,20 @@ pub(crate) fn paint<A>(
             }
             // Список свёрнутой панели не рисуется.
             (Some(_), _) => {}
+            (None, _) if matches!(inp.view, ViewKind::Fan(_)) => {
+                // Дети веера — значки 14 (макет), не значки ячеек.
+                let mut kst = sc.st.clone();
+                kst.icon_size = fan::FAN_KID_ICON * sc.k;
+                let ksc = Scene { st: &kst, ..sc };
+                chip::paint_chips(ctx, &ksc, engine, &mut mem.live, lt);
+            }
             (None, _) => chip::paint_chips(ctx, &sc, engine, &mut mem.live, lt),
         }
         // У `HexOrbit` строки состояния нет: название и подсказка — в
         // карточке хаба (R2).
-        if !sc.frame.collapsed && t.expand > 0.0 && !hexorbit {
+        // У веера — карточка в выемке или своя строка (`fan::paint_fan`).
+        let fan_view = matches!(inp.view, ViewKind::Fan(_));
+        if !sc.frame.collapsed && t.expand > 0.0 && !hexorbit && !fan_view {
             // Список — в своём слое, строку состояния он не закрывает.
             let chips = if engine.list().is_some() {
                 &[][..]
