@@ -19,7 +19,12 @@
 //! `RadialState::pan` и `RadialState::slots` (в том числе мусорными: NaN,
 //! бесконечности, 1e30, чужие и несуществующие id, длинный вектор); прогон
 //! обязан показать лупу (указатель над клеткой поля с включённой лупой) и
-//! тягу (сдвиг поля при зажатой кнопке) хотя бы в 0,5 % кадров.
+//! тягу (сдвиг поля при зажатой кнопке) хотя бы в 0,5 % кадров. Восьмая
+//! панель (этап 3) — `Fan::show_hud` в рамке окна со случайными `corner`,
+//! `children`, `movable`, закреплением, размером, рамкой и мусорным
+//! `placement` (в билдере и в сохранённом состоянии); генератор ввода умеет
+//! брать хаб веера и тянуть его; прогон обязан показать веер с рядом детей,
+//! с плашками и тягу хаба (событие `Moved`) хотя бы в 0,5 % кадров каждого.
 //!
 //! Проверки каждого кадра: нет паники; у каждой нарисованной фигуры все
 //! координаты, радиусы и толщины конечны; границы узлов AccessKit конечны;
@@ -48,8 +53,9 @@ use egui::{
     pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Badge, Child, Class, Focus, Glyph, HexField, HexOrbit, Host, Hub, Labels, Node, Orbit,
-    Pinning, Placement, Radial, RadialEvent, RadialState, Selection, Size,
+    Anchor, Badge, Child, Class, Corner, Fan, FanChildren, Focus, Glyph, HexField, HexOrbit, Host,
+    Hub, Labels, Node, Orbit, Pinning, Placement, Radial, RadialEvent, RadialState, Selection,
+    Size,
 };
 use egui_test_rig::{Rig, ev};
 
@@ -464,6 +470,76 @@ struct HexCfg {
     parallax: bool,
 }
 
+/// Настройки веера (меняются редко).
+#[derive(Clone, Copy)]
+struct FanCfg {
+    corner: Corner,
+    children: FanChildren,
+    /// Мусорное или обычное начальное положение в билдере.
+    placement: Option<Placement>,
+    anchor: Option<Pos2>,
+    /// Обычные размер и ёмкость (иначе — враждебные из настроек HUD).
+    sane: Option<(f32, usize)>,
+}
+
+fn fan_cfg(r: &Rng) -> FanCfg {
+    FanCfg {
+        corner: r.pick(&[
+            Corner::Auto,
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ]),
+        children: r.pick(&[FanChildren::Plates, FanChildren::Row, FanChildren::Auto]),
+        placement: match r.below(5) {
+            0 => Some(Placement::Floating {
+                frac: vec2(f32::NAN, 1e30),
+                offset: vec2(f32::INFINITY, -1e9),
+            }),
+            1 => Some(Placement::Pinned {
+                anchor: Anchor::TopLeft,
+                margin: f32::NAN,
+            }),
+            2 => Some(Placement::Floating {
+                frac: vec2(r.f32_in(0.0, 1.0), r.f32_in(0.0, 1.0)),
+                offset: vec2(0.0, 0.0),
+            }),
+            _ => None,
+        },
+        sane: r
+            .chance(0.7)
+            .then(|| (r.pick(&[480.0, 360.0, 304.0, 240.0]), 3 + r.below(5))),
+        anchor: r.chance(0.5).then(|| {
+            pos2(
+                r.pick(&[150.0, f32::NAN, 800.0, -1e9]),
+                r.pick(&[150.0, 400.0]),
+            )
+        }),
+    }
+}
+
+/// Мусор в сохранённом положении, странице и свёрнутости (как из старого
+/// файла настроек).
+fn garbage_state(st: &mut RadialState, r: &Rng) {
+    match r.below(4) {
+        0 => {
+            st.placement = Some(Placement::Floating {
+                frac: vec2(f32::NAN, 1e30),
+                offset: vec2(f32::INFINITY, 0.0),
+            });
+        }
+        1 => {
+            st.placement = Some(Placement::Pinned {
+                anchor: Anchor::BottomRight,
+                margin: f32::NAN,
+            });
+        }
+        2 => st.set_page(usize::MAX),
+        _ => st.collapsed = !st.collapsed,
+    }
+}
+
 fn hex_cfg(r: &Rng) -> HexCfg {
     HexCfg {
         pan: r.chance(0.7),
@@ -541,6 +617,14 @@ struct App {
     /// `Full`) и с тягой (сдвиг поля при зажатой кнопке).
     lens_frames: Cell<usize>,
     pan_frames: Cell<usize>,
+    /// Восьмая панель — `Fan::show_hud`: состояние, настройки, хаб по
+    /// прошлому кадру (куда целить нажатие) и счётчики покрытия.
+    fan_state: RefCell<RadialState>,
+    fan_cfg: Cell<FanCfg>,
+    fan_hub: Cell<Pos2>,
+    fan_row_frames: Cell<usize>,
+    fan_plate_frames: Cell<usize>,
+    fan_moved_frames: Cell<usize>,
 }
 
 const SALTS: [&str; 4] = ["stress-show", "stress-in", "stress-hud", "stress-pop"];
@@ -568,6 +652,12 @@ impl App {
             primary_down: Cell::new(false),
             lens_frames: Cell::new(0),
             pan_frames: Cell::new(0),
+            fan_state: RefCell::default(),
+            fan_cfg: Cell::new(fan_cfg(&Rng::new(seed ^ 11))),
+            fan_hub: Cell::new(pos2(150.0, 150.0)),
+            fan_row_frames: Cell::new(0),
+            fan_plate_frames: Cell::new(0),
+            fan_moved_frames: Cell::new(0),
         }
     }
 
@@ -716,23 +806,30 @@ impl App {
         }
         if r.chance(0.005) {
             // Мусор в сохранённом состоянии (как из старого файла настроек).
-            let mut st = self.states[r.below(4)].borrow_mut();
-            match r.below(4) {
-                0 => {
-                    st.placement = Some(Placement::Floating {
-                        frac: vec2(f32::NAN, 1e30),
-                        offset: vec2(f32::INFINITY, 0.0),
-                    });
-                }
-                1 => {
-                    st.placement = Some(Placement::Pinned {
-                        anchor: Anchor::BottomRight,
-                        margin: f32::NAN,
-                    });
-                }
-                2 => st.set_page(usize::MAX),
-                _ => st.collapsed = !st.collapsed,
-            }
+            garbage_state(&mut self.states[r.below(4)].borrow_mut(), r);
+        }
+        if r.chance(0.01) {
+            self.fan_cfg.set(fan_cfg(r));
+        }
+        if r.chance(0.003) {
+            garbage_state(&mut self.fan_state.borrow_mut(), r);
+        }
+        if r.chance(0.2) {
+            // Раскрыть у веера узел с детьми (ряд или плашки) или закрыть.
+            let specs = self.specs.borrow();
+            let open = specs
+                .iter()
+                .filter(|s| {
+                    !s.children.is_empty()
+                        && s.visible
+                        && s.enabled
+                        && s.id.is_some()
+                        && s.children.iter().any(|c| c.visible)
+                })
+                .nth(r.below(3))
+                .and_then(|s| s.id)
+                .map(|id| egui_radial::RadialId::new(("n", id)));
+            self.fan_state.borrow_mut().set_open(open);
         }
     }
 
@@ -845,6 +942,91 @@ impl App {
         }
         drop(st);
         handle(out.events, out.used_rect, false);
+
+        // Восьмая: `Fan::show_hud` (рамка, перенос, закрепление, мусорное
+        // положение — в билдере и в состоянии).
+        let fc = self.fan_cfg.get();
+        let pinning = match self.pinning.get() {
+            0 => Pinning::Off,
+            1 => Pinning::snap(),
+            _ => Pinning::Grid { step: 25.0 },
+        };
+        let mut view = common!(
+            Fan::new("stress-fan")
+                .corner(fc.corner)
+                .children(fc.children),
+            &cfgs[2]
+        )
+        .host(self.host.get())
+        .movable(self.movable.get())
+        .pinning(pinning);
+        if let Some((side, cap)) = fc.sane {
+            view = view.size(Size::Fixed(side)).capacity(cap);
+        }
+        if let Some(p) = fc.placement {
+            view = view.placement(p);
+        }
+        if let Some(a) = fc.anchor {
+            view = view.anchor(a);
+        }
+        let mut st = self.fan_state.borrow_mut();
+        let out = view.show_hud(&ctx, Id::unique("stress-fan-hud"), &radial, &mut st);
+        // Покрытие: раскрыта ячейка с видимыми детьми при ряде или плашках
+        // (Auto засчитывается в оба: вид выбирает раскладка по месту).
+        let open = st.open;
+        // Куда целить нажатие на хаб: свёрнутый — центр его рамки, раскрытый
+        // — угол квадрата в 38·k от вершины, ближайший к прошлому хабу
+        // (при тяге хаб идёт за указателем, ориентацию выбирает веер).
+        let u = out.used_rect;
+        if u.is_finite() && u != Rect::NOTHING {
+            if st.collapsed || out.class == Class::Hub {
+                self.fan_hub.set(u.center());
+            } else {
+                let k = u.width() / 303.961_3;
+                let (dx, dy) = (38.0 * k, 38.0 * k);
+                let prev = self.fan_hub.get();
+                let best = [
+                    pos2(u.min.x + dx, u.min.y + dy),
+                    pos2(u.max.x - dx, u.min.y + dy),
+                    pos2(u.min.x + dx, u.max.y - dy),
+                    pos2(u.max.x - dx, u.max.y - dy),
+                ]
+                .into_iter()
+                .min_by(|a, b| a.distance(prev).total_cmp(&b.distance(prev)));
+                if let Some(b) = best.filter(|b| fin(*b)) {
+                    self.fan_hub.set(b);
+                }
+            }
+        }
+        let kids = out.class == Class::Full
+            && open.is_some()
+            && self.specs.borrow().iter().any(|s| {
+                s.visible
+                    && s.enabled
+                    && s.id.is_some_and(|id| {
+                        open == Some(egui_radial::RadialId::new(("n", id)).value())
+                    })
+                    && s.children.iter().any(|c| c.visible)
+            });
+        drop(st);
+        if kids {
+            if matches!(fc.children, FanChildren::Row | FanChildren::Auto) {
+                self.fan_row_frames.set(self.fan_row_frames.get() + 1);
+            }
+            if matches!(fc.children, FanChildren::Plates | FanChildren::Auto) {
+                self.fan_plate_frames.set(self.fan_plate_frames.get() + 1);
+            }
+        }
+        for e in &out.events {
+            if let RadialEvent::Moved(p) = e {
+                if fin(*p) {
+                    self.fan_hub.set(*p);
+                }
+                self.fan_moved_frames.set(self.fan_moved_frames.get() + 1);
+                break;
+            }
+        }
+        handle(out.events, out.used_rect, false);
     }
 }
 
@@ -948,6 +1130,7 @@ fn run(seed: u64, frames: usize) {
     let pos = Cell::new(pos2(300.0, 300.0));
     let down = Cell::new([false; 2]);
     let mut ak: Vec<NodeId> = Vec::new();
+    let mut grab = 0u8;
     let warm = frames / 5;
     let sample_every = (frames / 200).max(1);
     let mut samples: Vec<(usize, i64)> = Vec::new();
@@ -961,7 +1144,45 @@ fn run(seed: u64, frames: usize) {
         if r.chance(0.003) {
             rig.set_focused(r.chance(0.5));
         }
-        let evs = events(&r, &pos, &down, &ak);
+        let mut evs = events(&r, &pos, &down, &ak);
+        // Жест тяги хаба веера: нажатие на хабе прошлого кадра, три кадра
+        // движения рядом, отпускание (даёт `Moved`, когда хаб удалось взять).
+        if grab == 0 && r.chance(0.08) {
+            grab = 5;
+            let hub = app.fan_hub.get();
+            let hub = if hub.x.is_finite() && hub.y.is_finite() {
+                hub
+            } else {
+                pos2(150.0, 150.0)
+            };
+            pos.set(hub);
+            evs.push(Event::PointerMoved(hub));
+            let mut d = down.get();
+            d[0] = true;
+            down.set(d);
+            evs.push(ev::pointer_button(
+                hub,
+                PointerButton::Primary,
+                true,
+                Modifiers::NONE,
+            ));
+        } else if grab > 0 {
+            grab -= 1;
+            let p = pos.get() + vec2(r.f32_in(-80.0, 80.0), r.f32_in(-60.0, 60.0));
+            pos.set(p);
+            evs.push(Event::PointerMoved(p));
+            if grab == 0 {
+                let mut d = down.get();
+                d[0] = false;
+                down.set(d);
+                evs.push(ev::pointer_button(
+                    p,
+                    PointerButton::Primary,
+                    false,
+                    Modifiers::NONE,
+                ));
+            }
+        }
         app.primary_down.set(down.get()[0]);
         let dt = if r.chance(0.01) {
             r.pick(&[0.0, 1.0, 5.0])
@@ -1045,7 +1266,25 @@ fn run(seed: u64, frames: usize) {
             app.pan_frames.get()
         );
     }
+    if frames >= 2000 {
+        for (name, n) in [
+            ("ряд детей", app.fan_row_frames.get()),
+            ("плашки", app.fan_plate_frames.get()),
+            ("тяга хаба", app.fan_moved_frames.get()),
+        ] {
+            assert!(
+                n >= frames / 200,
+                "веер: «{name}» почти не встречался: {n} кадров из {frames}"
+            );
+        }
+    }
     if std::env::var_os("RADIAL_STRESS_TRACE").is_some() {
+        eprintln!(
+            "T8FAN ряд={} плашки={} тяга={} из {frames}",
+            app.fan_row_frames.get(),
+            app.fan_plate_frames.get(),
+            app.fan_moved_frames.get()
+        );
         eprintln!(
             "T11HEX lens={} pan={} tiny={} из {frames}",
             app.lens_frames.get(),

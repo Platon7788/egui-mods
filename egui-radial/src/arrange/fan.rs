@@ -1106,23 +1106,33 @@ pub(crate) fn fan_card(d: &FanDims, f: &Facing, n: usize) -> Option<Rect> {
             || (y0 - (x0 + w) + c) * r2 >= clear
     };
     let step = 2.0 * d.s;
+    // Лучи биссектрис ячеек: sin/cos — один раз, а не на каждый узел сетки.
+    let mut rays = [Vec2::ZERO; FAN_N_MAX];
+    for (j, ray) in rays.iter_mut().enumerate().take(n) {
+        *ray = u((j as f32 + 0.5) * wedge);
+    }
+    let rays = &rays[..n];
     let mut best: Option<(f32, f32, f32, f32)> = None;
     let mut y0 = lo;
     while y0 <= lim {
+        // Предел ширины по лучам при `x0 = 0`: от `x0` зависит только вычитаемое
+        // (`min(vⱼ − x0) = min(vⱼ) − x0` точно: вычитание монотонно), поэтому
+        // минимум по лучам — на строку, а не на узел.
+        let reach = rays
+            .iter()
+            .fold(f32::INFINITY, |m, uf| m.min((lim - (y0 + h) * uf.y) / uf.x));
         let mut x0 = lo;
         while x0 <= lim {
-            let mut w = f32::INFINITY;
-            for j in 0..n {
-                let uf = u((j as f32 + 0.5) * wedge);
-                w = w.min((lim - (y0 + h) * uf.y) / uf.x - x0);
+            let w = reach - x0;
+            // Ширина с ростом `x0` только убывает: дальше `wmin` не набрать.
+            if w.partial_cmp(&wmin).is_none_or(std::cmp::Ordering::is_lt) {
+                break;
             }
-            if w >= wmin {
-                let w = w.floor().min(wmax);
-                if apart(x0, y0, w) {
-                    let sc = w - 0.35 * ((x0 + 0.5 * w) - (y0 + 0.5 * h)).abs();
-                    if best.is_none_or(|b| sc > b.3) {
-                        best = Some((x0, y0, w, sc));
-                    }
+            let w = w.floor().min(wmax);
+            if apart(x0, y0, w) {
+                let sc = w - 0.35 * ((x0 + 0.5 * w) - (y0 + 0.5 * h)).abs();
+                if best.is_none_or(|b| sc > b.3) {
+                    best = Some((x0, y0, w, sc));
                 }
             }
             x0 += step;

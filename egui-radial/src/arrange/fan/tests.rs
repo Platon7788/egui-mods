@@ -1022,3 +1022,74 @@ fn fan_garbage_never_panics() {
     assert!(fan_fit(f32::NAN).k == 1.0 && fan_fit(-5.0).k == 1.0);
     assert!(fan_dims(f32::NAN).k == 1.0);
 }
+
+/// Прямой перебор карточки (до оптимизации Task 8: лучи считались в каждом
+/// узле сетки) — оракул для `fan_card`.
+fn fan_card_brute(d: &FanDims, f: &Facing, n: usize) -> Option<Rect> {
+    if !(FAN_CAP_MIN..=FAN_N_MAX).contains(&n) {
+        return None;
+    }
+    let wedge = 90.0 / n as f32;
+    let (h, lim, lo) = (FAN_CARD_H * d.s, d.a0 - d.g, 0.5 * d.g);
+    let (wmin, wmax) = (FAN_CARD_MIN_W * d.s, FAN_CARD_MAX_W * d.s);
+    let clear = d.cut_a + d.p;
+    let c = d.cut;
+    let r2 = std::f32::consts::FRAC_1_SQRT_2;
+    let apart = |x0: f32, y0: f32, w: f32| {
+        x0 >= clear
+            || y0 >= clear
+            || (x0 + y0 + c) * r2 >= clear
+            || (x0 - (y0 + h) + c) * r2 >= clear
+            || (y0 - (x0 + w) + c) * r2 >= clear
+    };
+    let step = 2.0 * d.s;
+    let mut best: Option<(f32, f32, f32, f32)> = None;
+    let mut y0 = lo;
+    while y0 <= lim {
+        let mut x0 = lo;
+        while x0 <= lim {
+            let mut w = f32::INFINITY;
+            for j in 0..n {
+                let uf = u((j as f32 + 0.5) * wedge);
+                w = w.min((lim - (y0 + h) * uf.y) / uf.x - x0);
+            }
+            if w >= wmin {
+                let w = w.floor().min(wmax);
+                if apart(x0, y0, w) {
+                    let sc = w - 0.35 * ((x0 + 0.5 * w) - (y0 + 0.5 * h)).abs();
+                    if best.is_none_or(|b| sc > b.3) {
+                        best = Some((x0, y0, w, sc));
+                    }
+                }
+            }
+            x0 += step;
+        }
+        y0 += step;
+    }
+    let (x0, y0, w, _) = best?;
+    Some(Rect::from_two_pos(
+        f.to_screen(vec2(x0, y0)),
+        f.to_screen(vec2(x0 + w, y0 + h)),
+    ))
+}
+
+/// Оптимизированная карточка совпадает с прямым перебором побитно на всех
+/// ориентациях, числах ячеек (в том числе вне допустимых) и масштабах.
+#[test]
+fn fan_card_matches_brute_force() {
+    let st = style();
+    let mut found = 0;
+    for q in QS {
+        for n in 0..=18 {
+            for k in [1.0, 0.9, 0.75, 0.6, 0.5, 0.4, 0.3, 0.2, 0.1, 0.0] {
+                let p = params(&st, C, k, q, n, big());
+                let fr = fan_frame(&p, n);
+                let want = fan_card_brute(&fr.d, &fr.f, n);
+                let got = fan_card(&fr.d, &fr.f, n);
+                assert_eq!(got, want, "{q:?} n={n} k={k}");
+                found += usize::from(got.is_some());
+            }
+        }
+    }
+    assert!(found > 40, "карточка почти не находилась: {found}");
+}

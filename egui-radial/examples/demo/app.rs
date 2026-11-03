@@ -335,6 +335,8 @@ impl App {
             model,
             tab: match env("RADIAL_DEMO_TAB").as_deref() {
                 _ if perf.as_ref().is_some_and(Perf::wants_hud_tab) => Tab::Hud,
+                _ if perf.as_ref().is_some_and(Perf::wants_fan_hud) => Tab::Hud,
+                _ if perf.as_ref().is_some_and(Perf::wants_fan_tab) => Tab::Fan,
                 _ if perf.as_ref().is_some_and(Perf::wants_field_tab) => Tab::HexField,
                 Some("hud") => Tab::Hud,
                 Some("hexorbit") => Tab::HexOrbit,
@@ -385,7 +387,8 @@ impl App {
                 Some("auto") => FanChildren::Auto,
                 _ => FanChildren::Plates,
             },
-            fan_many: fan_kids.as_deref() == Some("plates"),
+            fan_many: fan_kids.as_deref() == Some("plates")
+                || perf.as_ref().is_some_and(Perf::wants_fan),
             fan_capacity: num("RADIAL_DEMO_FAN_CAPACITY", 7.0).clamp(3.0, 7.0) as usize,
             fan_area: vec2(
                 num("RADIAL_DEMO_FAN_W", 480.0),
@@ -404,10 +407,13 @@ impl App {
             field_capacity: num("RADIAL_DEMO_FIELD_CAPACITY", 37.0).clamp(1.0, 37.0) as usize,
             field_class: Class::Full,
             hud_hex: flag("RADIAL_DEMO_HUD_HEX"),
-            hud_fan: flag("RADIAL_DEMO_FAN_HUD"),
+            hud_fan: flag("RADIAL_DEMO_FAN_HUD") || perf.as_ref().is_some_and(Perf::wants_fan_hud),
             fan_hud_state: RadialState::default(),
             fan_hud_movable: env("RADIAL_DEMO_FAN_MOVE").as_deref() != Some("0"),
             fan_hud_pin: match env("RADIAL_DEMO_FAN_PIN").as_deref() {
+                // Замер тяги хаба: отпускание не прижимает хаб к якорю, он
+                // возвращается туда же, откуда начался цикл.
+                _ if perf.as_ref().is_some_and(Perf::wants_fan_hud) => PinMode::Off,
                 Some("off") => PinMode::Off,
                 Some("corners") => PinMode::Corners,
                 Some("grid") => PinMode::Grid,
@@ -1115,6 +1121,15 @@ impl App {
         let hub = egui_radial::Hub::new()
             .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
             .badge(egui_radial::Badge::count(self.model.downloads.max(1)));
+        if self.perf.as_ref().is_some_and(|p| p.no_panel) {
+            // База замера: тот же кадр без панели (веер 304 pt в правом
+            // нижнем углу сцены, хаб в 38 pt от вершины).
+            if let Some(p) = &mut self.perf {
+                p.hub = Some((rect.max - vec2(38.0, 38.0), 142.0));
+                p.fan_deg = 225.0;
+            }
+            return;
+        }
         let view = Fan::new("fan")
             .style(self.style())
             .size(Size::Fit {
@@ -1134,6 +1149,13 @@ impl App {
         let out = timed(&mut self.perf, || {
             view.show_in(ui, rect, &radial, &mut self.fan_state)
         });
+        if let Some(p) = &mut self.perf {
+            // Хаб в 38·k от вершины (правый нижний угол при `Auto`), лучи
+            // ячеек начинаются на 142·k от него.
+            let k = out.used_rect.width() / 303.961_3;
+            p.hub = Some((out.used_rect.max - vec2(38.0, 38.0) * k, 142.0 * k));
+            p.fan_deg = 225.0;
+        }
         self.fan_class = out.class;
         self.log_events("веер", &radial, &out.events);
         for e in &out.events {
@@ -1414,6 +1436,12 @@ impl App {
         let out = timed(&mut self.perf, || {
             view.show_hud(ctx, id, &radial, &mut self.fan_hud_state)
         });
+        if let Some(p) = &mut self.perf {
+            // Хаб замера — там, где начат цикл (тяга возвращает его туда же);
+            // веер раскрыт к правому нижнему углу, радиус внутренней дуги 142.
+            p.hub = Some((r.min + self.fan_hud_at, 142.0));
+            p.fan_deg = 45.0;
+        }
         self.log_events("веер-HUD", &radial, &out.events);
         self.trace_hud(0, &radial, &out);
         for e in &out.events {

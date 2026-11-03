@@ -1303,6 +1303,72 @@ fn hex_engine_frame_budget() {
     }
 }
 
+/// Бенч кадра движка веера (этап 3, Task 8): `Engine::run` с раскладкой
+/// `FanArrangement` (плашки и ряд) на 3/7/64 узлах, раскрыт узел 0 с 5
+/// детьми, фильтр меняется каждые 3 кадра. Бюджет — p50 ≤ 300 мкс в release.
+/// Запуск:
+/// `cargo test --release -p egui-radial --lib fan_engine_frame_budget -- --ignored --nocapture`.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn fan_engine_frame_budget() {
+    use crate::arrange::{FanChildren, fan_arrangement};
+    const QUERIES: [&str; 6] = ["", "у", "уз", "узе", "узел 1", "узел 12"];
+    let st = style480();
+    let p = params(&st);
+    println!("| дети | ячеек | узлов | p50 мкс | p95 мкс | p99 мкс |");
+    let cases = [
+        (FanChildren::Plates, 3usize, 3usize),
+        (FanChildren::Plates, 7, 7),
+        (FanChildren::Plates, 7, 64),
+        (FanChildren::Row, 7, 7),
+        (FanChildren::Row, 7, 64),
+    ];
+    for (kids, cap, n) in cases {
+        let arr = fan_arrangement(kids);
+        let labels: Vec<String> = (0..n).map(|i| format!("Узел {i}")).collect();
+        let mut r = Radial::new();
+        for (i, l) in labels.iter().enumerate() {
+            let mut node = Node::new(l.as_str(), Act::N(i)).id(("n", i));
+            if i == 0 {
+                for j in 0..5 {
+                    node = node.child(Child::new("Пункт", Act::Child).id(("c", j)));
+                }
+            }
+            r.push(node);
+        }
+        let mut state = RadialState::default();
+        state.set_open(Some(nid(0)));
+        let mut engine = Engine::default();
+        let mut ev = Vec::new();
+        let mut us = Vec::new();
+        for f in 0..3000 {
+            let fin = FrameInput::new(cap, QUERIES[(f / 3) % QUERIES.len()]);
+            let t0 = std::time::Instant::now();
+            let _ = engine.run(arr, &p, &r, &mut state, &fin, &[], &mut ev);
+            let dt = t0.elapsed().as_secs_f64() * 1e6;
+            ev.clear();
+            if f >= 300 {
+                us.push(dt);
+            }
+        }
+        us.sort_by(f64::total_cmp);
+        let pct = |q: f64| us[((us.len() - 1) as f64 * q).round() as usize];
+        println!(
+            "| {kids:?} | {cap} | {n:>5} | {:>7.1} | {:>7.1} | {:>7.1} |",
+            pct(0.5),
+            pct(0.95),
+            pct(0.99)
+        );
+        if !cfg!(debug_assertions) {
+            assert!(
+                pct(0.5) <= 300.0,
+                "кадр движка веера {kids:?} {n}: {} мкс",
+                pct(0.5)
+            );
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Позиции, свободные слоты, заглушки, хаб видов (этап 2, R10).
 // ---------------------------------------------------------------------------

@@ -863,6 +863,24 @@ Details and the full tables are in section 8 of `docs/RADIAL-PERF.md`.
 | Live memory, stress with random pan / slots / lens / parallax, 10⁶ frames | bounded | plateau (font atlas excluded) |
 | 10 minutes of lens / drag / filter / slot clicks in the real window | 0 growth | +2.2 MB working set, the demo's own timing buffers |
 
+### Fan (stage 3: `Fan`)
+
+Same machine and method; benches: `cargo test --release -p egui-radial --test budget fan_ -- --ignored --nocapture --test-threads=1`
+and `cargo test --release -p egui-radial --lib fan_engine_frame_budget -- --ignored --nocapture`.
+Details, the profile and the before/after tables are in section 13 of `docs/RADIAL-PERF.md`.
+
+| What | Budget | Measured |
+|---|---|---|
+| Engine frame `Engine::run`, 7 cells, plates / row, 7 and 64 nodes (p50 / p99) | ≤ 0.3 ms | 42 / 60, 14.5 / 20 and 20 / 36, 14.5 / 26 µs |
+| Whole egui frame, `Fan` 7 cells and 5 children: rest / hover / row / plates / hub drag (p50) | ≤ 1 ms | 74 / 73 / 100 / 112 / 77 µs (p99 ≤ 0.18 ms in every scenario) |
+| Panel call, 7 cells: rest / row / plates / hub drag (p50) | — | 56 / 82 / 97 / 62 µs (was 439 / 502 / 488 / 379 µs before the card search fix) |
+| Allocations per panel call, 3 → 5 → 7 cells, 1 → 6 children | no growth | 1 → 1 → 1, 1 → 1 (HUD: 2) |
+| Frames requested while idle on the fan tab and the fan HUD; CPU of the real window, % of all cores | 0; ≈ 0 | 0; 0.000–0.019 |
+| Real window, pointer sweep over the cells: frame p50 / p95 / p99 | ≤ 1 ms | 372 / 624 / 701 µs (panel 103 / 167 / 193 µs) |
+| Real window, HUD sweep + hub drag + clicks: frame p50 / p95 / p99 | ≤ 1 ms | 412 / 649 / 747 µs (panel 110 / 176 / 216 µs) |
+| Live memory, stress with random corner / children / placement / hub drag, 10⁶ frames | bounded | plateau (font atlas excluded) |
+| 10 minutes of sweep / hub drag / clicks / collapse in the real window | 0 growth | +2.4 MB working set, the demo's own timing buffers |
+
 ## Demo
 
 ```text

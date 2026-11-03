@@ -22,6 +22,10 @@
 //! - **соты** (этап 2) — `hex_frame_budget`: `HexField` 7/19/37 узлов (покой,
 //!   лупа, тяга, фильтр со сдвигом) и `HexOrbit` (покой, наведение, раскрытие):
 //!   вызов панели и кадр egui целиком; выделения панели — не растут с сотами.
+//! - **веер** (этап 3) — `fan_frame_budget`: `Fan` 3/5/7 ячеек с 1/3/5 детьми
+//!   (покой, наведение, ряд детей, плашки, плашки при неподвижном указателе,
+//!   тяга хаба в HUD): вызов панели и кадр egui целиком;
+//!   `fan_allocations_do_not_scale` — выделения не растут с ячейками и детьми.
 //!
 //! Выделения считает глобальный аллокатор только на потоке теста, пока
 //! включён флаг (потоки каркаса libtest не мешают).
@@ -33,8 +37,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Event, Modifiers, Pos2, Rect, Sense, Ui, vec2};
 use egui_radial::{
-    Badge, Child, Glyph, HexField, HexOrbit, Hub, Labels, Node, Orbit, Radial, RadialBuffer,
-    RadialState, RadialStyle, Size,
+    Badge, Child, Fan, FanChildren, Glyph, HexField, HexOrbit, Host, Hub, Labels, Node, Orbit,
+    Radial, RadialBuffer, RadialState, RadialStyle, Size,
 };
 use egui_test_rig::{Rig, ev};
 
@@ -461,6 +465,20 @@ fn steady_allocations_do_not_scale_with_nodes() {
     assert!(
         field[2] <= field[0] + 8,
         "выделения HexField растут с сотами: {field:?}"
+    );
+    // Веер: 3, 5 и 7 ячеек (покой) и 1 против 6 детей (плашки раскрыты).
+    let fan: Vec<u64> = [3usize, 5, 7]
+        .iter()
+        .map(|&n| run_fan(FanSc::Rest, n, 1, false).allocs_median())
+        .collect();
+    let kids: Vec<u64> = [1usize, 6]
+        .iter()
+        .map(|&k| run_fan(FanSc::Plates, 7, k, false).allocs_median())
+        .collect();
+    println!("выделений Fan: ячеек 3 / 5 / 7 — {fan:?}, детей 1 / 6 — {kids:?}");
+    assert!(
+        fan[2] <= fan[0] + 4 && kids[1] <= kids[0] + 4,
+        "выделения Fan растут: ячейки {fan:?}, дети {kids:?}"
     );
 }
 
@@ -1024,5 +1042,230 @@ fn hex_chip_allocations_do_not_scale_with_chips() {
         let view = if field { "HexField" } else { "HexOrbit" };
         println!("выделений за кадр, {view}, чипов 2 → 8: {a:?}");
         assert!(a[1] <= a[0], "выделения растут с чипами: {view} {a:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Веер (этап 3, Task 8)
+
+/// Сценарий веера.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FanSc {
+    /// Указатель вне панели, хост рисует каждый кадр.
+    Rest,
+    /// Указатель обходит ячейки дуги.
+    Hover,
+    /// Раскрыт узел 0, дети — ряд; указатель кружит по ячейкам и ряду.
+    Row,
+    /// Раскрыт узел 0, дети — плашки; указатель кружит по ячейкам и плашкам.
+    Plates,
+    /// Раскрыт узел 0 с плашками, указатель стоит на ячейке: поиск места
+    /// плашек и бейджей без движения указателя.
+    Badges,
+    /// HUD: кнопка зажата на хабе, указатель кружит (хаб идёт за ним, веер
+    /// считает ориентацию каждый кадр).
+    Drag,
+}
+
+impl FanSc {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Rest => "покой (хост рисует)",
+            Self::Hover => "наведение по ячейкам",
+            Self::Row => "ряд детей раскрыт",
+            Self::Plates => "плашки раскрыты",
+            Self::Badges => "плашки, указатель на ячейке",
+            Self::Drag => "HUD: тяга хаба",
+        }
+    }
+}
+
+/// Хаб веера `show_in` в квадрате `D` при `Auto` (правый нижний угол): в 38 pt
+/// от вершины квадрата по диагонали внутрь; лучи ячеек (радиусы 142–196) идут
+/// от него.
+const FAN_V: Pos2 = Pos2::new(C.x + D / 2.0 - 38.0, C.y + D / 2.0 - 38.0);
+/// Сторона квадрата веера при масштабе 1.
+const FAN_SIDE: f32 = 304.0;
+
+/// Указатель, кружащий по дуге квадранта правого нижнего угла между
+/// радиусами `r0` и `r1` от хаба `v`.
+fn fan_ptr(v: Pos2, f: usize, r0: f32, r1: f32) -> Pos2 {
+    let ff = f as f32;
+    let a = (225.0 + 40.0 * (ff * 0.07).sin()).to_radians();
+    let r = r0 + (r1 - r0) * 0.5 * (1.0 + (ff * 0.045).sin());
+    v + r * vec2(a.cos(), a.sin())
+}
+
+/// Модель веера: `n` узлов с бейджами, у узла 0 — `kids` детей.
+fn fan_model<'a>(names: &'a [String], kids: usize) -> Radial<'a, Act> {
+    let mut r = Radial::new();
+    for (i, name) in names.iter().enumerate() {
+        let mut n = Node::new(name.as_str(), Act(i))
+            .id(("n", i))
+            .glyph(Glyph::new("\u{2605}"))
+            .hint("подсказка")
+            .badge(Badge::count(i as u32 % 120));
+        if i == 0 {
+            for j in 0..kids {
+                n = n.child(Child::new("Пункт", Act(1000 + j)).id(("c", j)));
+            }
+        }
+        r.push(n);
+    }
+    r
+}
+
+/// Прогнать сценарий веера на `n` ячейках и `kids` детях узла 0. `whole =
+/// false` — вызов панели (время и выделения), `true` — кадр egui целиком.
+fn run_fan(sc: FanSc, n: usize, kids: usize, whole: bool) -> Stats {
+    let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+    let names = labels(n);
+    let mut state = RadialState::default();
+    if matches!(sc, FanSc::Row | FanSc::Plates | FanSc::Badges) {
+        state.set_open(Some(egui_radial::RadialId::new(("n", 0usize))));
+    }
+    let mut st = Stats::default();
+    let rect = Rect::from_center_size(C, vec2(D, D));
+    let hub0 = Pos2::new(420.0, 300.0);
+    let host = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 640.0));
+    for f in 0..(WARMUP + FRAMES) {
+        let mut events = Vec::new();
+        match sc {
+            FanSc::Rest => events.push(Event::PointerMoved(AWAY)),
+            FanSc::Hover => events.push(Event::PointerMoved(fan_ptr(FAN_V, f, 145.0, 195.0))),
+            FanSc::Row | FanSc::Plates => {
+                events.push(Event::PointerMoved(fan_ptr(FAN_V, f, 145.0, 290.0)));
+            }
+            FanSc::Badges => events.push(Event::PointerMoved(fan_ptr(FAN_V, 0, 170.0, 170.0))),
+            FanSc::Drag => {
+                if f == 0 {
+                    events.push(Event::PointerMoved(hub0));
+                    events.push(ev::pointer_button(
+                        hub0,
+                        egui::PointerButton::Primary,
+                        true,
+                        M,
+                    ));
+                }
+                let a = f as f32 * 0.15;
+                events.push(Event::PointerMoved(hub0 + 60.0 * vec2(a.cos(), a.sin())));
+            }
+        }
+        let input = rig.input_at(Some(f as f64 / 60.0), events);
+        let mut panel = (Duration::ZERO, 0u64);
+        let mut body = |ui: &mut Ui, timed: bool| {
+            let _ = ui.interact(
+                ui.max_rect(),
+                ui.scope_id().with("world"),
+                Sense::click_and_drag(),
+            );
+            let r = fan_model(&names, kids);
+            let show = |ui: &mut Ui, state: &mut RadialState| {
+                let kids_mode = if sc == FanSc::Row {
+                    FanChildren::Row
+                } else {
+                    FanChildren::Plates
+                };
+                let view = Fan::new("fan-bench")
+                    .size(Size::Fixed(if sc == FanSc::Drag { D } else { FAN_SIDE }))
+                    .capacity(n)
+                    .children(kids_mode);
+                if sc == FanSc::Drag {
+                    let _ = view
+                        .movable(true)
+                        .host(Host::Rect(host))
+                        .anchor(hub0)
+                        .show_hud(ui.ctx(), egui::Id::unique("fan-bench-hud"), &r, state);
+                } else {
+                    let _ = view.show_in(ui, rect, &r, state);
+                }
+            };
+            if timed {
+                let ((), dt, a) = measure(|| show(ui, &mut state));
+                panel = (dt, a);
+            } else {
+                show(ui, &mut state);
+            }
+        };
+        let (dt, a) = if whole {
+            let (_, dt, a) = measure(|| {
+                let out = rig.ctx().run_ui(input, |ui| body(ui, false));
+                let ppp = out.pixels_per_point;
+                rig.ctx().tessellate(out.shapes, ppp)
+            });
+            (dt, a)
+        } else {
+            let _ = rig.ctx().run_ui(input, |ui| body(ui, true));
+            panel
+        };
+        if f >= WARMUP {
+            st.push(dt, a);
+        }
+    }
+    st
+}
+
+const FAN_SCS: [FanSc; 6] = [
+    FanSc::Rest,
+    FanSc::Hover,
+    FanSc::Row,
+    FanSc::Plates,
+    FanSc::Badges,
+    FanSc::Drag,
+];
+/// Ячейки и дети узла 0 стенда веера.
+const FAN_CASES: [(usize, usize); 3] = [(3, 1), (5, 3), (7, 5)];
+
+/// Сценарии веера: вызов панели и кадр egui целиком; бюджет — кадр p50, p95
+/// и p99 ≤ 1 мс.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn fan_frame_budget() {
+    for (title, whole) in [
+        ("Веер: вызов панели", false),
+        ("Веер: кадр egui целиком (run_ui + tessellate)", true),
+    ] {
+        header(title);
+        for (n, k) in FAN_CASES {
+            for sc in FAN_SCS {
+                let s = run_fan(sc, n, k, whole);
+                s.row(&format!("Fan {n}/{k}: {}", sc.name()));
+                if whole && !cfg!(debug_assertions) {
+                    assert!(
+                        s.p50() <= 1000.0 && s.p95() <= 1000.0 && s.p99() <= 1000.0,
+                        "Fan {n}/{k} {sc:?}: p50/p95/p99 {:.0}/{:.0}/{:.0} мкс",
+                        s.p50(),
+                        s.p95(),
+                        s.p99()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Выделения панели веера не растут с числом ячеек (3 → 5 → 7) и детей (1 →
+/// 6 при 7 ячейках) ни в одном сценарии.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn fan_allocations_do_not_scale() {
+    for sc in FAN_SCS {
+        let cells: Vec<u64> = [3usize, 5, 7]
+            .iter()
+            .map(|&n| run_fan(sc, n, 1, false).allocs_median())
+            .collect();
+        let kids: Vec<u64> = [1usize, 6]
+            .iter()
+            .map(|&k| run_fan(sc, 7, k, false).allocs_median())
+            .collect();
+        println!("выделений за кадр, Fan {sc:?}: ячеек 3/5/7 — {cells:?}, детей 1/6 — {kids:?}");
+        assert!(
+            cells[2] <= cells[0] + 4,
+            "выделения растут с ячейками: Fan {sc:?} {cells:?}"
+        );
+        assert!(
+            kids[1] <= kids[0] + 4,
+            "выделения растут с детьми: Fan {sc:?} {kids:?}"
+        );
     }
 }

@@ -19,6 +19,14 @@
 //! - `hexsoak` — сотовое поле для долгого прогона: лупа, тяга, фильтр каждые
 //!   6 кадров, клики по клеткам и свободным слотам по очереди.
 //!
+//! - `fanhover` — вкладка веера, указатель водит по дуге ячеек и ряду детей,
+//!   кадры идут непрерывно;
+//! - `fansoak` — вкладка веера для долгого прогона: обход дуги, клики по
+//!   ячейкам с детьми и по ряду/плашкам, сворачивание и раскрытие хаба,
+//!   фильтр каждые 6 кадров;
+//! - `fanhud` — HUD веера над радаром: обход дуги, тяга хаба (кнопка зажата,
+//!   хаб возвращается на место), клики по ячейкам и детям, сворачивание хаба.
+//!
 //! Простой сот: `idle` с `RADIAL_DEMO_TAB=hexorbit` или `hexfield`.
 //!
 //! `RADIAL_DEMO_PERF_NOPANEL=1` — те же кадры без панелей (база для
@@ -48,6 +56,9 @@ pub enum Scenario {
     HexHover,
     HexPan,
     HexSoak,
+    FanHover,
+    FanSoak,
+    FanHud,
 }
 
 /// Строки фильтра сценария `filter`.
@@ -71,6 +82,9 @@ pub struct Perf {
     interval_ms: Vec<f64>,
     /// Центр хаба и радиус кольца орбиты прошлого кадра.
     pub hub: Option<(Pos2, f32)>,
+    /// Середина дуги веера, градусы экрана (225 — правый нижний угол, 45 —
+    /// левый верхний); `hub.1` — радиус внутренней дуги.
+    pub fan_deg: f32,
     done: bool,
 }
 
@@ -88,6 +102,9 @@ impl Perf {
             "hexhover" => Scenario::HexHover,
             "hexpan" => Scenario::HexPan,
             "hexsoak" => Scenario::HexSoak,
+            "fanhover" => Scenario::FanHover,
+            "fansoak" => Scenario::FanSoak,
+            "fanhud" => Scenario::FanHud,
             _ => return None,
         };
         Some(Self {
@@ -106,6 +123,7 @@ impl Perf {
             panel_us: Vec::with_capacity(4096),
             interval_ms: Vec::with_capacity(4096),
             hub: None,
+            fan_deg: 225.0,
             done: false,
         })
     }
@@ -128,11 +146,27 @@ impl Perf {
         matches!(self.scenario, Scenario::HexPan | Scenario::HexSoak)
     }
 
-    /// Строка фильтра этого кадра (сценарии `filter`, `soak`, `hexsoak`).
+    /// Вкладка веера в потоке (`fanhover`, `fansoak`).
+    pub fn wants_fan_tab(&self) -> bool {
+        matches!(self.scenario, Scenario::FanHover | Scenario::FanSoak)
+    }
+
+    /// HUD веера над радаром (`fanhud`).
+    pub fn wants_fan_hud(&self) -> bool {
+        self.scenario == Scenario::FanHud
+    }
+
+    /// Любой сценарий веера (модель с пятью детьми у ячеек).
+    pub fn wants_fan(&self) -> bool {
+        self.wants_fan_tab() || self.wants_fan_hud()
+    }
+
+    /// Строка фильтра этого кадра (сценарии `filter`, `soak`, `hexsoak`,
+    /// `fansoak`).
     pub fn query(&self) -> Option<&'static str> {
         matches!(
             self.scenario,
-            Scenario::Filter | Scenario::Soak | Scenario::HexSoak
+            Scenario::Filter | Scenario::Soak | Scenario::HexSoak | Scenario::FanSoak
         )
         .then(|| QUERIES[(self.frames as usize / 6) % 6])
     }
@@ -254,7 +288,111 @@ impl Perf {
                     });
                 }
             }
+            Scenario::FanHover => self.fan_sweep(raw, hub, ring, 1.0, 1.4),
+            Scenario::FanSoak => {
+                // Круг 480 кадров: обход дуги и ряда (0–120); клики каждые 20
+                // кадров по ячейкам (чётные) и по ряду/плашкам за ними
+                // (нечётные) (120–360); обход шире (360–470); сворачивание
+                // хаба (470–471) и раскрытие (476–477).
+                let k = self.frames % 480;
+                match k {
+                    0..120 => self.fan_sweep(raw, hub, ring, 1.0, 1.4),
+                    120..360 => self.fan_click(raw, hub, ring, k - 120),
+                    360..470 => self.fan_sweep(raw, hub, ring, 0.9, 2.0),
+                    470 | 471 | 476 | 477 => {
+                        raw.events.push(Event::PointerMoved(hub));
+                        raw.events.push(Event::PointerButton {
+                            pos: hub,
+                            button: PointerButton::Primary,
+                            pressed: matches!(k, 470 | 476),
+                            modifiers: m,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            Scenario::FanHud => {
+                // Круг 480 кадров: обход (0–120); тяга хаба по петле от места
+                // и обратно (120–240, кнопка зажата); клики по ячейкам и
+                // детям (240–360); обход шире (360–470); сворачивание
+                // (470–471) и раскрытие (476–477) хаба.
+                let k = self.frames % 480;
+                match k {
+                    0..120 | 360..470 => {
+                        self.fan_sweep(raw, hub, ring, 1.0, if k < 120 { 1.4 } else { 2.0 });
+                    }
+                    120..240 => {
+                        let a = ((k - 120) as f32 * 3.0).to_radians();
+                        let p = hub + 100.0 * egui::vec2(1.0 - a.cos(), a.sin());
+                        if k == 120 {
+                            raw.events.push(Event::PointerMoved(hub));
+                            raw.events.push(Event::PointerButton {
+                                pos: hub,
+                                button: PointerButton::Primary,
+                                pressed: true,
+                                modifiers: m,
+                            });
+                        }
+                        raw.events.push(Event::PointerMoved(p));
+                        if k == 239 {
+                            raw.events.push(Event::PointerMoved(hub));
+                            raw.events.push(Event::PointerButton {
+                                pos: hub,
+                                button: PointerButton::Primary,
+                                pressed: false,
+                                modifiers: m,
+                            });
+                        }
+                    }
+                    240..360 => self.fan_click(raw, hub, ring, k - 240),
+                    470 | 471 | 476 | 477 => {
+                        raw.events.push(Event::PointerMoved(hub));
+                        raw.events.push(Event::PointerButton {
+                            pos: hub,
+                            button: PointerButton::Primary,
+                            pressed: matches!(k, 470 | 476),
+                            modifiers: m,
+                        });
+                    }
+                    _ => {}
+                }
+            }
             Scenario::Idle | Scenario::Hud | Scenario::Filter => {}
+        }
+    }
+
+    /// Указатель водит по дуге веера: угол `fan_deg ± 40°`, радиус
+    /// `ring · [lo, hi]` (внутренняя дуга ячеек — `ring`, внешняя ≈ 1,4·ring,
+    /// ряд и плашки дальше).
+    fn fan_sweep(&self, raw: &mut RawInput, hub: Pos2, ring: f32, lo: f32, hi: f32) {
+        let f = self.frames as f32;
+        let a = (self.fan_deg + 40.0 * (f * 0.07).sin()).to_radians();
+        let r = ring * (lo + (hi - lo) * 0.5 * (1.0 + (f * 0.045).sin()));
+        raw.events
+            .push(Event::PointerMoved(hub + r * egui::vec2(a.cos(), a.sin())));
+    }
+
+    /// Клик по веерам цикла: `j` — кадр от начала клика. Каждые 20 кадров
+    /// нажатие (кадр 0) и отпускание (кадр 1); чётный клик — по ячейке
+    /// (радиус 1,2·ring, угол ходит по дуге), нечётный — дальше, где
+    /// раскрытый узел показывает ряд или плашки (1,9·ring под тем же углом).
+    fn fan_click(&self, raw: &mut RawInput, hub: Pos2, ring: f32, j: u64) {
+        let c = j / 20;
+        let ph = j % 20;
+        let slot = (c / 2) % 6;
+        let a = (self.fan_deg - 36.0 + 14.4 * slot as f32).to_radians();
+        let r = ring * if c.is_multiple_of(2) { 1.2 } else { 1.9 };
+        let p = hub + r * egui::vec2(a.cos(), a.sin());
+        if ph < 2 {
+            raw.events.push(Event::PointerMoved(p));
+            raw.events.push(Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed: ph == 0,
+                modifiers: Modifiers::NONE,
+            });
+        } else if ph == 2 {
+            raw.events.push(Event::PointerMoved(p));
         }
     }
 
