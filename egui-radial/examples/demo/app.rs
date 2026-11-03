@@ -149,7 +149,8 @@ pub struct App {
     field_class: Class,
     /// Веер: состояние, угол (`RADIAL_DEMO_CORNER=tl|tr|bl|br|auto`), дети
     /// (`RADIAL_DEMO_FAN_KIDS=row|plates|auto`: вид и модель с 3 / 5 детьми
-    /// профайлера), ёмкость (`RADIAL_DEMO_FAN_CAPACITY`), окно сцены
+    /// профайлера; `RADIAL_DEMO_FAN_MANY=1` — 5 детей при любом виде),
+    /// ёмкость (`RADIAL_DEMO_FAN_CAPACITY`), окно сцены
     /// (`RADIAL_DEMO_FAN_W`/`_H`, по умолчанию 480 × 480), класс.
     fan_state: RadialState,
     fan_corner: Corner,
@@ -388,6 +389,7 @@ impl App {
                 _ => FanChildren::Plates,
             },
             fan_many: fan_kids.as_deref() == Some("plates")
+                || flag("RADIAL_DEMO_FAN_MANY")
                 || perf.as_ref().is_some_and(Perf::wants_fan),
             fan_capacity: num("RADIAL_DEMO_FAN_CAPACITY", 7.0).clamp(3.0, 7.0) as usize,
             fan_area: vec2(
@@ -1157,6 +1159,7 @@ impl App {
             p.fan_deg = 225.0;
         }
         self.fan_class = out.class;
+        self.trace_hex("веер", &radial, &out, Vec2::ZERO);
         self.log_events("веер", &radial, &out.events);
         for e in &out.events {
             if let RadialEvent::Action(a) = e {
@@ -1444,6 +1447,23 @@ impl App {
         }
         self.log_events("веер-HUD", &radial, &out.events);
         self.trace_hud(0, &radial, &out);
+        // Приёмка Task 9: квадрат веера и размещение — по ним скрипт находит
+        // хаб (угол квадрата с отступом 38·k) на каждом кадре тяги (события
+        // уже записал `trace_hud`).
+        if let Some(t) = &mut self.trace {
+            use std::fmt::Write as _;
+            let r = out.used_rect;
+            let _ = write!(
+                t.hex,
+                "веерHUD rect={:.0},{:.0},{:.0},{:.0} class={:?} placement={} ",
+                r.min.x,
+                r.min.y,
+                r.max.x,
+                r.max.y,
+                out.class,
+                format!("{:?}", self.fan_hud_state.placement).replace(' ', "")
+            );
+        }
         for e in &out.events {
             if let RadialEvent::Action(a) = e {
                 self.last_action = Some(*a);
@@ -1613,6 +1633,9 @@ impl App {
                     &mut self.palette_state,
                 )
         };
+        if self.popup_open || !out.events.is_empty() {
+            self.trace_hex("палитра", &radial, &out, Vec2::ZERO);
+        }
         self.log_events("палитра", &radial, &out.events);
         for e in &out.events {
             match e {

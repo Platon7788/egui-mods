@@ -544,6 +544,13 @@ fn drag(
 /// бледнее трека самой панели, чтобы призрак не путался с панелью.
 const GHOST_ALPHA: f32 = 0.35;
 
+/// Призрак веера (приёмка Task 9): контур 1 px без заливки — тонкие прямые
+/// линии, как сетка мира под HUD; при доле [`GHOST_ALPHA`] он был темнее
+/// сетки радара (`#2b2b2b` против `#444` в тёмной теме). Тон — `line`,
+/// сдвинутый к `fg_dim` на эту долю, целиком: заметнее сетки, но тише
+/// подписей и без акцента; наведённый якорь — по-прежнему `focus_ring`.
+const FAN_GHOST_MIX: f32 = 0.3;
+
 /// Контур призрака относительно центра — **нарисованный** размер (у
 /// карточки сот — 0,93 клетки, как рисует панель).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -604,8 +611,13 @@ impl Ghost {
             }
             envelope(&cells).unwrap_or(Outline::Circle(style.ring_radius + style.node_size * 0.5))
         });
+        let line = if fan {
+            style.line.lerp_to_gamma(style.fg_dim, FAN_GHOST_MIX)
+        } else {
+            style.line.gamma_multiply(GHOST_ALPHA)
+        };
         Self {
-            line: style.line.gamma_multiply(GHOST_ALPHA),
+            line,
             hot: style.focus_ring,
             hub,
             outer,

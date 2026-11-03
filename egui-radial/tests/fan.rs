@@ -464,6 +464,93 @@ fn fan_plates_for_many_children() {
     }
 }
 
+/// Пять узлов; у узла 2 трое детей ряда, у «Утечки» — «!», у «Кадры» — 60.
+fn row_badges() -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    for i in 0..5u32 {
+        let mut node = Node::new(format!("Узел {i}"), i).id(("f", i));
+        if i == 2 {
+            node = node
+                .child(
+                    Child::new("Кадры", 100)
+                        .id(("k", 0))
+                        .badge(Badge::Count(60)),
+                )
+                .child(Child::new("Память", 101).id(("k", 1)))
+                .child(Child::new("Утечки", 102).id(("k", 2)).badge(Badge::Warning));
+        }
+        r.push(node);
+    }
+    r
+}
+
+/// Ряд детей (приёмка Task 9): бейдж ребёнка не лежит на строке его
+/// подписи и не теряется — во всех углах; если подпись с бейджем не
+/// помещается у кого-то из ряда, ряд — только значки (бейджи на месте).
+#[test]
+fn fan_row_badge_off_label_line() {
+    for corner in CORNERS {
+        let rig = Rig::new([1000.0, 640.0]).warmed_up();
+        let mut state = RadialState::default();
+        state.open = Some(RadialId::new(("f", 2u32)).0);
+        let r = row_badges();
+        let mut draw = |ui: &mut Ui| {
+            Fan::new("fan")
+                .style(style())
+                .size(Size::Fixed(480.0))
+                .corner(corner)
+                .children(FanChildren::Row)
+                .labels(Labels::Always)
+                .animate(false)
+                .show_in(ui, square(), &r, &mut state);
+        };
+        rig.frame(vec![], &mut draw);
+        let out = rig.frame(vec![egui::Event::PointerMoved(AWAY)], &mut draw);
+        for (label, badge) in [("Кадры", "60"), ("Утечки", "!")] {
+            let bs = text_rects(&out, badge);
+            assert_eq!(bs.len(), 1, "{corner:?} {badge}: {:?}", out.texts());
+            let b = bs[0];
+            for l in text_rects(&out, label) {
+                let same_line = b.bottom() > l.top() && b.top() < l.bottom();
+                assert!(
+                    !same_line,
+                    "{corner:?}: бейдж {badge} {b:?} на строке «{label}» {l:?}"
+                );
+                assert!(!b.intersects(l), "{corner:?}: {b:?} ∩ {l:?}");
+            }
+        }
+        // Подписи — у всего ряда или ни у кого.
+        let n = ["Кадры", "Память", "Утечки"]
+            .iter()
+            .filter(|t| out.has_text(t))
+            .count();
+        assert!(n == 0 || n == 3, "{corner:?}: {:?}", out.texts());
+    }
+}
+
+/// Плашки веера — тон ячеек (макет v7: `panel2` у обеих): в покое `node_bg`,
+/// не `node_bg_hover` (у чипов сот — наоборот).
+#[test]
+fn fan_plates_tone_matches_cells() {
+    let st = style();
+    let s = Scene::new(Cfg::default());
+    s.frame(vec![]);
+    s.click(cell(square(), Corner::BottomRight, 3, 6));
+    let out = s.frame(vec![egui::Event::PointerMoved(AWAY)]);
+    let r = text_rects(&out, "Плашка 2")[0];
+    // Вершины заливки плашки — у её краёв по высоте строки (тело чипа —
+    // меш с растушёвкой; берём вершины в полосе подписи, шире текста).
+    let band = Rect::from_center_size(r.center(), vec2(r.width() + 200.0, r.height() + 14.0));
+    let cs: Vec<Color32> = meshes(&out)
+        .iter()
+        .flat_map(|m| m.vertices.iter())
+        .filter(|v| band.contains(v.pos))
+        .map(|v| v.color)
+        .collect();
+    assert!(cs.contains(&st.node_bg), "плашка в покое — node_bg: {cs:?}");
+    assert!(!cs.contains(&st.node_bg_hover), "не тон наведения: {cs:?}");
+}
+
 #[test]
 fn fan_children_stay_inside_frame() {
     for side in [480.0_f32, 260.0] {
@@ -577,6 +664,71 @@ fn fan_pages_last_cell_more() {
     assert!(evs.contains(&RadialEvent::PageChanged(1)), "{evs:?}");
 }
 
+/// Тон подложки веера: `bg`, сдвинутый к `node_bg` на 0,45, с долей 0,78
+/// (макет v7 `.fanbg`: `--panel` между фоном и ячейками).
+fn plate_fill(st: &RadialStyle) -> Color32 {
+    st.bg.lerp_to_gamma(st.node_bg, 0.45).gamma_multiply(0.78)
+}
+
+/// Контур подложки 1 px внутри: `line` с долей 0,55.
+fn plate_line(st: &RadialStyle) -> Color32 {
+    st.line.gamma_multiply(0.55)
+}
+
+/// Подложка читается на фоне своего тона в обеих темах (приёмка Task 9:
+/// чистый `bg` на вкладке, в светлой теме и у popup сливался с фоном):
+/// заливка отличается от `bg`, есть контур 1 px внутри по всему контуру.
+#[test]
+fn fan_plate_tone_differs_from_ground() {
+    for vis in [Visuals::dark(), Visuals::light()] {
+        let mut st = RadialStyle::from_visuals(&vis);
+        st.focus_ring = FOCUS_RING;
+        let fill = plate_fill(&st);
+        let ground = st.bg;
+        // Над фоном `bg` подложка отличима (на 0,78 непрозрачности).
+        let over = |c: Color32| {
+            let a = f32::from(c.a()) / 255.0;
+            let blend = |x: u8, y: u8| f32::from(x) + f32::from(y) * (1.0 - a);
+            (
+                blend(c.r(), ground.r()),
+                blend(c.g(), ground.g()),
+                blend(c.b(), ground.b()),
+            )
+        };
+        let (r, g, b) = over(fill);
+        let d = (r - f32::from(ground.r())).abs()
+            + (g - f32::from(ground.g())).abs()
+            + (b - f32::from(ground.b())).abs();
+        assert!(
+            d >= 6.0,
+            "подложка сливается с фоном: {fill:?} над {ground:?} ({d})"
+        );
+        let rig = Rig::new([1000.0, 640.0]).warmed_up();
+        let r = nodes(6);
+        let mut state = RadialState::default();
+        let out = rig.frame(vec![], |ui| {
+            Fan::new("fan")
+                .style(st.clone())
+                .size(Size::Fixed(480.0))
+                .corner(Corner::BottomRight)
+                .animate(false)
+                .show_in(ui, square(), &r, &mut state);
+        });
+        let all: Vec<(Pos2, Color32)> = meshes(&out)
+            .iter()
+            .flat_map(|m| m.vertices.iter().map(|v| (v.pos, v.color)))
+            .collect();
+        assert!(all.iter().any(|(_, c)| *c == fill), "заливка подложки");
+        // Контур — у внешнего края подложки за хордой ячеек (дальше A1).
+        let h = hub(square(), Corner::BottomRight);
+        assert!(
+            all.iter()
+                .any(|(p, c)| *c == plate_line(&st) && (*p - h).length() > A1 + 2.0),
+            "контур подложки"
+        );
+    }
+}
+
 /// Цвета вершин в нарисованной ячейке `q` (с запасом 0,05 внутрь).
 fn colors_in(out: &FrameOutput, q: &[Pos2]) -> Vec<(Pos2, Color32)> {
     meshes(out)
@@ -645,11 +797,13 @@ fn fan_states_flat_no_accent_fill_inside() {
                 && (v.pos - hub(square(), corner)).length() < A1 - 1.0
             {
                 let on_plate = !in_cell;
-                // Между ячейками — только подложка (тон `bg`), не ячейка.
+                // Между ячейками — только подложка (её тон или контур), не
+                // ячейка.
                 if on_plate {
-                    let b = st.bg;
                     assert!(
-                        v.color.r() <= b.r().max(40) + 2 || v.color == Color32::TRANSPARENT,
+                        v.color == plate_fill(&st)
+                            || v.color == plate_line(&st)
+                            || v.color == Color32::TRANSPARENT,
                         "{:?} {:?}",
                         v.pos,
                         v.color
@@ -765,10 +919,10 @@ fn fan_expand_rotates_from_first_ray() {
     rig.frame(vec![], draw);
     state.borrow_mut().collapsed = false;
     let corner = Corner::BottomRight;
-    let rest = cell(square(), corner, 5, 6);
     let mut rotated = None;
-    for _ in 0..40 {
-        let out = rig.frame_dt(0.016, vec![], draw);
+    let mut seen = Vec::new();
+    for _ in 0..250 {
+        let out = rig.frame_dt(0.004, vec![], draw);
         // Центр показанной ячейки 5 — по вершинам заливки у её радиуса.
         let h = hub(square(), corner);
         let near: Vec<Pos2> = meshes(&out)
@@ -790,16 +944,41 @@ fn fan_expand_rotates_from_first_ray() {
                 v.y.atan2(v.x).to_degrees()
             })
             .fold(f32::MIN, f32::max);
-        if ang < 80.0 && ang > 5.0 {
+        // Ячейка 5 (последняя, её верхний луч в покое — 90°) ещё повёрнута,
+        // но уже выше покойного места ячейки 4 (до 75°): у верхнего луча
+        // показанной ячейки 5 других форм нет.
+        seen.push(ang.round());
+        if ang < 86.5 && ang > 78.0 {
             rotated = Some(ang);
             break;
         }
     }
+    let ang = rotated
+        .unwrap_or_else(|| panic!("в середине раскрытия веер «сложен» к первому лучу: {seen:?}"));
+    // Клик в том же кадре вылета (часы стоят, `dt = 0`: поза та же, что
+    // нарисована и зарегистрирована в прошлом кадре). Верх покойного места
+    // ячейки 5 (89°) ещё пуст — за показанной ячейкой, не ячейка 5; у
+    // верхнего луча показанной ячейки (на 2,5° ниже) — ячейка 5 (A1, R-F10).
+    let click = |p: Pos2| {
+        events.borrow_mut().clear();
+        rig.frame_dt(0.0, vec![egui::Event::PointerMoved(p)], draw);
+        rig.frame_dt(0.0, ev::click(p, M), draw);
+        rig.frame_dt(0.0, vec![], draw);
+        actions(&events.borrow())
+    };
+    let rest_top = at(square(), corner, u(89.0) * (0.5 * (A0 + A1)));
     assert!(
-        rotated.is_some(),
-        "в середине раскрытия веер «сложен» к первому лучу"
+        !click(rest_top).contains(&5),
+        "покойное место ячейки 5 в кадре вылета: {:?}",
+        events.borrow()
     );
-    let _ = rest;
+    let shown = at(square(), corner, u(ang - 2.5) * (0.5 * (A0 + A1)));
+    assert_eq!(
+        click(shown),
+        [5],
+        "середина показанной ячейки 5 ({ang:.1}°): {:?}",
+        events.borrow()
+    );
 }
 
 #[test]
@@ -863,6 +1042,8 @@ fn hud_host() -> Rect {
 fn hud_style() -> RadialStyle {
     let mut s = style();
     s.line = LINE;
+    // Непрозрачный `fg_dim`, как у паков тем (у `Visuals::dark` — с долей).
+    s.fg_dim = Color32::from_rgb(160, 161, 162);
     s
 }
 
@@ -1116,6 +1297,11 @@ fn fan_pin_corner_sets_corner() {
     assert!(hb.distance(want) < 0.5, "{hb:?} ≠ {want:?}");
 }
 
+/// Тон призрака веера: `line`, сдвинутый к `fg_dim` на 0,3.
+fn ghost_tone() -> Color32 {
+    LINE.lerp_to_gamma(hud_style().fg_dim, 0.3)
+}
+
 /// Контур полосы `outline_inside`: вершины колец (край α 0, два сплошных,
 /// внутреннее α 0).
 struct Ring {
@@ -1127,7 +1313,7 @@ struct Ring {
 /// Призраки кадра: меши только цветов призрака; первый контур — хаб
 /// (восьмиугольник, 8 вершин), остальное — подложка.
 fn fan_ghosts(out: &FrameOutput) -> Vec<(Ring, Option<Ring>)> {
-    let cold = LINE.gamma_multiply(0.35);
+    let cold = ghost_tone();
     let ours = |c: Color32| c == cold || c == FOCUS_RING;
     let ring = |v: &[egui::epaint::Vertex]| {
         let n = v.len() / 4;
@@ -1198,7 +1384,12 @@ fn fan_ghosts_follow_anchor_orientation() {
         let g = fan_ghosts(&out);
         assert_eq!(g.len(), 9, "ppp {ppp}: призрак у каждого якоря");
         // Без дуг: ни одного круга цветов призрака.
-        let cold = LINE.gamma_multiply(0.35);
+        let cold = ghost_tone();
+        // Тон призрака веера ярче контура панели `line` (сетка мира под HUD
+        // — того же порядка), без акцента (приёмка Task 9: при доле 0,35
+        // призрак был темнее сетки радара).
+        assert!(cold.r() > LINE.r() && cold.a() == 255, "{cold:?}");
+        assert_ne!(cold, hud_style().accent);
         assert!(!out.flat().iter().any(|s| matches!(s,
             Shape::Circle(c) if c.stroke.color == cold || c.stroke.color == FOCUS_RING)));
         let b = 1.0 / ppp;

@@ -1877,6 +1877,13 @@ fn hud_fan_plate_absorbs_without_world() {
 /// площади «поглощено, но вне формы» в квадрате 246 × 246 от хаба — оценка
 /// спайка (`docs/RADIAL-SPIKE.md`, «Этап 3: веер»): частями подложки 4,6 %,
 /// ожидание плана ≤ 5 %. Здесь — на настоящем виде.
+///
+/// Оракул «вне формы» — точный (приёмка Task 9): тот же веер в HUD, где
+/// поглощение идёт строго по формам (`Seen::resolve`, прокол Ф1), отдаёт
+/// точке клик мира ⇔ точка вне ячеек, подложки и хаба. Прежняя оценка
+/// (внешний край подложки — дуга A1 + 6, боковые края — полосы) давала
+/// 4,8 %, точная доля — 4,6 % (76 из 1657 точек сетки 6 pt); запас до 5 %
+/// — 0,4 п. п., оценка шумом формы больше не размыта.
 #[test]
 fn show_in_fan_bbox_corner_absorbed_documented() {
     // Один угол: поглощён.
@@ -1889,9 +1896,13 @@ fn show_in_fan_bbox_corner_absorbed_documented() {
     let mut s = FanFix::new(FanHost::In);
     s.scroll = false;
     let _ = s.frame(vec![]);
+    let mut hud = FanFix::new(FanHost::Hud);
+    hud.scroll = false;
+    let _ = hud.frame(vec![]);
     let step = 6.0;
     let mut total = 0usize;
     let mut slop = 0usize;
+    let mut approx = 0usize;
     let mut y = 0.0;
     while y < 246.0 {
         let mut x = 0.0;
@@ -1904,16 +1915,25 @@ fn show_in_fan_bbox_corner_absorbed_documented() {
                 continue;
             }
             total += 1;
-            let in_plate = !fan_outside_plate(p);
             let (_, world) = s.click(p);
-            if !world && !in_plate {
+            let (_, outside) = hud.click(p);
+            // `show_in` не пропускает того, что HUD поглощает (формы — те же).
+            assert!(!(world && !outside), "{p:?}: show_in пропустил форму");
+            if !world && outside {
                 slop += 1;
+            }
+            if !world && fan_outside_plate(p) {
+                approx += 1;
             }
         }
         y += step;
     }
     let share = slop as f32 / total as f32;
-    eprintln!("доля show_in: {slop}/{total} = {:.1} %", share * 100.0);
+    eprintln!(
+        "доля show_in: {slop}/{total} = {:.1} % (оценка дугой: {approx}/{total} = {:.1} %)",
+        share * 100.0,
+        approx as f32 / total as f32 * 100.0
+    );
     assert!(share > 0.0, "углы прямоугольников поглощаются: {share}");
     assert!(share <= 0.05, "доля {:.1} % выше 5 %", share * 100.0);
 }

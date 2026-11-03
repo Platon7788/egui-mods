@@ -54,8 +54,16 @@ const BADGE_MIN_W: f32 = 14.0;
 const BADGE_PAD_X: f32 = 6.0;
 const BADGE_FONT: f32 = 9.0;
 const BADGE_DOT: f32 = 6.0;
-/// Подложка — тон `bg` с этой долей (макет: `.fanbg` 0,78).
+/// Подложка — непрозрачность заливки (макет: `.fanbg` 0,78).
 const PLATE_ALPHA: f32 = 0.78;
+/// Тон подложки — `bg`, сдвинутый к тону ячеек `node_bg` на эту долю (макет
+/// v7: `--panel` между фоном `--bg` и ячейками `--panel2`). Чистый `bg` на
+/// фоне того же тона (вкладка, светлая тема, popup над окном) не читался
+/// (приёмка Task 9).
+const PLATE_MIX: f32 = 0.45;
+/// Контур подложки 1 px внутри формы — `line` с этой непрозрачностью (макет:
+/// `.fanbg { stroke: var(--line) }`; тише контура ячеек).
+const PLATE_LINE_ALPHA: f32 = 0.55;
 /// Карточка: название 12,5 и подсказка 11 (макет `.fcb`/`.fci`), поля 6,
 /// зазор строк 1, pt.
 const CARD_TITLE: f32 = 12.5;
@@ -131,14 +139,43 @@ pub(crate) fn stack_fits(inner: &Poly, c: Pos2, lw: f32, ich: f32, s: f32) -> bo
 /// Общий для ряда сдвиг столбца вдоль оси каждой формы (`dirs` — единичные
 /// оси), при котором подпись помещается у всех; `None` — только значки.
 pub(crate) fn stack_shift(forms: &[(Poly, Pos2, Vec2, f32)], ich: f32, s: f32) -> Option<f32> {
+    stack_shift_by(forms, ich, s, |_, _| true)
+}
+
+/// [`stack_shift`] с добавочным условием `extra(i, d)` для формы `i` при
+/// сдвиге `d` (ряд детей: бейдж помещается рядом со столбцом).
+pub(crate) fn stack_shift_by(
+    forms: &[(Poly, Pos2, Vec2, f32)],
+    ich: f32,
+    s: f32,
+    extra: impl Fn(usize, f32) -> bool,
+) -> Option<f32> {
     if forms.is_empty() {
         return None;
     }
     STACK_SHIFTS.iter().map(|d| d * s).find(|&d| {
-        forms
-            .iter()
-            .all(|(inner, c, dir, lw)| stack_fits(inner, *c + *dir * d, *lw, ich, s))
+        forms.iter().enumerate().all(|(i, (inner, c, dir, lw))| {
+            stack_fits(inner, *c + *dir * d, *lw, ich, s) && extra(i, d)
+        })
     })
+}
+
+/// Столбец «значок над подписью» с основанием `base` (макет `fitsStack`):
+/// центр значка и центр подписи.
+pub(crate) fn stack_points(base: Pos2, s: f32) -> (Pos2, Pos2) {
+    (
+        base - vec2(0.0, STACK_ICON_DY * s),
+        base + vec2(0.0, STACK_LABEL_DY * s),
+    )
+}
+
+/// Полоса строки подписи по вертикали у подписи с центром `lc` (макет:
+/// `y + 3 … y + 16` от основания столбца).
+pub(crate) fn stack_label_band(lc: Pos2, s: f32) -> (f32, f32) {
+    (
+        lc.y + (STACK_BAND.0 - STACK_LABEL_DY) * s,
+        lc.y + (STACK_BAND.1 - STACK_LABEL_DY) * s,
+    )
 }
 
 /// Ширина текста `s` кеглем `size` (кэш галлей).
@@ -311,11 +348,17 @@ fn paint_plate<A>(
         },
     };
     let st = sc.st;
-    let color = mul(st.bg, st.fill_opacity * PLATE_ALPHA * t.expand * sc.fade);
+    let a = t.expand * sc.fade;
+    let color = mul(
+        st.bg.lerp_to_gamma(st.node_bg, PLATE_MIX),
+        st.fill_opacity * PLATE_ALPHA * a,
+    );
     if let Some(mesh) = pool_mesh(&mut fp.meshes, MESH_PLATE) {
         for part in parts {
             poly::fill_part(mesh, part.points(), outline.points(), color, feather);
         }
+        let line = mul(st.line, st.fill_opacity * PLATE_LINE_ALPHA * a);
+        poly::outline_inside(mesh, outline.points(), 1.0, line, feather);
     }
     flush_mesh(sc.painter, &fp.meshes, MESH_PLATE);
 }
