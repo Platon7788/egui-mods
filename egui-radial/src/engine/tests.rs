@@ -1587,6 +1587,7 @@ fn free_slot_click_on_disabled_panel_is_swallowed() {
             pan: None,
             pass: 0,
             list_layer: None,
+            puncture: false,
         };
         let square = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 480.0));
         let mut io = Vec::new();
@@ -2095,6 +2096,7 @@ mod poly {
             e: Engine::default(),
             mem: InputMemory::default(),
             st: RadialState::default(),
+            puncture: false,
         };
         let frame = |s: &mut Scene, events: Vec<egui::Event>| s.world_frame(&rig, &arr, &r, events);
         let _ = frame(&mut s, vec![]);
@@ -2135,6 +2137,8 @@ mod poly {
         e: Engine,
         mem: InputMemory,
         st: RadialState,
+        /// Прокол углов (Ф1, как у HUD).
+        puncture: bool,
     }
 
     impl Scene {
@@ -2153,7 +2157,16 @@ mod poly {
             let _ = rig.frame(events, |ui| {
                 let w = ui.interact(ui.max_rect(), world, Sense::click_and_drag());
                 world_clicked = w.clicked();
-                io = register_frame(ui, &mut self.e, &mut self.mem, arr, r, &mut self.st, None);
+                io = register_frame(
+                    ui,
+                    &mut self.e,
+                    &mut self.mem,
+                    arr,
+                    r,
+                    &mut self.st,
+                    None,
+                    self.puncture,
+                );
             });
             (io, world_clicked)
         }
@@ -2183,6 +2196,7 @@ mod poly {
         r: &Radial<'_, Act>,
         st: &mut RadialState,
         timing: Option<Timing>,
+        puncture: bool,
     ) -> Interactions {
         let style = style480();
         let p = params(&style);
@@ -2199,6 +2213,7 @@ mod poly {
             pan: None,
             pass,
             list_layer: None,
+            puncture,
         };
         e.present(
             &timing.unwrap_or_else(Timing::settled),
@@ -2522,7 +2537,7 @@ mod poly {
         let mut pass = 0;
         let _ = rig.frame(vec![], |ui| {
             pass = ui.ctx().cumulative_pass_nr();
-            let _ = register_frame(ui, &mut e, &mut mem, &arr, &r, &mut st, Some(mid));
+            let _ = register_frame(ui, &mut e, &mut mem, &arr, &r, &mut st, Some(mid), false);
         });
         let shown = e.presentation().slots[3];
         assert!(shown.shown() && shown.q > 0.0 && shown.q < 1.0, "{shown:?}");
@@ -2687,6 +2702,76 @@ mod poly {
         assert_eq!(geom::class_with_min(v.diameter, 160.0, None), Class::Hub);
     }
 
+    /// Прокол (Ф1): с ним угол прямоугольника вне всех форм и подложек
+    /// уходит миру (HUD), без него — поглощается (`show`/`show_in`, R-C3);
+    /// формы с проколом работают как прежде.
+    #[test]
+    fn puncture_passes_bbox_corners_to_world() {
+        let arr = PolyRing::new();
+        let r = ring(3);
+        // Угол прямоугольника ребёнка ряда вне форм, ленты и подложки.
+        let mut e = Engine::default();
+        let mut st = RadialState::default();
+        st.set_open(Some(nid(1)));
+        settle(&mut e, &arr, &r, &mut st, "", 1);
+        let in_shape = |q: Pos2| {
+            e.slots().iter().any(|s| s.shape.contains(q))
+                || e.chip_shapes().iter().any(|s| s.contains(q))
+                || e.decor().hub.contains(q)
+        };
+        let in_plate = |q: Pos2| {
+            e.backdrop().outline.is_some_and(|o| o.contains(q))
+                || e.child_deco().plate.is_some_and(|o| o.contains(q))
+        };
+        let near = |q: Pos2, d: f32| {
+            [vec2(d, 0.0), vec2(-d, 0.0), vec2(0.0, d), vec2(0.0, -d)]
+                .iter()
+                .any(|&o| in_shape(q + o) || in_plate(q + o))
+        };
+        let corner = points(1.3)
+            .find(|&q| {
+                e.chip_shapes()
+                    .iter()
+                    .any(|s| s.bounds().shrink(2.0).contains(q))
+                    && !in_shape(q)
+                    && !in_plate(q)
+                    && !near(q, 2.0)
+            })
+            .expect("угол прямоугольника ребёнка вне форм");
+        let kid0 = present::center_of(e.chip_shapes()[0]);
+
+        for puncture in [false, true] {
+            let rig = Rig::new([600.0, 600.0]).warmed_up();
+            let mut s = Scene {
+                e: Engine::default(),
+                mem: InputMemory::default(),
+                st: RadialState::default(),
+                puncture,
+            };
+            s.st.set_open(Some(nid(1)));
+            let _ = s.world_frame(&rig, &arr, &r, vec![]);
+            let _ = s.world_frame(&rig, &arr, &r, vec![egui::Event::PointerMoved(corner)]);
+            let (io, _) = s.world_frame(&rig, &arr, &r, vec![egui::Event::PointerMoved(corner)]);
+            assert!(
+                !io.pointer_over() && io.covered.is_none(),
+                "{puncture}: {io:?}"
+            );
+            let (io, world) = s.world_frame(&rig, &arr, &r, ev::click(corner, Modifiers::NONE));
+            assert!(io.cmds.is_empty(), "{puncture}: {:?}", io.cmds);
+            assert_eq!(world, puncture, "прокол {puncture}: угол миру");
+            assert_eq!(io.press_hit, !puncture);
+            // Ребёнок — по-прежнему цель.
+            let _ = s.world_frame(&rig, &arr, &r, vec![egui::Event::PointerMoved(kid0)]);
+            let (io, world) = s.world_frame(&rig, &arr, &r, ev::click(kid0, Modifiers::NONE));
+            assert!(!world, "{puncture}");
+            assert_eq!(
+                io.cmds,
+                [Command::Activate(TargetKey::Chip(kid(0)))],
+                "{puncture}"
+            );
+        }
+    }
+
     /// AccessKit (R-C4): «ещё…» — кнопка «Ещё (стр. 1 из 2)», `Click`
     /// листает страницы детей.
     #[test]
@@ -2701,6 +2786,7 @@ mod poly {
             e: Engine::default(),
             mem: InputMemory::default(),
             st: RadialState::default(),
+            puncture: false,
         };
         s.st.set_open(Some(nid(1)));
         let more_id = widget_id(inst(), TargetKey::ChipMore);
@@ -2752,6 +2838,7 @@ mod poly {
         r: &Radial<'_, Act>,
         st: &mut RadialState,
     ) -> Interactions {
+        let puncture = false;
         let style = style480();
         let p = params(&style);
         let fin = FrameInput::new(8, "");
@@ -2767,6 +2854,7 @@ mod poly {
             pan: None,
             pass,
             list_layer: None,
+            puncture,
         };
         e.present(&Timing::settled(), square(&style), false);
         let io = {

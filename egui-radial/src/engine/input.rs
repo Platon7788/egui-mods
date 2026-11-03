@@ -242,6 +242,13 @@ pub(crate) struct InputOptions {
     pub(crate) pass: u64,
     /// Слой списка детей класса `Tiny` (своя система координат, A8).
     pub(crate) list_layer: Option<LayerId>,
+    /// Прокол углов (Ф1, `docs/RADIAL-SPIKE.md` «Этап 3»): слой над миром
+    /// (HUD), где `Areas::set_state` хит-тест egui не фильтрует. Если под
+    /// указателем по снимку ничего нет (ни цели, ни подложки, ни заглушки)
+    /// и кнопки отпущены, виджеты, чей прямоугольник содержит указатель,
+    /// регистрируются с пустым прямоугольником попадания — клик в угол
+    /// прямоугольника уходит миру. Закреплённое нажатие не трогается.
+    pub(crate) puncture: bool,
 }
 
 /// Итог ввода кадра.
@@ -335,7 +342,18 @@ struct Pass {
     pinned_seen: bool,
     /// egui ведёт тягу закреплённого виджета (`Response::dragged`).
     press_dragged: bool,
+    /// Точка прокола (Ф1) в координатах слоя панели: виджеты этого слоя,
+    /// чей прямоугольник её содержит, — без попадания.
+    punct: Option<(LayerId, Pos2)>,
     out: Interactions,
+}
+
+impl Pass {
+    /// Прямоугольник виджета слоя `layer` проколот (Ф1).
+    fn punctured(&self, layer: LayerId, rect: Rect) -> bool {
+        self.punct
+            .is_some_and(|(l, p)| l == layer && rect.contains(p))
+    }
 }
 
 /// Описание цели для AccessKit: `(Ui цели, Id виджета, ключ, прямоугольник)`.
@@ -362,7 +380,23 @@ pub(crate) fn register(
         .and_then(|g| resolve_global(ui, engine, opts, g));
     let shown = engine.presentation();
     let covered = cover(ui, engine, opts, hover);
+    // Над подложкой списка (свой слой, его покрытие — сама подложка) и в
+    // слое списка прокола нет.
+    let over_card = engine.list().is_some_and(|l| {
+        ui.input(|i| i.pointer.hover_pos())
+            .and_then(|g| surface_points(ui.ctx(), ui.layer_id(), opts.list_layer, g))
+            .is_some_and(|(_, lp)| l.card.contains(lp))
+    });
+    let punct = (opts.puncture
+        && covered.is_none()
+        && !over_card
+        && mem.press.is_none()
+        && !ui.input(|i| i.pointer.any_down()))
+    .then(|| layer_pointer(ui))
+    .flatten()
+    .map(|p| (ui.layer_id(), p));
     let mut pass = Pass {
+        punct,
         instance,
         hover,
         any_hovered: false,
@@ -582,7 +616,8 @@ fn plate(ui: &mut Ui, pass: &mut Pass, id: Id, part: &Poly) {
     if !rect.is_positive() {
         return;
     }
-    let r = ui.interact(rect, id, node_sense());
+    let punct = pass.punctured(ui.layer_id(), rect);
+    let r = interact_shown(ui, rect, id, node_sense(), !punct);
     pass.out.over_plate |=
         r.contains_pointer() && layer_pointer(ui).is_some_and(|p| part.contains(p));
     pass.out.press_hit |= got_press(&r);
@@ -710,6 +745,7 @@ fn target(
     } else {
         node_sense()
     };
+    let hidden = hidden || pass.punctured(ui.layer_id(), rect);
     let r = interact_shown(ui, rect, id, sense, !hidden);
     describe(ui, id, key, rect);
     // `hovered`, а не `contains_pointer`: пока тянут другой виджет, соседи не
@@ -846,7 +882,8 @@ fn ghost(
     if !rect.is_positive() {
         return;
     }
-    let r = ui.interact(rect, id, node_sense());
+    let punct = pass.punctured(ui.layer_id(), rect);
+    let r = interact_shown(ui, rect, id, node_sense(), !punct);
     pass.out.over_ghost |= r.hovered();
     let clicked = pointer_part(ui, engine, mem, opts, pass, (id, rect, false), &r);
     fire(opts, pass, clicked.flatten());
@@ -936,6 +973,7 @@ mod tests {
             pan: None,
             pass,
             list_layer: None,
+            puncture: false,
         };
         // Без рисования: позы у цели, снимок «нарисованного» — после.
         engine.present(&Timing::settled(), square, false);

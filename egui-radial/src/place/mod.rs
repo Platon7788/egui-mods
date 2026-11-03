@@ -250,6 +250,9 @@ pub(crate) struct Place {
     /// Начать «с чистого листа»: чипы закрыты, roving — хаб, чипы прошлого
     /// показа не доигрываются (popup в кадре открытия).
     pub(crate) reset: bool,
+    /// Прокол углов прямоугольников (Ф1): HUD — углы вне форм пропускают
+    /// ввод миру; встроенные и popup — поглощают (R-C3).
+    pub(crate) puncture: bool,
 }
 
 impl Place {
@@ -268,6 +271,7 @@ impl Place {
             interactive: true,
             expand: None,
             reset: false,
+            puncture: false,
         }
     }
 
@@ -423,6 +427,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
             pan,
             pass: ctx.cumulative_pass_nr(),
             list_layer: lui.as_ref().map(|u| u.layer_id()),
+            puncture: self.place.puncture,
         };
         let describer = a11y::Describer {
             radial: self.radial,

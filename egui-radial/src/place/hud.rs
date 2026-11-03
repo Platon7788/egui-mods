@@ -197,7 +197,11 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
 
     let square = Rect::from_center_size(center, Vec2::splat(d));
     let focus = core.focus.unwrap_or(Focus::Off);
-    let place = Place::layer(core, square, host, PanelRole::Toolbar, focus);
+    let place = Place {
+        // Ф1: углы прямоугольников вне форм — миру.
+        puncture: true,
+        ..Place::layer(core, square, host, PanelRole::Toolbar, focus)
+    };
     let mut ui = layer::layer_ui(ctx, layer, host);
     if drag.active
         && let Pinning::Snap {
