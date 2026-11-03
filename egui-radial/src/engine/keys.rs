@@ -141,6 +141,7 @@ impl KeyMemory {
         }
         NavHint {
             column_x: self.column_x.map(|x| x + shift.x),
+            open: None,
         }
     }
 }
@@ -439,6 +440,14 @@ fn home(engine: &Engine) -> Option<TargetKey> {
         .and_then(|i| Target::Slot(i).key(frame))
 }
 
+/// Подсказка стрелок с раскрытым местом кадра (R-F9).
+fn hint_open(hint: NavHint, frame: &super::frame::Frame) -> NavHint {
+    NavHint {
+        open: frame.open_slot,
+        ..hint
+    }
+}
+
 /// Следующая roving-цель по направлению `dir` (`hint` — память стрелок).
 fn step(
     arr: &dyn Arrangement,
@@ -464,9 +473,12 @@ fn step(
             Dir::Left | Dir::Up | Dir::End => slot_at_order(n - 1),
             Dir::Right | Dir::Down | Dir::Home => slot_at_order(0),
         },
-        Some(Target::Slot(i)) => match arr.neighbor(&slots[..n], i, dir, hint) {
+        Some(Target::Slot(i)) => match arr.neighbor(&slots[..n], i, dir, hint_open(hint, frame)) {
             Nav::Slot(j) => Target::Slot(j).key(frame).or(roving),
-            Nav::IntoChips => Target::Chip(0).key(frame).or(roving),
+            // Внутрь — только к детям этого места (дети другого раскрытого
+            // места стрелкой не достаются).
+            Nav::IntoChips if frame.open_slot == Some(i) => Target::Chip(0).key(frame).or(roving),
+            Nav::IntoChips => roving,
             Nav::OutOfChips | Nav::None => roving,
         },
         Some(Target::Chip(j)) => {

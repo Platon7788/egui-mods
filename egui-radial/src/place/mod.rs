@@ -627,6 +627,7 @@ pub(crate) fn panel<A: Clone>(
         scale: vs.k,
         quadrant: arrange::Quadrant::default(),
         children: arrange::ChildrenStyle::default(),
+        count: 0,
     };
     // Системы координат (A8): слой панели, слой списка (экранное меню у
     // преобразованного якоря), окно в координатах списка.

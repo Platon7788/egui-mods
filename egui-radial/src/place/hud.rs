@@ -272,6 +272,7 @@ fn hub_footprint(kind: ViewKind, style: &RadialStyle, d: f32) -> f32 {
         scale: super::view_scale(d, arrangement(kind).base_side()).k,
         quadrant: crate::arrange::Quadrant::default(),
         children: crate::arrange::ChildrenStyle::default(),
+        count: 0,
     };
     let s = arrangement(kind).decor(&p).hub.bounds().size().max_elem();
     if s.is_finite() && s > 0.0 {
@@ -434,6 +435,7 @@ impl Ghost {
             scale: 1.0,
             quadrant: crate::arrange::Quadrant::default(),
             children: crate::arrange::ChildrenStyle::default(),
+            count: 0,
         };
         let arr = arrangement(kind);
         let hub = match arr.decor(&p).hub {

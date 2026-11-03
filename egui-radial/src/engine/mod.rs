@@ -272,6 +272,7 @@ impl Engine {
         let params = &Params {
             collapsed: self.frame.collapsed,
             positions: &self.positions,
+            count: self.frame.items.len(),
             ..*params
         };
         arr.layout(self.frame.items.len(), params, &mut self.slots);

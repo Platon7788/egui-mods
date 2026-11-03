@@ -719,6 +719,7 @@ fn params(st: &RadialStyle) -> Params<'_> {
         scale: 1.0,
         quadrant: crate::arrange::Quadrant::default(),
         children: crate::arrange::ChildrenStyle::default(),
+        count: 0,
     }
 }
 

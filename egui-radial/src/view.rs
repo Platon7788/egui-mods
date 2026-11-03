@@ -6,7 +6,10 @@
 
 use egui::{Align2, AsIdSalt, IdSalt, KeyboardShortcut, Order, Pos2, Vec2};
 
-use crate::arrange::{Arrangement, HexFieldArrangement, HexOrbitArrangement, OrbitArrangement};
+use crate::arrange::{
+    Arrangement, FanChildren, HexFieldArrangement, HexOrbitArrangement, OrbitArrangement,
+    fan_arrangement,
+};
 use crate::model::{Focus, Hub, Labels, Selection};
 use crate::place::Size;
 use crate::place::pin::{Host, Pinning, Placement};
@@ -99,6 +102,9 @@ pub(crate) enum ViewKind {
     HexOrbit,
     /// Поле сот: до 37 клеток `ring(0..=3)` от центра.
     HexField,
+    /// Веер из угла (спека §9.3) с выбором детей (`Fan::children`).
+    #[cfg_attr(not(test), expect(dead_code, reason = "вид Fan — Task 5"))]
+    Fan(FanChildren),
 }
 
 /// Возможности вида, нужные общему кадру панели.
@@ -126,6 +132,8 @@ pub(crate) fn arrangement(kind: ViewKind) -> &'static dyn Arrangement {
         ViewKind::Orbit => &OrbitArrangement,
         ViewKind::HexOrbit => &HexOrbitArrangement,
         ViewKind::HexField => &HexFieldArrangement,
+        // Ориентация — из `Params::quadrant` (ставит размещение, Task 6).
+        ViewKind::Fan(children) => fan_arrangement(children),
     }
 }
 
@@ -561,15 +569,21 @@ mod tests {
             scale: 1.0,
             quadrant: crate::arrange::Quadrant::default(),
             children: crate::arrange::ChildrenStyle::default(),
+            count: 0,
         };
         let n = |k: ViewKind| arrangement(k).positions(&p);
         assert_eq!(
             (
                 n(ViewKind::Orbit),
                 n(ViewKind::HexOrbit),
-                n(ViewKind::HexField)
+                n(ViewKind::HexField),
+                n(ViewKind::Fan(FanChildren::default()))
             ),
-            (0, 12, 37)
+            (0, 12, 37, 0)
         );
+        // Веер — своя база (R-F3) и страницы детей (R-C4).
+        let fan = arrangement(ViewKind::Fan(FanChildren::Auto));
+        assert!((fan.base_side() - 303.96).abs() < 0.01);
+        assert_eq!(fan.kids_page(), Some(6));
     }
 }

@@ -959,6 +959,7 @@ mod tests {
             scale: 1.0,
             quadrant: crate::arrange::Quadrant::default(),
             children: crate::arrange::ChildrenStyle::default(),
+            count: 0,
         };
         let (r, mut st, mut events) = (radial(), RadialState::default(), Vec::new());
         let fin = FrameInput::new(8, "");

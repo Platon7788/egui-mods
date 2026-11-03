@@ -113,7 +113,6 @@ pub(crate) enum Shape {
     Hex { c: Pos2, s: f32 },
     /// Выпуклый многоугольник до [`POLY_MAX`] вершин (ячейка и хаб веера,
     /// сектор колеса, карточка; R-C1): попадание полуплоскостями.
-    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4–5"))]
     Poly(Poly),
     /// Скруглённый прямоугольник (чип); радиус зажимается половиной меньшей стороны.
     Pill { rect: Rect, r: f32 },
@@ -379,7 +378,6 @@ const CONVEX_EPS: f32 = 1e-4;
 /// Наименьшая удвоенная площадь невырожденной формы, pt².
 const AREA_EPS: f32 = 1e-6;
 /// Катет среза [`chamfer_corners`] — не больше этой доли ребра.
-#[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4–5"))]
 const CHAMFER_LEG_K: f32 = 0.4;
 
 fn cross(a: Vec2, b: Vec2) -> f32 {
@@ -566,7 +564,6 @@ impl Poly {
 }
 
 /// Отрезки `ab` и `cd` пересекаются или касаются (точно, без допуска).
-#[cfg_attr(not(test), expect(dead_code, reason = "подложка веера — Task 4–5"))]
 fn segments_touch(a: Pos2, b: Pos2, c: Pos2, d: Pos2) -> bool {
     let o = |p: Pos2, q: Pos2, r: Pos2| cross(q - p, r - p);
     let (d1, d2, d3, d4) = (o(c, d, a), o(c, d, b), o(a, b, c), o(a, b, d));
@@ -586,7 +583,6 @@ fn segments_touch(a: Pos2, b: Pos2, c: Pos2, d: Pos2) -> bool {
 
 /// Простой контур: несмежные рёбра не пересекаются и не касаются (перебор
 /// пар), смежные не разворачиваются назад.
-#[cfg_attr(not(test), expect(dead_code, reason = "подложка веера — Task 4–5"))]
 fn plate_simple(pts: &[Pos2]) -> bool {
     let n = pts.len();
     for i in 0..n {
@@ -677,7 +673,6 @@ impl Plate {
 /// Ориентация четверти веера (R-F1): локальные координаты `v` (четверть
 /// `x, y ≥ 0` от вершины `origin`) отражаются знаками `sx`, `sy` на экран.
 /// Берётся только знак (`< 0` — отражение, остальное, включая NaN, — `+1`).
-#[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4–5"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Facing {
     pub(crate) origin: Pos2,
@@ -756,7 +751,6 @@ pub(crate) fn band_cell(a0: f32, a1: f32, r0: f32, r1: f32, half_gap: f32) -> [V
 /// угла: 4 вершины → 8; у вершины `i` — точки `2i` (к предыдущей) и `2i + 1`
 /// (к следующей). Нулевой срез — исходный многоугольник; мусорный `c` → `0`;
 /// невыпуклый итог, вырожденное ребро, больше 4 вершин — `None`.
-#[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4–5"))]
 #[must_use]
 pub(crate) fn chamfer_corners(pts: &[Pos2], c: f32) -> Option<Poly> {
     let n = pts.len();
@@ -821,7 +815,6 @@ pub(crate) fn poly_inset(p: &Poly, d: f32) -> Option<Poly> {
 /// на углах `rot_deg + 45°·i` (по часовой на экране). При `rot_deg = 22,5`
 /// стороны смотрят на оси и диагонали (мера [`oct_r`]). Мусор: центр → `0`,
 /// угол → `0`, апофема → `0` (вырожденный — попадание только в `c`).
-#[cfg_attr(not(test), expect(dead_code, reason = "хаб веера — Task 4–5"))]
 #[must_use]
 pub(crate) fn octagon(c: Pos2, apothem: f32, rot_deg: f32) -> Poly {
     let c = pos2(finite_or(c.x, 0.0), finite_or(c.y, 0.0));

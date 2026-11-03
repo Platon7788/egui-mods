@@ -18,8 +18,10 @@ use smallvec::SmallVec;
 use crate::geom::{self, Shape};
 use crate::style::RadialStyle;
 
+mod fan;
 mod hex;
 
+pub(crate) use fan::{FanChildren, fan_arrangement};
 pub(crate) use hex::{
     FieldFx, HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HexFieldArrangement, HexOrbitArrangement,
     LENS_SECS, PAN_SECS, Picture, clamp_pan, field_activation, filter_pan, pan_offset, picture,
@@ -81,7 +83,6 @@ pub(crate) enum Nav {
     /// На место кольца.
     Slot(usize),
     /// Внутрь — к чипам раскрытого узла (колесо: ↑/↓ внутрь/наружу).
-    #[expect(dead_code, reason = "колесо — этап 4")]
     IntoChips,
     /// Наружу — из чипов к узлу.
     #[expect(dead_code, reason = "колесо — этап 4")]
@@ -170,7 +171,6 @@ impl Quadrant {
     /// Отражение локальной четверти на экран с вершиной `origin` (R-F1):
     /// `TopLeft` → `(+1, +1)`, `TopRight` → `(−1, +1)`, `BottomLeft` →
     /// `(+1, −1)`, `BottomRight` → `(−1, −1)`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
     #[must_use]
     pub(crate) fn facing(self, origin: Pos2) -> geom::Facing {
         let (sx, sy) = match self {
@@ -219,10 +219,8 @@ pub(crate) enum ChildMode {
     #[default]
     Chips,
     /// Второй ряд трапеций на своей ленте (веер, R-F7).
-    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
     Row,
     /// Столбец скошенных плашек сбоку с линией-указателем (веер, R-F7).
-    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
     Plates,
     /// Плитки над сектором (колесо, R-W4).
     #[expect(dead_code, reason = "колесо — этап 4")]
@@ -269,11 +267,9 @@ pub(crate) enum ChildKind {
 /// последний), ширина по содержимому и вид ребёнка `j`, стиль и рамка прижима.
 pub(crate) struct ChildIn<'s> {
     pub(crate) slot: &'s Slot,
-    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
     pub(crate) slot_index: usize,
     pub(crate) count: usize,
     pub(crate) width: &'s dyn Fn(usize) -> f32,
-    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
     pub(crate) kind: &'s dyn Fn(usize) -> ChildKind,
     pub(crate) style: &'s RadialStyle,
     pub(crate) bounds: Rect,
@@ -286,8 +282,10 @@ pub(crate) struct ChildIn<'s> {
 pub(crate) enum Fold {
     #[default]
     Fly,
-    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
-    Rotate { pivot: Pos2, deg: f32 },
+    Rotate {
+        pivot: Pos2,
+        deg: f32,
+    },
 }
 
 /// Подсказка стрелкам от клавиатуры (память между нажатиями).
@@ -296,6 +294,9 @@ pub(crate) struct NavHint {
     /// «Столбец» ↑/↓ у поля сот (R11): x центра, с которого начали ходить
     /// по вертикали, в координатах поля без сдвига.
     pub(crate) column_x: Option<f32>,
+    /// Раскрытое место (его дети — цель `Nav::IntoChips`, веер R-F9); ставит
+    /// движок перед [`Arrangement::neighbor`].
+    pub(crate) open: Option<usize>,
 }
 
 /// Вход раскладки.
@@ -339,14 +340,17 @@ pub(crate) struct Params<'s> {
     pub(crate) chip_width: Option<ChipWidth<'s>>,
     /// Масштаб вида `k` от его базы (R-F3, [`Arrangement::base_side`]): у
     /// видов с базой 480 — `d / 480`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
     pub(crate) scale: f32,
     /// Разрешённая ориентация веера (остальные виды не читают).
-    #[expect(dead_code, reason = "веер — Task 4")]
     pub(crate) quadrant: Quadrant,
     /// Вид детей колеса (остальные виды не читают).
     #[expect(dead_code, reason = "колесо — этап 4")]
     pub(crate) children: ChildrenStyle,
+    /// Число мест раскладки (элементов кадра; ставит `Engine::relayout`):
+    /// подложка, дети и карточка веера зависят от числа ячеек, а
+    /// [`Arrangement::backdrop`] и [`Arrangement::children`] его не получают.
+    /// Остальные виды не читают; вне движка — 0.
+    pub(crate) count: usize,
 }
 
 /// Измеритель ширины скошенного чипа: `(node_index, child_index)` → pt.
@@ -1023,6 +1027,7 @@ mod tests {
             scale: d / BASE_DIAMETER,
             quadrant: Quadrant::default(),
             children: ChildrenStyle::default(),
+            count: 0,
         }
     }
 

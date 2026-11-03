@@ -825,6 +825,7 @@ mod tests {
             scale: 1.0,
             quadrant: crate::arrange::Quadrant::default(),
             children: crate::arrange::ChildrenStyle::default(),
+            count: 0,
         }
     }
 
@@ -1077,6 +1078,7 @@ mod tests {
             scale: 1.0,
             quadrant: crate::arrange::Quadrant::default(),
             children: crate::arrange::ChildrenStyle::default(),
+            count: 0,
             pan: vec2(30.0, 0.0),
             ..p
         });
@@ -1835,7 +1837,15 @@ mod tests {
                                 let got = hex_neighbor(&out, i, dir, col);
                                 let ctx = format!("d={d} {pan:?} {set:?} i={i} {dir:?} {col:?}");
                                 assert_eq!(got, want, "{ctx}");
-                                let nav = f.neighbor(&out, i, dir, NavHint { column_x: col });
+                                let nav = f.neighbor(
+                                    &out,
+                                    i,
+                                    dir,
+                                    NavHint {
+                                        column_x: col,
+                                        open: None,
+                                    },
+                                );
                                 assert_eq!(nav, got.map_or(Nav::None, Nav::Slot));
                                 checked += 1;
                             }
@@ -1992,7 +2002,15 @@ mod tests {
         for dir in ARROWS {
             for col in [None, Some(300.0)] {
                 assert_eq!(
-                    f.neighbor(&out, 0, dir, NavHint { column_x: col }),
+                    f.neighbor(
+                        &out,
+                        0,
+                        dir,
+                        NavHint {
+                            column_x: col,
+                            open: None
+                        }
+                    ),
                     Nav::None
                 );
             }
@@ -2039,6 +2057,7 @@ mod tests {
                 let want = ring_neighbor(&out, i, dir).map_or(Nav::None, Nav::Slot);
                 let hint = NavHint {
                     column_x: Some(300.0),
+                    open: None,
                 };
                 assert_eq!(o.neighbor(&out, i, dir, hint), want, "i={i} {dir:?}");
             }

@@ -602,6 +602,8 @@ pub(crate) fn paint<A>(
             paint_nodes(ctx, &sc, &mut mem.live, lt);
         }
         ViewKind::Orbit => {}
+        // Рисование веера — Task 5.
+        ViewKind::Fan(_) => {}
     }
     if let Shape::Circle { c, r } = engine.decor().hub
         && inp.view == ViewKind::Orbit
