@@ -371,7 +371,6 @@ pub(crate) fn arc_points(pts: &[Pos2], s0: f32, len: f32, out: &mut [Pos2]) -> u
 pub(crate) const POLY_MAX: usize = 8;
 /// Наибольшее число вершин контура [`Plate`] (подложка веера — 11–16,
 /// R-C2; с запасом).
-#[cfg_attr(not(test), expect(dead_code, reason = "подложка веера — Task 4–5"))]
 pub(crate) const PLATE_MAX: usize = 24;
 /// Соседние вершины ближе этого — одна вершина, pt.
 const MERGE_EPS: f32 = 1e-4;
@@ -611,7 +610,6 @@ fn plate_simple(pts: &[Pos2]) -> bool {
 /// Подложка веера: простой (возможно, невыпуклый) многоугольник до
 /// [`PLATE_MAX`] вершин, обход по часовой на экране (R-C2). Рисуется и
 /// регистрируется выпуклыми частями; сам контур — для попадания и оракулов.
-#[cfg_attr(not(test), expect(dead_code, reason = "подложка веера — Task 4–5"))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Plate {
     pts: [Pos2; PLATE_MAX],

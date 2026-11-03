@@ -682,6 +682,7 @@ impl Arrangement for HexOrbitArrangement {
                 s: HUB_HEX_K * Self::side(p),
             },
             kind: HubKind::Card,
+            card: None,
         }
     }
 
@@ -754,6 +755,7 @@ impl Arrangement for HexFieldArrangement {
                     s: HUB_HEX_K * s,
                 },
                 kind: HubKind::Button,
+                card: None,
             }
         } else {
             Decor {
@@ -762,6 +764,7 @@ impl Arrangement for HexFieldArrangement {
                     s,
                 },
                 kind: HubKind::FocusOnly,
+                card: None,
             }
         }
     }
@@ -819,6 +822,9 @@ mod tests {
             positions: &[],
             hub_class: false,
             chip_width: None,
+            scale: 1.0,
+            quadrant: crate::arrange::Quadrant::default(),
+            children: crate::arrange::ChildrenStyle::default(),
         }
     }
 
@@ -1068,6 +1074,9 @@ mod tests {
         let hub = f.decor(&Params {
             hub_class: true,
             chip_width: None,
+            scale: 1.0,
+            quadrant: crate::arrange::Quadrant::default(),
+            children: crate::arrange::ChildrenStyle::default(),
             pan: vec2(30.0, 0.0),
             ..p
         });

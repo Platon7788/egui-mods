@@ -558,6 +558,9 @@ mod tests {
             positions: &[],
             hub_class: false,
             chip_width: None,
+            scale: 1.0,
+            quadrant: crate::arrange::Quadrant::default(),
+            children: crate::arrange::ChildrenStyle::default(),
         };
         let n = |k: ViewKind| arrangement(k).positions(&p);
         assert_eq!(

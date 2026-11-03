@@ -44,7 +44,10 @@ use egui::{LayerId, Pos2, Rect, Vec2};
 
 use crate::anim;
 
-use crate::arrange::{self, Arrangement, Decor, HubKind, ListAnchor, ListLayout, Params, Slot};
+use crate::arrange::{
+    self, Arrangement, Backdrop, ChildDeco, ChildIn, Decor, Fold, HubKind, ListAnchor, ListLayout,
+    Params, Slot,
+};
 use crate::geom::{Class, Shape};
 use crate::model::{Radial, RadialId};
 use crate::present::{self, Presentation, Seen, Timing};
@@ -62,6 +65,12 @@ pub(crate) struct Engine {
     slots: Vec<Slot>,
     chip_shapes: Vec<Shape>,
     decor: Decor,
+    /// Подложка вида (R-C2; пусто у видов без неё).
+    backdrop: Backdrop,
+    /// Декор детей раскрытого узла (лента ряда, линия-указатель, режим).
+    child_deco: ChildDeco,
+    /// Как появляется место `i` (`Arrangement::fold`, R-F10).
+    folds: Vec<Fold>,
     /// Переходы чипов по ключам (A2) и буфер состава кадра для них.
     chip_fx: present::ChipFx,
     chip_keys: Vec<present::ChipKey>,
@@ -113,7 +122,11 @@ impl Default for Engine {
                     r: 0.0,
                 },
                 kind: HubKind::Button,
+                card: None,
             },
+            backdrop: Backdrop::default(),
+            child_deco: ChildDeco::default(),
+            folds: Vec::new(),
             chip_fx: present::ChipFx::default(),
             chip_keys: Vec::new(),
             list: None,
@@ -201,6 +214,8 @@ impl Engine {
         let input = FrameInput {
             capacity: capacity.max(1),
             positions,
+            // Страницы детей — по раскладке (R-C4), как позиции.
+            kids_page: arr.kids_page(),
             ..*input
         };
 
@@ -208,6 +223,14 @@ impl Engine {
             self.frame.build(radial, state, &input, events);
         }
         for &cmd in cmds {
+            // «Ещё…» детей (R-C4) — следующая страница детей: память кадра,
+            // не состояние приложения; событий нет.
+            if cmd == Command::Activate(TargetKey::ChipMore) {
+                if self.frame.next_kid_page() {
+                    self.frame.build(radial, state, &input, events);
+                }
+                continue;
+            }
             if apply(cmd, radial, &self.frame, state, &input, events) {
                 self.frame.build(radial, state, &input, events);
             }
@@ -260,10 +283,20 @@ impl Engine {
             params,
             &mut self.placeholders,
         );
+        self.backdrop.clear();
+        arr.backdrop(params, &mut self.backdrop);
+        self.folds.clear();
+        self.folds
+            .extend((0..self.slots.len()).map(|i| arr.fold(i, params)));
         self.list = None;
         self.list_anchor = None;
-        match self.frame.open_slot.and_then(|i| self.slots.get(i)) {
-            Some(s) if self.class == Class::Tiny && !self.frame.chips.is_empty() => {
+        self.child_deco.clear();
+        let open = self
+            .frame
+            .open_slot
+            .and_then(|i| self.slots.get(i).map(|s| (i, s)));
+        match open {
+            Some((_, s)) if self.class == Class::Tiny && !self.frame.chips.is_empty() => {
                 // Якорь и рамка — в координатах слоя списка (A8): узел,
                 // центр и квадрат панели переводятся преобразованием слоёв,
                 // строки — экранного кегля.
@@ -278,30 +311,33 @@ impl Engine {
                 self.list_anchor = Some(a);
                 self.relayout_list();
             }
-            Some(s) if arr.chamfer_chips() => {
-                // Скошенные чипы сот (волна 5): ширина — по содержимому.
+            Some((i, s)) => {
+                // Дети — раскладкой вида (R-F7, R-W4): по умолчанию чипы по
+                // дуге (скошенные сот — с шириной по содержимому, волна 5).
                 let chips = &self.frame.chips;
                 let style = params.style;
                 let width = |j: usize| match (params.chip_width, chips.get(j)) {
-                    (Some(m), Some(c)) => (m.0)(c.node_index, c.child_index),
+                    (Some(m), Some(c)) if c.child_index != usize::MAX => {
+                        (m.0)(c.node_index, c.child_index)
+                    }
                     _ => style.chip_w,
                 };
-                arrange::layout_chamfer_chips(
-                    s.chip,
-                    chips.len(),
-                    &width,
+                let kind = |j: usize| {
+                    chips
+                        .get(j)
+                        .map_or_else(Default::default, |c| c.kind.child_kind())
+                };
+                let c = ChildIn {
+                    slot: s,
+                    slot_index: i,
+                    count: chips.len(),
+                    width: &width,
+                    kind: &kind,
                     style,
-                    params.chip_bounds,
-                    &mut self.chip_shapes,
-                );
+                    bounds: params.chip_bounds,
+                };
+                arr.children(&c, params, &mut self.chip_shapes, &mut self.child_deco);
             }
-            Some(s) => arrange::layout_chips(
-                s.chip,
-                self.frame.chips.len(),
-                params.style,
-                params.chip_bounds,
-                &mut self.chip_shapes,
-            ),
             None => self.chip_shapes.clear(),
         }
     }
@@ -323,6 +359,16 @@ impl Engine {
 
     pub(crate) fn decor(&self) -> &Decor {
         &self.decor
+    }
+
+    /// Подложка вида последней раскладки (R-C2).
+    pub(crate) fn backdrop(&self) -> &Backdrop {
+        &self.backdrop
+    }
+
+    /// Декор детей раскрытого узла последней раскладки.
+    pub(crate) fn child_deco(&self) -> &ChildDeco {
+        &self.child_deco
     }
 
     /// Обрезка мест последней раскладки (R12): места и невидимый хаб поля
@@ -419,10 +465,13 @@ impl Engine {
                         fade: 1.0,
                     }
                 } else {
-                    present::slot_pose(t, i, n, center, slot.shape)
+                    let fold = self.folds.get(i).copied().unwrap_or_default();
+                    present::slot_pose(t, i, n, center, slot.shape, fold)
                 });
         }
         sh.hub = !(hub_fades && t.expand <= 0.0);
+        // Подложка вида — с раскрытием (свёрнутая панель её не показывает).
+        sh.backdrop = t.expand > 0.0 && !self.frame.collapsed && !self.backdrop.parts.is_empty();
         sh.chips.clear();
         sh.list_card = false;
         if let Some(l) = &self.list {
@@ -529,7 +578,20 @@ impl Engine {
         let seen = &mut self.seen;
         // Только хаб — свёрнутая панель и класс `Hub` (места и чипы не цели).
         let hub_only = frame.collapsed || self.class == Class::Hub;
-        seen.begin(pass, hub_only, self.clip, hub, list);
+        // Подложка и лента ряда — поглощение без действия (R-C2): только
+        // показанные.
+        let backdrop: &[_] = if self.shown.backdrop && !hub_only {
+            &self.backdrop.parts
+        } else {
+            &[]
+        };
+        let kids = self.list.is_none() && self.shown.chips.iter().any(present::Pose::shown);
+        let kid_plate: &[_] = if kids && !hub_only {
+            &self.child_deco.plate_parts
+        } else {
+            &[]
+        };
+        seen.begin(pass, hub_only, self.clip, hub, list, backdrop, kid_plate);
         let shown = |i: usize| self.shown.slots.get(i).filter(|p| p.shown());
         for (i, item) in frame.items.iter().enumerate().rev() {
             if !matches!(item.kind, ItemKind::Free { .. })

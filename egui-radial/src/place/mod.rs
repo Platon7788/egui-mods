@@ -85,6 +85,51 @@ impl Size {
     }
 }
 
+/// Масштаб вида (R-F3): `k`, сторона квадрата вида и диаметр метрик стиля
+/// и класса размера.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ViewScale {
+    /// Масштаб вида от его базы.
+    pub(crate) k: f32,
+    /// Сторона квадрата вида, pt.
+    pub(crate) side: f32,
+    /// Диаметр для `scaled_style` и `geom::class` (`480·k`).
+    pub(crate) diameter: f32,
+    /// У вида своя база (не 480): квадрат вида не больше её.
+    pub(crate) own_base: bool,
+}
+
+/// Масштаб вида со стороной квадрата размещения `d` и базой `base`
+/// (`Arrangement::base_side`, R-F3). База 480 (орбита, соты) — прежнее
+/// поведение: `k = d/480`, сторона — `d` (вид растёт до `Size::Fit { max }`),
+/// мусор `d` проходит как раньше (его чистит `scaled_style`). Своя база
+/// (веер 317, колесо 364) — `k = min(1, d/base)`, сторона `k·base`, диаметр
+/// метрик `480·k`; мусорный или отрицательный `d` — `k = 1`; мусорная база —
+/// как 480.
+#[must_use]
+pub(crate) fn view_scale(d: f32, base: f32) -> ViewScale {
+    let base = positive_or(base, arrange::BASE_DIAMETER).min(MAX_DIAMETER);
+    if base == arrange::BASE_DIAMETER {
+        return ViewScale {
+            k: d / arrange::BASE_DIAMETER,
+            side: d,
+            diameter: d,
+            own_base: false,
+        };
+    }
+    let k = if d.is_finite() && d >= 0.0 {
+        (d / base).min(1.0)
+    } else {
+        1.0
+    };
+    ViewScale {
+        k,
+        side: k * base,
+        diameter: k * arrange::BASE_DIAMETER,
+        own_base: true,
+    }
+}
+
 /// Квадрат диаметра `d` в области `area` по `align`. Не конечная сторона
 /// области (высота в вертикальном `ScrollArea`) заменяется диаметром.
 #[must_use]
@@ -477,8 +522,16 @@ pub(crate) fn panel<A: Clone>(
     radial: &Radial<'_, A>,
     state: &mut RadialState,
 ) -> (RadialOutput<A>, Extra) {
-    let square = place.square;
     let ctx = ui.ctx().clone();
+    // Масштаб вида от его базы (R-F3): веер и колесо не растут больше своего
+    // габарита — квадрат вида ужимается к центру квадрата размещения.
+    let arr = arrangement(opts.kind);
+    let vs = view_scale(place.square.width(), arr.base_side());
+    let square = if vs.own_base {
+        Rect::from_center_size(place.square.center(), Vec2::splat(vs.side))
+    } else {
+        place.square
+    };
     // Запись экземпляра забирается из своего места `IdTypeMap` и в конце
     // кладётся обратно (без `remove_temp`/`insert_temp`: те упаковывали бы
     // `Instance` в новый `Box` каждый кадр). В месте на время кадра остаётся
@@ -507,7 +560,9 @@ pub(crate) fn panel<A: Clone>(
         inst.keys.note_focus(None);
     }
 
-    let d = square.width();
+    // Диаметр метрик стиля и класса — `480·k` (у видов с базой 480 — сама
+    // сторона квадрата).
+    let d = vs.diameter;
     let class = geom::class_with_min(d, core.size.min(), inst.class);
     inst.class = Some(class);
     let base = core
@@ -564,8 +619,10 @@ pub(crate) fn panel<A: Clone>(
         positions: &[],
         hub_class: class == Class::Hub,
         chip_width: chamfer.then_some(arrange::ChipWidth(&measure)),
+        scale: vs.k,
+        quadrant: arrange::Quadrant::default(),
+        children: arrange::ChildrenStyle::default(),
     };
-    let arr = arrangement(opts.kind);
     // Системы координат (A8): слой панели, слой списка (экранное меню у
     // преобразованного якоря), окно в координатах списка.
     let list_layer = list::layer(instance);

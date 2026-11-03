@@ -363,7 +363,7 @@ fn start<A>(
     }
     let id = match key {
         TargetKey::Node(id) | TargetKey::Chip(id) => id,
-        TargetKey::Nav | TargetKey::Hub | TargetKey::Free(_) => return,
+        TargetKey::Nav | TargetKey::Hub | TargetKey::Free(_) | TargetKey::ChipMore => return,
     };
     mem.armed = None;
     mem.hold = Some(Hold {

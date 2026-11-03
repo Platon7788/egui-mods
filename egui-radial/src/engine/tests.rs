@@ -716,6 +716,9 @@ fn params(st: &RadialStyle) -> Params<'_> {
         positions: &[],
         hub_class: false,
         chip_width: None,
+        scale: 1.0,
+        quadrant: crate::arrange::Quadrant::default(),
+        children: crate::arrange::ChildrenStyle::default(),
     }
 }
 
@@ -1771,4 +1774,1021 @@ fn focus_only_hub_is_not_resolved() {
     );
     assert!(e.frame().collapsed);
     assert_eq!(e.resolve(center), None);
+}
+
+// ---------------------------------------------------------------------------
+// Этап 3: крючки раскладки — подложка, дети от вида, страницы детей, поворот
+// (тестовая раскладка `PolyRing`).
+// ---------------------------------------------------------------------------
+
+mod poly {
+    use egui::Modifiers;
+    use egui::accesskit::{Action, Role};
+    use egui::{Id, Sense, Ui};
+    use egui_test_rig::{FrameOutput, Rig, ev};
+
+    use super::*;
+    use crate::arrange::{
+        Anchor, Backdrop, ChildDeco, ChildIn, ChildKind, ChildMode, ChipAnchor, Decor, Fold,
+        Quadrant, Slot,
+    };
+    use crate::engine::a11y::{Describer, PanelRole};
+    use crate::engine::frame::ChipKind;
+    use crate::engine::input::{self, InputMemory, InputOptions, Interactions, widget_id};
+    use crate::geom::{Plate, Poly};
+    use crate::present::{self, Timing};
+
+    /// Радиусы `PolyRing` при `k = 1`, pt: ячейки, подложка-шестиугольник
+    /// (вершины на лучах границ ячеек), хаб, полоса ряда детей и её лента.
+    const IN: f32 = 70.0;
+    const OUT: f32 = 130.0;
+    const HALF_GAP: f32 = 3.0;
+    const PLATE_R: f32 = 170.0;
+    const HUB: f32 = 40.0;
+    const K0: f32 = 180.0;
+    const K1: f32 = 222.0;
+    const RIBBON: f32 = 4.0;
+    /// Детей рядом не больше (иначе — плашки).
+    const ROW_MAX: usize = 4;
+    /// Мест — шесть клиньев по 60°.
+    const CELLS: usize = 6;
+
+    /// Тестовая раскладка: 6 трапеций вокруг центра (клин `i` — `[−120 +
+    /// 60i, −60 + 60i]`, зазор `2·HALF_GAP`), подложка — шестиугольник с
+    /// вершинами на лучах границ клиньев (части — 6 треугольников из
+    /// центра), хаб — восьмиугольник; дети до [`ROW_MAX`] — ряд трапеций на
+    /// ленте над клином родителя (`Row`), больше или с шагом — плашки
+    /// (`Plates`). Проверяет, что движок не завязан на круг и чипы.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct PolyRing {
+        pub(super) kids_page: Option<usize>,
+        pub(super) fold: bool,
+        pub(super) base: f32,
+    }
+
+    impl PolyRing {
+        pub(super) fn new() -> Self {
+            Self {
+                kids_page: None,
+                fold: false,
+                base: crate::arrange::BASE_DIAMETER,
+            }
+        }
+
+        fn wedge(i: usize) -> (f32, f32) {
+            let a0 = -120.0 + 60.0 * i as f32;
+            (a0, a0 + 60.0)
+        }
+
+        fn quad(p: &Params<'_>, v: [Vec2; 4]) -> Poly {
+            Poly::new(&v.map(|v| p.center + v)).expect("трапеция")
+        }
+
+        fn cell(i: usize, p: &Params<'_>) -> Poly {
+            let (a0, a1) = Self::wedge(i);
+            let k = p.scale;
+            Self::quad(p, geom::band_cell(a0, a1, IN * k, OUT * k, HALF_GAP))
+        }
+
+        fn ray(p: &Params<'_>, deg: f32, r: f32) -> Pos2 {
+            p.center + geom::ray_point(deg, 0.0, r)
+        }
+    }
+
+    impl Arrangement for PolyRing {
+        fn fit_capacity(&self, _p: &Params<'_>) -> usize {
+            CELLS
+        }
+
+        fn layout(&self, n: usize, p: &Params<'_>, out: &mut Vec<Slot>) {
+            out.clear();
+            for i in 0..n.min(CELLS) {
+                let shape = Self::cell(i, p);
+                let (a0, a1) = Self::wedge(i);
+                let angle = (a0 + a1) * 0.5;
+                out.push(Slot {
+                    shape: Shape::Poly(shape),
+                    angle,
+                    label: Anchor {
+                        pos: shape.centroid(),
+                        align: egui::Align2::CENTER_CENTER,
+                    },
+                    chip: ChipAnchor {
+                        center: p.center,
+                        radius: K0,
+                        angle,
+                    },
+                    order: i,
+                    cell: None,
+                });
+            }
+        }
+
+        fn decor(&self, p: &Params<'_>) -> Decor {
+            Decor {
+                hub: Shape::Poly(geom::octagon(p.center, HUB * p.scale, 22.5)),
+                kind: HubKind::Button,
+                card: None,
+            }
+        }
+
+        fn base_side(&self) -> f32 {
+            self.base
+        }
+
+        fn backdrop(&self, p: &Params<'_>, out: &mut Backdrop) {
+            out.clear();
+            let k = p.scale;
+            let v: [Pos2; CELLS] =
+                std::array::from_fn(|i| Self::ray(p, Self::wedge(i).0, PLATE_R * k));
+            out.outline = Plate::new(&v);
+            for i in 0..CELLS {
+                let part = Poly::new(&[p.center, v[i], v[(i + 1) % CELLS]]).expect("часть");
+                out.parts.push(part);
+            }
+        }
+
+        fn children(
+            &self,
+            c: &ChildIn<'_>,
+            p: &Params<'_>,
+            out: &mut Vec<Shape>,
+            deco: &mut ChildDeco,
+        ) {
+            out.clear();
+            let n = c.count;
+            let stepper = (0..n).any(|j| (c.kind)(j) == ChildKind::Stepper);
+            if n <= ROW_MAX && !stepper {
+                // Ряд: клин родителя делится на `n` равных трапеций; лента —
+                // те же клинья без зазора, шире полосы на `RIBBON`.
+                deco.mode = ChildMode::Row;
+                let (a0, a1) = Self::wedge(c.slot_index);
+                let w = (a1 - a0) / n.max(1) as f32;
+                let mut outer = [Pos2::ZERO; 2 * (ROW_MAX + 1)];
+                for j in 0..n {
+                    let (b0, b1) = (a0 + w * j as f32, a0 + w * (j + 1) as f32);
+                    out.push(Shape::Poly(Self::quad(
+                        p,
+                        geom::band_cell(b0, b1, K0, K1, HALF_GAP),
+                    )));
+                    let part = geom::band_cell(b0, b1, K0 - RIBBON, K1 + RIBBON, 0.0);
+                    deco.plate_parts.push(Self::quad(p, part));
+                }
+                for j in 0..=n {
+                    let b = a0 + w * j as f32;
+                    outer[j] = Self::ray(p, b, K1 + RIBBON);
+                    outer[2 * n + 1 - j] = Self::ray(p, b, K0 - RIBBON);
+                }
+                deco.plate = Plate::new(&outer[..2 * (n + 1)]);
+            } else {
+                // Плашки: столбец прямоугольников со срезом справа от
+                // подложки, линия-указатель — от родителя к первой.
+                deco.mode = ChildMode::Plates;
+                let x0 = p.center.x + PLATE_R + 8.0;
+                for j in 0..n {
+                    let y = p.center.y - 100.0 + 28.0 * j as f32;
+                    let r = Rect::from_min_size(pos2(x0, y), vec2((c.width)(j).min(90.0), 24.0));
+                    let pts = [
+                        r.left_top(),
+                        r.right_top(),
+                        r.right_bottom(),
+                        r.left_bottom(),
+                    ];
+                    let plate = geom::chamfer_corners(&pts, 3.0).expect("плашка");
+                    out.push(Shape::Poly(plate));
+                }
+                let from = c.slot.shape.bounds().center();
+                let to = pos2(x0, p.center.y - 88.0);
+                deco.leader = Some(([from, pos2(to.x - 6.0, to.y), to], 0));
+            }
+            let _ = c.bounds;
+        }
+
+        fn kids_page(&self) -> Option<usize> {
+            self.kids_page
+        }
+
+        fn fold(&self, i: usize, p: &Params<'_>) -> Fold {
+            if self.fold {
+                // «Сложены» на первом луче: место `i` повёрнуто назад на 60°·i.
+                Fold::Rotate {
+                    pivot: p.center,
+                    deg: -60.0 * i as f32,
+                }
+            } else {
+                Fold::Fly
+            }
+        }
+    }
+
+    /// Узлы-действия `n0..n5`; у `n1` — `kids` детей `k0..` (подписи по
+    /// [`KIDS`]), у `n2` — два ребёнка.
+    fn ring(kids: usize) -> Radial<'static, Act> {
+        let mut r = Radial::new();
+        for (i, label) in LABELS.iter().enumerate().take(CELLS) {
+            let mut n = Node::new(*label, Act::N(i)).id(("n", i));
+            if i == 1 {
+                n = Node::container("Набор").id(("n", i));
+                for j in 0..kids {
+                    n = n.child(Child::new(KIDS[j % KIDS.len()], Act::Child).id(("k", j)));
+                }
+            }
+            if i == 2 {
+                n = n
+                    .child(Child::new("Север", Act::Child).id("s0"))
+                    .child(Child::new("Юг", Act::Child).id("s1"));
+            }
+            r.push(n);
+        }
+        r
+    }
+
+    const KIDS: [&str; 9] = [
+        "Альфа",
+        "Бета",
+        "Гамма",
+        "Дельта",
+        "Эпсилон",
+        "Дзета",
+        "Эта",
+        "Цель",
+        "Йота",
+    ];
+
+    fn kid(j: usize) -> RadialId {
+        RadialId::new(("k", j))
+    }
+
+    fn chip_ids(e: &Engine) -> Vec<TargetKey> {
+        e.frame().chips.iter().map(|c| c.key()).collect()
+    }
+
+    fn square(st: &RadialStyle) -> Rect {
+        Rect::from_center_size(params(st).center, Vec2::splat(480.0))
+    }
+
+    /// Кадр движка, позы у цели и снимок «нарисованного» прохода `pass`.
+    fn settle(
+        e: &mut Engine,
+        arr: &PolyRing,
+        r: &Radial<'_, Act>,
+        st: &mut RadialState,
+        q: &str,
+        pass: u64,
+    ) {
+        let style = style480();
+        let run = Run {
+            arr,
+            style: &style,
+            cap: 8,
+        };
+        let _ = run.go(e, r, st, q, &[]);
+        e.present(&Timing::settled(), square(&style), false);
+        e.seal(pass);
+    }
+
+    /// Точки сетки `step` по квадрату панели.
+    fn points(step: f32) -> impl Iterator<Item = Pos2> {
+        grid(step)
+    }
+
+    #[test]
+    fn quadrant_facing_signs() {
+        let o = pos2(10.0, 20.0);
+        let v = vec2(3.0, 4.0);
+        let got = [
+            Quadrant::TopLeft,
+            Quadrant::TopRight,
+            Quadrant::BottomLeft,
+            Quadrant::BottomRight,
+        ]
+        .map(|q| q.facing(o).to_screen(v));
+        assert_eq!(
+            got,
+            [
+                pos2(13.0, 24.0),
+                pos2(7.0, 24.0),
+                pos2(13.0, 16.0),
+                pos2(7.0, 16.0)
+            ]
+        );
+        assert_eq!(Quadrant::default(), Quadrant::BottomRight);
+    }
+
+    /// Подложка из частей (R-C2): нажатие между трапециями поглощается без
+    /// действия, миру не уходит; вне контура (вне всех прямоугольников
+    /// панели) — уходит миру. Покрытие (A5) — часть под указателем, вне
+    /// контура — нет; `pointer_over` — только над подложкой.
+    #[test]
+    fn backdrop_parts_absorb_without_action() {
+        let style = style480();
+        let arr = PolyRing::new();
+        let r = ring(3);
+        let c = params(&style).center;
+        // Между ячейками 0 и 1 — на луче −60° (зазор 6 pt), внутри подложки.
+        let gap = c + geom::ray_point(-60.0, 0.0, 100.0);
+        // За верхней стороной шестиугольника (апофема 147,2).
+        let outside = c + vec2(0.0, -160.0);
+
+        let rig = Rig::new([600.0, 600.0]).warmed_up();
+        let mut s = Scene {
+            e: Engine::default(),
+            mem: InputMemory::default(),
+            st: RadialState::default(),
+        };
+        let frame = |s: &mut Scene, events: Vec<egui::Event>| s.world_frame(&rig, &arr, &r, events);
+        let _ = frame(&mut s, vec![]);
+        let e = &s.e;
+        assert!(e.backdrop().outline.is_some() && e.backdrop().parts.len() == CELLS);
+        assert!(e.backdrop().outline.unwrap().contains(gap));
+        assert!(!e.backdrop().outline.unwrap().contains(outside));
+        assert!(e.slots().iter().all(|s| !s.shape.contains(gap)));
+
+        let part = e
+            .backdrop()
+            .parts
+            .iter()
+            .find(|q| q.contains(gap))
+            .copied()
+            .unwrap();
+        let (io, _) = frame(&mut s, vec![egui::Event::PointerMoved(gap)]);
+        assert!(io.pointer_over() && io.over_plate, "{io:?}");
+        assert!(io.hovered.is_none());
+        assert_eq!(io.covered, Some(part.bounds()), "покрытие — часть");
+        let (io, world_clicked) = frame(&mut s, ev::click(gap, Modifiers::NONE));
+        assert!(io.press_hit && !world_clicked, "поглощено");
+        assert!(
+            io.cmds.is_empty() && s.st.selected.is_none(),
+            "{:?}",
+            io.cmds
+        );
+
+        let _ = frame(&mut s, vec![egui::Event::PointerMoved(outside)]);
+        let (io, world_clicked) = frame(&mut s, vec![egui::Event::PointerMoved(outside)]);
+        assert!(!io.pointer_over() && io.covered.is_none(), "{io:?}");
+        let (io, world_clicked2) = frame(&mut s, ev::click(outside, Modifiers::NONE));
+        assert!(!world_clicked && world_clicked2 && !io.press_hit, "миру");
+    }
+
+    /// Движок, ввод и состояние экземпляра в тестах с `Rig`.
+    struct Scene {
+        e: Engine,
+        mem: InputMemory,
+        st: RadialState,
+    }
+
+    impl Scene {
+        /// Кадр: холст мира `CLICK | DRAG` под панелью, затем панель.
+        /// Возвращает ввод панели и «мир получил клик».
+        fn world_frame(
+            &mut self,
+            rig: &Rig,
+            arr: &PolyRing,
+            r: &Radial<'_, Act>,
+            events: Vec<egui::Event>,
+        ) -> (Interactions, bool) {
+            let mut io = Interactions::default();
+            let mut world_clicked = false;
+            let world = Id::unique("poly.world");
+            let _ = rig.frame(events, |ui| {
+                let w = ui.interact(ui.max_rect(), world, Sense::click_and_drag());
+                world_clicked = w.clicked();
+                io = register_frame(ui, &mut self.e, &mut self.mem, arr, r, &mut self.st, None);
+            });
+            (io, world_clicked)
+        }
+
+        /// Кадр с описанием целей для AccessKit.
+        fn described(
+            &mut self,
+            rig: &Rig,
+            arr: &PolyRing,
+            r: &Radial<'_, Act>,
+            events: Vec<egui::Event>,
+        ) -> (Interactions, FrameOutput) {
+            let mut io = Interactions::default();
+            let out = rig.frame(events, |ui| {
+                io = described_frame(ui, &mut self.e, &mut self.mem, arr, r, &mut self.st);
+            });
+            (io, out)
+        }
+    }
+
+    /// Регистрация и ввод кадра: движок, позы у цели, `register`, снимок.
+    fn register_frame(
+        ui: &mut Ui,
+        e: &mut Engine,
+        mem: &mut InputMemory,
+        arr: &PolyRing,
+        r: &Radial<'_, Act>,
+        st: &mut RadialState,
+        timing: Option<Timing>,
+    ) -> Interactions {
+        let style = style480();
+        let p = params(&style);
+        let fin = FrameInput::new(8, "");
+        let mut ev = Vec::new();
+        let _ = e.run(arr, &p, r, st, &fin, &[], &mut ev);
+        let pass = ui.ctx().cumulative_pass_nr();
+        let opts = InputOptions {
+            hub_only: false,
+            enabled: true,
+            hub_focusable: true,
+            roving: None,
+            backdrop: None,
+            pan: None,
+            pass,
+            list_layer: None,
+        };
+        e.present(
+            &timing.unwrap_or_else(Timing::settled),
+            square(&style),
+            false,
+        );
+        let io = input::register(ui, None, e, mem, inst(), &opts, &mut |_, _, _, _| {});
+        let _ = e.run_more(arr, &p, r, st, &fin, &io.cmds, &mut ev);
+        e.seal(pass);
+        io
+    }
+
+    fn inst() -> Id {
+        Id::unique("egui-radial.poly-tests")
+    }
+
+    /// Места — по форме, не по прямоугольнику (R-C3): точка в углу
+    /// прямоугольника трапеции A внутри B — цель B; в углу прямоугольника
+    /// вне всех форм, подложки и ленты — целей нет и не поглощается.
+    #[test]
+    fn poly_slots_resolve_by_shape_not_bbox() {
+        let mut e = Engine::default();
+        let arr = PolyRing::new();
+        let r = ring(3);
+        let mut st = RadialState::default();
+        st.set_open(Some(nid(1)));
+        settle(&mut e, &arr, &r, &mut st, "", 7);
+        let slots = e.slots().to_vec();
+        let shape = |i: usize| slots[i].shape;
+        let key = |i: usize| TargetKey::Node(nid(i));
+        let mut cross = 0;
+        let mut empty = 0;
+        for q in points(0.9) {
+            let seen = e.resolve_seen(8, q, q);
+            assert_eq!(seen, e.resolve(q), "{q:?}: снимок = эталон");
+            for a in 0..CELLS {
+                let b = (a + 1) % CELLS;
+                if shape(a).bounds().contains(q) && !shape(a).contains(q) && shape(b).contains(q) {
+                    assert_eq!(seen, Some(key(b)), "{q:?}: {a} → {b}");
+                    cross += 1;
+                }
+            }
+            let in_any_rect = slots.iter().any(|s| s.shape.bounds().contains(q))
+                || e.chip_shapes().iter().any(|s| s.bounds().contains(q))
+                || e.decor().hub.bounds().contains(q);
+            let in_shape = slots.iter().any(|s| s.shape.contains(q))
+                || e.chip_shapes().iter().any(|s| s.contains(q))
+                || e.decor().hub.contains(q);
+            let in_plate = e.backdrop().outline.is_some_and(|o| o.contains(q))
+                || e.child_deco().plate.is_some_and(|o| o.contains(q));
+            if in_any_rect && !in_shape && !in_plate {
+                assert_eq!(seen, None, "{q:?}");
+                assert_eq!(e.seen_absorber(8, q), None, "{q:?}: не поглощается");
+                empty += 1;
+            }
+            if in_plate && !in_shape {
+                assert_eq!(seen, None, "{q:?}: подложка — не цель");
+                assert!(e.seen_absorber(8, q).is_some(), "{q:?}: поглощает");
+            }
+        }
+        assert!(cross > 20 && empty > 20, "{cross} {empty}");
+    }
+
+    /// Дети — раскладкой вида: у `PolyRing` ряд трапеций, режим `Row`,
+    /// лента ряда поглощает между детьми; у орбиты — прежние чипы.
+    #[test]
+    fn children_hook_replaces_chip_layout() {
+        let mut e = Engine::default();
+        let r = ring(3);
+        let mut st = RadialState::default();
+        st.set_open(Some(nid(1)));
+        settle(&mut e, &PolyRing::new(), &r, &mut st, "", 3);
+        assert_eq!(e.chip_shapes().len(), 3);
+        for s in e.chip_shapes() {
+            let Shape::Poly(q) = s else {
+                panic!("ряд — многоугольники: {s:?}");
+            };
+            assert_eq!(q.points().len(), 4);
+        }
+        let deco = e.child_deco();
+        assert_eq!(deco.mode, ChildMode::Row);
+        let ribbon = deco.plate.expect("лента");
+        assert_eq!(deco.plate_parts.len(), 3);
+        // Между первым и вторым ребёнком — лента: целей нет, поглощает.
+        let (a0, _) = PolyRing::wedge(1);
+        let at = params(&style480()).center + geom::ray_point(a0 + 20.0, 0.0, (K0 + K1) * 0.5);
+        assert!(ribbon.contains(at) && !e.chip_shapes().iter().any(|s| s.contains(at)));
+        assert_eq!(e.resolve_seen(4, at, at), None);
+        assert!(e.seen_absorber(4, at).is_some());
+        // Ребёнок — цель.
+        let c0 = present::center_of(e.chip_shapes()[0]);
+        assert_eq!(e.resolve_seen(4, c0, c0), Some(TargetKey::Chip(kid(0))));
+
+        // Плашки — у пяти детей; лента не нужна.
+        let r5 = ring(5);
+        settle(&mut e, &PolyRing::new(), &r5, &mut st, "", 5);
+        assert_eq!(e.child_deco().mode, ChildMode::Plates);
+        assert!(e.child_deco().plate.is_none() && e.child_deco().leader.is_some());
+
+        // Орбита — умолчание крючка: чипы-пилюли, режим `Chips`, без ленты.
+        let style = style480();
+        let run = Run {
+            arr: &OrbitArrangement,
+            style: &style,
+            cap: 8,
+        };
+        let _ = run.go(&mut e, &r, &mut st, "", &[]);
+        assert_eq!(e.child_deco(), &ChildDeco::default());
+        assert!(
+            e.chip_shapes()
+                .iter()
+                .all(|s| matches!(s, Shape::Pill { .. }))
+        );
+        assert!(e.backdrop().outline.is_none() && e.backdrop().parts.is_empty());
+    }
+
+    /// Страницы детей (R-C4): 9 детей по 6 — 5 детей и «ещё…»; нажатие —
+    /// следующая страница по кругу без событий; смена раскрытого узла —
+    /// страница 0.
+    #[test]
+    fn kid_pages_cycle_and_reset() {
+        let style = style480();
+        let arr = PolyRing {
+            kids_page: Some(6),
+            ..PolyRing::new()
+        };
+        let run = Run {
+            arr: &arr,
+            style: &style,
+            cap: 8,
+        };
+        let r = ring(9);
+        let mut e = Engine::default();
+        let mut st = RadialState::default();
+        st.set_open(Some(nid(1)));
+        let _ = run.go(&mut e, &r, &mut st, "", &[]);
+        let page0: Vec<TargetKey> = (0..5)
+            .map(|j| TargetKey::Chip(kid(j)))
+            .chain([TargetKey::ChipMore])
+            .collect();
+        assert_eq!(chip_ids(&e), page0);
+        assert_eq!(
+            e.frame().chips[5].kind,
+            ChipKind::More { page: 0, pages: 2 }
+        );
+        assert_eq!(e.chip_shapes().len(), 6, "форма у каждого, «ещё…» тоже");
+        assert_eq!(
+            e.frame().resolve_key(TargetKey::ChipMore),
+            Some(Target::Chip(5))
+        );
+        assert_eq!(e.child_deco().mode, ChildMode::Plates);
+
+        let more = [Command::Activate(TargetKey::ChipMore)];
+        let (_, ev) = run.go(&mut e, &r, &mut st, "", &more);
+        assert!(ev.is_empty(), "событий нет: {ev:?}");
+        let page1: Vec<TargetKey> = (5..9)
+            .map(|j| TargetKey::Chip(kid(j)))
+            .chain([TargetKey::ChipMore])
+            .collect();
+        assert_eq!(chip_ids(&e), page1);
+        assert_eq!(
+            e.frame().chips[4].kind,
+            ChipKind::More { page: 1, pages: 2 }
+        );
+        assert_eq!(st.open, Some(nid(1).value()), "узел остаётся раскрытым");
+        // Страница держится между кадрами.
+        let _ = run.go(&mut e, &r, &mut st, "", &[]);
+        assert_eq!(chip_ids(&e), page1);
+        // По кругу.
+        let (_, ev) = run.go(&mut e, &r, &mut st, "", &more);
+        assert!(ev.is_empty());
+        assert_eq!(chip_ids(&e), page0);
+        // Смена раскрытого узла и возврат — страница 0.
+        let _ = run.go(&mut e, &r, &mut st, "", &more);
+        assert_eq!(chip_ids(&e), page1);
+        let other = [Command::Activate(TargetKey::Node(nid(2)))];
+        let _ = run.go(&mut e, &r, &mut st, "", &other);
+        assert_eq!(e.frame().open, Some(nid(2)));
+        assert!(
+            !chip_ids(&e).contains(&TargetKey::ChipMore),
+            "у двух детей страниц нет"
+        );
+        let back = [Command::Activate(TargetKey::Node(nid(1)))];
+        let _ = run.go(&mut e, &r, &mut st, "", &back);
+        assert_eq!(chip_ids(&e), page0);
+        // Закрыть и открыть — тоже с нуля.
+        let _ = run.go(&mut e, &r, &mut st, "", &more);
+        let _ = run.go(&mut e, &r, &mut st, "", &[Command::CloseChips]);
+        let _ = run.go(&mut e, &r, &mut st, "", &back);
+        assert_eq!(chip_ids(&e), page0);
+        // «Ещё…» без страниц — ничего (ключа нет).
+        let r4 = ring(4);
+        let (_, ev) = run.go(&mut e, &r4, &mut st, "", &more);
+        assert!(ev.is_empty());
+        assert_eq!(e.frame().chips.len(), 4);
+        // Ровно 6 детей — страница одна, без «ещё…».
+        let r6 = ring(6);
+        let _ = run.go(&mut e, &r6, &mut st, "", &[]);
+        assert_eq!(e.frame().chips.len(), 6);
+        assert!(!chip_ids(&e).contains(&TargetKey::ChipMore));
+        // Без страниц у раскладки — все 9 детей сразу.
+        let flat = PolyRing::new();
+        let run_flat = Run {
+            arr: &flat,
+            style: &style,
+            cap: 8,
+        };
+        let _ = run_flat.go(&mut e, &r, &mut st, "", &[]);
+        assert_eq!(e.frame().chips.len(), 9);
+    }
+
+    /// Фильтр (Review Focus 4): совпадение у ребёнка 7 — страница детей с
+    /// ним; первое совпадение — сам ребёнок (его родитель — раскрытый узел);
+    /// событий нет. Ушедший пользователем на страницу без совпадений не
+    /// тянется назад, пока строка фильтра та же.
+    #[test]
+    fn kid_pages_follow_filter() {
+        let style = style480();
+        let arr = PolyRing {
+            kids_page: Some(6),
+            ..PolyRing::new()
+        };
+        let run = Run {
+            arr: &arr,
+            style: &style,
+            cap: 8,
+        };
+        let r = ring(9);
+        let mut e = Engine::default();
+        let mut st = RadialState::default();
+        st.set_open(Some(nid(1)));
+        let _ = run.go(&mut e, &r, &mut st, "", &[]);
+        assert!(!chip_ids(&e).contains(&TargetKey::Chip(kid(7))));
+        let (_, ev) = run.go(&mut e, &r, &mut st, "цел", &[]);
+        assert!(ev.is_empty(), "{ev:?}");
+        assert!(
+            chip_ids(&e).contains(&TargetKey::Chip(kid(7))),
+            "страница с ним"
+        );
+        let fm = e.frame().first_match.expect("совпадение");
+        assert_eq!(fm, kid(7));
+        assert_eq!(r.find(fm).and_then(|v| v.parent), Some(nid(1)));
+        let more = &e.frame().chips[4];
+        assert_eq!(more.kind, ChipKind::More { page: 1, pages: 2 });
+        assert!(
+            more.flags.dimmed && !more.flags.matched,
+            "на другой странице совпадений нет"
+        );
+        // Пользователь ушёл на страницу 0 — та же строка его не тянет.
+        let _ = run.go(
+            &mut e,
+            &r,
+            &mut st,
+            "цел",
+            &[Command::Activate(TargetKey::ChipMore)],
+        );
+        assert!(!chip_ids(&e).contains(&TargetKey::Chip(kid(7))));
+        let more = e.frame().chips.last().unwrap();
+        assert!(
+            more.flags.matched,
+            "«ещё…» отмечает совпадение на другой странице"
+        );
+        let _ = run.go(&mut e, &r, &mut st, "цел", &[]);
+        assert!(!chip_ids(&e).contains(&TargetKey::Chip(kid(7))));
+        // Раскрыли узел заново при том же фильтре — страница с совпадением.
+        let _ = run.go(&mut e, &r, &mut st, "цел", &[Command::CloseChips]);
+        st.set_open(Some(nid(1)));
+        let _ = run.go(&mut e, &r, &mut st, "цел", &[]);
+        assert!(chip_ids(&e).contains(&TargetKey::Chip(kid(7))));
+        // Другая строка — страница её совпадения.
+        let _ = run.go(&mut e, &r, &mut st, "аль", &[]);
+        assert!(chip_ids(&e).contains(&TargetKey::Chip(kid(0))));
+    }
+
+    /// Поворот (R-F10): при `q = 0` форма повёрнута на `deg` вокруг
+    /// вершины, при `q = 1` — конечная; снимок и регистрация — по показанной
+    /// (повёрнутой) форме.
+    #[test]
+    fn fold_rotate_pose_starts_on_first_ray() {
+        let style = style480();
+        let p = params(&style);
+        let cell = Shape::Poly(PolyRing::cell(2, &p));
+        let fold = Fold::Rotate {
+            pivot: p.center,
+            deg: -120.0,
+        };
+        let mut t = Timing::settled();
+        t.nodes = 0.0;
+        let pose = present::slot_pose(&t, 2, CELLS, p.center, cell, fold);
+        let want = present::rotated(cell, p.center, -120.0);
+        assert_eq!(pose.shape, want, "q = 0 — на первом луче");
+        assert!(!pose.shown());
+        // На первом луче — там же, где ячейка 0.
+        let c0 = PolyRing::cell(0, &p).centroid();
+        assert!((present::center_of(want) - c0).length() < 1e-3);
+        let pose = present::slot_pose(&Timing::settled(), 2, CELLS, p.center, cell, fold);
+        assert_eq!(pose.shape, cell, "q = 1 — конечная");
+        assert_eq!(pose.scale, 1.0, "без масштаба");
+        // Вылет — прежний (масштаб и перенос).
+        let fly = present::slot_pose(&Timing::settled(), 2, CELLS, p.center, cell, Fold::Fly);
+        assert_eq!(fly.shape, cell);
+        // Мусор — исходная форма.
+        assert_eq!(present::rotated(cell, p.center, f32::NAN), cell);
+        assert_eq!(present::rotated(cell, pos2(f32::INFINITY, 0.0), 30.0), cell);
+
+        // Середина раскрытия: показанное повёрнуто, ввод — по нему.
+        let arr = PolyRing {
+            fold: true,
+            ..PolyRing::new()
+        };
+        let r = ring(0);
+        let rig = Rig::new([600.0, 600.0]).warmed_up();
+        let mut e = Engine::default();
+        let mut mem = InputMemory::default();
+        let mut st = RadialState::default();
+        let mid = Timing {
+            nodes: 0.12,
+            per: 1.0,
+            ..Timing::settled()
+        };
+        let mut pass = 0;
+        let _ = rig.frame(vec![], |ui| {
+            pass = ui.ctx().cumulative_pass_nr();
+            let _ = register_frame(ui, &mut e, &mut mem, &arr, &r, &mut st, Some(mid));
+        });
+        let shown = e.presentation().slots[3];
+        assert!(shown.shown() && shown.q > 0.0 && shown.q < 1.0, "{shown:?}");
+        let fin = e.slots()[3].shape;
+        assert_ne!(shown.shape, fin);
+        let want = present::rotated(fin, params(&style).center, -180.0 * (1.0 - shown.q));
+        assert_eq!(shown.shape, want);
+        let id = widget_id(inst(), TargetKey::Node(nid(3)));
+        let resp = rig.ctx().read_response(id).expect("виджет места");
+        assert_eq!(
+            resp.rect,
+            shown.shape.bounds(),
+            "регистрация — по показанной"
+        );
+        let at = present::center_of(shown.shape);
+        assert_eq!(
+            e.resolve_seen(pass + 1, at, at),
+            Some(TargetKey::Node(nid(3)))
+        );
+    }
+
+    /// Уход и возврат детей-многоугольников (A2): снимок показанной позы и
+    /// гашение на месте; смена режима (ряд ↔ плашки) при возврате — сразу
+    /// конечная форма (у плашки 8 вершин против 4 у трапеции).
+    #[test]
+    fn chip_exit_with_poly_shapes() {
+        let style = style480();
+        let arr = PolyRing::new();
+        let run = Run {
+            arr: &arr,
+            style: &style,
+            cap: 8,
+        };
+        let sq = square(&style);
+        let r4 = ring(4);
+        let mut e = Engine::default();
+        let mut st = RadialState::default();
+        st.set_open(Some(nid(1)));
+        let _ = run.go(&mut e, &r4, &mut st, "", &[]);
+        e.present(&timing_at(0.0), sq, false);
+        assert_eq!(e.child_deco().mode, ChildMode::Row);
+        let shapes: Vec<Shape> = e.chip_shapes().to_vec();
+        assert!(shapes.iter().all(|s| matches!(s, Shape::Poly(_))));
+        assert_eq!(
+            e.presentation().chips[0].shape,
+            shapes[0],
+            "у цели — сама форма"
+        );
+
+        let _ = run.go(&mut e, &r4, &mut st, "", &[Command::CloseChips]);
+        e.present(&timing_at(0.05), sq, false);
+        let exits = e.presentation().exits.clone();
+        assert_eq!(exits.len(), 4);
+        for (j, x) in exits.iter().enumerate() {
+            assert_eq!(x.0, kid(j));
+            assert_eq!(x.2.shape, shapes[j], "снимок показанной позы");
+            assert!((x.2.chip_alpha() - 1.0).abs() < 1e-6);
+        }
+        e.present(&timing_at(0.12), sq, false);
+        let exits = &e.presentation().exits;
+        assert_eq!(exits[2].2.shape, shapes[2], "гаснет на месте");
+        let a = exits[2].2.chip_alpha();
+        assert!(a > 0.0 && a < 1.0, "{a}");
+
+        // Вернулись при пяти детях — плашки: форма сразу конечная.
+        let r5 = ring(5);
+        let _ = run.go(
+            &mut e,
+            &r5,
+            &mut st,
+            "",
+            &[Command::Activate(TargetKey::Node(nid(1)))],
+        );
+        e.present(&timing_at(0.13), sq, false);
+        assert_eq!(e.child_deco().mode, ChildMode::Plates);
+        assert!(e.presentation().exits.is_empty(), "та же запись вернулась");
+        assert!(e.chip_transitions());
+        for j in 0..4 {
+            let pose = e.presentation().chips[j];
+            let Shape::Poly(q) = pose.shape else {
+                panic!("{pose:?}");
+            };
+            assert_eq!(q.points().len(), 8, "плашка");
+            assert_eq!(pose.shape, e.chip_shapes()[j], "без смеси форм");
+            assert!(pose.fade > 0.0 && pose.fade <= 1.0);
+        }
+        e.present(&timing_at(0.5), sq, false);
+        assert!(!e.chip_transitions());
+
+        // Тот же режим: уход посреди вылета — снимок той позы, что была
+        // показана (центроид между родителем и местом).
+        let mut e = Engine::default();
+        let mut st = RadialState::default();
+        st.set_open(Some(nid(1)));
+        let _ = run.go(&mut e, &r4, &mut st, "", &[]);
+        let half = crate::present::Timing {
+            chips: 0.15,
+            depart: 0.15,
+            chip_per: 1.0,
+            ..timing_at(1.1)
+        };
+        e.present(&half, sq, false);
+        let flying = e.presentation().chips[1];
+        assert!(flying.shown() && flying.scale < 1.0);
+        let Shape::Poly(fq) = flying.shape else {
+            panic!("{flying:?}");
+        };
+        assert!(
+            sq.expand(1e-3).contains_rect(fq.bounds()),
+            "прижат к квадрату"
+        );
+        let _ = run.go(&mut e, &r4, &mut st, "", &[Command::CloseChips]);
+        e.present(&half, sq, false);
+        let x = e
+            .presentation()
+            .exits
+            .iter()
+            .find(|x| x.0 == kid(1))
+            .unwrap();
+        assert_eq!(x.2.shape, flying.shape, "снимок — показанная поза");
+    }
+
+    /// Масштаб от базы вида (R-F3): база 317 — при 480 сторона 317 и
+    /// `k = 1`, при 200 — `k ≈ 0,63`, класс `Compact`; мусор — `k = 1`; база
+    /// 480 — прежнее поведение (растёт с квадратом).
+    #[test]
+    fn scale_from_base_side() {
+        use crate::place::view_scale;
+        let fan = PolyRing {
+            base: 317.0,
+            ..PolyRing::new()
+        };
+        let base = fan.base_side();
+        let v = view_scale(480.0, base);
+        assert!(
+            v.own_base && v.k == 1.0 && v.side == 317.0 && v.diameter == 480.0,
+            "{v:?}"
+        );
+        let v = view_scale(200.0, base);
+        assert!((v.k - 200.0 / 317.0).abs() < 1e-6 && (v.k - 0.63).abs() < 0.005);
+        assert!((v.side - 200.0).abs() < 1e-3);
+        assert_eq!(
+            geom::class_with_min(v.diameter, 160.0, None),
+            Class::Compact
+        );
+        for junk in [f32::NAN, f32::INFINITY, -5.0] {
+            let v = view_scale(junk, base);
+            assert!(
+                v.k == 1.0 && v.side == 317.0 && v.diameter == 480.0,
+                "{junk}: {v:?}"
+            );
+        }
+        let v = view_scale(100.0, f32::NAN);
+        assert!(!v.own_base && v.side == 100.0, "мусорная база — 480");
+        // База 480 — как раньше: квадрат и диаметр — сама сторона.
+        for d in [640.0, 480.0, 200.0, 0.0] {
+            let v = view_scale(d, PolyRing::new().base_side());
+            assert!(!v.own_base && v.side == d && v.diameter == d && v.k == d / 480.0);
+        }
+        // Мелкий квадрат — класс `Hub`.
+        let v = view_scale(100.0, base);
+        assert_eq!(geom::class_with_min(v.diameter, 160.0, None), Class::Hub);
+    }
+
+    /// AccessKit (R-C4): «ещё…» — кнопка «Ещё (стр. 1 из 2)», `Click`
+    /// листает страницы детей.
+    #[test]
+    fn a11y_more_chip_is_button_with_page() {
+        let arr = PolyRing {
+            kids_page: Some(6),
+            ..PolyRing::new()
+        };
+        let r = ring(9);
+        let rig = Rig::new([600.0, 600.0]).with_accesskit().warmed_up();
+        let mut s = Scene {
+            e: Engine::default(),
+            mem: InputMemory::default(),
+            st: RadialState::default(),
+        };
+        s.st.set_open(Some(nid(1)));
+        let more_id = widget_id(inst(), TargetKey::ChipMore);
+        let _ = s.described(&rig, &arr, &r, vec![]);
+        let (_, out) = s.described(&rig, &arr, &r, vec![]);
+        let label = |out: &FrameOutput| {
+            let u = out.accesskit_update().expect("AccessKit");
+            u.nodes
+                .iter()
+                .find(|(id, _)| *id == more_id.accesskit_id())
+                .map(|(_, n)| {
+                    (
+                        n.label().map(str::to_owned),
+                        n.role(),
+                        n.supports_action(Action::Click),
+                    )
+                })
+        };
+        assert_eq!(
+            label(&out),
+            Some((Some("Ещё (стр. 1 из 2)".to_owned()), Role::Button, true))
+        );
+        let click = egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+            action: Action::Click,
+            target_tree: egui::accesskit::TreeId::ROOT,
+            target_node: more_id.accesskit_id(),
+            data: None,
+        });
+        let (io, _) = s.described(&rig, &arr, &r, vec![click]);
+        assert!(
+            io.cmds.contains(&Command::Activate(TargetKey::ChipMore)),
+            "{:?}",
+            io.cmds
+        );
+        assert_eq!(s.e.frame().kid_page.map(|k| k.page), Some(1));
+        let (_, out) = s.described(&rig, &arr, &r, vec![]);
+        assert_eq!(
+            label(&out).and_then(|l| l.0),
+            Some("Ещё (стр. 2 из 2)".to_owned())
+        );
+    }
+
+    /// Кадр с описанием целей для AccessKit (как `place::Pass::pointer`).
+    fn described_frame(
+        ui: &mut Ui,
+        e: &mut Engine,
+        mem: &mut InputMemory,
+        arr: &PolyRing,
+        r: &Radial<'_, Act>,
+        st: &mut RadialState,
+    ) -> Interactions {
+        let style = style480();
+        let p = params(&style);
+        let fin = FrameInput::new(8, "");
+        let mut ev = Vec::new();
+        let _ = e.run(arr, &p, r, st, &fin, &[], &mut ev);
+        let pass = ui.ctx().cumulative_pass_nr();
+        let opts = InputOptions {
+            hub_only: false,
+            enabled: true,
+            hub_focusable: true,
+            roving: None,
+            backdrop: None,
+            pan: None,
+            pass,
+            list_layer: None,
+        };
+        e.present(&Timing::settled(), square(&style), false);
+        let io = {
+            let d = Describer {
+                radial: r,
+                frame: e.frame(),
+                panel: PanelRole::Navigation,
+                hub_only: false,
+                hub_focusable: true,
+                active: None,
+                armed: None,
+                hub_badge: None,
+                hub_progress: None,
+                list: false,
+                focus_only_hub: false,
+            };
+            input::register(ui, None, e, mem, inst(), &opts, &mut |u, id, key, rect| {
+                d.describe(u, id, key, rect);
+            })
+        };
+        let _ = e.run_more(arr, &p, r, st, &fin, &io.cmds, &mut ev);
+        e.seal(pass);
+        io
+    }
 }

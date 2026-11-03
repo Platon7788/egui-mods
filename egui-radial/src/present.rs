@@ -30,9 +30,9 @@ use egui::emath::easing;
 use egui::{Pos2, Rect, Vec2};
 
 use crate::anim;
-use crate::arrange::{LIST_ROW_GAP, LIST_ROW_H, ListLayout};
+use crate::arrange::{Fold, LIST_ROW_GAP, LIST_ROW_H, ListLayout};
 use crate::engine::frame::{Flags, Frame, TargetKey};
-use crate::geom::{self, Class, Shape};
+use crate::geom::{self, Class, Poly, Shape};
 use crate::model::RadialId;
 use crate::style::RadialStyle;
 use crate::view::ViewKind;
@@ -129,6 +129,8 @@ pub(crate) struct TimingInput<'s> {
 pub(crate) struct TimingMemory {
     /// Раскрытый узел, для которого запущено открытие чипов.
     chip_parent: Option<RadialId>,
+    /// Страница детей, для которой запущено открытие чипов (R-C4).
+    chip_page: Option<usize>,
     /// Открытие чипов раскрытого узла (A2: локальный переход — значение
     /// прежнего перехода нужно в момент перехвата) и его длительность в
     /// прошлом вызове.
@@ -224,7 +226,11 @@ pub(crate) fn timing(
     let open_secs = secs(open_span);
     // Значение прежнего перехода в момент `now` — до перезапуска (A2).
     let depart = mem.chips.get(now, pdt, mem.chips_secs);
-    if frame.open != mem.chip_parent {
+    // Смена страницы детей (R-C4) — тоже новый состав: дети новой страницы
+    // вылетают заново.
+    let kid_page = frame.kid_page.map(|k| k.page);
+    if frame.open != mem.chip_parent || kid_page != mem.chip_page {
+        mem.chip_page = kid_page;
         // Новый раскрытый узел — чипы с нуля; уходящие прошлые и
         // вернувшиеся ключи ведёт `ChipFx` (A2), не это значение.
         mem.chip_parent = frame.open;
@@ -335,11 +341,32 @@ pub(crate) fn placed(shape: Shape, pos: Pos2, scale: f32) -> Shape {
 /// `center`): раскрытие и вылет после смены страницы — одна ступенька, место
 /// берёт меньшую из двух долей; смена страницы двигает узел от центра и
 /// проявляет его, но не масштабирует.
+///
+/// `Fold::Rotate { pivot, deg }` (веер, R-F10): вместо вылета из центра —
+/// поворот формы вокруг `pivot` на `deg·(1 − q)` без масштаба (при `q = 0` —
+/// «сложена» на `deg` назад, при `q = 1` — конечная); проявление — той же
+/// долей `p`.
 #[must_use]
-pub(crate) fn slot_pose(t: &Timing, i: usize, n: usize, center: Pos2, shape: Shape) -> Pose {
+pub(crate) fn slot_pose(
+    t: &Timing,
+    i: usize,
+    n: usize,
+    center: Pos2,
+    shape: Shape,
+    fold: Fold,
+) -> Pose {
     let p_open = anim::stagger(t.nodes, i, n, t.per);
     let p = p_open.min(anim::stagger(t.page, i, n, t.per));
     let q = anim::spring_overshoot_with(p, t.spring);
+    if let Fold::Rotate { pivot, deg } = fold {
+        return Pose {
+            shape: rotated(shape, pivot, deg * (1.0 - q)),
+            p,
+            q,
+            scale: 1.0,
+            fade: 1.0,
+        };
+    }
     let scale = NODE_SCALE0 + (1.0 - NODE_SCALE0) * anim::spring_overshoot_with(p_open, t.spring);
     let c = center_of(shape);
     Pose {
@@ -348,6 +375,33 @@ pub(crate) fn slot_pose(t: &Timing, i: usize, n: usize, center: Pos2, shape: Sha
         q,
         scale,
         fade: 1.0,
+    }
+}
+
+/// Форма, повёрнутая вокруг `pivot` на `deg` градусов (по часовой на
+/// экране при `deg > 0`, соглашение `geom::polar`). Многоугольник — повершинно,
+/// остальные формы переносятся центром. Мусор (не конечные `pivot`, `deg`,
+/// вырожденный образ) — исходная форма.
+#[must_use]
+pub(crate) fn rotated(shape: Shape, pivot: Pos2, deg: f32) -> Shape {
+    if !(deg.is_finite() && pivot.x.is_finite() && pivot.y.is_finite()) || deg == 0.0 {
+        return shape;
+    }
+    let (s, c) = deg.to_radians().sin_cos();
+    let rot = |v: Pos2| {
+        let d = v - pivot;
+        pivot + Vec2::new(d.x * c - d.y * s, d.x * s + d.y * c)
+    };
+    match shape {
+        Shape::Poly(poly) => poly.map(rot).map_or(shape, Shape::Poly),
+        other => {
+            let at = rot(center_of(other));
+            if at.x.is_finite() && at.y.is_finite() {
+                placed(other, at, 1.0)
+            } else {
+                other
+            }
+        }
     }
 }
 
@@ -376,6 +430,29 @@ pub(crate) fn chip_pose(p: f32, from: Pos2, shape: Shape, square: Rect, spring: 
             Shape::Chamfer {
                 rect: Rect::from_center_size(c, size),
                 cut: cut * scale,
+            }
+        }
+        // Многоугольник (ряд и плашки веера, плитки колеса) — так же:
+        // центроид летит из `from`, масштаб вокруг него, затем сдвиг
+        // ограничивающего прямоугольника внутрь квадрата.
+        Shape::Poly(poly) => {
+            // У цели — сама форма (без погрешности переноса туда и обратно).
+            let m = if q == 1.0 && scale == 1.0 {
+                poly
+            } else {
+                let to = from + (poly.centroid() - from) * q;
+                match placed(shape, to, scale) {
+                    Shape::Poly(m) => m,
+                    _ => poly,
+                }
+            };
+            let b = m.bounds();
+            let c = geom::clamp_chip(b.center(), b.size(), square, CHIP_CLAMP_MARGIN);
+            let d = c - b.center();
+            if d.x == 0.0 && d.y == 0.0 {
+                Shape::Poly(m)
+            } else {
+                Shape::Poly(m.map(|v| v + d).unwrap_or(m))
             }
         }
         other => other,
@@ -628,6 +705,8 @@ pub(crate) struct Presentation {
     pub(crate) hub: bool,
     /// Подложка списка показана.
     pub(crate) list_card: bool,
+    /// Подложка вида показана (R-C2).
+    pub(crate) backdrop: bool,
 }
 
 /// Снимок показанного изображения прохода `pass`: цели в порядке «верхняя —
@@ -645,10 +724,16 @@ pub(crate) struct Seen {
     ghosts: Vec<Shape>,
     /// Подложка и видимая часть списка детей класса `Tiny`.
     list: Option<(Rect, Rect)>,
+    /// Выпуклые части показанной подложки вида и ленты ряда детей (R-C2):
+    /// поглощают без действия.
+    backdrop: Vec<Poly>,
+    kid_plate: Vec<Poly>,
 }
 
 impl Seen {
-    /// Начать снимок прохода `pass` (буферы переиспользуются).
+    /// Начать снимок прохода `pass` (буферы переиспользуются): `backdrop` —
+    /// части показанной подложки вида, `kid_plate` — части ленты ряда детей.
+    #[expect(clippy::too_many_arguments, reason = "плоские данные снимка")]
     pub(crate) fn begin(
         &mut self,
         pass: u64,
@@ -656,6 +741,8 @@ impl Seen {
         clip: Option<Rect>,
         hub: Option<Shape>,
         list: Option<(Rect, Rect)>,
+        backdrop: &[Poly],
+        kid_plate: &[Poly],
     ) {
         self.pass = Some(pass);
         self.hub_only = hub_only;
@@ -665,6 +752,10 @@ impl Seen {
         self.slots.clear();
         self.chips.clear();
         self.ghosts.clear();
+        self.backdrop.clear();
+        self.backdrop.extend_from_slice(backdrop);
+        self.kid_plate.clear();
+        self.kid_plate.extend_from_slice(kid_plate);
     }
 
     pub(crate) fn push_ghost(&mut self, shape: Shape) {
@@ -681,6 +772,15 @@ impl Seen {
         }
         if let Some(s) = self.ghosts.iter().find(|s| s.contains(p)) {
             return Some(s.bounds());
+        }
+        // Лента ряда детей и подложка вида (R-C2) — частью под точкой.
+        if let Some(part) = self
+            .kid_plate
+            .iter()
+            .chain(&self.backdrop)
+            .find(|q| q.contains(p))
+        {
+            return Some(part.bounds());
         }
         if !self.hub_only || self.hub.is_some_and(|h| h.contains(p)) {
             return None;
@@ -708,8 +808,9 @@ impl Seen {
 
     /// Цель в точке `p` (координаты слоя) по показанному в прошлом проходе:
     /// список (подложка закрывает то, что под ней; строка — только в видимой
-    /// части), чипы, хаб, места (обрезка раскладки, R12). Свёрнутая панель и
-    /// класс `Hub` — только хаб.
+    /// части), чипы, хаб, места (обрезка раскладки, R12), затем подложка
+    /// вида и лента ряда — целей нет (поглощение без действия, [`Self::absorber`]).
+    /// Свёрнутая панель и класс `Hub` — только хаб.
     ///
     /// `p` — координаты слоя панели, `l` — та же точка в координатах слоя
     /// списка (A8: у списка своя система; без списка — `p`).
@@ -782,7 +883,7 @@ mod tests {
         t.per = 0.55 / 0.83;
         for k in 0..=100 {
             t.nodes = k as f32 / 100.0;
-            let pose = slot_pose(&t, 3, 8, c0, shape);
+            let pose = slot_pose(&t, 3, 8, c0, shape, Fold::Fly);
             let u = ((t.nodes * 0.83 - 0.04 * 3.0) / 0.55).clamp(0.0, 1.0);
             let q = if u <= 0.0 {
                 0.0
@@ -872,7 +973,7 @@ mod tests {
             c: pos2(10.0, 10.0),
             r: 5.0,
         };
-        s.begin(7, false, None, None, None);
+        s.begin(7, false, None, None, None, &[], &[]);
         s.push_slot(TargetKey::Nav, shape);
         let p = pos2(10.0, 10.0);
         assert_eq!(s.resolve(8, p, p), Some(TargetKey::Nav));

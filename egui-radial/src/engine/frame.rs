@@ -9,6 +9,7 @@
 
 use smallvec::SmallVec;
 
+use crate::arrange::ChildKind;
 use crate::geom::{self, Class, Pages};
 use crate::model::{NodeData, NodeKind, Radial, RadialId, Selection};
 use crate::state::RadialState;
@@ -37,6 +38,9 @@ pub(crate) struct FrameInput<'q> {
     /// Панель сворачивается (`HexField` — нет, R9): иначе
     /// `RadialState::collapsed` игнорируется.
     pub(crate) collapsible: bool,
+    /// Детей на странице вместе с чипом «ещё…» (R-C4, `Arrangement::kids_page`;
+    /// `Engine::run` ставит его по раскладке сам); `None` — все дети сразу.
+    pub(crate) kids_page: Option<usize>,
 }
 
 impl<'q> FrameInput<'q> {
@@ -51,6 +55,7 @@ impl<'q> FrameInput<'q> {
             positions: 0,
             free_slots: false,
             collapsible: true,
+            kids_page: None,
         }
     }
 
@@ -148,13 +153,68 @@ impl Item {
     }
 }
 
-/// Чип раскрытого узла.
+/// Что стоит на месте чипа: ребёнок (его вид для раскладки) или чип «ещё…»
+/// страниц детей (R-C4): текущая страница и их число.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChipKind {
+    Child(ChildKind),
+    More { page: usize, pages: usize },
+}
+
+impl ChipKind {
+    /// Вид для раскладки детей.
+    #[must_use]
+    pub(crate) fn child_kind(self) -> ChildKind {
+        match self {
+            Self::Child(k) => k,
+            Self::More { .. } => ChildKind::More,
+        }
+    }
+}
+
+/// Чип раскрытого узла. У чипа «ещё…» `child_index` — `usize::MAX` (данных
+/// нет), `id` — свой служебный (переходы `ChipFx` по ключу).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Chip {
     pub(crate) node_index: usize,
     pub(crate) child_index: usize,
     pub(crate) id: RadialId,
     pub(crate) flags: Flags,
+    pub(crate) kind: ChipKind,
+}
+
+impl Chip {
+    /// Устойчивый ключ чипа.
+    #[must_use]
+    pub(crate) fn key(&self) -> TargetKey {
+        match self.kind {
+            ChipKind::More { .. } => TargetKey::ChipMore,
+            ChipKind::Child(_) => TargetKey::Chip(self.id),
+        }
+    }
+}
+
+/// Страница детей раскрытого узла (память кадра, R-C4): сбрасывается при
+/// смене раскрытого узла.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct KidPage {
+    pub(crate) parent: RadialId,
+    pub(crate) page: usize,
+}
+
+/// Служебный id чипа «ещё…» детей узла `parent` (ключ переходов `ChipFx`).
+fn more_id(parent: RadialId) -> RadialId {
+    RadialId::new(("egui-radial.kids-more", parent.0))
+}
+
+/// Вид ребёнка для раскладки детей (контейнер — как действие).
+fn child_kind<A>(d: &NodeData<'_, A>) -> ChildKind {
+    match d.kind() {
+        NodeKind::Toggle { .. } => ChildKind::Toggle,
+        NodeKind::Stepper { .. } => ChildKind::Stepper,
+        NodeKind::Gauge { .. } => ChildKind::Gauge,
+        NodeKind::Action(_) | NodeKind::Container => ChildKind::Action,
+    }
 }
 
 /// Цель ввода в индексах **текущего** кадра: место кольца, чип или хаб.
@@ -182,6 +242,9 @@ pub(crate) enum TargetKey {
     Hub,
     /// Свободный слот: позиция (R10).
     Free(u16),
+    /// Чип «ещё…» страниц детей раскрытого узла (R-C4): следующая страница
+    /// детей, событий нет.
+    ChipMore,
 }
 
 impl Target {
@@ -190,7 +253,7 @@ impl Target {
     pub(crate) fn key(self, frame: &Frame) -> Option<TargetKey> {
         match self {
             Self::Slot(i) => frame.items.get(i).map(Item::key),
-            Self::Chip(j) => frame.chips.get(j).map(|c| TargetKey::Chip(c.id)),
+            Self::Chip(j) => frame.chips.get(j).map(Chip::key),
             Self::Hub => Some(TargetKey::Hub),
         }
     }
@@ -248,6 +311,8 @@ pub(crate) struct Frame {
     /// На странице прошлого кадра было совпадение фильтра (автопереход при
     /// смене состава).
     page_had_match: bool,
+    /// Страница детей раскрытого узла (R-C4); `None` — ничего не раскрыто.
+    pub(crate) kid_page: Option<KidPage>,
     pub(crate) filter: FilterCache,
     node_match: Vec<NodeMatch>,
 }
@@ -269,6 +334,7 @@ impl Default for Frame {
             first_match: None,
             nothing_found: false,
             page_had_match: false,
+            kid_page: None,
             used: SmallVec::new(),
             filter: FilterCache::default(),
             node_match: Vec::new(),
@@ -483,34 +549,124 @@ impl Frame {
             }
         }
 
-        // Чипы раскрытого узла.
+        // Чипы раскрытого узла (страницами детей при `kids_page`, R-C4).
         self.chips.clear();
+        // Страница детей — с нуля при смене раскрытого узла.
+        let fresh = self.kid_page.map(|k| k.parent) != self.open;
+        self.kid_page = match (self.open, self.kid_page) {
+            (Some(p), Some(k)) if k.parent == p => Some(k),
+            (Some(p), _) => Some(KidPage { parent: p, page: 0 }),
+            (None, _) => None,
+        };
         if let Some(pos) = open_pos {
             let i = self.visible[range.start + pos];
-            let n = &nodes[i];
-            let entry = self.node_match[i].entry;
-            for (j, c) in n.children().iter().enumerate() {
-                let d = c.data();
-                if !d.is_visible() {
-                    continue;
-                }
-                let matched = self.filter.matched(entry + 1 + j);
-                self.chips.push(Chip {
-                    node_index: i,
-                    child_index: j,
-                    id: d.id(),
-                    flags: Flags {
-                        enabled: n.data().is_enabled() && d.is_enabled(),
-                        matched,
-                        dimmed: self.filter_active && !matched,
-                        checked: checked_of(d),
-                        selected: sel == Some(d.id().value()),
-                        ..Flags::default()
-                    },
-                });
-            }
+            self.push_chips(radial, i, input, upd.query_changed || fresh, sel);
         }
         self.page_had_match = self.filter_active && self.page_has_match(self.page);
+    }
+
+    /// Чипы раскрытого узла `i`: видимые дети страницы детей и, если страниц
+    /// больше одной, последним — чип «ещё…». `refilter` — строка фильтра
+    /// сменилась или узел раскрыт заново: если на странице детей нет
+    /// совпадения, а на другой есть, — страница первого совпадения (как у
+    /// страниц узлов, без перетягивания ушедшего пользователем).
+    fn push_chips<A>(
+        &mut self,
+        radial: &Radial<'_, A>,
+        i: usize,
+        input: &FrameInput<'_>,
+        refilter: bool,
+        sel: Option<u64>,
+    ) {
+        let n = &radial.nodes_slice()[i];
+        let entry = self.node_match[i].entry;
+        let visible = || {
+            n.children()
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.data().is_visible())
+        };
+        let total = visible().count();
+        let pages = geom::paginate(total, input.kids_page.unwrap_or(total));
+        let paged = input.kids_page.is_some() && pages.has_nav();
+        let matched_at = |v: usize| {
+            visible()
+                .nth(v)
+                .is_some_and(|(j, _)| self.filter.matched(entry + 1 + j))
+        };
+        let mut page = self.kid_page.map_or(0, |k| k.page);
+        if !paged || page >= pages.count() {
+            page = 0;
+        }
+        if paged && refilter && self.filter_active && !pages.range(page).any(matched_at) {
+            if let Some(v) = (0..total).find(|&v| matched_at(v)) {
+                page = pages.page_of(v);
+            }
+        }
+        if let Some(k) = self.kid_page.as_mut() {
+            k.page = page;
+        }
+        let shown = if paged { pages.range(page) } else { 0..total };
+        let parent_on = n.data().is_enabled();
+        for (v, (j, c)) in visible().enumerate() {
+            if !shown.contains(&v) {
+                continue;
+            }
+            let d = c.data();
+            let matched = self.filter.matched(entry + 1 + j);
+            self.chips.push(Chip {
+                node_index: i,
+                child_index: j,
+                id: d.id(),
+                flags: Flags {
+                    enabled: parent_on && d.is_enabled(),
+                    matched,
+                    dimmed: self.filter_active && !matched,
+                    checked: checked_of(d),
+                    selected: sel == Some(d.id().value()),
+                    ..Flags::default()
+                },
+                kind: ChipKind::Child(child_kind(d)),
+            });
+        }
+        if paged {
+            let elsewhere = (0..total).any(|v| !shown.contains(&v) && matched_at(v));
+            self.chips.push(Chip {
+                node_index: i,
+                child_index: usize::MAX,
+                id: more_id(n.data().id()),
+                flags: Flags {
+                    enabled: parent_on,
+                    matched: elsewhere,
+                    dimmed: self.filter_active && !elsewhere,
+                    ..Flags::default()
+                },
+                kind: ChipKind::More {
+                    page,
+                    pages: pages.count(),
+                },
+            });
+        }
+    }
+
+    /// Следующая страница детей по кругу (`Activate(ChipMore)`, R-C4):
+    /// `true` — страниц больше одной и страница сменилась. Кадр после неё
+    /// нужно пересобрать.
+    pub(crate) fn next_kid_page(&mut self) -> bool {
+        let Some(&Chip {
+            kind: ChipKind::More { page, pages },
+            ..
+        }) = self.chips.last()
+        else {
+            return false;
+        };
+        match self.kid_page.as_mut() {
+            Some(k) if pages > 1 => {
+                k.page = (page + 1) % pages;
+                true
+            }
+            _ => false,
+        }
     }
 
     fn matched_node(&self, i: usize) -> bool {
@@ -566,7 +722,16 @@ impl Frame {
                 .iter()
                 .position(|it| it.id == Some(id))
                 .map(Target::Slot),
-            TargetKey::Chip(id) => self.chips.iter().position(|c| c.id == id).map(Target::Chip),
+            TargetKey::Chip(id) => self
+                .chips
+                .iter()
+                .position(|c| c.id == id && matches!(c.kind, ChipKind::Child(_)))
+                .map(Target::Chip),
+            TargetKey::ChipMore => self
+                .chips
+                .iter()
+                .position(|c| matches!(c.kind, ChipKind::More { .. }))
+                .map(Target::Chip),
             TargetKey::Nav => self
                 .items
                 .iter()
@@ -654,6 +819,11 @@ pub(crate) enum StatusTitle<'r> {
     },
     /// Свободный слот (R10).
     FreeSlot,
+    /// Чип «ещё…» страниц детей (R-C4): текущая страница (с нуля) и их число.
+    KidsMore {
+        page: usize,
+        pages: usize,
+    },
 }
 
 /// Живая часть строки состояния (форматирует рисование: локализация и
@@ -712,7 +882,11 @@ pub(crate) fn status<'r, A>(
             ItemKind::Free { .. } => Some(StatusTitle::FreeSlot),
             ItemKind::Node { .. } => None,
         },
-        Target::Chip(_) | Target::Hub => None,
+        Target::Chip(j) => match frame.chips.get(j)?.kind {
+            ChipKind::More { page, pages } => Some(StatusTitle::KidsMore { page, pages }),
+            ChipKind::Child(_) => None,
+        },
+        Target::Hub => None,
     });
     if let Some(title) = special {
         s.title = title;

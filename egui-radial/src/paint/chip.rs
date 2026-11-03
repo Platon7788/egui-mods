@@ -20,7 +20,7 @@ use super::{
     focus_outline, hold_of, mul, toggle_mark,
 };
 use crate::engine::Engine;
-use crate::engine::frame::{Flags, TargetKey};
+use crate::engine::frame::{ChipKind, Flags};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
 use crate::geom::{self, Shape};
 use crate::model::{NodeData, NodeKind};
@@ -45,7 +45,7 @@ pub(super) fn paint_chips<A>(
             .get(ch.node_index)
             .and_then(|nd| nd.children().get(ch.child_index))
             .map(|c| c.data());
-        let key = TargetKey::Chip(ch.id);
+        let key = ch.key();
         // Живые значения ребёнка — как у узла: развёртка кольца и
         // «подпрыгивание» бейджа только при смене данных.
         let live = data.map_or(
@@ -60,6 +60,7 @@ pub(super) fn paint_chips<A>(
             focused: sc.inp.focus == Some(key),
             hold: hold_of(sc.inp, key),
             live,
+            label: more_label(ch.kind),
         };
         chip(sc, *pose, ch.flags, cs, data);
     }
@@ -75,9 +76,19 @@ pub(super) fn paint_chips<A>(
                 ring: data.and_then(ring_of).filter(|v| v.is_finite()),
                 bump: 0.0,
             },
+            // Ушедший «ещё…» — служебный id, данных нет.
+            label: data.is_none().then_some(TEXT_KIDS_MORE),
         };
         chip(sc, pose, flags, cs, data);
     }
+}
+
+/// Подпись чипа «ещё…» страниц детей (R-C4).
+const TEXT_KIDS_MORE: &str = "Ещё…";
+
+/// Своя подпись чипа: у «ещё…» детей — [`TEXT_KIDS_MORE`].
+fn more_label(kind: ChipKind) -> Option<&'static str> {
+    matches!(kind, ChipKind::More { .. }).then_some(TEXT_KIDS_MORE)
 }
 
 /// Скругление подложки списка, pt.
@@ -185,7 +196,7 @@ pub(super) fn paint_list<A>(
         }
         let p = pose.p;
         let data = data_of(ch.node_index, ch.child_index);
-        let key = TargetKey::Chip(ch.id);
+        let key = ch.key();
         let live = data.map_or(
             Live {
                 ring: None,
@@ -198,6 +209,7 @@ pub(super) fn paint_list<A>(
             focused: sc.inp.focus == Some(key),
             hold: hold_of(sc.inp, key),
             live,
+            label: more_label(ch.kind),
         };
         let row = RowPaint {
             rect,
@@ -426,7 +438,7 @@ fn list_row<A>(
             right = r.left() - ROW_GAP_X;
         }
     }
-    let label = data.map_or("", |d| d.label());
+    let label = cs.label.or(data.map(|d| d.label())).unwrap_or("");
     let at = egui::pos2(label_x, cy);
     let max_w = (right - label_x).max(0.0);
     let left_c = Align2::LEFT_CENTER;
@@ -473,6 +485,8 @@ struct ChipState {
     hold: Option<f32>,
     /// Живые значения ребёнка (прогресс/индикатор, «подпрыгивание» бейджа).
     live: Live,
+    /// Своя подпись вместо данных ребёнка (чип «ещё…» детей, R-C4).
+    label: Option<&'static str>,
 }
 
 /// Значение кольца данных: индикатор — его доля, иначе прогресс.
@@ -621,7 +635,7 @@ fn chip<A>(
             }
         }
     } else {
-        let label = data.map_or("", |d| d.label());
+        let label = cs.label.or(data.map(|d| d.label())).unwrap_or("");
         let col = mul(fg, a);
         text(
             tc, sc.painter, label_c, center, label, size_pt, None, col, max_w,
@@ -1100,7 +1114,7 @@ fn chamfer_chip<A>(
             }
         }
     } else {
-        let label = data.map_or("", |d| d.label());
+        let label = cs.label.or(data.map(|d| d.label())).unwrap_or("");
         text(
             tc,
             sc.painter,

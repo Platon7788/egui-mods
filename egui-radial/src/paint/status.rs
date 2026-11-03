@@ -224,7 +224,7 @@ pub(super) fn status_texts<'r, A>(sc: &Scene<'_, '_, 'r, '_, A>) -> (&'r str, Li
     let s = status(sc.radial, sc.frame, focus);
     let title = match s.title {
         StatusTitle::Label(l) => l,
-        StatusTitle::More { .. } => TEXT_MORE,
+        StatusTitle::More { .. } | StatusTitle::KidsMore { .. } => TEXT_MORE,
         StatusTitle::BackToStart { .. } => TEXT_BACK,
         StatusTitle::FreeSlot => TEXT_FREE_SLOT,
         StatusTitle::None => TEXT_PICK,
@@ -240,6 +240,11 @@ pub(super) enum LiveText<'s> {
     Value(ValueText),
     Percent(f32),
     Matches(usize),
+    /// Страница детей (R-C4): «стр. k из n», `page` — с нуля.
+    KidsPage {
+        page: usize,
+        pages: usize,
+    },
 }
 
 impl<'s> LiveText<'s> {
@@ -256,6 +261,7 @@ impl<'s> LiveText<'s> {
                 Self::Str(TEXT_NO_VALUE)
             }
             StatusLive::None => match (hint, title) {
+                (_, StatusTitle::KidsMore { page, pages }) => Self::KidsPage { page, pages },
                 (Some(h), _) => Self::Str(h),
                 (None, StatusTitle::None) => Self::Str(TEXT_PICK_HINT),
                 (None, StatusTitle::More { matches } | StatusTitle::BackToStart { matches })
@@ -276,6 +282,7 @@ impl fmt::Display for LiveText<'_> {
             Self::Value(v) => v.fmt(f),
             Self::Percent(v) => write!(f, "{:.0} %", v * 100.0),
             Self::Matches(n) => write!(f, "{TEXT_MATCHES_ELSEWHERE}{n}"),
+            Self::KidsPage { page, pages } => write!(f, "стр. {} из {pages}", page + 1),
         }
     }
 }

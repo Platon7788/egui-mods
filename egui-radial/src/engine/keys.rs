@@ -419,6 +419,11 @@ pub(crate) fn fix_roving<A>(
             .and_then(|v| v.parent)
             .map(TargetKey::Node)
             .filter(|&p| frame.resolve_key(p).is_some()),
+        // «Ещё…» детей пропал (страниц детей не стало) — к раскрытому узлу.
+        TargetKey::ChipMore => frame
+            .open
+            .map(TargetKey::Node)
+            .filter(|&p| frame.resolve_key(p).is_some()),
         _ => None,
     };
 }

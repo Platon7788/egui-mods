@@ -40,7 +40,7 @@ use crate::paint::TEXT_FREE_SLOT;
 use super::Engine;
 use super::command::Command;
 use super::controls;
-use super::frame::{Frame, ItemKind, Target, TargetKey};
+use super::frame::{ChipKind, Frame, ItemKind, Target, TargetKey};
 use super::input::widget_id;
 use super::keys::KeyMemory;
 
@@ -131,6 +131,12 @@ pub(crate) fn hub_status(badge: Option<Badge>, progress: Option<f32>) -> Option<
     }
 }
 
+/// Имя чипа «ещё…» детей: «Ещё (стр. k из n)», `page` — с нуля (R-C4).
+#[must_use]
+pub(crate) fn kids_more_label(page: usize, pages: usize) -> String {
+    format!("{TEXT_MORE} (стр. {} из {pages})", page + 1)
+}
+
 fn bounds(r: Rect) -> AkRect {
     AkRect {
         x0: r.min.x.into(),
@@ -153,8 +159,8 @@ impl<A> Describer<'_, '_, A> {
 
     fn fill(&self, n: &mut Node, key: TargetKey) {
         // Строки списка класса `Tiny` — пункты меню в любом размещении.
-        let menu =
-            self.panel == PanelRole::Menu || (self.list && matches!(key, TargetKey::Chip(_)));
+        let menu = self.panel == PanelRole::Menu
+            || (self.list && matches!(key, TargetKey::Chip(_) | TargetKey::ChipMore));
         let frame = self.frame;
         let item_role = if menu { Role::MenuItem } else { Role::Button };
         if key == TargetKey::Hub && self.focus_only_hub {
@@ -227,6 +233,15 @@ impl<A> Describer<'_, '_, A> {
         {
             n.set_role(item_role);
             n.set_label(if back_to_start { TEXT_BACK } else { TEXT_MORE });
+            n.add_action(Action::Click);
+            return;
+        }
+        if let Target::Chip(j) = t
+            && let Some(ChipKind::More { page, pages }) = frame.chips.get(j).map(|c| c.kind)
+        {
+            // «Ещё…» детей (R-C4): «Ещё (стр. k из n)», нажатие листает.
+            n.set_role(item_role);
+            n.set_label(kids_more_label(page, pages));
             n.add_action(Action::Click);
             return;
         }

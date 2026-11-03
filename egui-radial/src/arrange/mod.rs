@@ -13,6 +13,7 @@ use std::f32::consts::PI;
 
 use egui::{Align2, Pos2, Rect, Vec2, vec2};
 use egui_mods_core::sanitize::positive_or;
+use smallvec::SmallVec;
 
 use crate::geom::{self, Shape};
 use crate::style::RadialStyle;
@@ -144,6 +145,149 @@ pub(crate) enum HubKind {
 pub(crate) struct Decor {
     pub(crate) hub: Shape,
     pub(crate) kind: HubKind,
+    /// Место названия и подсказки внутри вида (веер — пустая часть подложки,
+    /// R-F8; колесо — центр); `None` — строка состояния, как у орбиты.
+    pub(crate) card: Option<Rect>,
+}
+
+/// Ориентация четверти веера (R-F1): угол рамки, из которого он раскрыт.
+/// Разрешённая — без `Auto` (её разрешает размещение, Task 6). Остальные виды
+/// её не читают.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Quadrant {
+    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4–6"))]
+    TopLeft,
+    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4–6"))]
+    TopRight,
+    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4–6"))]
+    BottomLeft,
+    /// Умолчание (`Corner::Auto` без подсказки — правый нижний угол, R-F4).
+    #[default]
+    BottomRight,
+}
+
+impl Quadrant {
+    /// Отражение локальной четверти на экран с вершиной `origin` (R-F1):
+    /// `TopLeft` → `(+1, +1)`, `TopRight` → `(−1, +1)`, `BottomLeft` →
+    /// `(+1, −1)`, `BottomRight` → `(−1, −1)`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
+    #[must_use]
+    pub(crate) fn facing(self, origin: Pos2) -> geom::Facing {
+        let (sx, sy) = match self {
+            Self::TopLeft => (1.0, 1.0),
+            Self::TopRight => (-1.0, 1.0),
+            Self::BottomLeft => (1.0, -1.0),
+            Self::BottomRight => (-1.0, -1.0),
+        };
+        geom::Facing { origin, sx, sy }
+    }
+}
+
+/// Вид детей колеса (R-W5): плитки над сектором или выноски сбоку. Публичным
+/// становится с видом `Wheel` (Task 16); остальные виды не читают.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ChildrenStyle {
+    #[default]
+    Tiles,
+    #[expect(dead_code, reason = "колесо — этап 4")]
+    Callouts,
+}
+
+/// Подложка вида (R-C2): контур для рисования и оракулов и выпуклые части,
+/// точно его покрывающие (попадание и регистрация — по частям). Пусто — у
+/// видов без подложки (`Orbit`, соты; подложка орбиты — свой круг
+/// `Orbit::backdrop`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Backdrop {
+    pub(crate) outline: Option<geom::Plate>,
+    pub(crate) parts: Vec<geom::Poly>,
+}
+
+impl Backdrop {
+    /// Без подложки (память частей сохраняется).
+    pub(crate) fn clear(&mut self) {
+        self.outline = None;
+        self.parts.clear();
+    }
+}
+
+/// Как разложены дети раскрытого узла (рисование и стрелки выбирают по нему
+/// свою ветку).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ChildMode {
+    /// Чипы по дуге (орбита, соты) — умолчание.
+    #[default]
+    Chips,
+    /// Второй ряд трапеций на своей ленте (веер, R-F7).
+    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
+    Row,
+    /// Столбец скошенных плашек сбоку с линией-указателем (веер, R-F7).
+    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
+    Plates,
+    /// Плитки над сектором (колесо, R-W4).
+    #[expect(dead_code, reason = "колесо — этап 4")]
+    Tiles,
+    /// Выноски сбоку колеса (R-W5).
+    #[expect(dead_code, reason = "колесо — этап 4")]
+    Callouts,
+}
+
+/// Декор детей раскрытого узла: лента ряда (контур и выпуклые части —
+/// поглощают без действия), линия-указатель плашек (`[вершины], ребёнок`) и
+/// режим раскладки. Буферы переиспользуются.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ChildDeco {
+    pub(crate) plate: Option<geom::Plate>,
+    pub(crate) plate_parts: SmallVec<[geom::Poly; 8]>,
+    pub(crate) leader: Option<([Pos2; 3], usize)>,
+    pub(crate) mode: ChildMode,
+}
+
+impl ChildDeco {
+    /// Без декора, режим — чипы.
+    pub(crate) fn clear(&mut self) {
+        self.plate = None;
+        self.plate_parts.clear();
+        self.leader = None;
+        self.mode = ChildMode::Chips;
+    }
+}
+
+/// Вид ребёнка для раскладки детей (модель ребёнка; `More` — чип «ещё…»
+/// страниц детей, R-C4). Контейнер-ребёнок раскладывается как действие.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ChildKind {
+    #[default]
+    Action,
+    Toggle,
+    Stepper,
+    Gauge,
+    More,
+}
+
+/// Вход раскладки детей: место родителя, число детей (с «ещё…» — он
+/// последний), ширина по содержимому и вид ребёнка `j`, стиль и рамка прижима.
+pub(crate) struct ChildIn<'s> {
+    pub(crate) slot: &'s Slot,
+    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
+    pub(crate) slot_index: usize,
+    pub(crate) count: usize,
+    pub(crate) width: &'s dyn Fn(usize) -> f32,
+    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
+    pub(crate) kind: &'s dyn Fn(usize) -> ChildKind,
+    pub(crate) style: &'s RadialStyle,
+    pub(crate) bounds: Rect,
+}
+
+/// Как место появляется при раскрытии (A1): вылет из центра (все виды) или
+/// поворот вершин вокруг `pivot` на `deg·(1 − q)` (веер «складывается» на
+/// первый луч, R-F10).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum Fold {
+    #[default]
+    Fly,
+    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
+    Rotate { pivot: Pos2, deg: f32 },
 }
 
 /// Подсказка стрелкам от клавиатуры (память между нажатиями).
@@ -193,6 +337,16 @@ pub(crate) struct Params<'s> {
     /// `chip_w` стиля (тесты раскладок). Раскладки с круглыми чипами её не
     /// читают.
     pub(crate) chip_width: Option<ChipWidth<'s>>,
+    /// Масштаб вида `k` от его базы (R-F3, [`Arrangement::base_side`]): у
+    /// видов с базой 480 — `d / 480`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "веер — Task 4"))]
+    pub(crate) scale: f32,
+    /// Разрешённая ориентация веера (остальные виды не читают).
+    #[expect(dead_code, reason = "веер — Task 4")]
+    pub(crate) quadrant: Quadrant,
+    /// Вид детей колеса (остальные виды не читают).
+    #[expect(dead_code, reason = "колесо — этап 4")]
+    pub(crate) children: ChildrenStyle,
 }
 
 /// Измеритель ширины скошенного чипа: `(node_index, child_index)` → pt.
@@ -261,6 +415,50 @@ pub(crate) trait Arrangement {
     /// ширины. Соты — да, орбита — нет.
     fn chamfer_chips(&self) -> bool {
         false
+    }
+
+    /// Сторона квадрата вида при `k = 1`, pt (R-F3): веер и колесо — свой
+    /// габарит, остальные — 480 (метрики стиля).
+    fn base_side(&self) -> f32 {
+        BASE_DIAMETER
+    }
+
+    /// Подложка вида (R-C2): контур и выпуклые части в `out`. По умолчанию —
+    /// без подложки.
+    fn backdrop(&self, _p: &Params<'_>, out: &mut Backdrop) {
+        out.clear();
+    }
+
+    /// Формы `c.count` детей раскрытого места `c.slot` в `out` (очищается) и
+    /// их декор `deco` (очищен движком). По умолчанию — чипы по дуге якоря:
+    /// скошенные с шириной по содержимому ([`layout_chamfer_chips`]) при
+    /// [`Self::chamfer_chips`], иначе овальные ([`layout_chips`]); режим
+    /// [`ChildMode::Chips`]. Раскладка обязана отдать ровно `c.count` форм
+    /// (форма `j` ↔ ребёнок `j` кадра).
+    fn children(
+        &self,
+        c: &ChildIn<'_>,
+        _p: &Params<'_>,
+        out: &mut Vec<Shape>,
+        deco: &mut ChildDeco,
+    ) {
+        deco.mode = ChildMode::Chips;
+        if self.chamfer_chips() {
+            layout_chamfer_chips(c.slot.chip, c.count, c.width, c.style, c.bounds, out);
+        } else {
+            layout_chips(c.slot.chip, c.count, c.style, c.bounds, out);
+        }
+    }
+
+    /// Детей на странице вместе с чипом «ещё…» (R-C4); `None` — все дети
+    /// сразу (орбита, соты).
+    fn kids_page(&self) -> Option<usize> {
+        None
+    }
+
+    /// Как место `i` появляется при раскрытии (R-F10). По умолчанию — вылет.
+    fn fold(&self, _i: usize, _p: &Params<'_>) -> Fold {
+        Fold::Fly
     }
 }
 
@@ -692,6 +890,7 @@ impl Arrangement for OrbitArrangement {
                 r: p.style.hub_size * 0.5,
             },
             kind: HubKind::Button,
+            card: None,
         }
     }
 }
@@ -780,6 +979,7 @@ impl Arrangement for HexRing {
                 s: 1.75 * s,
             },
             kind: self.hub,
+            card: None,
         }
     }
 
@@ -820,6 +1020,9 @@ mod tests {
             positions: &[],
             hub_class: false,
             chip_width: None,
+            scale: d / BASE_DIAMETER,
+            quadrant: Quadrant::default(),
+            children: ChildrenStyle::default(),
         }
     }
 

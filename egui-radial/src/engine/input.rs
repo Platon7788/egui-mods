@@ -68,7 +68,7 @@ use egui::emath::TSTransform;
 use egui::{Context, Id, LayerId, PointerButton, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
 
 use crate::arrange::HubKind;
-use crate::geom::Shape;
+use crate::geom::{Poly, Shape};
 
 use super::Engine;
 use super::command::Command;
@@ -105,6 +105,7 @@ pub(crate) fn widget_id(instance: Id, key: TargetKey) -> Id {
         TargetKey::Nav => instance.with("egui-radial.nav"),
         TargetKey::Hub => instance.with("egui-radial.hub"),
         TargetKey::Free(k) => instance.with(("egui-radial.free", k)),
+        TargetKey::ChipMore => instance.with("egui-radial.kids-more"),
     }
 }
 
@@ -264,6 +265,8 @@ pub(crate) struct Interactions {
     pub(crate) pressing: bool,
     /// Указатель над нарисованной подложкой.
     pub(crate) over_backdrop: bool,
+    /// Указатель над частью подложки вида или ленты ряда детей (R-C2).
+    pub(crate) over_plate: bool,
     /// Указатель над подложкой списка детей класса `Tiny` (свой слой).
     pub(crate) over_list: bool,
     /// Указатель над видимой заглушкой (уходящий чип, сворачивающийся
@@ -305,6 +308,7 @@ impl Interactions {
         self.hovered.is_some()
             || self.pressing
             || self.over_backdrop
+            || self.over_plate
             || self.over_list
             || self.over_ghost
             || self.over_pan
@@ -395,6 +399,16 @@ pub(crate) fn register(
         pass.out.press_hit |= got_press(&r);
     }
 
+    // Части подложки вида (R-C2) — первыми среди форм вида: всё, что выше,
+    // их перекрывает; нажатие на них поглощается без действия.
+    let shown_plate = shown.backdrop && !opts.hub_only;
+    if shown_plate {
+        for (i, part) in engine.backdrop().parts.iter().enumerate() {
+            let id = instance.with(("egui-radial.plate", i));
+            plate(ui, &mut pass, id, part);
+        }
+    }
+
     // Сворачивающиеся к хабу узлы (только хаб — цель), пока видны, —
     // заглушки ниже хаба: нарисованное поглощает без действия (§7.9).
     if opts.hub_only {
@@ -442,6 +456,15 @@ pub(crate) fn register(
             if let Some(key) = Target::Slot(i).key(frame) {
                 let t = (key, pose.shape, !pose.shown());
                 target(ui, engine, mem, opts, &mut pass, t, describe);
+            }
+        }
+        // Лента ряда детей (R-C2) — после мест, до детей: поглощает между
+        // детьми; у списка `Tiny` её нет.
+        let kids = engine.list().is_none() && shown.chips.iter().any(crate::present::Pose::shown);
+        if kids {
+            for (i, part) in engine.child_deco().plate_parts.iter().enumerate() {
+                let id = instance.with(("egui-radial.kid-plate", i));
+                plate(ui, &mut pass, id, part);
             }
         }
         // Чипы — вложенная группа под раскрытым узлом. Узел уже описан выше,
@@ -549,6 +572,22 @@ pub(crate) fn register(
     pass.out
 }
 
+/// Часть подложки или ленты (R-C2): виджет `CLICK | DRAG` на её
+/// прямоугольнике без цели и без описания — поглощает нажатие; что под
+/// точкой нажатия, решает снимок (угол прямоугольника над местом — место).
+/// «Над подложкой» — по форме части (выше неё лежат виджеты мест, egui
+/// наводит их, а не часть) и только если слой панели под указателем верхний.
+fn plate(ui: &mut Ui, pass: &mut Pass, id: Id, part: &Poly) {
+    let rect = part.bounds();
+    if !rect.is_positive() {
+        return;
+    }
+    let r = ui.interact(rect, id, node_sense());
+    pass.out.over_plate |=
+        r.contains_pointer() && layer_pointer(ui).is_some_and(|p| part.contains(p));
+    pass.out.press_hit |= got_press(&r);
+}
+
 /// Покрытие указателя (A5): форма показанной цели `hover` (без строк списка
 /// — у списка свой слой и своё состояние) по снимку прошлого прохода, иначе
 /// подложка, если указатель в её квадрате (она поглощает весь квадрат).
@@ -643,7 +682,7 @@ fn target(
     // целиком за краем — не регистрируется (хаб класса `Hub` и чипы не
     // обрезаются).
     let clip = match key {
-        TargetKey::Chip(_) => None,
+        TargetKey::Chip(_) | TargetKey::ChipMore => None,
         TargetKey::Hub => engine
             .clip()
             .filter(|_| engine.decor().kind == HubKind::FocusOnly),
@@ -880,6 +919,9 @@ mod tests {
             positions: &[],
             hub_class: false,
             chip_width: None,
+            scale: 1.0,
+            quadrant: crate::arrange::Quadrant::default(),
+            children: crate::arrange::ChildrenStyle::default(),
         };
         let (r, mut st, mut events) = (radial(), RadialState::default(), Vec::new());
         let fin = FrameInput::new(8, "");
