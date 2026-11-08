@@ -31,6 +31,7 @@ pub(crate) mod controls;
 pub mod events;
 pub(crate) mod filter;
 pub(crate) mod frame;
+pub(crate) mod gesture;
 pub(crate) mod input;
 pub(crate) mod keys;
 pub(crate) mod live;
@@ -58,17 +59,17 @@ use command::{Command, apply, snapshot};
 use events::RadialEvent;
 use frame::{Frame, FrameInput, ItemKind, Target, TargetKey};
 
-/// Жест колеса (R-W7): «нажал — смахнул — отпустил». Поля — Task 17.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Gesture;
-
 /// Память колеса в записи экземпляра: «горячий» сектор (его дети раскрыты,
 /// R-W6), последняя roving-цель (смена уводит горячий за клавиатурой) и жест.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct WheelMemory {
     pub(crate) hot: Option<RadialId>,
-    #[cfg_attr(not(test), expect(dead_code, reason = "жест — Task 17"))]
-    pub(crate) gesture: Option<Gesture>,
+    pub(crate) gesture: Option<gesture::Gesture>,
+    /// Выбор под указателем при последнем разборе `wheel_hot` (сектор и
+    /// ребёнок; на отпускании жеста — цель выбора).
+    pub(crate) pick: wheel::Pick,
+    /// Жест отменён при зажатой кнопке: нового жеста до отпускания нет.
+    pub(crate) suppress: bool,
     roving: Option<TargetKey>,
     /// Указатель прошлого кадра: «двигался» — позиция сменилась.
     pub(crate) ptr: Option<Pos2>,
@@ -432,6 +433,7 @@ impl Engine {
                 })
             };
             let pick = wheel::wheel_pick(p - c, hot_slot, frame.items.len(), &kids, &d, gesture);
+            mem.pick = pick;
             mem.hot = pick
                 .sector
                 .and_then(|s| frame.items.get(s))

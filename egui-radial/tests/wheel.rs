@@ -65,10 +65,18 @@ fn style() -> RadialStyle {
 
 /// 8 узлов: 2 — три ребёнка, 5 — семь, 6 — прогресс, 3 — бейдж.
 fn model(progress: Option<f32>) -> Radial<'static, u32> {
+    model_with(progress, 7, false)
+}
+
+/// То же с `kids5` детьми у узла 5 и удержанием у узла 4.
+fn model_with(progress: Option<f32>, kids5: usize, hold4: bool) -> Radial<'static, u32> {
     let mut r = Radial::new();
     for i in 0..8u32 {
         let mut node = Node::new(format!("Узел {i}"), i).id(("w", i));
         match i {
+            4 if hold4 => {
+                node = node.hold_to_confirm(std::time::Duration::from_millis(600));
+            }
             0 => node = node.hint("Подсказка нуля"),
             2 => {
                 for j in 0..3 {
@@ -77,7 +85,7 @@ fn model(progress: Option<f32>) -> Radial<'static, u32> {
             }
             3 => node = node.badge(Badge::Count(3)),
             5 => {
-                for j in 0..7 {
+                for j in 0..kids5 as u32 {
                     node = node.child(Child::new(format!("Ребёнок {j}"), 500 + j).id(("k", i, j)));
                 }
             }
@@ -110,6 +118,9 @@ struct Cfg {
     nodes: u32,
     progress: Option<f32>,
     animate: bool,
+    kids5: usize,
+    hold4: bool,
+    scroll_world: bool,
 }
 
 impl Default for Cfg {
@@ -123,6 +134,9 @@ impl Default for Cfg {
             nodes: 8,
             progress: None,
             animate: false,
+            kids5: 7,
+            hold4: false,
+            scroll_world: false,
         }
     }
 }
@@ -135,6 +149,14 @@ struct Seen {
     class: Option<Class>,
     used: Option<Rect>,
     over: bool,
+    /// Итоги последнего кадра: клик холста, тяга холста, `pointer_over`,
+    /// дельта колеса мыши, которую увидел виджет после колеса.
+    last_clicked: bool,
+    last_dragged: bool,
+    last_over: bool,
+    last_scroll: Vec2,
+    scroll_offset: Vec2,
+    button_hovered: bool,
 }
 
 struct Scene {
@@ -143,6 +165,11 @@ struct Scene {
     state: RefCell<RadialState>,
     seen: RefCell<Seen>,
     open: Cell<bool>,
+    /// Приложение открывает колесо нажатием на мире (кадр нажатия) в точке
+    /// нажатия.
+    open_on_press: Cell<bool>,
+    at: Cell<Option<Pos2>>,
+    filter: RefCell<String>,
 }
 
 impl Scene {
@@ -154,14 +181,47 @@ impl Scene {
             state: RefCell::default(),
             seen: RefCell::default(),
             open: Cell::new(open),
+            open_on_press: Cell::new(false),
+            at: Cell::new(None),
+            filter: RefCell::default(),
         }
     }
 
     fn draw(&self, ui: &mut Ui) {
-        let canvas = ui.interact(ui.max_rect(), Id::unique("world"), Sense::click_and_drag());
         let cfg = self.cfg.borrow().clone();
+        let canvas = if cfg.scroll_world {
+            let out = egui::ScrollArea::both()
+                .scroll_source(egui::scroll_area::ScrollSource::ALL)
+                .id_salt("world-scroll")
+                .show(ui, |ui| {
+                    ui.allocate_exact_size(Vec2::splat(4000.0), Sense::click_and_drag())
+                        .1
+                });
+            self.seen.borrow_mut().scroll_offset = out.state.clamped_offset();
+            out.inner
+        } else {
+            ui.interact(ui.max_rect(), Id::unique("world"), Sense::click_and_drag())
+        };
+        let button = ui.put(
+            Rect::from_center_size(pos2(60.0, 600.0), Vec2::new(60.0, 24.0)),
+            egui::Button::new("мир"),
+        );
+        let ctx0 = ui.ctx().clone();
+        if self.open_on_press.get()
+            && !self.open.get()
+            && let Some(p) =
+                ctx0.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()))
+            && let Some(p) = p
+        {
+            self.at.set(Some(p));
+            self.open.set(true);
+        }
+        let cfg = Cfg {
+            at: self.at.get().unwrap_or(cfg.at),
+            ..cfg
+        };
         let r = {
-            let mut m = model(cfg.progress);
+            let mut m = model_with(cfg.progress, cfg.kids5, cfg.hold4);
             if cfg.nodes < 8 {
                 let mut out = Radial::new();
                 for (i, n) in m.nodes().enumerate().take(cfg.nodes as usize) {
@@ -180,11 +240,13 @@ impl Scene {
             m
         };
         let ctx = ui.ctx().clone();
+        let filter = self.filter.borrow().clone();
         let w = Wheel::new("wheel")
             .style(style())
             .size(cfg.size)
             .labels(cfg.labels)
             .children(cfg.children)
+            .filter(&filter)
             .animate(cfg.animate);
         let st = &mut self.state.borrow_mut();
         let out = match cfg.mode {
@@ -201,12 +263,19 @@ impl Scene {
             self.open.set(false);
         }
         let mut s = self.seen.borrow_mut();
-        s.canvas_clicked |= canvas.clicked() || canvas.secondary_clicked();
+        let clicked = canvas.clicked() || canvas.secondary_clicked();
+        s.canvas_clicked |= clicked;
         s.canvas_dragged |= canvas.dragged();
+        s.last_clicked = clicked;
+        s.last_dragged = canvas.dragged() || canvas.drag_started();
         s.events.extend(out.events);
         s.class = Some(out.class);
         s.used = Some(out.used_rect);
         s.over = out.pointer_over;
+        s.last_over = out.pointer_over;
+        s.button_hovered = button.hovered();
+        // Колесо мыши, которое осталось после панели.
+        s.last_scroll = ctx.input(|i| i.smooth_scroll_delta);
     }
 
     fn frame(&self, events: Vec<Event>) -> FrameOutput {
@@ -557,6 +626,392 @@ fn two_wheels_independent() {
 }
 
 // ---------------------------------------------------------------------------
+// Жест «нажал — смахнул — отпустил» (Task 17, R-W7–R-W9).
+
+const RIGHT: PointerButton = PointerButton::Secondary;
+
+fn button(p: Pos2, b: PointerButton, pressed: bool) -> Vec<Event> {
+    vec![Event::PointerMoved(p), ev::pointer_button(p, b, pressed, M)]
+}
+
+/// Угол оси плитки `j` из `n` у сектора `k`.
+fn tile_angle(k: usize, j: usize, n: usize) -> f32 {
+    let w = wedge(n);
+    axis(k) - 0.5 * w + w / n as f32 * (j as f32 + 0.5)
+}
+
+impl Scene {
+    /// Сцена-popup: приложение открывает колесо нажатием правой кнопки на мире
+    /// (в кадре нажатия), центр — точка нажатия.
+    fn gesture_scene(cfg: Cfg) -> Self {
+        let s = Self::new(cfg);
+        s.open_on_press.set(true);
+        s.settle();
+        s
+    }
+
+    /// Нажатие правой кнопкой в `p`: колесо открывается этим кадром.
+    fn press(&self, p: Pos2) -> FrameOutput {
+        self.frame(vec![Event::PointerMoved(p)]);
+        self.take();
+        self.frame(button(p, RIGHT, true))
+    }
+
+    fn mv(&self, p: Pos2) -> FrameOutput {
+        self.frame(vec![Event::PointerMoved(p)])
+    }
+
+    /// Движение по прямой к `to` за `steps` кадров; вывод последнего.
+    fn swipe(&self, from: Pos2, to: Pos2, steps: usize) -> FrameOutput {
+        let mut out = self.mv(from);
+        for i in 1..=steps {
+            out = self.mv(from + (to - from) * (i as f32 / steps as f32));
+        }
+        out
+    }
+
+    fn release(&self, p: Pos2) -> Vec<RadialEvent<u32>> {
+        self.frame(button(p, RIGHT, false));
+        self.frame(vec![]);
+        self.take()
+    }
+
+    /// Контроль: тот же смах к сектору 4 без отмен выбирает узел 4 (иначе
+    /// тест отмены проходил бы и без жеста).
+    fn baseline_selects(cfg: Cfg) {
+        let s = Scene::gesture_scene(cfg);
+        s.press(C);
+        s.swipe(C, sector_at(C, 4), 5);
+        let evs = s.release(sector_at(C, 4));
+        assert_eq!(actions(&evs), [4], "контроль без отмены: {evs:?}");
+    }
+
+    fn named_in_hub(out: &FrameOutput, text: &str) -> bool {
+        text_rects(out, text)
+            .iter()
+            .any(|r| hub_rect(C).contains_rect(*r))
+    }
+}
+
+/// W1: нажатие правой кнопкой по миру, приложение в том же кадре открывает
+/// колесо, смах к сектору 4, отпускание — `Action` узла 4 и `Closed`, мир
+/// клика не получил.
+#[test]
+fn gesture_press_swipe_release_selects_without_second_click() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    assert!(s.open.get(), "кадр нажатия открыл колесо");
+    s.swipe(C, sector_at(C, 4), 6);
+    let evs = s.release(sector_at(C, 4));
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+    assert_eq!(closed(&evs), 1, "{evs:?}");
+    assert!(!s.seen.borrow().canvas_clicked, "второго клика нет");
+}
+
+/// W1, W3: смах через сектор 2 к его плитке 1 — событие ребёнка; смах дальше
+/// за `K1` в клине — тот же ребёнок.
+#[test]
+fn gesture_swipe_into_tile_selects_child() {
+    for far in [false, true] {
+        let s = Scene::gesture_scene(Cfg::default());
+        s.press(C);
+        s.mv(sector_at(C, 2));
+        let a = tile_angle(2, 1, 3);
+        let to = if far {
+            C + u(a) * (K1 + 60.0)
+        } else {
+            tile_at(C, 2, 1, 3)
+        };
+        s.swipe(sector_at(C, 2), to, 5);
+        let evs = s.release(to);
+        assert_eq!(actions(&evs), [101], "far={far}: {evs:?}");
+    }
+}
+
+/// W2: отпускание без сдвига — колесо открыто, событий нет; следующий клик по
+/// сектору — выбор.
+#[test]
+fn release_without_move_stays_open_click_mode() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    let evs = s.release(C);
+    assert!(evs.is_empty(), "{evs:?}");
+    assert!(s.open.get(), "колесо осталось открытым");
+    let evs = s.click(sector_at(C, 4));
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+}
+
+/// Q2: отпускание в центре после смаха — отмена и закрытие popup, без
+/// действия; отпускание в центре без смаха (выше) — не закрывает.
+#[test]
+fn release_at_centre_after_swipe_cancels_and_closes() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    s.swipe(C, sector_at(C, 4), 5);
+    s.swipe(sector_at(C, 4), C + vec2(4.0, 0.0), 5);
+    let evs = s.release(C + vec2(4.0, 0.0));
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+    assert_eq!(closed(&evs), 1, "popup закрыт: {evs:?}");
+}
+
+/// W3: уход за обод между секторами 2 и 3 в пределах `R1 + 90` — горячий
+/// остаётся 2; дальше гистерезиса — нет.
+#[test]
+fn gesture_hysteresis_beyond_rim() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    s.swipe(C, sector_at(C, 2), 4);
+    let near = C + u(axis(2) + 30.0) * 200.0;
+    let out = s.swipe(sector_at(C, 2), near, 4);
+    assert!(
+        Scene::named_in_hub(&out, "Узел 2"),
+        "горячий 2 держится за ободом: {:?}",
+        out.texts()
+    );
+    let far = C + u(axis(2) + 30.0) * 240.0;
+    let out = s.swipe(near, far, 3);
+    assert!(
+        !Scene::named_in_hub(&out, "Узел 2"),
+        "дальше R1 + 90 горячего нет: {:?}",
+        out.texts()
+    );
+}
+
+/// W6: Esc во время жеста — без действия (и `Closed` у popup).
+#[test]
+fn escape_cancels_gesture() {
+    Scene::baseline_selects(Cfg::default());
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    s.swipe(C, sector_at(C, 4), 5);
+    s.take();
+    s.frame(ev::key(Key::Escape, M));
+    let evs = s.take();
+    assert_eq!(closed(&evs), 1, "Esc закрыл popup: {evs:?}");
+    let evs = s.release(sector_at(C, 4));
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+}
+
+/// Потеря фокуса окна и уход указателя отменяют жест без действия.
+#[test]
+fn focus_lost_cancels_gesture() {
+    Scene::baseline_selects(Cfg::default());
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    s.swipe(C, sector_at(C, 4), 5);
+    s.rig.set_focused(false);
+    s.frame(vec![]);
+    s.rig.set_focused(true);
+    let evs = s.release(sector_at(C, 4));
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+    assert!(s.open.get(), "потеря фокуса не закрывает");
+}
+
+#[test]
+fn pointer_gone_cancels_gesture() {
+    Scene::baseline_selects(Cfg::default());
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    s.swipe(C, sector_at(C, 4), 5);
+    s.frame(vec![Event::PointerGone]);
+    let evs = s.release(sector_at(C, 4));
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+    assert!(s.open.get());
+}
+
+/// W8: холст `CLICK | DRAG` и `ScrollArea` под колесом не тянутся весь жест;
+/// после жеста со сдвигом клика мира нет.
+#[test]
+fn world_not_panned_during_gesture() {
+    for scroll in [false, true] {
+        let s = Scene::gesture_scene(Cfg {
+            scroll_world: scroll,
+            ..Cfg::default()
+        });
+        s.press(C);
+        let mut frames = vec![s.mv(sector_at(C, 4))];
+        for i in 1..=8 {
+            frames.push(s.mv(C + vec2(0.0, 10.0 * i as f32)));
+            let seen = s.seen.borrow();
+            assert!(!seen.last_dragged, "scroll={scroll} кадр {i}: мир тянется");
+            assert_eq!(seen.scroll_offset, Vec2::ZERO, "scroll={scroll} кадр {i}");
+        }
+        let _ = frames;
+        s.release(sector_at(C, 4));
+        let seen = s.seen.borrow();
+        assert!(!seen.canvas_dragged, "scroll={scroll}");
+        assert!(!seen.canvas_clicked, "scroll={scroll}: клика мира нет");
+        assert_eq!(seen.scroll_offset, Vec2::ZERO, "scroll={scroll}");
+    }
+}
+
+/// R-W9: отпускание без сдвига — холст получает клик (egui решил его до
+/// колеса), но в этом кадре `pointer_over` истинен — мир обязан его
+/// игнорировать.
+#[test]
+fn world_click_after_still_release_is_flagged() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    s.frame(button(C, RIGHT, false));
+    let seen = s.seen.borrow();
+    assert!(seen.last_over, "в кадре отпускания pointer_over истинен");
+    // Если холст получил клик — он помечен; иначе утверждение «клика нет».
+    assert!(
+        !seen.last_clicked || seen.last_over,
+        "клик мира без пометки pointer_over"
+    );
+}
+
+/// Review Focus 2: колесо открыто без зажатой кнопки (горячая клавиша):
+/// режим «щелчком», без жеста и без действия.
+#[test]
+fn open_without_button_is_click_mode() {
+    let s = Scene::new(Cfg::default());
+    s.open.set(true);
+    s.settle();
+    s.mv(AWAY);
+    assert!(s.take().is_empty());
+    assert!(
+        !s.seen.borrow().last_over,
+        "жеста нет: pointer_over ложен вне колеса"
+    );
+    let evs = s.click(sector_at(C, 4));
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+}
+
+/// Review Focus 2: нажатие и отпускание в одном кадре — кнопки уже нет,
+/// режим «щелчком»; мир получил свой клик этого кадра.
+#[test]
+fn press_release_same_frame_is_click_mode() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.mv(C);
+    s.take();
+    s.frame(ev::right_click(C, M));
+    assert!(s.open.get(), "колесо открылось кадром нажатия");
+    assert!(s.take().is_empty(), "действия нет");
+    s.frame(vec![]);
+    assert!(s.open.get());
+    let evs = s.click(sector_at(C, 4));
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+}
+
+/// Review Focus 5: модель изменилась посреди жеста (узлов стало меньше) —
+/// отпускание без действия; приложение закрыло popup — тоже; затем простой.
+#[test]
+fn model_change_mid_gesture_cancels() {
+    Scene::baseline_selects(Cfg::default());
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    s.swipe(C, sector_at(C, 4), 5);
+    s.cfg.borrow_mut().nodes = 5;
+    s.frame(vec![]);
+    let evs = s.release(sector_at(C, 4));
+    assert!(actions(&evs).is_empty(), "модель сменилась: {evs:?}");
+    assert!(s.open.get(), "popup остался открытым");
+
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    s.swipe(C, sector_at(C, 4), 5);
+    s.open.set(false);
+    s.frame(vec![]);
+    let evs = s.release(sector_at(C, 4));
+    assert!(actions(&evs).is_empty(), "popup закрыт: {evs:?}");
+    for _ in 0..3 {
+        s.frame(vec![]);
+    }
+    assert_eq!(
+        s.frame(vec![]).repaint_delay(),
+        std::time::Duration::MAX,
+        "после жеста — простой"
+    );
+}
+
+/// Review Focus 4: смена фильтра посреди жеста — цель по геометрии кадра,
+/// страница детей не переходит до отпускания.
+#[test]
+fn filter_in_wheel_does_not_retarget_gesture() {
+    let s = Scene::gesture_scene(Cfg {
+        kids5: 10,
+        ..Cfg::default()
+    });
+    s.press(C);
+    s.swipe(C, sector_at(C, 5), 4);
+    // Совпадение у ребёнка 8 (вторая страница детей): без заморозки страница
+    // детей перешла бы, и первая плитка стала бы ребёнком 6.
+    *s.filter.borrow_mut() = "Ребёнок 8".to_owned();
+    s.frame(vec![]);
+    let to = tile_at(C, 5, 0, 7);
+    s.swipe(sector_at(C, 5), to, 4);
+    let evs = s.release(to);
+    assert_eq!(
+        actions(&evs),
+        [500],
+        "первая плитка первой страницы: {evs:?}"
+    );
+}
+
+/// Узел с `hold_to_confirm`: отпускание жеста над ним — без действия,
+/// колесо открыто.
+#[test]
+fn hold_node_not_fired_by_gesture() {
+    Scene::baseline_selects(Cfg::default());
+    let s = Scene::gesture_scene(Cfg {
+        hold4: true,
+        ..Cfg::default()
+    });
+    s.press(C);
+    s.swipe(C, sector_at(C, 4), 5);
+    let evs = s.release(sector_at(C, 4));
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+    assert_eq!(closed(&evs), 0, "{evs:?}");
+    assert!(s.open.get());
+}
+
+/// HUD: нажатие на своём секторе и смах к плитке — выбор; мир не тянется.
+#[test]
+fn hud_wheel_gesture_from_own_sector() {
+    let s = Scene::new(Cfg {
+        mode: Mode::Hud,
+        ..Cfg::default()
+    });
+    s.settle();
+    let p0 = sector_at(C, 2);
+    s.mv(p0);
+    s.mv(p0);
+    s.take();
+    s.frame(ev::press(p0, M));
+    let to = tile_at(C, 2, 1, 3);
+    for i in 1..=6 {
+        s.mv(p0 + (to - p0) * (i as f32 / 6.0));
+        assert!(!s.seen.borrow().last_dragged, "мир не тянется, шаг {i}");
+        assert!(s.seen.borrow().last_over, "pointer_over в жесте, шаг {i}");
+    }
+    s.frame(ev::release(to, M));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(actions(&evs), [101], "{evs:?}");
+    assert!(!s.seen.borrow().canvas_clicked);
+}
+
+/// Пассивный ввод: наведение egui другого виджета (кнопка мира) во время
+/// жеста не меняется, `pointer_over` истинен, колесо мыши миру не уходит.
+#[test]
+fn passive_input_during_gesture() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    // Кнопка мира — в (60, 600); ведём указатель на неё.
+    s.swipe(C, pos2(60.0, 600.0), 6);
+    {
+        let seen = s.seen.borrow();
+        assert!(!seen.button_hovered, "наведения на другой виджет нет");
+        assert!(seen.last_over, "pointer_over истинен");
+    }
+    s.frame(vec![ev::wheel(vec2(0.0, 30.0), M)]);
+    let seen = s.seen.borrow();
+    assert_eq!(seen.last_scroll, Vec2::ZERO, "колесо миру не ушло");
+}
+
+// ---------------------------------------------------------------------------
 // Выгрузка кадров для просмотра (без окна): `RADIAL_DUMP=<каталог>` пишет
 // треугольники, отрезки, прямоугольники и рамки текстов каждого сценария в
 // текстовый файл (растеризатор — вне репозитория). Без переменной — ничего.
@@ -702,4 +1157,26 @@ fn dump_scenes() {
         }
         dump(&dir, name, &out);
     }
+}
+
+/// Выгрузка середины жеста (см. `dump_scenes`): на секторе, на плитке, за
+/// ободом (гистерезис) и после выбора (колесо закрыто).
+#[test]
+fn dump_gesture_scenes() {
+    let Ok(dir) = std::env::var("RADIAL_DUMP") else {
+        return;
+    };
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    let out = s.swipe(C, sector_at(C, 2), 4);
+    dump(&dir, "g_sector", &out);
+    let out = s.swipe(sector_at(C, 2), tile_at(C, 2, 1, 3), 4);
+    dump(&dir, "g_tile", &out);
+    let out = s.swipe(tile_at(C, 2, 1, 3), C + u(axis(2) + 30.0) * 200.0, 4);
+    dump(&dir, "g_rim", &out);
+    let out = s.swipe(C + u(axis(2) + 30.0) * 200.0, tile_at(C, 2, 1, 3), 4);
+    s.release(tile_at(C, 2, 1, 3));
+    let out2 = s.frame(vec![]);
+    dump(&dir, "g_after", &out2);
+    let _ = out;
 }

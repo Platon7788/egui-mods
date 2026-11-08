@@ -146,6 +146,7 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
         interactive: open,
         expand: Some(open),
         reset: rising && !pm.shown,
+        opening: rising,
         ..Place::layer(core, square, content, PanelRole::Menu, focus)
     };
     let mut ui = layer::layer_ui(ctx, layer, content);

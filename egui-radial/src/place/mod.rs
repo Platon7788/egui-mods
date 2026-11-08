@@ -16,7 +16,7 @@ pub mod pin;
 pub(crate) mod popup;
 pub(crate) mod registry;
 
-use egui::{Align2, Context, Id, Pos2, Rect, Ui, UiBuilder, Vec2, vec2};
+use egui::{Align2, Context, Id, Pos2, Rect, Sense, Ui, UiBuilder, Vec2, vec2};
 use egui_mods_core::sanitize::{finite_or, non_negative_or, positive_or};
 
 use crate::RadialOutput;
@@ -24,7 +24,8 @@ use crate::arrange::{self, Arrangement, HubKind, Params, Quadrant};
 use crate::engine::a11y::{self, PanelRole};
 use crate::engine::command::Command;
 use crate::engine::controls::{self, ControlsInput, ControlsMemory};
-use crate::engine::frame::{FrameInput, Target, TargetKey};
+use crate::engine::frame::{FrameInput, ItemKind, Target, TargetKey};
+use crate::engine::gesture::{self, GestureStep};
 use crate::engine::input::{self, InputMemory, InputOptions};
 use crate::engine::keys::{self, KeyInput, KeyMemory};
 use crate::engine::pan::{self, PanMemory};
@@ -377,6 +378,9 @@ pub(crate) struct Place {
     /// Ориентация веера, решённая размещением (HUD, popup — R-F5): квадрат
     /// вида — сам `square`. `None` — по углу вида в области (R-F4).
     pub(crate) quadrant: Option<Quadrant>,
+    /// Кадр открытия popup: если в нём зажата кнопка указателя, у колеса
+    /// начинается жест (R-W7). У остальных размещений — `false`.
+    pub(crate) opening: bool,
 }
 
 impl Place {
@@ -398,6 +402,7 @@ impl Place {
             reset: false,
             puncture: false,
             quadrant: None,
+            opening: false,
         }
     }
 
@@ -814,27 +819,77 @@ pub(crate) fn panel<A: Clone>(
     // кадре, и roving-цели; раскладка прошлого кадра. Раскрытие кадра — им, а
     // не `RadialState::open`.
     let wheel = opts.kind == ViewKind::Wheel;
+    let wd = arrange::wheel::WheelDims::new(vs.k);
+    // Жест колеса (R-W7): начало (кадр открытия popup с зажатой кнопкой или
+    // нажатие на своём секторе/плитке/центре и тяга), шаг, отмены.
+    let mut gstep: Option<GestureStep> = None;
+    if wheel && place.interactive {
+        if !ctx.input(|i| i.pointer.any_down()) {
+            inst.wheel.suppress = false;
+        }
+        if inst.wheel.gesture.is_none() && !inst.wheel.suppress {
+            let sig = || gesture::model_sig(radial, state.page);
+            inst.wheel.gesture = if place.opening {
+                gesture::begin_on_open(&ctx, gesture::area_id(instance), core.filter, sig)
+            } else {
+                let own = inst.input.pressed_target().is_some();
+                gesture::begin_on_press(&ctx, own, core.filter, sig)
+            };
+        }
+        if let Some(g) = inst.wheel.gesture.as_mut() {
+            if gesture::model_sig(radial, state.page) != g.sig {
+                g.stale = true;
+            }
+            let s = gesture::step(g, &ctx);
+            if s == GestureStep::Cancel {
+                inst.wheel.gesture = None;
+                inst.wheel.suppress = true;
+            }
+            gstep = Some(s);
+        }
+    } else if wheel {
+        inst.wheel.gesture = None;
+    }
+    let in_gesture = matches!(
+        gstep,
+        Some(GestureStep::Continue(_) | GestureStep::Release(_))
+    );
+    // Горячий сектор колеса (R-W6): по указателю, который двигался в этом
+    // кадре (в жесте — каждый кадр, «смах»), и roving-цели; раскладка прошлого
+    // кадра. Раскрытие кадра — им, а не `RadialState::open`.
     if wheel && place.interactive {
         let (at, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed()));
         let moved = at != inst.wheel.ptr || pressed;
         inst.wheel.ptr = at;
-        let pointer = at
-            .filter(|_| moved)
-            .and_then(|g| input::surface_points(&ctx, ui.layer_id(), None, g))
-            .map(|(p, _)| p);
+        let screen = match gstep {
+            Some(GestureStep::Continue(p) | GestureStep::Release(p)) => Some(p),
+            _ => at.filter(|_| moved),
+        };
+        let pointer = screen.and_then(|g| gesture::to_panel(&ctx, ui.layer_id(), g));
         let _ = inst.engine.wheel_hot(
             radial,
             &params,
             &mut inst.wheel,
             pointer,
             inst.keys.roving(),
-            false,
+            in_gesture,
         );
+        if in_gesture {
+            // Колесо мыши в жесте миру не уходит.
+            gesture::swallow_wheel(&ctx);
+        }
     } else if wheel {
         inst.wheel.hot = None;
     }
+    // Фильтр на время жеста заморожен: его смена не переводит страницу
+    // детей и не переназначает цель до отпускания.
+    let frozen = inst
+        .wheel
+        .gesture
+        .as_ref()
+        .map(|g| std::sync::Arc::clone(&g.filter));
     // Свободные слоты — у видов с позициями и `slots(true)` (R10).
-    let fin = FrameInput::new(core.capacity, core.filter)
+    let fin = FrameInput::new(core.capacity, frozen.as_deref().unwrap_or(core.filter))
         .with_selection(core.selection)
         .with_class(class)
         .with_positions(arr.positions(&params), opts.slots)
@@ -984,6 +1039,14 @@ pub(crate) fn panel<A: Clone>(
         // виджеты регистрируются той формой, что будет нарисована (по ней
         // egui решит попадание следующего прохода).
         let _ = paint::present_frame(&ctx, &mut inst.engine, &mut inst.paint.timing, &pin_base);
+        // Площадь жеста popup — первой, ниже целей: `Sense::drag()` на рамку;
+        // тягу в кадре открытия забрал `gesture::begin_on_open`.
+        if inst.wheel.gesture.as_ref().is_some_and(|g| g.from_open)
+            && place.chip_bounds.is_finite()
+            && place.chip_bounds.is_positive()
+        {
+            let _ = pui.interact(place.chip_bounds, gesture::area_id(instance), Sense::drag());
+        }
         (io, focused) = p.pointer(&mut pui, lui.as_mut(), &mut inst, &kin, backdrop, pan_rect);
         // Нажатие «вне» — только то, что не досталось ни одному виджету панели
         // (поглощённое панелью миру не ушло и popup не закрывает).
@@ -1019,6 +1082,31 @@ pub(crate) fn panel<A: Clone>(
                 .retain(|c| !matches!(c, Command::HubPress | Command::Activate(TargetKey::Hub)));
             extra.hub_pressed = io.cmds.len() != before;
         }
+        if in_gesture {
+            // Пассивный ввод: клики и нажатия вне — не команды; подсвечено то,
+            // что выберет отпускание.
+            io.cmds.clear();
+            io.hovered = pick_key(&inst.engine, inst.wheel.pick).map(|k| (k, Rect::NOTHING));
+        }
+        if let Some(GestureStep::Release(at)) = gstep
+            && let Some(g) = inst.wheel.gesture.take()
+        {
+            let local = gesture::to_panel(&ctx, pui.layer_id(), at).map(|q| q - square.center());
+            if g.max_moved > wd.gesture_min
+                && !g.stale
+                && let Some(v) = local
+            {
+                if geom::oct_r(v) < wd.r0 {
+                    // Q2: отпускание в центре после смаха — отмена; popup
+                    // закрывается (хаб-«×»), остальные виды остаются.
+                    extra.hub_pressed |= place.hub_closes;
+                } else if let Some(key) = pick_key(&inst.engine, inst.wheel.pick)
+                    && swipe_target(&inst.engine, radial, key)
+                {
+                    io.cmds.push(Command::Activate(key));
+                }
+            }
+        }
         let list_ui = lui.as_ref().map(|u| u.layer_id());
         let cin = ControlsInput {
             enabled: enabled && !refused,
@@ -1050,6 +1138,10 @@ pub(crate) fn panel<A: Clone>(
         // Покрытие — по показанной геометрии (A5); строка списка — в своём
         // слое (его состояние — подложка списка).
         extra.hot_rect = io.covered;
+        if in_gesture {
+            // Мир под колесом на время жеста — под рамкой колеса (W8).
+            extra.hot_rect = Some(place.chip_bounds);
+        }
         if let Some(sq) = pan_rect {
             // Квадрат поля — нарисованное **каждый кадр** (спайк С5): иначе
             // колесо над пустым местом площади ушло бы `ScrollArea` мира, а
@@ -1164,7 +1256,7 @@ pub(crate) fn panel<A: Clone>(
     extra.cells = inst.engine.frame().items.len();
 
     out.first_match = inst.engine.frame().first_match;
-    out.pointer_over = io.pointer_over();
+    out.pointer_over = io.pointer_over() || in_gesture;
     out.bad_transform = refused;
     out.used_rect = square;
     out.class = class;
@@ -1184,6 +1276,33 @@ fn pan_area(on: bool, engine: &Engine, square: Rect) -> Option<Rect> {
     }
     let r = engine.clip().map_or(square, |c| c.intersect(square));
     r.is_positive().then_some(r)
+}
+
+/// Цель под жестом колеса по выбору `wheel_hot` и кадру движка: ребёнок
+/// (включая «ещё…») или сектор-узел. Нужна и подсветке, и отпусканию.
+fn pick_key(engine: &Engine, pick: arrange::wheel::Pick) -> Option<TargetKey> {
+    let frame = engine.frame();
+    if let Some(j) = pick.child {
+        return frame.chips.get(j).map(crate::engine::frame::Chip::key);
+    }
+    let it = frame.items.get(pick.sector?)?;
+    matches!(it.kind, ItemKind::Node { .. }).then(|| it.key())
+}
+
+/// Отпускание жеста действует на цель `key`: узел без детей (контейнер без
+/// выбранного ребёнка — без действия) и без `hold_to_confirm`; «ещё…» —
+/// не цель выбора.
+fn swipe_target<A>(engine: &Engine, radial: &Radial<'_, A>, key: TargetKey) -> bool {
+    if key == TargetKey::ChipMore {
+        return false;
+    }
+    let frame = engine.frame();
+    frame
+        .resolve_key(key)
+        .and_then(|t| frame.target_data(radial, t))
+        .is_some_and(|(d, r)| {
+            r.flags.enabled && (r.chip || !r.flags.has_children) && d.hold_to_confirm().is_none()
+        })
 }
 
 /// Сдвиг поля сот после ввода кадра (R7, R8): тяга за рукой, возврат
