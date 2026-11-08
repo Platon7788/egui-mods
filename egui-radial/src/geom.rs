@@ -829,7 +829,6 @@ pub(crate) fn octagon(c: Pos2, apothem: f32, rot_deg: f32) -> Poly {
 /// Апофемная мера (R-W2): `oct_r(v) ≤ a` ⇔ `v` в
 /// `octagon(0, a, 22,5)` — наибольшая проекция на оси и диагонали. Не
 /// конечный `v` — `f32::MAX` («дальше всего»).
-#[cfg_attr(not(test), expect(dead_code, reason = "колесо — этап 4"))]
 #[must_use]
 pub(crate) fn oct_r(v: Vec2) -> f32 {
     if !(v.x.is_finite() && v.y.is_finite()) {

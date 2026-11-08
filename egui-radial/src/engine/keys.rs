@@ -48,7 +48,7 @@ use crate::model::{Focus, Radial, RadialId};
 use super::Engine;
 use super::command::Command;
 use super::controls;
-use super::frame::{Frame, Target, TargetKey};
+use super::frame::{Frame, ItemKind, Target, TargetKey};
 
 /// Фильтр фокуса хаба: стрелки и Esc — движку, Tab — egui (К7).
 pub(crate) const LOCK: EventFilter = EventFilter {
@@ -57,6 +57,18 @@ pub(crate) const LOCK: EventFilter = EventFilter {
     escape: true,
     tab: false,
 };
+
+/// Клавиши цифр колеса: место `i` — цифра `i + 1`.
+const DIGITS: [Key; 8] = [
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+    Key::Num7,
+    Key::Num8,
+];
 
 /// Клавиатура экземпляра между кадрами.
 #[derive(Clone, Debug, Default)]
@@ -166,6 +178,8 @@ pub(crate) struct KeyInput {
     /// Сдвиг поля на экране (`arrange::pan_offset`): перевод столбца ↑/↓
     /// между координатами мест и поля без сдвига.
     pub(crate) shift: Vec2,
+    /// Цифры `1..=8` выбирают место `k − 1` (колесо, R-W8).
+    pub(crate) digits: bool,
 }
 
 /// Хаб фокусируемый в этом кадре (чувство с `FOCUSABLE`).
@@ -278,9 +292,17 @@ pub(crate) fn before<A>(
     if (owner || (inp.escape_unfocused && unowned))
         && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
     {
-        match frame.open.filter(|_| !inp.hub_only) {
+        // Колесо (горячий сектор вместо `state.open`): первый Esc уводит только
+        // из детей к сектору; сектор без roving в детях — сразу второй Esc.
+        let from_kids = matches!(mem.roving, Some(TargetKey::Chip(_) | TargetKey::ChipMore));
+        match frame
+            .open
+            .filter(|_| !inp.hub_only && (!frame.hot_open || from_kids))
+        {
             Some(open) => {
-                cmds.push(Command::CloseChips);
+                if !frame.hot_open {
+                    cmds.push(Command::CloseChips);
+                }
                 mem.roving = Some(TargetKey::Node(open));
                 if !has && had {
                     ctx.memory_mut(|m| m.request_focus(hub));
@@ -334,6 +356,21 @@ pub(crate) fn before<A>(
             mem.roving = step(arr, engine, mem.roving, dir, hint);
             if hint.column_x.is_some() {
                 mem.column_at = mem.roving;
+            }
+        }
+    }
+
+    // Цифры колеса: `k` — место `k − 1`, если занято (R-W8).
+    if inp.digits {
+        for (i, key) in DIGITS.into_iter().enumerate() {
+            if ctx.input_mut(|s| s.consume_key(Modifiers::NONE, key))
+                && let Some(it) = frame.items.get(i)
+                && !matches!(it.kind, ItemKind::Free { .. })
+                && let Some(k) = Target::Slot(i).key(frame)
+            {
+                mem.forget_column();
+                mem.roving = Some(k);
+                cmds.push(Command::Activate(k));
             }
         }
     }
@@ -479,18 +516,18 @@ fn step(
             // места стрелкой не достаются).
             Nav::IntoChips if frame.open_slot == Some(i) => Target::Chip(0).key(frame).or(roving),
             Nav::IntoChips => roving,
-            Nav::OutOfChips | Nav::None => roving,
+            Nav::OutOfChips | Nav::Chip(_) | Nav::None => roving,
         },
-        Some(Target::Chip(j)) => {
-            let m = frame.chips.len();
-            let j = match dir {
-                Dir::Left | Dir::Up => (j + m - 1) % m,
-                Dir::Right | Dir::Down => (j + 1) % m,
-                Dir::Home => 0,
-                Dir::End => m - 1,
-            };
-            Target::Chip(j).key(frame).or(roving)
-        }
+        Some(Target::Chip(j)) => match arr.chip_neighbor(j, frame.chips.len(), dir) {
+            Nav::Chip(k) => Target::Chip(k).key(frame).or(roving),
+            // К месту-родителю раскрытых детей.
+            Nav::OutOfChips => frame
+                .open
+                .map(TargetKey::Node)
+                .filter(|&p| frame.resolve_key(p).is_some())
+                .or(roving),
+            _ => roving,
+        },
     }
 }
 
@@ -531,6 +568,7 @@ mod tests {
                 lens: false,
                 parallax: false,
                 corner: crate::fan::Corner::Auto,
+                children: crate::arrange::ChildrenStyle::default(),
             }
         }
     }
@@ -778,5 +816,299 @@ mod tests {
             .find(|(id, _)| *id == active)
             .expect("узел roving-цели");
         assert_eq!(cell.label(), Some("Сота 0"));
+    }
+}
+
+/// Клавиатура колеса через настоящий кадр панели (`place::inline::show_in`)
+/// с внутренним видом `ViewKind::Wheel` (публичный билдер — Task 16; тогда же
+/// включаются публичные тесты `tests/keys_a11y.rs`).
+#[cfg(test)]
+mod wheel_tests {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use egui::accesskit::{self, Role};
+    use egui::{Button, Key, Modifiers, Pos2, Rect, Ui, Vec2, Visuals};
+    use egui_test_rig::{ModifierSync, Rig, ev};
+
+    use crate::arrange::ChildrenStyle;
+    use crate::model::{Child, Node, Radial};
+    use crate::place::Size;
+    use crate::view::{Core, View, ViewKind, ViewOpts};
+    use crate::{RadialEvent, RadialState, RadialStyle};
+
+    const C: Pos2 = Pos2::new(300.0, 300.0);
+
+    struct WheelView<'a> {
+        core: Core<'a>,
+        children: ChildrenStyle,
+    }
+
+    impl<'a> View<'a> for WheelView<'a> {
+        fn core(&self) -> &Core<'a> {
+            &self.core
+        }
+
+        fn opts(&self) -> ViewOpts {
+            ViewOpts {
+                kind: ViewKind::Wheel,
+                slots: false,
+                pan: false,
+                lens: false,
+                parallax: false,
+                corner: crate::fan::Corner::Auto,
+                children: self.children,
+            }
+        }
+    }
+
+    /// Шесть действий `0..5` (`n1` — контейнер «Набор» с `kids` детьми,
+    /// действия детей `100 + j`).
+    fn model(kids: usize) -> Radial<'static, u32> {
+        let mut r = Radial::new();
+        for i in 0..6u32 {
+            if i == 1 {
+                let mut n = Node::container("Набор").id(("w", i));
+                for j in 0..kids as u32 {
+                    n = n.child(Child::new(format!("Дитя {j}"), 100 + j).id(("wk", j)));
+                }
+                r.push(n);
+            } else {
+                r.push(Node::new(format!("Сектор {i}"), i).id(("w", i)));
+            }
+        }
+        r
+    }
+
+    struct Scene {
+        rig: Rig,
+        state: RefCell<RadialState>,
+        kids: usize,
+        children: ChildrenStyle,
+        events: RefCell<Vec<RadialEvent<u32>>>,
+        focused: RefCell<bool>,
+    }
+
+    impl Scene {
+        fn new(rig: Rig, kids: usize, children: ChildrenStyle) -> Self {
+            Self {
+                kids,
+                children,
+                rig: rig.sync_modifiers(ModifierSync::FromKeys).warmed_up(),
+                state: RefCell::default(),
+                events: RefCell::default(),
+                focused: RefCell::new(false),
+            }
+        }
+
+        fn draw(&self, ui: &mut Ui) {
+            ui.put(
+                Rect::from_center_size(Pos2::new(25.0, 300.0), Vec2::splat(30.0)),
+                Button::new("До"),
+            );
+            let mut core = Core::new("wheelkeys", 8);
+            core.style = Some(RadialStyle::from_visuals(&Visuals::dark()));
+            core.size = Size::Fixed(600.0);
+            let v = WheelView {
+                core,
+                children: self.children,
+            };
+            let square = Rect::from_center_size(C, Vec2::splat(600.0));
+            let out = crate::place::inline::show_in(
+                &v,
+                ui,
+                square,
+                &model(self.kids),
+                &mut self.state.borrow_mut(),
+            );
+            self.events.borrow_mut().extend(out.events);
+            *self.focused.borrow_mut() = out.focused;
+        }
+
+        fn frame(&self, events: Vec<egui::Event>) -> egui_test_rig::FrameOutput {
+            self.rig.frame(events, |ui| self.draw(ui))
+        }
+
+        /// Нажать клавишу и дать кадр на последствия (горячий сектор уходит в
+        /// кадр ниже).
+        fn key(&self, k: Key) {
+            self.frame(ev::key(k, Modifiers::NONE));
+            self.frame(vec![]);
+        }
+
+        fn tab_to_hub(&self) {
+            self.frame(vec![]);
+            self.frame(ev::key(Key::Tab, Modifiers::NONE));
+            self.frame(vec![]);
+            self.frame(ev::key(Key::Tab, Modifiers::NONE));
+            self.frame(vec![]);
+            assert!(*self.focused.borrow(), "хаб получил фокус по Tab");
+            self.events.borrow_mut().clear();
+        }
+
+        fn actions(&self) -> Vec<u32> {
+            std::mem::take(&mut *self.events.borrow_mut())
+                .into_iter()
+                .filter_map(|e| match e {
+                    RadialEvent::Action(a) => Some(a),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// Клавиши, затем Enter: действие roving-цели.
+        fn walk(&self, keys: &[Key]) -> Vec<u32> {
+            for &k in keys {
+                self.key(k);
+            }
+            self.key(Key::Enter);
+            self.actions()
+        }
+    }
+
+    /// W5: цифры, стрелки по кругу, ↑ в детей, ↑ дальше, ↓ назад, ↓ из детей,
+    /// Enter — событие ребёнка, Esc — из детей, затем фокус миру.
+    #[test]
+    fn wheel_keys_digits_arrows_into_kids() {
+        use Key::{
+            ArrowDown as D, ArrowLeft as L, ArrowRight as R, ArrowUp as U, Escape as Esc,
+            Home as H, Num3, Num9,
+        };
+        let s = Scene::new(Rig::new([600.0, 600.0]), 3, ChildrenStyle::Tiles);
+        s.tab_to_hub();
+        // `3` — действие узла 2; места 9 нет — ничего.
+        s.key(Num3);
+        assert_eq!(s.actions(), [2]);
+        s.key(Num9);
+        assert!(s.actions().is_empty());
+        // ←/→ по кругу, включая переход через край.
+        assert_eq!(s.walk(&[R]), [3]);
+        assert_eq!(s.walk(&[H, L]), [5], "← от первого — к последнему");
+        assert_eq!(s.walk(&[R]), [0], "→ от последнего — к первому");
+        // ↑ с контейнера (он горячий вслед за roving) — в детей.
+        s.key(R);
+        s.key(U);
+        assert_eq!(s.walk(&[]), [100], "Enter — действие первого ребёнка");
+        assert_eq!(s.walk(&[U]), [101]);
+        assert_eq!(s.walk(&[U]), [102]);
+        assert_eq!(s.walk(&[U]), [102], "с последнего ↑ — остаёмся");
+        assert_eq!(s.walk(&[D]), [101]);
+        assert_eq!(s.walk(&[D]), [100]);
+        // ↓ с первого — к сектору: Enter на секторе-контейнере действия не
+        // даёт (и уводит к первому ребёнку).
+        s.key(D);
+        s.key(Key::Enter);
+        assert!(s.actions().is_empty(), "после ↓ roving — сектор");
+        assert_eq!(
+            s.walk(&[]),
+            [100],
+            "Enter на секторе увёл к первому ребёнку"
+        );
+        // Esc из детей — к сектору (↑ снова входит в первого ребёнка, а не
+        // идёт ко второму), затем Esc отдаёт фокус миру.
+        s.key(Esc);
+        assert!(*s.focused.borrow(), "первый Esc — только из детей");
+        s.key(U);
+        assert_eq!(s.walk(&[]), [100]);
+        s.key(Esc);
+        s.key(Esc);
+        s.frame(vec![]);
+        assert!(!*s.focused.borrow(), "второй Esc отдаёт фокус миру");
+    }
+
+    /// Дети 10: 6 и «ещё…»; Enter на «ещё…» — следующая страница детей.
+    #[test]
+    fn wheel_more_tile_pages_kids() {
+        use Key::{ArrowRight as R, ArrowUp as U, Home as H};
+        let s = Scene::new(Rig::new([600.0, 600.0]), 10, ChildrenStyle::Tiles);
+        s.tab_to_hub();
+        s.key(H);
+        s.key(R);
+        // В детей: ↑ с сектора — в первого ребёнка, ещё шесть — до «ещё…».
+        s.key(U);
+        for _ in 0..6 {
+            s.key(U);
+        }
+        s.key(Key::Enter);
+        assert_eq!(s.actions(), Vec::<u32>::new(), "«ещё…» — не действие");
+        // Вторая страница: первый ребёнок — седьмой.
+        s.key(H);
+        s.key(Key::Enter);
+        assert_eq!(s.actions(), [106]);
+    }
+
+    /// Наведение на сектор с детьми раскрывает его (горячий сектор, без
+    /// `RadialState::open` и без `Opened`).
+    #[test]
+    fn wheel_hover_opens_kids_in_frame() {
+        let s = Scene::new(
+            Rig::new([600.0, 600.0]).with_accesskit(),
+            3,
+            ChildrenStyle::Tiles,
+        );
+        let has = |out: &egui_test_rig::FrameOutput, l: &str| {
+            out.accesskit_update()
+                .is_some_and(|u| u.nodes.iter().any(|(_, n)| n.label() == Some(l)))
+        };
+        let at = |k: f32| C + Vec2::angled((-90.0 + 45.0 * k).to_radians()) * 95.0;
+        s.frame(vec![]);
+        let first = s.frame(vec![egui::Event::PointerMoved(at(1.0))]);
+        let out = s.frame(vec![]);
+        // AccessKit шлёт только изменённые узлы: дети появились в кадре
+        // наведения или следующем.
+        assert!(
+            has(&first, "Дитя 0") || has(&out, "Дитя 0"),
+            "дети сектора под указателем"
+        );
+        assert_eq!(s.state.borrow().open, None);
+        assert!(
+            s.events
+                .borrow()
+                .iter()
+                .all(|e| !matches!(e, RadialEvent::Opened(_)))
+        );
+    }
+
+    /// AccessKit: дети — кнопки, родитель — сектор; «ещё…» — кнопка.
+    #[test]
+    fn tiles_and_callouts_a11y() {
+        for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
+            let s = Scene::new(Rig::new([600.0, 600.0]).with_accesskit(), 10, children);
+            s.tab_to_hub();
+            s.key(Key::Home);
+            s.key(Key::ArrowRight);
+            let out = s.frame(vec![]);
+            let update = out.accesskit_update().expect("AccessKit включён");
+            let nodes: HashMap<accesskit::NodeId, &accesskit::Node> =
+                update.nodes.iter().map(|(id, n)| (*id, n)).collect();
+            let by_label = |l: &str| {
+                nodes
+                    .iter()
+                    .find(|(_, n)| n.label() == Some(l))
+                    .map(|(id, n)| (*id, *n))
+                    .unwrap_or_else(|| panic!("{children:?}: нет узла «{l}»"))
+            };
+            let (sector, _) = by_label("Набор");
+            for l in ["Дитя 0", "Дитя 5"] {
+                let (id, n) = by_label(l);
+                assert_eq!(n.role(), Role::Button, "{l}");
+                let parent_of = |c: accesskit::NodeId| {
+                    nodes
+                        .iter()
+                        .find(|(_, p)| p.children().contains(&c))
+                        .map(|(pid, p)| (*pid, p.role()))
+                };
+                // Дети — вложенная группа под сектором.
+                let (group, role) = parent_of(id).expect("родитель ребёнка");
+                assert_eq!(role, Role::Group, "{children:?}: {l}");
+                assert_eq!(
+                    parent_of(group).map(|(p, _)| p),
+                    Some(sector),
+                    "{children:?}: родитель группы {l} — сектор"
+                );
+            }
+            let (_, more) = by_label("Ещё (стр. 1 из 2)");
+            assert_eq!(more.role(), Role::Button);
+        }
     }
 }

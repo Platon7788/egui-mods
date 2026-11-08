@@ -2947,3 +2947,216 @@ mod poly {
         io
     }
 }
+
+// ---------------------------------------------------------------------------
+// Этап 4: колесо — раскладка, горячий сектор вместо `state.open`.
+// ---------------------------------------------------------------------------
+
+mod wheel {
+    use super::*;
+    use crate::arrange::{ChildMode, ChildrenStyle, WheelArrangement};
+    use crate::engine::WheelMemory;
+    use crate::geom::Shape;
+    use crate::present::center_of;
+
+    /// Шесть узлов-действий `n0..n5`; у `n1` — `kids` детей `k0..`.
+    fn model(kids: usize) -> Radial<'static, Act> {
+        let mut r = Radial::new();
+        for (i, l) in LABELS.iter().enumerate().take(6) {
+            if i == 1 {
+                let mut n = Node::container("Набор").id(("n", i));
+                for j in 0..kids {
+                    n = n.child(Child::new(format!("Дитя {j}"), Act::Child).id(("k", j)));
+                }
+                r.push(n);
+            } else {
+                r.push(Node::new(*l, Act::N(i)).id(("n", i)));
+            }
+        }
+        r
+    }
+
+    fn at_sector(p: &Params<'_>, k: usize, r: f32) -> Pos2 {
+        p.center + Vec2::angled((-90.0 + 45.0 * k as f32).to_radians()) * r
+    }
+
+    #[test]
+    fn wheel_layout_eight_from_top() {
+        let style = style480();
+        let p = params(&style);
+        let arr = WheelArrangement;
+        let mut e = Engine::default();
+        let mut st = RadialState::default();
+        let fin = FrameInput::new(8, "");
+        run_fin(&mut e, &arr, &p, &nodes(5), &mut st, &fin, &[]);
+        // Пять мест: 0..4 сверху по часовой; позиции 5..7 пусты.
+        assert_eq!(e.slots().len(), 5);
+        for (i, want) in [-90.0_f32, -45.0, 0.0, 45.0, 90.0].into_iter().enumerate() {
+            let v = e.slots()[i].shape.bounds().center() - p.center;
+            let a = v.y.atan2(v.x).to_degrees();
+            assert!((a - want).abs() < 1.0, "место {i}: {a}");
+            assert_eq!(e.slots()[i].order, i);
+            assert_eq!(
+                e.resolve(at_sector(&p, i, 95.0)),
+                Some(TargetKey::Node(nid(i)))
+            );
+        }
+        for k in 5..8 {
+            let q = at_sector(&p, k, 95.0);
+            assert_eq!(e.resolve(q), None, "позиция {k} пуста: не регистрируется");
+            assert_eq!(e.resolve_seen(1, q, q), None);
+        }
+        assert_eq!(e.resolve(p.center), Some(TargetKey::Hub));
+
+        // Двенадцать узлов: семь мест и «Ещё» в позиции 7.
+        let mut st = RadialState::default();
+        run_fin(&mut e, &arr, &p, &nodes(12), &mut st, &fin, &[]);
+        assert_eq!(e.slots().len(), 8);
+        assert!(matches!(e.frame().items[7].kind, ItemKind::Nav { .. }));
+        assert_eq!(e.frame().pages.count(), 2);
+        assert_eq!(
+            e.resolve(at_sector(&p, 7, 95.0)),
+            Target::Slot(7).key(e.frame())
+        );
+        // Выше восьми — не больше восьми мест, вместимость зажата.
+        assert_eq!(arr.fit_capacity(&p), 8);
+        let big = FrameInput::new(99, "");
+        let mut st = RadialState::default();
+        run_fin(&mut e, &arr, &p, &nodes(20), &mut st, &big, &[]);
+        assert_eq!(e.slots().len(), 8);
+    }
+
+    #[test]
+    fn hot_sector_opens_kids_without_state_open() {
+        let style = style480();
+        let p = params(&style);
+        let arr = WheelArrangement;
+        let r = model(3);
+        let mut e = Engine::default();
+        let mut st = RadialState::default();
+        let mut mem = WheelMemory::default();
+        let fin = FrameInput::new(8, "");
+        let ev = run_fin(&mut e, &arr, &p, &r, &mut st, &fin, &[]);
+        assert!(ev.is_empty() && e.chip_shapes().is_empty());
+
+        // Наведение на сектор 1 с детьми — он горячий.
+        let over1 = at_sector(&p, 1, 95.0);
+        let hot = e.wheel_hot(&r, &p, &mut mem, Some(over1), None, false);
+        assert_eq!(hot, Some(nid(1)));
+        assert_eq!(mem.hot, hot);
+        let open = FrameInput::new(8, "").with_open_override(hot);
+        let ev = run_fin(&mut e, &arr, &p, &r, &mut st, &open, &[]);
+        assert_eq!(e.frame().chips.len(), 3);
+        assert_eq!(e.chip_shapes().len(), 3);
+        for s in e.chip_shapes() {
+            let Shape::Poly(q) = s else {
+                panic!("плитка — многоугольник: {s:?}");
+            };
+            assert_eq!(q.points().len(), 4);
+        }
+        assert_eq!(e.child_deco().mode, ChildMode::Tiles);
+        assert_eq!(st.open, None, "RadialState::open не пишется");
+        assert!(ev.iter().all(|x| !matches!(x, RadialEvent::Opened(_))));
+        assert_eq!(e.frame().open, Some(nid(1)));
+        assert!(e.frame().items[1].flags.open && e.frame().hot_open);
+
+        // Нажатие на сектор-контейнер, раскрытый горячим: состояния и `Opened` нет.
+        let key = TargetKey::Node(nid(1));
+        let ev = run_fin(
+            &mut e,
+            &arr,
+            &p,
+            &r,
+            &mut st,
+            &open,
+            &[Command::Activate(key), Command::Expand(key)],
+        );
+        assert!(ev.iter().all(|x| !matches!(x, RadialEvent::Opened(_))));
+        assert_eq!(st.open, None);
+        // Закрытие чипов не трогает горячий сектор.
+        run_fin(&mut e, &arr, &p, &r, &mut st, &open, &[Command::CloseChips]);
+        assert_eq!(e.frame().chips.len(), 3);
+
+        // Указатель на плитке и в зазоре до неё — горячий держится.
+        let tile = center_of(e.chip_shapes()[1]);
+        assert_eq!(
+            e.wheel_hot(&r, &p, &mut mem, Some(tile), None, false),
+            Some(nid(1))
+        );
+        let gap = at_sector(&p, 1, 135.0);
+        assert_eq!(
+            e.wheel_hot(&r, &p, &mut mem, Some(gap), None, false),
+            Some(nid(1))
+        );
+        // Далеко за гистерезисом — никто; соседний сектор — он.
+        let far = p.center + vec2(0.0, -230.0);
+        assert_eq!(e.wheel_hot(&r, &p, &mut mem, Some(far), None, false), None);
+        let over3 = at_sector(&p, 3, 95.0);
+        assert_eq!(
+            e.wheel_hot(&r, &p, &mut mem, Some(over3), None, false),
+            Some(nid(3))
+        );
+        // Горячий без детей ничего не раскрывает.
+        let open3 = FrameInput::new(8, "").with_open_override(mem.hot);
+        run_fin(&mut e, &arr, &p, &r, &mut st, &open3, &[]);
+        assert!(e.chip_shapes().is_empty() && e.frame().open.is_none());
+
+        // Roving сменился — горячий следует за клавиатурой; ребёнок — родитель.
+        let kb = Some(TargetKey::Node(nid(1)));
+        assert_eq!(e.wheel_hot(&r, &p, &mut mem, None, kb, false), Some(nid(1)));
+        // Без смены roving и без указателя горячий не трогается.
+        assert_eq!(e.wheel_hot(&r, &p, &mut mem, None, kb, false), Some(nid(1)));
+        assert!(mem.gesture.is_none());
+        // Состояние приложения не мешает: `state.open` игнорируется.
+        st.set_open(Some(nid(1)));
+        let none = FrameInput::new(8, "").with_open_override(None);
+        run_fin(&mut e, &arr, &p, &r, &mut st, &none, &[]);
+        assert!(e.chip_shapes().is_empty());
+        assert_eq!(st.open, Some(nid(1).value()), "не читается и не пишется");
+    }
+
+    /// Дети — цели `Chip` у обоих видов; «ещё…» — `ChipMore`; выноски — с
+    /// указателем.
+    #[test]
+    fn tiles_and_callouts_targets() {
+        let style = style480();
+        let arr = WheelArrangement;
+        for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
+            let p = Params {
+                children,
+                ..params(&style)
+            };
+            let r = model(10);
+            let mut e = Engine::default();
+            let mut st = RadialState::default();
+            let open = FrameInput::new(8, "").with_open_override(Some(nid(1)));
+            run_fin(&mut e, &arr, &p, &r, &mut st, &open, &[]);
+            // 10 детей: 6 и «ещё…».
+            assert_eq!(e.frame().chips.len(), 7, "{children:?}");
+            assert_eq!(e.chip_shapes().len(), 7);
+            let keys: Vec<_> = e.frame().chips.iter().map(|c| c.key()).collect();
+            assert_eq!(keys[0], TargetKey::Chip(RadialId::new(("k", 0usize))));
+            assert_eq!(keys[6], TargetKey::ChipMore);
+            match children {
+                ChildrenStyle::Tiles => {
+                    assert_eq!(e.child_deco().mode, ChildMode::Tiles);
+                    assert!(e.child_deco().leader.is_none());
+                }
+                ChildrenStyle::Callouts => {
+                    assert_eq!(e.child_deco().mode, ChildMode::Callouts);
+                    let (lead, j) = e.child_deco().leader.expect("указатель");
+                    assert!(j < 7);
+                    assert!(lead.iter().all(|q| q.x.is_finite() && q.y.is_finite()));
+                }
+            }
+            // Каждая плитка/выноска — цель по своей форме.
+            let square = Rect::from_center_size(p.center, Vec2::splat(p.diameter));
+            e.present(&crate::present::Timing::settled(), square, false);
+            e.seal(2);
+            for (j, k) in keys.iter().enumerate() {
+                let c = center_of(e.chip_shapes()[j]);
+                assert_eq!(e.resolve_seen(3, c, c), Some(*k), "{children:?} {j}");
+            }
+        }
+    }
+}

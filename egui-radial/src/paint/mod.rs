@@ -644,6 +644,8 @@ pub(crate) fn paint<A>(
         }
         ViewKind::Orbit => {}
         ViewKind::Fan(_) => fan::paint_fan(ctx, &sc, engine, &mut mem.live, &mut mem.fan, lt, t),
+        // Колесо рисует Task 16.
+        ViewKind::Wheel => {}
     }
     if let Shape::Circle { c, r } = engine.decor().hub
         && inp.view == ViewKind::Orbit

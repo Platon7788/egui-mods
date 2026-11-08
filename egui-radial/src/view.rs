@@ -8,7 +8,7 @@ use egui::{Align2, AsIdSalt, IdSalt, KeyboardShortcut, Order, Pos2, Vec2};
 
 use crate::arrange::{
     Arrangement, FanChildren, HexFieldArrangement, HexOrbitArrangement, OrbitArrangement,
-    fan_arrangement,
+    WheelArrangement, fan_arrangement,
 };
 use crate::model::{Focus, Hub, Labels, Selection};
 use crate::place::Size;
@@ -104,6 +104,9 @@ pub(crate) enum ViewKind {
     HexField,
     /// Веер из угла (спека §9.3) с выбором детей (`Fan::children`).
     Fan(FanChildren),
+    /// Колесо (спека §9.4): восемь секторов, дети горячего сектора — плитки
+    /// или выноски (`ViewOpts::children`).
+    Wheel,
 }
 
 /// Возможности вида, нужные общему кадру панели.
@@ -117,6 +120,8 @@ pub(crate) struct ViewOpts {
     pub(crate) parallax: bool,
     /// Угол веера (`Fan::corner`; остальные виды — `Auto`, не читают).
     pub(crate) corner: crate::fan::Corner,
+    /// Дети колеса (`Wheel::children`; остальные виды — умолчание, не читают).
+    pub(crate) children: crate::arrange::ChildrenStyle,
 }
 
 /// Вид: общее ядро билдера и набор возможностей.
@@ -135,6 +140,7 @@ pub(crate) fn arrangement(kind: ViewKind) -> &'static dyn Arrangement {
         ViewKind::HexField => &HexFieldArrangement,
         // Ориентация — из `Params::quadrant` (ставит размещение, Task 6).
         ViewKind::Fan(children) => fan_arrangement(children),
+        ViewKind::Wheel => &WheelArrangement,
     }
 }
 

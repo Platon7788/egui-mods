@@ -21,7 +21,6 @@ use egui_mods_core::sanitize::{finite_or, non_negative_or, positive_or};
 
 use crate::RadialOutput;
 use crate::arrange::{self, Arrangement, HubKind, Params, Quadrant};
-use crate::engine::Engine;
 use crate::engine::a11y::{self, PanelRole};
 use crate::engine::command::Command;
 use crate::engine::controls::{self, ControlsInput, ControlsMemory};
@@ -29,6 +28,7 @@ use crate::engine::frame::{FrameInput, Target, TargetKey};
 use crate::engine::input::{self, InputMemory, InputOptions};
 use crate::engine::keys::{self, KeyInput, KeyMemory};
 use crate::engine::pan::{self, PanMemory};
+use crate::engine::{Engine, WheelMemory};
 use crate::fan::Corner;
 use crate::geom::{self, Class};
 use crate::model::{Focus, Radial};
@@ -256,6 +256,8 @@ struct Instance {
     /// Сдвиг поля сот (показанный, фильтр).
     pan: PanMemory,
     class: Option<Class>,
+    /// Память колеса: горячий сектор, жест (`Wheel`; у остальных видов пуста).
+    wheel: WheelMemory,
     /// Проход, в котором экземпляр уже показан (обнаружение двойников).
     pass: Option<u64>,
     /// Отметки показа для уборки памяти (`registry`).
@@ -696,6 +698,7 @@ pub(crate) fn panel<A: Clone>(
         state.open = None;
         inst.keys.set_roving(None);
         inst.keys.note_focus(None);
+        inst.wheel = WheelMemory::default();
     }
 
     // Диаметр метрик стиля и класса — `480·k` (у видов с базой 480 — сама
@@ -777,7 +780,7 @@ pub(crate) fn panel<A: Clone>(
         chip_width,
         scale: vs.k,
         quadrant,
-        children: arrange::ChildrenStyle::default(),
+        children: opts.children,
         count: 0,
     };
     // Системы координат (A8): слой панели, слой списка (экранное меню у
@@ -796,6 +799,29 @@ pub(crate) fn panel<A: Clone>(
         };
         inst.engine.set_surfaces(ui.layer_id(), space, clip);
     }
+    // Горячий сектор колеса (R-W6): по указателю, который двигался в этом
+    // кадре, и roving-цели; раскладка прошлого кадра. Раскрытие кадра — им, а
+    // не `RadialState::open`.
+    let wheel = opts.kind == ViewKind::Wheel;
+    if wheel && place.interactive {
+        let (at, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed()));
+        let moved = at != inst.wheel.ptr || pressed;
+        inst.wheel.ptr = at;
+        let pointer = at
+            .filter(|_| moved)
+            .and_then(|g| input::surface_points(&ctx, ui.layer_id(), None, g))
+            .map(|(p, _)| p);
+        let _ = inst.engine.wheel_hot(
+            radial,
+            &params,
+            &mut inst.wheel,
+            pointer,
+            inst.keys.roving(),
+            false,
+        );
+    } else if wheel {
+        inst.wheel.hot = None;
+    }
     // Свободные слоты — у видов с позициями и `slots(true)` (R10).
     let fin = FrameInput::new(core.capacity, core.filter)
         .with_selection(core.selection)
@@ -803,6 +829,11 @@ pub(crate) fn panel<A: Clone>(
         .with_positions(arr.positions(&params), opts.slots)
         // Поле сот не сворачивается (R9).
         .with_collapsible(opts.kind != ViewKind::HexField);
+    let fin = if wheel {
+        fin.with_open_override(inst.wheel.hot)
+    } else {
+        fin
+    };
     let p = Pass {
         ctx: &ctx,
         core,
@@ -857,6 +888,7 @@ pub(crate) fn panel<A: Clone>(
         // панели в фокусе.
         escape_unfocused: place.escape_unfocused,
         shift: arrange::pan_offset(&params),
+        digits: opts.kind == ViewKind::Wheel,
     };
 
     let roving_before = inst.keys.roving();
@@ -1035,6 +1067,21 @@ pub(crate) fn panel<A: Clone>(
     keys::finish(&mut inst.keys, &inst.engine, radial, kin.hub_only, focused);
     if let Some(k) = inst.keys.roving().filter(|&k| Some(k) != roving_before) {
         let _ = inst.engine.scroll_list_to(k);
+    }
+    if wheel && place.interactive {
+        let was = inst.wheel.hot;
+        let now = inst.engine.wheel_hot(
+            radial,
+            &params,
+            &mut inst.wheel,
+            None,
+            inst.keys.roving(),
+            false,
+        );
+        if was != now {
+            // Клавиатура сменила горячий сектор: дети — кадром ниже.
+            ctx.request_repaint();
+        }
     }
     let home = inst.keys.take_home();
     if field {

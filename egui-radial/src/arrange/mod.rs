@@ -41,7 +41,7 @@ use crate::style::RadialStyle;
 
 mod fan;
 mod hex;
-mod wheel;
+pub(crate) mod wheel;
 
 pub use crate::geom::{Plate, Poly, Shape};
 pub use fan::FanChildren;
@@ -53,6 +53,7 @@ pub(crate) use hex::{
     LENS_SECS, PAN_SECS, Picture, clamp_pan, field_activation, filter_pan, pan_offset, picture,
     scale_k,
 };
+pub(crate) use wheel::WheelArrangement;
 
 /// Диаметр, для которого заданы метрики стиля (спека §4.2).
 pub(crate) const BASE_DIAMETER: f32 = 480.0;
@@ -114,6 +115,8 @@ pub enum Nav {
     IntoChips,
     /// Наружу — из чипов к узлу.
     OutOfChips,
+    /// На чип `j` раскрытого узла (ответ [`Arrangement::chip_neighbor`]).
+    Chip(usize),
     /// Некуда.
     None,
 }
@@ -492,7 +495,6 @@ pub struct Params<'s> {
     /// Разрешённая ориентация веера (остальные виды не читают).
     pub quadrant: Quadrant,
     /// Вид детей колеса (остальные виды не читают).
-    #[expect(dead_code, reason = "колесо — этап 4")]
     pub(crate) children: ChildrenStyle,
     /// Число мест раскладки (элементов кадра; ставит `Engine::relayout`):
     /// подложка, дети и карточка веера зависят от числа ячеек, а
@@ -580,6 +582,23 @@ pub trait Arrangement {
     /// память клавиатуры (столбец ↑/↓ у поля сот); кольцо её не читает.
     fn neighbor(&self, slots: &[Slot], i: usize, dir: Dir, _hint: NavHint) -> Nav {
         ring_neighbor(slots, i, dir).map_or(Nav::None, Nav::Slot)
+    }
+
+    /// Куда ведёт стрелка `dir` от ребёнка `j` из `count` у раскрытого места
+    /// (чипы, плитки, выноски). По умолчанию — по кругу: ←/↑ назад, →/↓
+    /// вперёд, Home/End — края. Ответы: [`Nav::Chip`] — на другого ребёнка,
+    /// [`Nav::OutOfChips`] — к месту-родителю, [`Nav::None`] — остаться.
+    fn chip_neighbor(&self, j: usize, count: usize, dir: Dir) -> Nav {
+        if count == 0 {
+            return Nav::None;
+        }
+        let j = j.min(count - 1);
+        Nav::Chip(match dir {
+            Dir::Left | Dir::Up => (j + count - 1) % count,
+            Dir::Right | Dir::Down => (j + 1) % count,
+            Dir::Home => 0,
+            Dir::End => count - 1,
+        })
     }
 
     /// Обрезка мест (R12): места видны и ловят ввод только внутри этого

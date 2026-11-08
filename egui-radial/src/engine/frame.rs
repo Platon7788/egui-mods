@@ -41,6 +41,11 @@ pub(crate) struct FrameInput<'q> {
     /// Детей на странице вместе с чипом «ещё…» (R-C4, `Arrangement::kids_page`;
     /// `Engine::run` ставит его по раскладке сам); `None` — все дети сразу.
     pub(crate) kids_page: Option<usize>,
+    /// Раскрытие не из `RadialState::open` (R-W6, колесо): `Some(hot)` —
+    /// раскрыт «горячий» сектор `hot` (`None` внутри — ничего не раскрыто);
+    /// `state.open` не читается и не пишется, `Opened` не шлётся. `None` —
+    /// раскрытие по состоянию, как у остальных видов.
+    pub(crate) open_override: Option<Option<RadialId>>,
 }
 
 impl<'q> FrameInput<'q> {
@@ -56,7 +61,15 @@ impl<'q> FrameInput<'q> {
             free_slots: false,
             collapsible: true,
             kids_page: None,
+            open_override: None,
         }
+    }
+
+    /// Раскрытие горячим сектором колеса (см. [`Self::open_override`]).
+    #[must_use]
+    pub(crate) fn with_open_override(mut self, hot: Option<RadialId>) -> Self {
+        self.open_override = Some(hot);
+        self
     }
 
     /// Позиции раскладки и свободные слоты (R10).
@@ -296,6 +309,9 @@ pub(crate) struct Frame {
     pub(crate) selected: Option<RadialId>,
     /// Раскрытый узел после приведения состояния.
     pub(crate) open: Option<RadialId>,
+    /// Раскрытие ведёт «горячий» сектор, а не `RadialState::open` (колесо,
+    /// `FrameInput::open_override`).
+    pub(crate) hot_open: bool,
     pub(crate) collapsed: bool,
     /// Фильтр задан.
     pub(crate) filter_active: bool,
@@ -328,6 +344,7 @@ impl Default for Frame {
             open_slot: None,
             selected: None,
             open: None,
+            hot_open: false,
             collapsed: false,
             filter_active: false,
             match_count: 0,
@@ -396,20 +413,30 @@ impl Frame {
 
         // Приведение состояния к составу.
         state.clamp_to(radial, self.pages.count());
+        // Раскрытый узел: по состоянию или горячий сектор колеса (R-W6) —
+        // тогда `state.open` не читается и не пишется.
+        let hot = input.open_override.is_some();
+        let mut want = match input.open_override {
+            Some(h) => h,
+            None => state.open_id(),
+        };
         // Скрытый узел или узел без видимых детей раскрывать нечем.
-        if let Some(open) = state.open_id()
+        if let Some(open) = want
             && (!radial.is_visible(open)
                 || !radial
                     .find(open)
                     .is_some_and(|v| v.node().children().iter().any(|c| c.data().is_visible())))
         {
-            state.open = None;
+            want = None;
         }
         // Свёрнутая панель чипов не показывает (несворачиваемая
         // `RadialState::collapsed` не читает).
         let collapsed = state.collapsed && input.collapsible;
         if collapsed {
-            state.open = None;
+            want = None;
+        }
+        if !hot && want != state.open_id() {
+            state.open = want.map(RadialId::value);
         }
 
         // Совпадения в порядке видимости.
@@ -456,17 +483,21 @@ impl Frame {
 
         // Раскрытый узел должен стоять на текущей странице.
         let range = self.pages.range(self.page);
-        let open_pos = state.open_id().and_then(|open| {
+        let open_pos = want.and_then(|open| {
             self.visible[range.clone()]
                 .iter()
                 .position(|&i| nodes[i].data().id() == open)
         });
         if open_pos.is_none() {
-            state.open = None;
+            want = None;
+            if !hot {
+                state.open = None;
+            }
         }
         self.open_slot = open_pos;
         self.selected = state.selected_id();
-        self.open = state.open_id();
+        self.open = want;
+        self.hot_open = hot;
 
         // Места страницы.
         self.items.clear();
@@ -491,7 +522,7 @@ impl Frame {
                         .children()
                         .iter()
                         .any(|c| sel == Some(c.data().id().value())),
-                    open: state.open == Some(n.data().id().value()),
+                    open: want == Some(n.data().id()),
                 },
                 pos: 0,
             });

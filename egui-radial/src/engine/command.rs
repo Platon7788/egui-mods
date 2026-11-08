@@ -89,7 +89,7 @@ pub(crate) fn apply<A: Clone>(
         }
         Command::Activate(key) => {
             if let Some(t) = frame.resolve_key(key) {
-                activate(t, radial, frame, state, input.selection, events);
+                activate(t, radial, frame, state, input, events);
             }
         }
         Command::Step { target, delta } => {
@@ -105,6 +105,7 @@ pub(crate) fn apply<A: Clone>(
                 && let Some((_, r)) = frame.target_data(radial, t)
                 && r.flags.enabled
                 && r.flags.has_children
+                && input.open_override.is_none()
                 && state.open != Some(r.id.value())
             {
                 state.open = Some(r.id.value());
@@ -113,9 +114,14 @@ pub(crate) fn apply<A: Clone>(
         }
         Command::Shortcut(id) => {
             let hub_only = frame.collapsed || input.class == Class::Hub;
-            shortcut(id, radial, frame, hub_only, state, input.selection, events);
+            shortcut(id, radial, frame, hub_only, state, input, events);
         }
-        Command::CloseChips => state.open = None,
+        Command::CloseChips => {
+            // Горячий сектор колеса — не состояние (R-W6).
+            if input.open_override.is_none() {
+                state.open = None;
+            }
+        }
         #[cfg(test)]
         Command::NextPage => {
             if frame.pages.has_nav() {
@@ -155,9 +161,10 @@ fn activate<A: Clone>(
     radial: &Radial<'_, A>,
     frame: &Frame,
     state: &mut RadialState,
-    selection: Selection,
+    input: &FrameInput<'_>,
     events: &mut Vec<RadialEvent<A>>,
 ) {
+    let selection = input.selection;
     if let Target::Slot(i) = t
         && let Some(ItemKind::Nav { target, .. }) = frame.items.get(i).map(|it| it.kind)
     {
@@ -171,14 +178,17 @@ fn activate<A: Clone>(
         return;
     }
     let id = r.id;
-    let opens = !r.chip && r.flags.has_children;
+    // С детьми управляющий узел — контейнер; раскрытие в состояние пишется,
+    // если оно не ведётся горячим сектором (колесо, R-W6: без `Opened`).
+    let container = !r.chip && r.flags.has_children;
+    let opens = container && input.open_override.is_none();
     match d.kind() {
         NodeKind::Action(a) => {
             events.push(RadialEvent::Action(a.clone()));
             select(id, state, selection, events);
         }
         // С детьми управляющий узел ведёт себя как контейнер.
-        _ if opens => {}
+        _ if container => {}
         NodeKind::Toggle { on } => events.push(RadialEvent::Toggled { id, on: !on }),
         _ => {}
     }
@@ -199,9 +209,10 @@ fn shortcut<A: Clone>(
     frame: &Frame,
     hub_only: bool,
     state: &mut RadialState,
-    selection: Selection,
+    input: &FrameInput<'_>,
     events: &mut Vec<RadialEvent<A>>,
 ) {
+    let selection = input.selection;
     // Свёрнутая панель и класс `Hub` рисуют только хаб: раскрывать чипы
     // нельзя — действие напрямую по модели.
     if !hub_only {
@@ -209,7 +220,7 @@ fn shortcut<A: Clone>(
             .resolve_key(TargetKey::Node(id))
             .or_else(|| frame.resolve_key(TargetKey::Chip(id)));
         if let Some(t) = in_frame {
-            activate(t, radial, frame, state, selection, events);
+            activate(t, radial, frame, state, input, events);
             return;
         }
     }

@@ -25,12 +25,15 @@
 
 #![cfg_attr(not(test), expect(dead_code, reason = "колесо — Task 15–16"))]
 
-use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use egui::{Align2, Pos2, Rect, Vec2, pos2, vec2};
 use egui_mods_core::sanitize::{finite_or, non_negative_or};
 
-use super::ChildrenStyle;
 use super::fan::facet_quad;
-use crate::geom::{self, Poly};
+use super::{
+    Arrangement, ChildDeco, ChildIn, ChildMode, ChildrenStyle, ChipAnchor, Decor, Dir, HubKind,
+    LabelAnchor, Nav, NavHint, Params, Slot,
+};
+use crate::geom::{self, Poly, Shape};
 
 // ---------------------------------------------------------------------------
 // Параметры (pt при k = 1)
@@ -599,6 +602,160 @@ pub(crate) fn wheel_clamp(center: Pos2, d: &WheelDims, style: ChildrenStyle, hos
         ChildrenStyle::Callouts => d.side_callouts(),
     };
     geom::clamp_chip(center, Vec2::splat(non_negative_or(side, 0.0)), host, 0.0)
+}
+
+// ---------------------------------------------------------------------------
+// Раскладка
+// ---------------------------------------------------------------------------
+
+/// Центр раскладки: мусорные координаты → ноль.
+fn center_of(p: &Params<'_>) -> Pos2 {
+    pos2(finite_or(p.center.x, 0.0), finite_or(p.center.y, 0.0))
+}
+
+/// Многоугольник, перенесённый из локальных координат (центр в нуле) к
+/// центру `c` (вырождение — заглушка в центре).
+fn at(poly: Poly, c: Pos2) -> Poly {
+    poly.map(|p| p + c.to_vec2())
+        .unwrap_or_else(|| geom::octagon(c, 0.5, 22.5))
+}
+
+/// Прямоугольник карточки названия внутри хаба: ширина — апофема хаба в обе
+/// стороны, высота `0,3·a` в обе — углы лежат внутри восьмиугольника
+/// (`(w + h)/√2 ≤ a`).
+fn hub_card(c: Pos2, d: &WheelDims) -> Rect {
+    let a = d.hub_a;
+    let h = 0.3 * a;
+    let w = a.min(std::f32::consts::SQRT_2 * a - h);
+    Rect::from_center_size(c, vec2(2.0 * w, 2.0 * h))
+}
+
+/// Колесо (спека §9.4, R-W1–R-W8): до восьми мест по `45°` от верха по
+/// часовой, хаб — восьмиугольник в центре, дети — плитки или выноски по
+/// `Params::children`, раскрытие — «горячим» сектором ([`wheel_pick`]), а не
+/// `RadialState::open`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct WheelArrangement;
+
+impl Arrangement for WheelArrangement {
+    fn fit_capacity(&self, _p: &Params<'_>) -> usize {
+        WHEEL_SLOTS
+    }
+
+    /// Места `0..n` (не больше восьми) — позиции `0..n` сверху по часовой;
+    /// остальные позиции пусты: не регистрируются и пропускают ввод.
+    fn layout(&self, n: usize, p: &Params<'_>, out: &mut Vec<Slot>) {
+        out.clear();
+        let d = WheelDims::new(p.scale);
+        let c = center_of(p);
+        for i in 0..n.min(WHEEL_SLOTS) {
+            let m = sector_deg(i);
+            out.push(Slot {
+                shape: Shape::Poly(at(sector_hit(i, &d), c)),
+                angle: m.rem_euclid(360.0),
+                label: LabelAnchor {
+                    pos: c + u(m) * (0.5 * (d.r0 + d.r1)),
+                    align: Align2::CENTER_CENTER,
+                },
+                chip: ChipAnchor {
+                    center: c,
+                    radius: d.k_mid,
+                    angle: m.rem_euclid(360.0),
+                },
+                order: i,
+                cell: None,
+            });
+        }
+    }
+
+    fn decor(&self, p: &Params<'_>) -> Decor {
+        let d = WheelDims::new(p.scale);
+        let c = center_of(p);
+        Decor {
+            hub: Shape::Poly(at(hub_poly(&d), c)),
+            kind: HubKind::Button,
+            card: Some(hub_card(c, &d)),
+        }
+    }
+
+    /// Стрелки (R-W8): ←/→ — соседний сектор по кругу, ↑ — к детям
+    /// раскрытого (горячего) сектора, ↓ из сектора — некуда (из детей —
+    /// [`Self::chip_neighbor`]), Home/End — края.
+    fn neighbor(&self, slots: &[Slot], i: usize, dir: Dir, hint: NavHint) -> Nav {
+        let n = slots.len();
+        if n == 0 || i >= n {
+            return Nav::None;
+        }
+        match dir {
+            Dir::Left => Nav::Slot((i + n - 1) % n),
+            Dir::Right => Nav::Slot((i + 1) % n),
+            Dir::Home => Nav::Slot(0),
+            Dir::End => Nav::Slot(n - 1),
+            Dir::Up if hint.open == Some(i) => Nav::IntoChips,
+            Dir::Up | Dir::Down => Nav::None,
+        }
+    }
+
+    /// Дети (R-W8): ↑ — следующий, ↓ — предыдущий, с первого — к сектору
+    /// (`OutOfChips`); ←/→ — по кругу; Home/End — края.
+    fn chip_neighbor(&self, j: usize, count: usize, dir: Dir) -> Nav {
+        if count == 0 {
+            return Nav::None;
+        }
+        let j = j.min(count - 1);
+        match dir {
+            Dir::Up if j + 1 < count => Nav::Chip(j + 1),
+            Dir::Up => Nav::None,
+            Dir::Down if j > 0 => Nav::Chip(j - 1),
+            Dir::Down => Nav::OutOfChips,
+            Dir::Left => Nav::Chip((j + count - 1) % count),
+            Dir::Right => Nav::Chip((j + 1) % count),
+            Dir::Home => Nav::Chip(0),
+            Dir::End => Nav::Chip(count - 1),
+        }
+    }
+
+    fn base_side(&self) -> f32 {
+        WHEEL_BASE
+    }
+
+    /// Дети горячего сектора: плитки над ним (хиты клина `K0..K1`) или
+    /// столбец выносок с прямым указателем (R-W4, R-W5).
+    fn children(
+        &self,
+        c: &ChildIn<'_>,
+        p: &Params<'_>,
+        out: &mut Vec<Shape>,
+        deco: &mut ChildDeco,
+    ) {
+        out.clear();
+        let d = WheelDims::new(p.scale);
+        let ctr = center_of(p);
+        let k = c.slot_index % WHEEL_SLOTS;
+        let n = c.count;
+        match p.children {
+            ChildrenStyle::Tiles => {
+                out.extend((0..n).map(|j| Shape::Poly(at(tile_hit(k, j, n, &d), ctr))));
+                deco.mode = ChildMode::Tiles;
+            }
+            ChildrenStyle::Callouts => {
+                let co = callouts(k, n, &d, ctr, c.bounds);
+                out.extend((0..n).map(|j| Shape::Poly(co.row_shape(j))));
+                // Указатель — к строке, ближайшей к оси сектора по высоте.
+                let li = (0..n).min_by(|&a, &b| {
+                    let da = (co.row_rect(a).center().y - co.leader_from.y).abs();
+                    let db = (co.row_rect(b).center().y - co.leader_from.y).abs();
+                    da.total_cmp(&db)
+                });
+                deco.leader = li.map(|j| (co.leader(j), j));
+                deco.mode = ChildMode::Callouts;
+            }
+        }
+    }
+
+    fn kids_page(&self) -> Option<usize> {
+        Some(TILES_MAX)
+    }
 }
 
 #[cfg(test)]

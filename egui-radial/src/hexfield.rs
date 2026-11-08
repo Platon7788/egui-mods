@@ -182,6 +182,7 @@ impl<'a> View<'a> for HexField<'a> {
             lens: self.lens,
             parallax: self.parallax,
             corner: crate::fan::Corner::Auto,
+            children: crate::arrange::ChildrenStyle::default(),
         }
     }
 }

@@ -44,6 +44,7 @@ use egui::{LayerId, Pos2, Rect, Vec2};
 
 use crate::anim;
 
+use crate::arrange::wheel;
 use crate::arrange::{
     self, Arrangement, Backdrop, ChildDeco, ChildIn, Decor, Fold, HubKind, ListAnchor, ListLayout,
     Params, Slot,
@@ -56,6 +57,22 @@ use crate::state::RadialState;
 use command::{Command, apply, snapshot};
 use events::RadialEvent;
 use frame::{Frame, FrameInput, ItemKind, Target, TargetKey};
+
+/// Жест колеса (R-W7): «нажал — смахнул — отпустил». Поля — Task 17.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Gesture;
+
+/// Память колеса в записи экземпляра: «горячий» сектор (его дети раскрыты,
+/// R-W6), последняя roving-цель (смена уводит горячий за клавиатурой) и жест.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WheelMemory {
+    pub(crate) hot: Option<RadialId>,
+    #[cfg_attr(not(test), expect(dead_code, reason = "жест — Task 17"))]
+    pub(crate) gesture: Option<Gesture>,
+    roving: Option<TargetKey>,
+    /// Указатель прошлого кадра: «двигался» — позиция сменилась.
+    pub(crate) ptr: Option<Pos2>,
+}
 
 /// Движок экземпляра панели. Живёт между кадрами (в `Memory` по `Id`
 /// экземпляра); все буферы переиспользуются.
@@ -344,6 +361,89 @@ impl Engine {
             }
             None => self.chip_shapes.clear(),
         }
+    }
+
+    /// «Горячий» сектор колеса (R-W6, `FrameInput::open_override`): сменилась
+    /// roving-цель — горячий следует за клавиатурой (ребёнок — родитель);
+    /// `pointer` (экранная точка в координатах раскладки; `Some` — только
+    /// когда указатель двигался, а не покоится над колесом, иначе он отбирал
+    /// бы горячий у клавиатуры) — по `wheel_pick` (`gesture = false`: по
+    /// формам, гистерезис `R1 + 90`; `true` — «смах» жеста). Горячий, которого
+    /// нет на странице, снимается. Результат — в `mem.hot` и возвращается;
+    /// он вступает в кадр следующим `run` с `FrameInput::with_open_override`.
+    /// Без выделений.
+    pub(crate) fn wheel_hot<A>(
+        &self,
+        radial: &Radial<'_, A>,
+        params: &Params<'_>,
+        mem: &mut WheelMemory,
+        pointer: Option<Pos2>,
+        roving: Option<TargetKey>,
+        gesture: bool,
+    ) -> Option<RadialId> {
+        let frame = &self.frame;
+        if roving != mem.roving {
+            mem.roving = roving;
+            let sector = match roving {
+                Some(TargetKey::Node(id)) => Some(id),
+                Some(TargetKey::Chip(id)) => radial.find(id).and_then(|v| v.parent),
+                _ => None,
+            };
+            if let Some(id) = sector.filter(|&id| frame.resolve_key(TargetKey::Node(id)).is_some())
+            {
+                mem.hot = Some(id);
+            }
+        }
+        if let Some(p) = pointer {
+            let d = wheel::WheelDims::new(params.scale);
+            let c = Pos2::new(
+                egui_mods_core::sanitize::finite_or(params.center.x, 0.0),
+                egui_mods_core::sanitize::finite_or(params.center.y, 0.0),
+            );
+            let hot_slot = mem
+                .hot
+                .and_then(|id| match frame.resolve_key(TargetKey::Node(id)) {
+                    Some(Target::Slot(i)) => Some(i),
+                    _ => None,
+                });
+            let local = Rect::from_min_max(
+                params.chip_bounds.min - c.to_vec2(),
+                params.chip_bounds.max - c.to_vec2(),
+            );
+            let kids = |s: usize| {
+                let item = frame.items.get(s)?;
+                let ItemKind::Node { index } = item.kind else {
+                    return None;
+                };
+                if !item.flags.has_children {
+                    return None;
+                }
+                let total = radial.nodes_slice()[index]
+                    .children()
+                    .iter()
+                    .filter(|c| c.data().is_visible())
+                    .count()
+                    .min(wheel::TILES_MAX);
+                Some(match params.children {
+                    arrange::ChildrenStyle::Tiles => wheel::KidsGeom::Tiles { k: s, n: total },
+                    arrange::ChildrenStyle::Callouts => {
+                        wheel::KidsGeom::Callouts(wheel::callouts(s, total, &d, Pos2::ZERO, local))
+                    }
+                })
+            };
+            let pick = wheel::wheel_pick(p - c, hot_slot, frame.items.len(), &kids, &d, gesture);
+            mem.hot = pick
+                .sector
+                .and_then(|s| frame.items.get(s))
+                .and_then(|it| it.id);
+        }
+        if mem
+            .hot
+            .is_some_and(|id| frame.resolve_key(TargetKey::Node(id)).is_none())
+        {
+            mem.hot = None;
+        }
+        mem.hot
     }
 
     /// Кадр последнего [`Self::run`].

@@ -585,3 +585,60 @@ fn garbage_pick_is_none() {
     let s = WheelDims::new(f32::NAN);
     let _ = wheel_pick(vec2(10.0, 10.0), Some(1), 8, &tiles, &s, true);
 }
+
+#[test]
+fn arrangement_neighbors_and_params() {
+    use crate::arrange::{Arrangement, Dir, Nav, NavHint, Params};
+    use crate::style::RadialStyle;
+    let st = RadialStyle::from_visuals(&egui::Visuals::dark());
+    let p = Params::new(pos2(300.0, 300.0), 364.0, &st);
+    let arr = WheelArrangement;
+    assert_eq!(
+        (arr.base_side(), arr.fit_capacity(&p), arr.kids_page()),
+        (WHEEL_BASE, 8, Some(7))
+    );
+    let mut slots = Vec::new();
+    arr.layout(5, &Params { scale: 1.0, ..p }, &mut slots);
+    assert_eq!(slots.len(), 5);
+    let open = NavHint {
+        open: Some(2),
+        ..NavHint::default()
+    };
+    let none = NavHint::default();
+    assert_eq!(arr.neighbor(&slots, 0, Dir::Left, none), Nav::Slot(4));
+    assert_eq!(arr.neighbor(&slots, 4, Dir::Right, none), Nav::Slot(0));
+    assert_eq!(arr.neighbor(&slots, 2, Dir::Up, open), Nav::IntoChips);
+    assert_eq!(arr.neighbor(&slots, 1, Dir::Up, open), Nav::None);
+    assert_eq!(arr.neighbor(&slots, 2, Dir::Down, open), Nav::None);
+    assert_eq!(arr.neighbor(&slots, 9, Dir::Left, none), Nav::None);
+    assert_eq!(arr.neighbor(&[], 0, Dir::Left, none), Nav::None);
+    // Дети: ↑ следующий, ↓ предыдущий, с первого — к сектору.
+    assert_eq!(arr.chip_neighbor(0, 3, Dir::Up), Nav::Chip(1));
+    assert_eq!(arr.chip_neighbor(2, 3, Dir::Up), Nav::None);
+    assert_eq!(arr.chip_neighbor(2, 3, Dir::Down), Nav::Chip(1));
+    assert_eq!(arr.chip_neighbor(0, 3, Dir::Down), Nav::OutOfChips);
+    assert_eq!(arr.chip_neighbor(0, 3, Dir::Left), Nav::Chip(2));
+    assert_eq!(arr.chip_neighbor(9, 3, Dir::End), Nav::Chip(2));
+    assert_eq!(arr.chip_neighbor(0, 0, Dir::Up), Nav::None);
+    // Умолчание трейта — по кругу.
+    let orbit = crate::arrange::OrbitArrangement;
+    assert_eq!(orbit.chip_neighbor(0, 3, Dir::Up), Nav::Chip(2));
+    assert_eq!(orbit.chip_neighbor(2, 3, Dir::Down), Nav::Chip(0));
+    // Хаб и карточка: карточка внутри хаба.
+    let d = d1();
+    let decor = arr.decor(&Params { scale: 1.0, ..p });
+    let Shape::Poly(hub) = decor.hub else {
+        panic!("хаб — восьмиугольник");
+    };
+    assert_eq!(hub.points().len(), 8);
+    let card = decor.card.expect("карточка в хабе");
+    for c in [
+        card.left_top(),
+        card.right_top(),
+        card.left_bottom(),
+        card.right_bottom(),
+    ] {
+        assert!(hub.contains(c), "{c:?}");
+    }
+    assert!(card.width() <= 2.0 * d.hub_a + 1e-3);
+}
