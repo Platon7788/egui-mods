@@ -1697,3 +1697,64 @@ fn fan_allocs_do_not_scale_with_cells_and_kids() {
         );
     }
 }
+
+/// «Только прямые линии» (план, Global Constraints): ни одна фигура веера —
+/// ни переключатели, ни «ещё…», ни плашки и ряд детей, ни хаб — не круг, не
+/// эллипс, не кривая и не скруглённый прямоугольник.
+#[test]
+fn fan_draws_no_circles_or_arcs() {
+    let radial = || {
+        let mut r = Radial::new();
+        for i in 0..5u32 {
+            let mut node = if i % 2 == 0 {
+                Node::toggle(format!("Флаг {i}"), i % 4 == 0)
+            } else {
+                Node::new(format!("Узел {i}"), i)
+            }
+            .id(("f", i));
+            if i == 1 || i == 2 {
+                let n = if i == 1 { 3 } else { 6 };
+                for j in 0..n {
+                    node = node.child(Child::toggle(format!("К {j}"), j % 2 == 0).id(("k", i, j)));
+                }
+            }
+            r.push(node);
+        }
+        r
+    };
+    for open in [None, Some(("f", 1u32)), Some(("f", 2u32))] {
+        for children in [FanChildren::Plates, FanChildren::Row] {
+            let rig = Rig::new([1000.0, 640.0]).warmed_up();
+            let state = RefCell::new(RadialState::default());
+            state.borrow_mut().open = open.map(|k| RadialId::new(k).0);
+            let r = radial();
+            let draw = |ui: &mut Ui| {
+                Fan::new("fan")
+                    .style(style())
+                    .capacity(3)
+                    .children(children)
+                    .corner(Corner::BottomRight)
+                    .animate(false)
+                    .show_in(ui, square(), &r, &mut state.borrow_mut());
+            };
+            rig.frame(vec![], draw);
+            let out = rig.frame(vec![egui::Event::PointerMoved(C)], draw);
+            for s in out.flat() {
+                match s {
+                    Shape::Circle(_)
+                    | Shape::Ellipse(_)
+                    | Shape::QuadraticBezier(_)
+                    | Shape::CubicBezier(_) => {
+                        panic!("{open:?} {children:?}: кривая или круг: {s:?}")
+                    }
+                    Shape::Rect(r) => assert_eq!(
+                        r.corner_radius,
+                        egui::CornerRadius::ZERO,
+                        "{open:?} {children:?}: скруглённый прямоугольник"
+                    ),
+                    _ => {}
+                }
+            }
+        }
+    }
+}

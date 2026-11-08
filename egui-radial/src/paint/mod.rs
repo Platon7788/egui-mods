@@ -529,6 +529,27 @@ fn toggle_mark(painter: &Painter, at: Pos2, r: f32, on: bool, st: &RadialStyle, 
     }
 }
 
+/// Отметка переключателя веера — квадрат со стороной `2r` (в веере нет
+/// кругов: «только прямые линии»): включён — заливка акцентом, выключен —
+/// контур 1 px внутри квадрата.
+fn toggle_mark_sq(painter: &Painter, at: Pos2, r: f32, on: bool, st: &RadialStyle, a: f32) {
+    let rect = Rect::from_center_size(at, vec2(2.0 * r, 2.0 * r));
+    if on {
+        painter.rect_filled(rect, 0.0, mul(st.accent, a));
+    } else {
+        let s = Stroke::new(1.0, mul(st.fg_dim, a));
+        painter.rect_stroke(rect, 0.0, s, StrokeKind::Inside);
+    }
+}
+
+/// Три квадрата «ещё…» веера вместо точек: сторона `2·r`, шаг `step`.
+fn more_squares(painter: &Painter, at: Pos2, r: f32, step: f32, color: Color32) {
+    for dx in [-step, 0.0, step] {
+        let rect = Rect::from_center_size(at + vec2(dx, 0.0), vec2(2.0 * r, 2.0 * r));
+        painter.rect_filled(rect, 0.0, color);
+    }
+}
+
 /// Бейдж сцены (кэш текстов и стиль — из неё).
 fn badge_of<A>(sc: &Scene<'_, '_, '_, '_, A>, c: Pos2, r: f32, b: Badge, k: f32, a: f32) {
     text::badge(sc.tc, sc.painter, c, r, b, sc.st, k, a);

@@ -22,7 +22,7 @@ use crate::style::RadialStyle;
 use crate::view::{Core, View, ViewKind, ViewOpts, core_builders, placements};
 
 /// Угол, из которого раскрыт веер (спека §9.3, F1): вершина веера — в этом
-/// углу области, ячейки идут дугой к противоположному.
+/// углу области, ячейки идут веером к противоположному.
 ///
 /// `Auto` (умолчание) у `show`/`show_in`: с [`Fan::anchor`] — ближайший к
 /// якорю угол области, иначе — по [`Fan::align`] (`LEFT`/`TOP` — левый/верхний,
@@ -42,7 +42,7 @@ use crate::view::{Core, View, ViewKind, ViewOpts, core_builders, placements};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Corner {
-    /// Левый верхний угол (дуга — по углам экрана 0..90°).
+    /// Левый верхний угол (ячейки — по углам экрана 0..90°).
     TopLeft,
     /// Правый верхний (90..180°).
     TopRight,
@@ -98,7 +98,7 @@ pub(crate) fn corner_square(area: Rect, side: f32, q: Quadrant) -> Rect {
     align.align_size_within_rect(Vec2::splat(side), area)
 }
 
-/// Веер из угла (спека §9.3): до 7 ячеек-четырёхугольников дугой от
+/// Веер из угла (спека §9.3): до 7 ячеек-четырёхугольников веером от
 /// восьмигранного хаба в углу области.
 ///
 /// ```no_run
@@ -116,7 +116,7 @@ pub(crate) fn corner_square(area: Rect, side: f32, q: Quadrant) -> Rect {
 /// наведённого — в карточке в выемке подложки (не поместилась — строка
 /// состояния); подписи ячеек — по [`Self::labels`] под значком, если
 /// помещаются у всех ячеек. Клавиатура — как у [`crate::Orbit`]: стрелки
-/// ходят по дуге (направление — по ходу веера), стрелка «наружу» — к детям
+/// ходят по ячейкам (направление — по ходу веера), стрелка «наружу» — к детям
 /// раскрытой ячейки.
 #[derive(Clone, Debug)]
 #[must_use]

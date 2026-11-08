@@ -22,7 +22,7 @@ use super::status::status_texts;
 use super::text::{font_size, icon_galley, icon_ink_galley, stepper_face, text, text_fmt};
 use super::{
     BUMP_AMP, DIM, Marks, NODE_DISABLED_BG, Scene, TEXT_BACK, TEXT_MORE, Timing, compose, hold_of,
-    mul, poly, toggle_mark,
+    more_squares, mul, poly, toggle_mark_sq,
 };
 use crate::arrange::{ChildMode, FanFrame, Fold, cell_badge, cell_drawn};
 use crate::engine::Engine;
@@ -589,10 +589,7 @@ fn paint_cells<A>(
                     sc.painter
                         .line_segment([tip, ic_s + vec2(2.0 * u, 5.0 * u)], stroke);
                 } else {
-                    for dx in [-6.0, 0.0, 6.0] {
-                        sc.painter
-                            .circle_filled(ic_s + vec2(dx * u, 0.0), 1.8 * u, fg);
-                    }
+                    more_squares(sc.painter, ic_s, 1.6 * u, 6.0 * u, fg);
                 }
             }
             ItemKind::Free { .. } => {}
@@ -618,7 +615,7 @@ fn paint_cells<A>(
                     }
                     if let NodeKind::Toggle { on } = *d.kind() {
                         let at = rot(base + vec2(0.0, 13.0 * s), hub, cv.deg);
-                        toggle_mark(sc.painter, at, 3.0 * u, on, st, cv.alpha);
+                        toggle_mark_sq(sc.painter, at, 3.0 * u, on, st, cv.alpha);
                     }
                 }
             }

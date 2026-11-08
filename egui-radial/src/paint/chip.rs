@@ -1095,7 +1095,11 @@ fn chamfer_chip<A>(
     match parts.lead {
         Lead::Mark(r) => {
             let on = matches!(kind, Some(&NodeKind::Toggle { on: true }));
-            toggle_mark(sc.painter, pl.lead, r, on, st, a);
+            if fan {
+                super::toggle_mark_sq(sc.painter, pl.lead, r, on, st, a);
+            } else {
+                toggle_mark(sc.painter, pl.lead, r, on, st, a);
+            }
         }
         Lead::Icon(isz) => {
             let g = data.and_then(|d| d.glyph());
@@ -1392,14 +1396,11 @@ fn kid_quad<A>(
             }
             if let Some(&NodeKind::Toggle { on }) = kind {
                 let at = ic + Vec2::new(0.0, 0.5 * ich + 4.0 * k);
-                toggle_mark(sc.painter, at, 2.5 * k, on, st, a);
+                super::toggle_mark_sq(sc.painter, at, 2.5 * k, on, st, a);
             }
         }
         (_, None) => {
-            for dx in [-5.0, 0.0, 5.0] {
-                sc.painter
-                    .circle_filled(ic + Vec2::new(dx * k, 0.0), 1.5 * k, fg);
-            }
+            super::more_squares(sc.painter, ic, 1.4 * k, 5.0 * k, fg);
         }
     }
     if let Some(lc) = lc {
