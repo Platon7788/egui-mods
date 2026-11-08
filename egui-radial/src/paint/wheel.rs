@@ -166,8 +166,15 @@ pub(super) fn fit_label<A>(
     if full <= 0.0 {
         return None;
     }
-    let short: String = label.chars().take(MIN_CHARS).chain(['…']).collect();
-    let least = text_w(sc.tc, sc.painter, &short, size).min(full);
+    // Сокращение — в буфере на стеке: `String` на каждую плитку и сектор
+    // каждый кадр растил бы выделения с числом форм.
+    let mut buf = [0_u8; 4 * MIN_CHARS + 3];
+    let mut len = 0;
+    for ch in label.chars().take(MIN_CHARS).chain(['…']) {
+        len += ch.encode_utf8(&mut buf[len..]).len();
+    }
+    let short = std::str::from_utf8(&buf[..len]).unwrap_or("");
+    let least = text_w(sc.tc, sc.painter, short, size).min(full);
     let mut lw = full;
     for _ in 0..24 {
         if stack_fits(inner, c, lw, ich, s) {

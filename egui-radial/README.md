@@ -1115,6 +1115,10 @@ and `cargo test --release -p egui-radial --lib engine_frame_budget -- --ignored 
 | Whole egui frame with an open `Tiny` list of 32 children (p50) | ≤ 1 ms | 46.5 µs |
 | Panel allocations with the list open, 8 vs 32 rows | 0 per row | 2 vs 2 |
 | `ctx.data` entries after 10 000 distinct ids in a row | bounded | ≤ 300 (TTL 16 passes) |
+| Engine frame `Engine::run`, `Wheel` 8 / 64 nodes, tiles (p50 / p99) | ≤ 0.3 ms | 4.0 / 6.1 µs, 5.3 / 10.1 µs |
+| Whole egui frame with `Wheel` (8 sectors, 10 kids on one node), gesture running (p50 / p99) | ≤ 1 ms | 48 / 75 µs (worst of 8 scenarios, p99: 86 µs) |
+| Panel allocations per frame, `Wheel`, 1 / 4 / 7 children | 0 per tile | 2 / 2 / 2 |
+| Frames requested after any `Wheel` trigger (popup, HUD, `show_in`, gesture held still) | 0 | 0 (50-row idle table) |
 
 ¹ The remaining one is egui's `Ui::new_child` (`Arc<UiStack>` of the panel's
 child `Ui` carrying the AccessKit role). Progress, gauge and hold arcs are

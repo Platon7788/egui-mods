@@ -3159,4 +3159,97 @@ mod wheel {
             }
         }
     }
+
+    /// Модель приложения уменьшилась между кадрами: `wheel_hot` смотрит
+    /// кадр прошлого прохода, и индекс узла с детьми может не существовать —
+    /// без паники, горячего нет (регресс Task 19, нашёл стресс).
+    #[test]
+    fn wheel_hot_survives_model_shrunk_since_last_frame() {
+        let style = style480();
+        let p = params(&style);
+        let arr = WheelArrangement;
+        let r = model(3);
+        let mut e = Engine::default();
+        let mut st = RadialState::default();
+        let mut mem = WheelMemory::default();
+        run_fin(&mut e, &arr, &p, &r, &mut st, &FrameInput::new(8, ""), &[]);
+        // Узлов стало один: у кадра движка узел 1 (с детьми) ещё есть.
+        let small = nodes(1);
+        for k in 0..6 {
+            let at = at_sector(&p, k, 95.0);
+            let _ = e.wheel_hot(&small, &p, &mut mem, Some(at), None, false);
+            let _ = e.wheel_hot(&small, &p, &mut mem, Some(at), None, true);
+        }
+    }
+
+    /// Бенч кадра движка колеса (этап 4, Task 19): `Engine::run` с
+    /// `WheelArrangement` на 8 и 64 узлах (страницы по восемь), у узла 5 —
+    /// 10 детей (семь плиток или выноски), горячий сектор обходит все восемь
+    /// каждые 3 кадра через `wheel_hot` (как жест), фильтр меняется каждые 3
+    /// кадра. Бюджет — p50 ≤ 300 мкс в release. Запуск:
+    /// `cargo test --release -p egui-radial --lib wheel_engine_frame_budget -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "бенч: release, -- --ignored --nocapture"]
+    fn wheel_engine_frame_budget() {
+        const QUERIES: [&str; 6] = ["", "у", "уз", "узе", "узел 1", "узел 12"];
+        let style = style480();
+        let arr = WheelArrangement;
+        println!("| дети | узлов | p50 мкс | p95 мкс | p99 мкс |");
+        for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
+            let p = Params {
+                children,
+                ..params(&style)
+            };
+            for n in [8usize, 64] {
+                let labels: Vec<String> = (0..n).map(|i| format!("Узел {i}")).collect();
+                let mut r = Radial::new();
+                for (i, l) in labels.iter().enumerate() {
+                    let mut node = Node::new(l.as_str(), Act::N(i)).id(("n", i));
+                    if i % 8 == 5 || i % 8 == 2 {
+                        let kids = if i % 8 == 5 { 10 } else { 3 };
+                        for j in 0..kids {
+                            node = node.child(Child::new("Пункт", Act::Child).id(("c", i, j)));
+                        }
+                    }
+                    r.push(node);
+                }
+                let mut state = RadialState::default();
+                let mut engine = Engine::default();
+                let mut mem = WheelMemory::default();
+                let mut ev = Vec::new();
+                let mut us = Vec::new();
+                for f in 0..3000 {
+                    let k = (f / 3) % 8;
+                    let ang = (-90.0 + 45.0 * k as f32 + 8.0 * ((f % 3) as f32 - 1.0)).to_radians();
+                    let rad = 95.0 + 70.0 * ((f / 24) % 2) as f32;
+                    let ptr = p.center + Vec2::angled(ang) * rad;
+                    let fin = FrameInput::new(8, QUERIES[(f / 3) % QUERIES.len()]);
+                    let t0 = std::time::Instant::now();
+                    let hot = engine.wheel_hot(&r, &p, &mut mem, Some(ptr), None, true);
+                    let fin = fin.with_open_override(hot);
+                    let _ = engine.run(&arr, &p, &r, &mut state, &fin, &[], &mut ev);
+                    let dt = t0.elapsed().as_secs_f64() * 1e6;
+                    ev.clear();
+                    if f >= 300 {
+                        us.push(dt);
+                    }
+                }
+                us.sort_by(f64::total_cmp);
+                let pct = |q: f64| us[((us.len() - 1) as f64 * q).round() as usize];
+                println!(
+                    "| {children:?} | {n:>5} | {:>7.1} | {:>7.1} | {:>7.1} |",
+                    pct(0.5),
+                    pct(0.95),
+                    pct(0.99)
+                );
+                if !cfg!(debug_assertions) {
+                    assert!(
+                        pct(0.5) <= 300.0,
+                        "кадр движка колеса {children:?} {n}: {} мкс",
+                        pct(0.5)
+                    );
+                }
+            }
+        }
+    }
 }

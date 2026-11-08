@@ -419,7 +419,11 @@ impl Engine {
                 if !item.flags.has_children {
                     return None;
                 }
-                let total = radial.nodes_slice()[index]
+                // Кадр движка — прошлый, а `radial` приложение могло уже
+                // изменить (узлов стало меньше): индекс не обязан существовать.
+                let total = radial
+                    .nodes_slice()
+                    .get(index)?
                     .children()
                     .iter()
                     .filter(|c| c.data().is_visible())

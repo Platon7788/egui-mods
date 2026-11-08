@@ -26,6 +26,10 @@
 //!   (покой, наведение, ряд детей, плашки, плашки при неподвижном указателе,
 //!   тяга хаба в HUD): вызов панели и кадр egui целиком;
 //!   `fan_allocations_do_not_scale` — выделения не растут с ячейками и детьми.
+//! - **колесо** (этап 4) — `wheel_frame_budget`: `Wheel` с восемью секторами
+//!   (покой, наведение по секторам, семь плиток, выноски, жест в ходу с
+//!   зажатой кнопкой): вызов панели и кадр egui целиком;
+//!   `wheel_allocations_do_not_scale` — выделения не растут с плитками (1/4/7).
 //!
 //! Выделения считает глобальный аллокатор только на потоке теста, пока
 //! включён флаг (потоки каркаса libtest не мешают).
@@ -37,8 +41,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Event, Modifiers, Pos2, Rect, Sense, Ui, vec2};
 use egui_radial::{
-    Badge, Child, Fan, FanChildren, Glyph, HexField, HexOrbit, Host, Hub, Labels, Node, Orbit,
-    Radial, RadialBuffer, RadialState, RadialStyle, Size,
+    Badge, Child, ChildrenStyle, Fan, FanChildren, Glyph, HexField, HexOrbit, Host, Hub, Labels,
+    Node, Orbit, Radial, RadialBuffer, RadialState, RadialStyle, Size, Wheel,
 };
 use egui_test_rig::{Rig, ev};
 
@@ -480,6 +484,18 @@ fn steady_allocations_do_not_scale_with_nodes() {
         fan[2] <= fan[0] + 4 && kids[1] <= kids[0] + 4,
         "выделения Fan растут: ячейки {fan:?}, дети {kids:?}"
     );
+    // Колесо: 1, 4 и 7 детей узла 5 (плитки), покой хоста, плитки и жест.
+    for sc in [WheelSc::Rest, WheelSc::Tiles, WheelSc::Gesture] {
+        let tiles: Vec<u64> = [1usize, 4, 7]
+            .iter()
+            .map(|&k| run_wheel(sc, ChildrenStyle::Tiles, k, false).allocs_median())
+            .collect();
+        println!("выделений Wheel {sc:?}: плиток 1 / 4 / 7 — {tiles:?}");
+        assert!(
+            tiles[2] <= tiles[0] + 4,
+            "выделения Wheel {sc:?} растут с плитками: {tiles:?}"
+        );
+    }
 }
 
 /// B4: дуги (кольца прогресса узлов и хаба) после прогрева не выделяют: у
@@ -1267,5 +1283,188 @@ fn fan_allocations_do_not_scale() {
             kids[1] <= kids[0] + 4,
             "выделения растут с детьми: Fan {sc:?} {kids:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Колесо (этап 4, Task 19)
+
+/// Сценарий колеса.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WheelSc {
+    /// Popup открыт, указатель вне колеса, хост рисует каждый кадр.
+    Rest,
+    /// Указатель обходит сектора по кольцу (детей нет).
+    Hover,
+    /// Указатель кружит по сектору 5 и его полосе плиток (`kids` детей).
+    Tiles,
+    /// Жест в ходу: правая кнопка зажата с кадра открытия, указатель
+    /// обходит сектора и выходит на плитки.
+    Gesture,
+}
+
+impl WheelSc {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Rest => "покой (хост рисует)",
+            Self::Hover => "наведение по секторам",
+            Self::Tiles => "плитки / выноски раскрыты",
+            Self::Gesture => "жест в ходу",
+        }
+    }
+}
+
+/// Модель колеса: восемь узлов с бейджами; у узла 5 — `kids` детей, у узла 2 —
+/// три (`with_kids`).
+fn wheel_model<'a>(names: &'a [String], kids: usize, with_kids: bool) -> Radial<'a, Act> {
+    let mut r = Radial::new();
+    for (i, name) in names.iter().enumerate() {
+        let mut n = Node::new(name.as_str(), Act(i))
+            .id(("n", i))
+            .glyph(Glyph::new("\u{2605}"))
+            .hint("подсказка")
+            .badge(Badge::count(i as u32 % 120));
+        if with_kids && (i == 5 || i == 2) {
+            for j in 0..(if i == 5 { kids } else { 3 }) {
+                n = n.child(Child::new("Пункт", Act(1000 + j)).id(("c", i, j)));
+            }
+        }
+        r.push(n);
+    }
+    r
+}
+
+/// Указатель сценария в кадре `f` (колесо с центром `C`, масштаб 1).
+fn wheel_ptr(sc: WheelSc, f: usize) -> Pos2 {
+    let ff = f as f32;
+    match sc {
+        WheelSc::Rest => AWAY,
+        WheelSc::Hover => {
+            let a = ff * 0.05;
+            C + vec2(a.cos(), a.sin()) * 95.0
+        }
+        WheelSc::Tiles => {
+            // Сектор 5 (ось 135°) ± 20°, радиус 70..165: кольцо и полоса плиток.
+            let a = (135.0 + 20.0 * (ff * 0.07).sin()).to_radians();
+            let r = 70.0 + 95.0 * 0.5 * (1.0 + (ff * 0.045).sin());
+            C + vec2(a.cos(), a.sin()) * r
+        }
+        WheelSc::Gesture => {
+            let a = ff * 0.06;
+            let r = 70.0 + 95.0 * 0.5 * (1.0 + (ff * 0.045).sin());
+            C + vec2(a.cos(), a.sin()) * r
+        }
+    }
+}
+
+/// Прогнать сценарий колеса: `kids` детей узла 5. `whole = false` — вызов
+/// панели (время и выделения), `true` — кадр egui целиком.
+fn run_wheel(sc: WheelSc, children: ChildrenStyle, kids: usize, whole: bool) -> Stats {
+    let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+    let names = labels(8);
+    let mut state = RadialState::default();
+    let mut st = Stats::default();
+    for f in 0..(WARMUP + FRAMES) {
+        let mut events = vec![Event::PointerMoved(wheel_ptr(sc, f))];
+        if sc == WheelSc::Gesture && f == 0 {
+            // Жест начинается кадром открытия: указатель в центре и нажатие.
+            events = vec![
+                Event::PointerMoved(C),
+                ev::pointer_button(C, egui::PointerButton::Secondary, true, M),
+            ];
+        }
+        let input = rig.input_at(Some(f as f64 / 60.0), events);
+        let mut panel = (Duration::ZERO, 0u64);
+        let mut body = |ui: &mut Ui, timed: bool| {
+            let _ = ui.interact(
+                ui.max_rect(),
+                ui.scope_id().with("world"),
+                Sense::click_and_drag(),
+            );
+            let r = wheel_model(&names, kids, sc != WheelSc::Hover);
+            let show = |ui: &mut Ui, state: &mut RadialState| {
+                let _ = Wheel::new("wheel-bench")
+                    .size(Size::Fixed(D))
+                    .children(children)
+                    .show_popup(ui.ctx(), C, true, &r, state);
+            };
+            if timed {
+                let ((), dt, a) = measure(|| show(ui, &mut state));
+                panel = (dt, a);
+            } else {
+                show(ui, &mut state);
+            }
+        };
+        let (dt, a) = if whole {
+            let (_, dt, a) = measure(|| {
+                let out = rig.ctx().run_ui(input, |ui| body(ui, false));
+                let ppp = out.pixels_per_point;
+                rig.ctx().tessellate(out.shapes, ppp)
+            });
+            (dt, a)
+        } else {
+            let _ = rig.ctx().run_ui(input, |ui| body(ui, true));
+            panel
+        };
+        if f >= WARMUP {
+            st.push(dt, a);
+        }
+    }
+    st
+}
+
+const WHEEL_SCS: [WheelSc; 4] = [
+    WheelSc::Rest,
+    WheelSc::Hover,
+    WheelSc::Tiles,
+    WheelSc::Gesture,
+];
+
+/// Сценарии колеса (восемь секторов; у узла 5 десять детей — шесть плиток и
+/// «ещё…»): вызов панели и кадр egui целиком; бюджет — кадр p50, p95 и p99
+/// ≤ 1 мс.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn wheel_frame_budget() {
+    for (title, whole) in [
+        ("Колесо: вызов панели", false),
+        ("Колесо: кадр egui целиком (run_ui + tessellate)", true),
+    ] {
+        header(title);
+        for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
+            for sc in WHEEL_SCS {
+                let s = run_wheel(sc, children, 10, whole);
+                s.row(&format!("Wheel {children:?}: {}", sc.name()));
+                if whole && !cfg!(debug_assertions) {
+                    assert!(
+                        s.p50() <= 1000.0 && s.p95() <= 1000.0 && s.p99() <= 1000.0,
+                        "Wheel {children:?} {sc:?}: p50/p95/p99 {:.0}/{:.0}/{:.0} мкс",
+                        s.p50(),
+                        s.p95(),
+                        s.p99()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Выделения панели колеса не растут с числом детей узла 5 (1 → 4 → 7) ни в
+/// одном сценарии, ни у плиток, ни у выносок.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn wheel_allocations_do_not_scale() {
+    for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
+        for sc in WHEEL_SCS {
+            let tiles: Vec<u64> = [1usize, 4, 7]
+                .iter()
+                .map(|&k| run_wheel(sc, children, k, false).allocs_median())
+                .collect();
+            println!("выделений за кадр, Wheel {children:?} {sc:?}: детей 1/4/7 — {tiles:?}");
+            assert!(
+                tiles[2] <= tiles[0] + 4,
+                "выделения растут с плитками: Wheel {children:?} {sc:?} {tiles:?}"
+            );
+        }
     }
 }

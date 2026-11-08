@@ -25,6 +25,15 @@
 //! `placement` (в билдере и в сохранённом состоянии); генератор ввода умеет
 //! брать хаб веера и тянуть его; прогон обязан показать веер с рядом детей,
 //! с плашками и тягу хаба (событие `Moved`) хотя бы в 0,5 % кадров каждого.
+//! Девятая панель (этап 4) — `Wheel::show_popup` со случайными открытием,
+//! точкой (в том числе NaN, ∞, за экраном), стилем детей (`Tiles`/`Callouts`),
+//! размером и ёмкостью; генератор ввода ведёт жесты колеса: нажатие правой
+//! кнопкой с открытием, несколько кадров смаха по кругу, затем отпускание,
+//! Esc, потеря фокуса, уход указателя или ничего (кнопка остаётся зажатой);
+//! кадры сценария идут без случайного ввода (иначе почти каждый жест
+//! отменялся бы), состав на их время меняется редко; прогон обязан показать
+//! жест в ходу хотя бы в 0,5 % кадров и выбор по отпусканию — хотя бы в
+//! 0,025 %.
 //!
 //! Проверки каждого кадра: нет паники; у каждой нарисованной фигуры все
 //! координаты, радиусы и толщины конечны; границы узлов AccessKit конечны;
@@ -53,9 +62,9 @@ use egui::{
     pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Badge, Child, Class, Corner, Fan, FanChildren, Focus, Glyph, HexField, HexOrbit, Host,
-    Hub, Labels, Node, Orbit, Pinning, Placement, Radial, RadialEvent, RadialState, Selection,
-    Size,
+    Anchor, Badge, Child, ChildrenStyle, Class, Corner, Fan, FanChildren, Focus, Glyph, HexField,
+    HexOrbit, Host, Hub, Labels, Node, Orbit, Pinning, Placement, Radial, RadialEvent, RadialState,
+    Selection, Size, Wheel,
 };
 use egui_test_rig::{Rig, ev};
 
@@ -625,6 +634,19 @@ struct App {
     fan_row_frames: Cell<usize>,
     fan_plate_frames: Cell<usize>,
     fan_moved_frames: Cell<usize>,
+    /// Девятая панель — `Wheel::show_popup`: состояние, открытие, точка, стиль
+    /// детей, обычные размер и ёмкость (иначе — враждебные из настроек).
+    wheel_state: RefCell<RadialState>,
+    wheel_open: Cell<bool>,
+    wheel_at: Cell<Pos2>,
+    wheel_children: Cell<ChildrenStyle>,
+    wheel_sane: Cell<Option<(f32, usize)>>,
+    /// Правая кнопка зажата сценарием жеста в этом кадре.
+    wheel_btn: Cell<bool>,
+    /// Кадры жеста в ходу (кнопка сценария зажата, колесо открыто, указатель
+    /// «над панелью») и кадры с выбором (`Action`) по отпусканию.
+    wheel_gesture_frames: Cell<usize>,
+    wheel_pick_frames: Cell<usize>,
 }
 
 const SALTS: [&str; 4] = ["stress-show", "stress-in", "stress-hud", "stress-pop"];
@@ -658,6 +680,14 @@ impl App {
             fan_row_frames: Cell::new(0),
             fan_plate_frames: Cell::new(0),
             fan_moved_frames: Cell::new(0),
+            wheel_state: RefCell::default(),
+            wheel_open: Cell::new(false),
+            wheel_at: Cell::new(pos2(500.0, 300.0)),
+            wheel_children: Cell::new(ChildrenStyle::Tiles),
+            wheel_sane: Cell::new(Some((480.0, 8))),
+            wheel_btn: Cell::new(false),
+            wheel_gesture_frames: Cell::new(0),
+            wheel_pick_frames: Cell::new(0),
         }
     }
 
@@ -689,10 +719,13 @@ impl App {
     /// Изменения данных приложения до кадра.
     fn mutate(&self) {
         let r = &self.rng;
-        if r.chance(0.02) {
+        // Пока идёт сценарий жеста колеса, состав меняется редко (смена состава
+        // отменяет жест); вне его — как прежде.
+        let calm = self.wheel_btn.get() && !r.chance(0.1);
+        if !calm && r.chance(0.02) {
             *self.specs.borrow_mut() = membership(r);
         }
-        if r.chance(0.2) {
+        if !calm && r.chance(0.2) {
             let mut specs = self.specs.borrow_mut();
             let n = specs.len();
             if n > 0 {
@@ -830,6 +863,39 @@ impl App {
                 .and_then(|s| s.id)
                 .map(|id| egui_radial::RadialId::new(("n", id)));
             self.fan_state.borrow_mut().set_open(open);
+        }
+        if !self.wheel_btn.get() && r.chance(0.01) {
+            // Колесо: открыть или закрыть приложением, точка (враждебная
+            // тоже), стиль детей, размер и ёмкость.
+            self.wheel_open.set(!self.wheel_open.get());
+            self.wheel_at.set(match r.below(6) {
+                0 => pos2(f32::NAN, 10.0),
+                1 => pos2(1e9, -1e9),
+                2 => pos2(r.f32_in(-50.0, 1100.0), r.f32_in(-50.0, 800.0)),
+                _ => pos2(r.f32_in(250.0, 750.0), r.f32_in(200.0, 450.0)),
+            });
+            self.wheel_children
+                .set(r.pick(&[ChildrenStyle::Tiles, ChildrenStyle::Callouts]));
+            self.wheel_sane.set(r.chance(0.8).then(|| {
+                (
+                    r.pick(&[480.0, 364.0, 300.0, 240.0]),
+                    r.pick(&[8, 8, 8, 5, 3, 1]),
+                )
+            }));
+        }
+        if r.chance(0.003) {
+            garbage_state(&mut self.wheel_state.borrow_mut(), r);
+        }
+        if r.chance(0.05) {
+            // Раскрыть у колеса сектор с детьми (плитки или выноски) или закрыть.
+            let specs = self.specs.borrow();
+            let open = specs
+                .iter()
+                .filter(|s| !s.children.is_empty() && s.visible && s.enabled && s.id.is_some())
+                .nth(r.below(3))
+                .and_then(|s| s.id)
+                .map(|id| egui_radial::RadialId::new(("n", id)));
+            self.wheel_state.borrow_mut().set_open(open);
         }
     }
 
@@ -1027,6 +1093,46 @@ impl App {
             }
         }
         handle(out.events, out.used_rect, false);
+
+        // Девятая: `Wheel::show_popup` (жест правой кнопкой, смах, отпускание).
+        // При обычных размере и ёмкости — без фильтра и с включённой панелью
+        // (иначе почти все узлы заглушены и выбирать нечего); враждебные
+        // настройки — как у остальных панелей.
+        let mut wcfg = cfgs[3];
+        if self.wheel_sane.get().is_some() {
+            wcfg.filter = "";
+            wcfg.enabled = true;
+        }
+        let mut view = common!(
+            Wheel::new("stress-wheel").children(self.wheel_children.get()),
+            &wcfg
+        );
+        if let Some((side, cap)) = self.wheel_sane.get() {
+            view = view.size(Size::Fixed(side)).capacity(cap);
+        }
+        let out = view.show_popup(
+            &ctx,
+            self.wheel_at.get(),
+            self.wheel_open.get(),
+            &radial,
+            &mut self.wheel_state.borrow_mut(),
+        );
+        if self.wheel_btn.get() && self.wheel_open.get() && out.pointer_over {
+            self.wheel_gesture_frames
+                .set(self.wheel_gesture_frames.get() + 1);
+        }
+        if out.events.iter().any(|e| {
+            matches!(
+                e,
+                RadialEvent::Action(_) | RadialEvent::Toggled { .. } | RadialEvent::Stepped { .. }
+            )
+        }) {
+            self.wheel_pick_frames.set(self.wheel_pick_frames.get() + 1);
+        }
+        if out.events.contains(&RadialEvent::Closed) {
+            self.wheel_open.set(false);
+        }
+        handle(out.events, out.used_rect, false);
     }
 }
 
@@ -1131,6 +1237,10 @@ fn run(seed: u64, frames: usize) {
     let down = Cell::new([false; 2]);
     let mut ak: Vec<NodeId> = Vec::new();
     let mut grab = 0u8;
+    // Сценарий жеста колеса: кадров до конца смаха и точка, вокруг которой он идёт.
+    let mut wgrab = 0u8;
+    let mut wstarts = 0usize;
+    let mut wcenter = pos2(500.0, 300.0);
     let warm = frames / 5;
     let sample_every = (frames / 200).max(1);
     let mut samples: Vec<(usize, i64)> = Vec::new();
@@ -1144,10 +1254,18 @@ fn run(seed: u64, frames: usize) {
         if r.chance(0.003) {
             rig.set_focused(r.chance(0.5));
         }
-        let mut evs = events(&r, &pos, &down, &ak);
+        // Кадры сценария жеста колеса идут без случайного ввода (иначе первая же
+        // случайная кнопка, Esc или потеря фокуса отменила бы почти каждый
+        // жест); вне сценария ввод — как прежде и отменяет жест в ходу.
+        let wstart = wgrab == 0 && !app.wheel_open.get() && r.chance(0.04);
+        let mut evs = if wgrab > 0 || wstart {
+            Vec::new()
+        } else {
+            events(&r, &pos, &down, &ak)
+        };
         // Жест тяги хаба веера: нажатие на хабе прошлого кадра, три кадра
         // движения рядом, отпускание (даёт `Moved`, когда хаб удалось взять).
-        if grab == 0 && r.chance(0.08) {
+        if grab == 0 && wgrab == 0 && r.chance(0.08) {
             grab = 5;
             let hub = app.fan_hub.get();
             let hub = if hub.x.is_finite() && hub.y.is_finite() {
@@ -1182,6 +1300,67 @@ fn run(seed: u64, frames: usize) {
                     Modifiers::NONE,
                 ));
             }
+        }
+        // Жест колеса: нажатие правой кнопкой с открытием popup тем же кадром,
+        // шесть кадров смаха по кругу, затем конец (отпускание, Esc, потеря
+        // фокуса, уход указателя или ничего: кнопка остаётся зажатой).
+        if wgrab == 0 && app.wheel_open.get() && r.chance(0.04) {
+            // Колесо уже открыто (прошлый жест без выбора): приложение закрывает его.
+            app.wheel_open.set(false);
+        } else if wstart {
+            wgrab = 7;
+            wstarts += 1;
+            wcenter = pos2(r.f32_in(250.0, 750.0), r.f32_in(200.0, 450.0));
+            app.wheel_at.set(wcenter);
+            app.wheel_open.set(true);
+            pos.set(wcenter);
+            evs.push(Event::PointerMoved(wcenter));
+            let mut d = down.get();
+            d[1] = true;
+            down.set(d);
+            app.wheel_btn.set(true);
+            evs.push(ev::pointer_button(
+                wcenter,
+                PointerButton::Secondary,
+                true,
+                Modifiers::NONE,
+            ));
+        } else if wgrab > 1 {
+            wgrab -= 1;
+            let a = r.f32_in(0.0, std::f32::consts::TAU);
+            // Последний шаг чаще на кольце секторов (апофемы 58 и 132 при k = 1).
+            let rad = if wgrab == 1 && r.chance(0.8) {
+                r.f32_in(70.0, 120.0)
+            } else {
+                r.f32_in(40.0, 200.0)
+            };
+            let p = wcenter + vec2(a.cos(), a.sin()) * rad;
+            pos.set(p);
+            evs.push(Event::PointerMoved(p));
+        } else if wgrab == 1 {
+            wgrab = 0;
+            let p = pos.get();
+            match r.below(15) {
+                0..=9 => {
+                    let mut d = down.get();
+                    d[1] = false;
+                    down.set(d);
+                    app.wheel_btn.set(false);
+                    evs.push(ev::pointer_button(
+                        p,
+                        PointerButton::Secondary,
+                        false,
+                        Modifiers::NONE,
+                    ));
+                }
+                10 => evs.extend(ev::key(Key::Escape, Modifiers::NONE)),
+                11 => evs.push(Event::WindowFocused(false)),
+                12 => evs.push(Event::PointerGone),
+                _ => {}
+            }
+        }
+        if !down.get()[1] {
+            app.wheel_btn.set(false);
         }
         app.primary_down.set(down.get()[0]);
         let dt = if r.chance(0.01) {
@@ -1277,6 +1456,28 @@ fn run(seed: u64, frames: usize) {
                 "веер: «{name}» почти не встречался: {n} кадров из {frames}"
             );
         }
+    }
+    if std::env::var_os("RADIAL_STRESS_TRACE").is_some() {
+        eprintln!(
+            "T19WHEEL начато={wstarts} жест={} выбор={} из {frames}",
+            app.wheel_gesture_frames.get(),
+            app.wheel_pick_frames.get()
+        );
+    }
+    if frames >= 2000 {
+        // Жест в ходу — не реже 0,5 % кадров; выбор по отпусканию (одно
+        // событие на жест, `Action` только у узлов-действий под указателем) —
+        // не реже 0,025 %.
+        assert!(
+            app.wheel_gesture_frames.get() >= frames / 200,
+            "колесо: жест в ходу почти не встречался: {} кадров из {frames}",
+            app.wheel_gesture_frames.get()
+        );
+        assert!(
+            app.wheel_pick_frames.get() >= (frames / 4000).max(1),
+            "колесо: выбор по отпусканию почти не встречался: {} кадров из {frames}",
+            app.wheel_pick_frames.get()
+        );
     }
     if std::env::var_os("RADIAL_STRESS_TRACE").is_some() {
         eprintln!(
