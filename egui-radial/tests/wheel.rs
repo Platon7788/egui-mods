@@ -121,6 +121,9 @@ struct Cfg {
     kids5: usize,
     hold4: bool,
     scroll_world: bool,
+    /// Масштаб преобразования слоя HUD (`set_transform_layer`, точка `at`
+    /// остаётся на месте); `1` — без преобразования.
+    layer_scale: f32,
     /// Размер окна сцены.
     screen: Vec2,
 }
@@ -139,6 +142,7 @@ impl Default for Cfg {
             kids5: 7,
             hold4: false,
             scroll_world: false,
+            layer_scale: 1.0,
             screen: SCREEN,
         }
     }
@@ -254,9 +258,17 @@ impl Scene {
         let st = &mut self.state.borrow_mut();
         let out = match cfg.mode {
             Mode::Popup => w.show_popup(&ctx, cfg.at, self.open.get(), &r, st),
-            Mode::Hud => w
-                .anchor(cfg.at)
-                .show_hud(&ctx, Id::unique("wheel-hud"), &r, st),
+            Mode::Hud => {
+                let hud = Id::unique("wheel-hud");
+                if cfg.layer_scale != 1.0 {
+                    let t = egui::emath::TSTransform::new(
+                        (1.0 - cfg.layer_scale) * cfg.at.to_vec2(),
+                        cfg.layer_scale,
+                    );
+                    ctx.set_transform_layer(egui::LayerId::new(egui::Order::Foreground, hud), t);
+                }
+                w.anchor(cfg.at).show_hud(&ctx, hud, &r, st)
+            }
             Mode::In => {
                 let rect = Rect::from_center_size(cfg.at, Vec2::splat(480.0));
                 w.show_in(ui, rect, &r, st)
@@ -994,6 +1006,74 @@ fn hud_wheel_gesture_from_own_sector() {
     let evs = s.take();
     assert_eq!(actions(&evs), [101], "{evs:?}");
     assert!(!s.seen.borrow().canvas_clicked);
+}
+
+/// Порог жеста — в pt панели: под слоем HUD с масштабом 2 смах на 30 pt
+/// панели (60 экранных) короче `WHEEL_GESTURE_MIN = 50` — отпускание без
+/// выбора; смах на 60 pt панели — выбор (контроль).
+#[test]
+fn gesture_threshold_in_panel_points_under_scaled_layer() {
+    let s_k = 2.0;
+    for (moved, want) in [(60.0, vec![4]), (30.0, vec![])] {
+        let s = Scene::new(Cfg {
+            mode: Mode::Hud,
+            layer_scale: s_k,
+            ..Cfg::default()
+        });
+        s.settle();
+        // Экранная точка панельного смещения `r` вниз от центра (сектор 4).
+        let at = |r: f32| C + vec2(0.0, s_k * r);
+        let p0 = at(70.0);
+        s.mv(p0);
+        s.mv(p0);
+        s.take();
+        s.frame(ev::press(p0, M));
+        let to = at(70.0 + moved);
+        for i in 1..=6 {
+            s.mv(p0 + (to - p0) * (i as f32 / 6.0));
+        }
+        s.frame(ev::release(to, M));
+        s.frame(vec![]);
+        let evs = s.take();
+        assert_eq!(actions(&evs), want, "смах {moved} pt панели: {evs:?}");
+    }
+}
+
+/// Колесо открыто горячей клавишей, когда кнопка уже зажата (нажата раньше
+/// и далеко): жест начинается от точки указателя в кадре открытия, а не от
+/// старого `press_origin` egui. Отпускание на месте — режим «щелчком» без
+/// действия; смах от точки открытия — выбор (контроль).
+#[test]
+fn hotkey_open_with_held_button_starts_gesture_at_open_point() {
+    for swipe in [false, true] {
+        let s = Scene::new(Cfg::default());
+        s.settle();
+        s.mv(AWAY);
+        s.frame(button(AWAY, RIGHT, true));
+        let open_at = C + vec2(0.0, 20.0);
+        s.swipe(AWAY, open_at, 4);
+        s.take();
+        // Горячая клавиша: приложение открывает колесо при зажатой кнопке.
+        s.open.set(true);
+        s.mv(open_at);
+        assert!(s.open.get());
+        let end = if swipe { sector_at(C, 4) } else { open_at };
+        if swipe {
+            s.swipe(open_at, end, 5);
+        }
+        let evs = s.release(end);
+        if swipe {
+            assert_eq!(actions(&evs), [4], "смах от точки открытия: {evs:?}");
+        } else {
+            assert!(
+                actions(&evs).is_empty(),
+                "без сдвига — без действия: {evs:?}"
+            );
+            assert!(s.open.get(), "колесо осталось открытым (режим «щелчком»)");
+            let evs = s.click(sector_at(C, 4));
+            assert_eq!(actions(&evs), [4], "затем щелчок: {evs:?}");
+        }
+    }
 }
 
 /// Пассивный ввод: наведение egui другого виджета (кнопка мира) во время

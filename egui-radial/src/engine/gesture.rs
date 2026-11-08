@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use egui::{Context, Id, PointerButton, Pos2};
+use egui::{Context, Id, LayerId, PointerButton, Pos2, Vec2};
 
 use super::input;
 
@@ -28,7 +28,8 @@ pub(crate) struct Gesture {
     pub(crate) button: PointerButton,
     /// Точка нажатия на экране (egui в кадре отпускания её уже забыл).
     pub(crate) origin: Pos2,
-    /// Наибольшее смещение указателя от точки нажатия, pt.
+    /// Наибольшее смещение указателя от точки нажатия, pt **панели** (экранное
+    /// смещение, делённое на масштаб слоя: порог `gesture_min` — в pt панели).
     pub(crate) max_moved: f32,
     /// Жест начат кадром открытия popup (есть площадь жеста и захват тяги);
     /// иначе — нажатием на своём секторе, плитке или центре.
@@ -72,10 +73,26 @@ fn down_button(ctx: &Context) -> Option<PointerButton> {
     })
 }
 
-/// Жест от кадра открытия popup: кнопка указателя зажата в этом кадре
-/// (приложение открыло колесо нажатием). Забирает тягу у площади `area`.
-/// Колесо открыто горячей клавишей (кнопки нет) или нажатие с отпусканием
-/// пришли одним кадром (`any_down` ложен) — жеста нет, режим «щелчком».
+/// Длина экранного смещения `v` в pt панели слоя `layer`: масштаб
+/// преобразования слоя (`Context::layer_transform_to_global`, egui-0.37.0
+/// `context.rs:3577`) делится; недопустимое преобразование — как без него
+/// (такой слой ввод отклоняет раньше, `input::layer_ok`).
+#[must_use]
+fn panel_len(ctx: &Context, layer: LayerId, v: Vec2) -> f32 {
+    let s = ctx
+        .layer_transform_to_global(layer)
+        .filter(|&t| input::valid_transform(t))
+        .map_or(1.0, |t| t.scaling);
+    v.length() / s
+}
+
+/// Жест от кадра открытия popup: кнопка указателя зажата в этом кадре.
+/// Забирает тягу у площади `area`. Точка начала — точка нажатия, если кнопку
+/// нажали в этом же кадре (приложение открыло колесо нажатием); если кнопка
+/// зажата раньше (горячая клавиша при зажатой кнопке, открытие по удержанию),
+/// `press_origin` egui — старое нажатие где-то ещё, и жест начинается от
+/// указателя кадра открытия. Нажатие с отпусканием одним кадром (`any_down`
+/// ложен) или колесо без зажатой кнопки — жеста нет, режим «щелчком».
 #[must_use]
 pub(crate) fn begin_on_open(
     ctx: &Context,
@@ -85,8 +102,9 @@ pub(crate) fn begin_on_open(
 ) -> Option<Gesture> {
     let button = down_button(ctx)?;
     let (origin, released) = ctx.input(|i| {
+        let press = i.pointer.any_pressed().then(|| i.pointer.press_origin());
         (
-            i.pointer.press_origin().or(i.pointer.latest_pos()),
+            press.flatten().or(i.pointer.latest_pos()),
             i.pointer.any_released(),
         )
     });
@@ -111,6 +129,7 @@ pub(crate) fn begin_on_open(
 #[must_use]
 pub(crate) fn begin_on_press(
     ctx: &Context,
+    layer: LayerId,
     pressed: bool,
     filter: &str,
     sig: impl FnOnce() -> u64,
@@ -125,7 +144,7 @@ pub(crate) fn begin_on_press(
     ((now - origin).length() > max_click).then(|| Gesture {
         button,
         origin,
-        max_moved: (now - origin).length(),
+        max_moved: panel_len(ctx, layer, now - origin),
         from_open: false,
         seen_drag: false,
         filter: Arc::from(filter),
@@ -136,8 +155,8 @@ pub(crate) fn begin_on_press(
 
 /// Шаг жеста за кадр: отмены (Esc — потеря захваченной тяги при зажатой
 /// кнопке, `WindowFocused(false)`, `PointerGone`), отпускание, продолжение.
-/// Обновляет наибольшее смещение.
-pub(crate) fn step(g: &mut Gesture, ctx: &Context) -> GestureStep {
+/// Обновляет наибольшее смещение (в pt панели слоя `layer`).
+pub(crate) fn step(g: &mut Gesture, ctx: &Context, layer: LayerId) -> GestureStep {
     let (down, focused, hover, latest) = ctx.input(|i| {
         (
             i.pointer.button_down(g.button) || i.pointer.any_down(),
@@ -148,7 +167,7 @@ pub(crate) fn step(g: &mut Gesture, ctx: &Context) -> GestureStep {
     });
     if !down {
         let at = latest.unwrap_or(g.origin);
-        g.max_moved = g.max_moved.max((at - g.origin).length());
+        g.max_moved = g.max_moved.max(panel_len(ctx, layer, at - g.origin));
         return GestureStep::Release(at);
     }
     let dragged = ctx.dragged_id().is_some();
@@ -157,7 +176,7 @@ pub(crate) fn step(g: &mut Gesture, ctx: &Context) -> GestureStep {
         return GestureStep::Cancel;
     }
     let at = hover.or(latest).unwrap_or(g.origin);
-    g.max_moved = g.max_moved.max((at - g.origin).length());
+    g.max_moved = g.max_moved.max(panel_len(ctx, layer, at - g.origin));
     GestureStep::Continue(at)
 }
 

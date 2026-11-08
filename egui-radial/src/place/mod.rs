@@ -833,14 +833,14 @@ pub(crate) fn panel<A: Clone>(
                 gesture::begin_on_open(&ctx, gesture::area_id(instance), core.filter, sig)
             } else {
                 let own = inst.input.pressed_target().is_some();
-                gesture::begin_on_press(&ctx, own, core.filter, sig)
+                gesture::begin_on_press(&ctx, ui.layer_id(), own, core.filter, sig)
             };
         }
         if let Some(g) = inst.wheel.gesture.as_mut() {
             if gesture::model_sig(radial, state.page) != g.sig {
                 g.stale = true;
             }
-            let s = gesture::step(g, &ctx);
+            let s = gesture::step(g, &ctx, ui.layer_id());
             if s == GestureStep::Cancel {
                 inst.wheel.gesture = None;
                 inst.wheel.suppress = true;
