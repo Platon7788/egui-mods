@@ -1086,7 +1086,10 @@ fn chamfer_chip<A>(
     );
     let size_pt = (chip_font(sc.k) * pose.scale * 2.0).round() * 0.5;
     let ks = (sc.k, pose.scale);
-    let fan = matches!(sc.inp.view, crate::view::ViewKind::Fan(_));
+    let fan = matches!(
+        sc.inp.view,
+        crate::view::ViewKind::Fan(_) | crate::view::ViewKind::Wheel
+    );
     let parts = chamfer_parts(tc, sc.painter, st, ks, rect.height(), data, size_pt, fan);
     let pl = chamfer_place(rect, cut, u, &parts, size_pt);
     let fg = mul(ink.icon, a);
@@ -1318,15 +1321,38 @@ fn kid_badge_box(
 fn kid_quad<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     pose: Pose,
-    p: &geom::Poly,
+    shape: &geom::Poly,
     f: Flags,
-    cs: ChipState,
+    mut cs: ChipState,
     data: Option<&NodeData<'_, A>>,
 ) {
     if !pose.shown() {
         return;
     }
     let (st, tc, k) = (sc.st, sc.tc, sc.k);
+    // Плитка колеса: нарисованная — с зазором между соседями (боковые стороны
+    // клетки сдвинуты внутрь); подпись — сокращение по ширине плитки или
+    // только значок (R-W4). Ряд веера рисуется как есть.
+    let mut label_w = f32::INFINITY;
+    let drawn;
+    let p = if sc.inp.view == crate::view::ViewKind::Wheel {
+        let wd =
+            crate::arrange::wheel::WheelDims::new(super::wheel::wheel_k(sc.inp.square.width()));
+        drawn = super::poly::inset_sides(shape, 0.5 * wd.tile_gap * pose.scale).unwrap_or(*shape);
+        let label = cs.label.or(data.map(|d| d.label())).unwrap_or("");
+        let fit = geom::poly_inset(&drawn, 2.0).and_then(|inner| {
+            let ich = st.icon_size * pose.scale;
+            let size = super::FAN_KID_FONT * k;
+            super::wheel::fit_label(sc, &inner, drawn.centroid(), label, size, ich, k)
+        });
+        cs.stack = fit.map(|_| 0.0);
+        if let Some(w) = fit {
+            label_w = w + 1.0;
+        }
+        &drawn
+    } else {
+        shape
+    };
     let bg_a = pose.chip_alpha() * sc.fade;
     let a = bg_a * if f.dimmed { DIM } else { 1.0 };
     let ink = compose(
@@ -1416,7 +1442,7 @@ fn kid_quad<A>(
             size,
             None,
             col,
-            f32::INFINITY,
+            label_w,
         );
     }
     if let Some(b) = data.and_then(|d| d.badge()) {
@@ -1425,7 +1451,7 @@ fn kid_quad<A>(
             let label = cs.label.or(data.map(|d| d.label())).unwrap_or("");
             (
                 lc,
-                super::fan::text_w(tc, sc.painter, label, super::FAN_KID_FONT * k),
+                super::fan::text_w(tc, sc.painter, label, super::FAN_KID_FONT * k).min(label_w),
             )
         });
         if let Some((r, _)) = kid_badge_box(p, cs.hub, ic, ich, label, size, k) {

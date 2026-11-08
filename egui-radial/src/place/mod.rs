@@ -131,6 +131,17 @@ pub(crate) fn view_scale(d: f32, base: f32) -> ViewScale {
     }
 }
 
+/// Сторона квадрата прижима колеса при диаметре `d` (R-W3): со полосой плиток
+/// у `Tiles`, без неё у `Callouts` (выноски уходят от края сами).
+#[must_use]
+pub(crate) fn wheel_side(children: arrange::ChildrenStyle, d: f32) -> f32 {
+    let wd = arrange::wheel::WheelDims::new(view_scale(d, arrange::wheel::WHEEL_BASE).k);
+    match children {
+        arrange::ChildrenStyle::Callouts => wd.side_callouts(),
+        _ => wd.side(),
+    }
+}
+
 /// Квадрат диаметра `d` в области `area` по `align`. Не конечная сторона
 /// области (высота в вертикальном `ScrollArea`) заменяется диаметром.
 #[must_use]
@@ -862,7 +873,9 @@ pub(crate) fn panel<A: Clone>(
     }
     // Приведение к составу (и автопереход фильтра) — без команд; кадр о
     // нём решает `wake` в конце по эффективным состояниям.
-    inst.engine.set_kids_clamp(fan.then_some(chip_bounds));
+    // Дети веера и выноски колеса — во всей области, а не в квадрате вида.
+    inst.engine
+        .set_kids_clamp((fan || wheel).then_some(chip_bounds));
     let _ = inst
         .engine
         .run(arr, &params, radial, state, &fin, &[], &mut out.events);

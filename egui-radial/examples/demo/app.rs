@@ -11,9 +11,9 @@ use egui::{
     Panel, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Anchors, Class, Corner, Fan, FanChildren, HexField, HexOrbit, Host, Labels, Orbit,
-    Pinning, Placement, Radial, RadialEvent, RadialId, RadialOutput, RadialState, RadialStyle,
-    Selection, Size,
+    Anchor, Anchors, ChildrenStyle, Class, Corner, Fan, FanChildren, HexField, HexOrbit, Host,
+    Labels, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId, RadialOutput, RadialState,
+    RadialStyle, Selection, Size, Wheel,
 };
 
 use crate::model::{Act, Camera, Mode, Model};
@@ -32,6 +32,7 @@ enum Tab {
     HexOrbit,
     HexField,
     Fan,
+    Wheel,
     Hud,
     Popup,
     Dock,
@@ -87,6 +88,7 @@ impl Tab {
             Self::HexOrbit => "Орбита из сот",
             Self::HexField => "Сотовое поле",
             Self::Fan => "Веер",
+            Self::Wheel => "Колесо",
             Self::Hud => "HUD над радаром",
             Self::Popup => "Попап по Ctrl+Space",
             Self::Dock => "Узкая док-панель",
@@ -161,6 +163,15 @@ pub struct App {
     fan_class: Class,
     /// Фокус клавиатуры вееру в первом кадре (`RADIAL_DEMO_FAN_FOCUS=1`).
     fan_focus: bool,
+    /// Колесо: состояние, дети (`RADIAL_DEMO_WHEEL=tiles|callouts`), открыто ли и
+    /// где (`RADIAL_DEMO_WHEEL_AT=x,y` — открыть сразу в этой точке окна),
+    /// больше детей (`RADIAL_DEMO_WHEEL_MANY=1`), класс.
+    wheel_state: RadialState,
+    wheel_children: ChildrenStyle,
+    wheel_open: bool,
+    wheel_at: Pos2,
+    wheel_many: bool,
+    wheel_class: Class,
     /// HUD автобоя видом «орбита из сот» (`RADIAL_DEMO_HUD_HEX=1`).
     hud_hex: bool,
     /// HUD веера над радаром вместо автобоя (`RADIAL_DEMO_FAN_HUD=1`):
@@ -343,6 +354,7 @@ impl App {
                 Some("hexorbit") => Tab::HexOrbit,
                 Some("hexfield") => Tab::HexField,
                 Some("fan") => Tab::Fan,
+                Some("wheel") => Tab::Wheel,
                 Some("popup") => Tab::Popup,
                 Some("dock") => Tab::Dock,
                 Some("host") => Tab::Host,
@@ -398,6 +410,15 @@ impl App {
             ),
             fan_class: Class::Full,
             fan_focus: flag("RADIAL_DEMO_FAN_FOCUS"),
+            wheel_state: RadialState::default(),
+            wheel_children: match env("RADIAL_DEMO_WHEEL").as_deref() {
+                Some("callouts") => ChildrenStyle::Callouts,
+                _ => ChildrenStyle::Tiles,
+            },
+            wheel_open: pair("RADIAL_DEMO_WHEEL_AT").is_some(),
+            wheel_at: pair("RADIAL_DEMO_WHEEL_AT").map_or(pos2(500.0, 360.0), |v| pos2(v.x, v.y)),
+            wheel_many: flag("RADIAL_DEMO_WHEEL_MANY"),
+            wheel_class: Class::Full,
             hex_slots: flag("RADIAL_DEMO_SLOTS")
                 || perf.as_ref().is_some_and(Perf::wants_field_pan),
             hex_capacity: num("RADIAL_DEMO_HEX_CAPACITY", 12.0).clamp(1.0, 12.0) as usize,
@@ -512,6 +533,7 @@ impl App {
             Tab::HexOrbit => self.hexorbit_tab(ui),
             Tab::HexField => self.hexfield_tab(ui),
             Tab::Fan => self.fan_tab(ui),
+            Tab::Wheel => self.wheel_tab(ui),
             Tab::Hud => self.radar(ui),
             Tab::Popup => popup_help(ui),
             Tab::Dock => self.dock_tab(ui),
@@ -777,11 +799,20 @@ impl App {
                 });
                 ui.end_row();
 
+                ui.label("Дети колеса");
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.wheel_children, ChildrenStyle::Tiles, "Плитки");
+                    ui.radio_value(&mut self.wheel_children, ChildrenStyle::Callouts, "Выноски");
+                    ui.checkbox(&mut self.wheel_many, "7 детей");
+                });
+                ui.end_row();
+
                 ui.label("Размер");
                 let class = match self.tab {
                     Tab::HexOrbit => self.hex_class,
                     Tab::HexField => self.field_class,
                     Tab::Fan => self.fan_class,
+                    Tab::Wheel => self.wheel_class,
                     _ => self.nav_class,
                 };
                 ui.add(
@@ -856,6 +887,7 @@ impl App {
                 self.hex_state = RadialState::default();
                 self.field_state = RadialState::default();
                 self.fan_state = RadialState::default();
+                self.wheel_state = RadialState::default();
                 self.fan_hud_state = RadialState::default();
                 self.model = Model::new();
                 self.log.clear();
@@ -931,6 +963,7 @@ impl App {
                 Tab::HexOrbit,
                 Tab::HexField,
                 Tab::Fan,
+                Tab::Wheel,
                 Tab::Hud,
                 Tab::Popup,
                 Tab::Dock,
@@ -1161,6 +1194,78 @@ impl App {
         self.fan_class = out.class;
         self.trace_hex("веер", &radial, &out, Vec2::ZERO);
         self.log_events("веер", &radial, &out.events);
+        for e in &out.events {
+            if let RadialEvent::Action(a) = e {
+                self.last_action = Some(*a);
+            }
+        }
+    }
+
+    /// Колесо над «миром» вкладки: правая кнопка по миру открывает палитру-
+    /// колесо у указателя нажатием (`show_popup`), смах к сектору или плитке и
+    /// отпускание выбирают без второго клика; отпускание без сдвига оставляет
+    /// колесо открытым (режим «щелчком»). Клик мира игнорируется, пока
+    /// `pointer_over` (R-W9).
+    fn wheel_tab(&mut self, ui: &mut Ui) {
+        let radial = self.model.fan(self.wheel_many);
+        let action = self.last_action.map_or("—", Act::name);
+        ui.label(format!(
+            "Правая кнопка по миру — открыть колесо; смах и отпускание — выбор. \
+             Последнее действие: {action} · класс: {:?} · дети: {:?}",
+            self.wheel_class, self.wheel_children
+        ));
+        let rect = ui.available_rect_before_wrap();
+        let world = ui.allocate_rect(rect, Sense::click_and_drag());
+        let p = ui.painter();
+        p.rect(
+            rect,
+            CornerRadius::same(6),
+            ui.visuals().extreme_bg_color,
+            Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
+            StrokeKind::Inside,
+        );
+        let ctx = ui.ctx().clone();
+        let press = ctx.input(|i| {
+            i.pointer
+                .button_pressed(egui::PointerButton::Secondary)
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        if let Some(at) = press.filter(|a| rect.contains(*a))
+            && !self.wheel_open
+        {
+            self.wheel_at = at;
+            self.wheel_open = true;
+        }
+        let out = Wheel::new("wheel")
+            .style(self.style())
+            .size(Size::Fit {
+                min: 160.0,
+                max: self.size_pt,
+            })
+            .children(self.wheel_children)
+            .labels(self.labels)
+            .filter(&self.query)
+            .animate(self.animate)
+            .animation_speed(self.speed())
+            .shortcuts(self.shortcuts)
+            .show_popup(
+                &ctx,
+                self.wheel_at,
+                self.wheel_open,
+                &radial,
+                &mut self.wheel_state,
+            );
+        self.wheel_class = out.class;
+        if out.events.iter().any(|e| matches!(e, RadialEvent::Closed)) {
+            self.wheel_open = false;
+        }
+        // R-W9: клик мира в кадре жеста без сдвига — не клик мира.
+        if world.clicked() && !out.pointer_over && !self.wheel_open {
+            self.push_log("мир", "клик мира".to_owned(), None);
+        }
+        self.trace_hex("колесо", &radial, &out, Vec2::ZERO);
+        self.log_events("колесо", &radial, &out.events);
         for e in &out.events {
             if let RadialEvent::Action(a) = e {
                 self.last_action = Some(*a);

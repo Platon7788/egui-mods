@@ -329,13 +329,19 @@ impl Quadrant {
     }
 }
 
-/// Вид детей колеса (R-W5): плитки над сектором или выноски сбоку. Публичным
-/// становится с видом `Wheel` (Task 16); остальные виды не читают.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ChildrenStyle {
+/// Дети раскрытого сектора колеса ([`crate::Wheel::children`], R-W5):
+/// выбор постоянный (без автоматики) — место детей у жеста не должно
+/// прыгать, это мышечная память.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum ChildrenStyle {
+    /// Плитки — четырёхугольники над сектором в полосе за колесом (клин
+    /// растёт с числом детей). Умолчание.
     #[default]
     Tiles,
-    #[cfg_attr(not(test), expect(dead_code, reason = "колесо — этап 4"))]
+    /// Выноски — столбец скошенных плашек сбоку колеса с полными
+    /// подписями и прямой линией-указателем.
     Callouts,
 }
 

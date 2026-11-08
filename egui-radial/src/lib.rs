@@ -4,10 +4,11 @@
 //! `smallvec`, о других крейтах репозитория (в том числе `egui-nav`) не знает.
 //! Мост к темам — фича `radial` в `egui-theme-kit`.
 //!
-//! Состояние: этапы 1-3 готовы — вид [`Orbit`], соты [`HexOrbit`] и
-//! [`HexField`] (лупа, параллакс, тяга, слоты), веер [`Fan`] с общим движком и
-//! четырьмя размещениями; раскладки опубликованы расширением [`arrange`]
-//! (рисовать свою пока нельзя); колесо (этап 4) впереди.
+//! Состояние: виды [`Orbit`], соты [`HexOrbit`] и [`HexField`] (лупа,
+//! параллакс, тяга, слоты), веер [`Fan`] и колесо [`Wheel`] (этап 4 в
+//! работе: вид и жест готовы) с общим движком и четырьмя размещениями;
+//! раскладки опубликованы расширением [`arrange`] (рисовать свою пока
+//! нельзя).
 //! Есть [`style::RadialStyle`], модель
 //! данных [`model`], состояние [`state::RadialState`], события
 //! [`RadialEvent`] и выход [`RadialOutput`], ядро движка и ввод указателя;
@@ -37,6 +38,7 @@ mod present;
 pub mod state;
 pub mod style;
 mod view;
+mod wheel;
 
 pub use engine::events::{RadialEvent, RadialOutput};
 pub use fan::{Corner, Fan, FanChildren};
@@ -53,6 +55,7 @@ pub use place::pin;
 pub use place::pin::{Anchor, Anchors, Host, Pinning, Placement};
 pub use state::RadialState;
 pub use style::RadialStyle;
+pub use wheel::{ChildrenStyle, Wheel};
 
 // Примеры README и docs/RADIAL-INTEGRATION.md проверяются компиляцией
 // (`cargo test --doc`); в обычную сборку и в документацию не попадают.

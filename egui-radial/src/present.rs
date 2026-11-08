@@ -53,6 +53,8 @@ pub(crate) const MAX_EXITS: usize = 64;
 /// Ступенька вылета сот поля — доля ступеньки узлов (макет `V.field`: 14 мс
 /// на клетку при 40 мс у орбиты).
 const FIELD_STAGGER_K: f32 = 14.0 / 40.0;
+/// Колесо — восемь секторов, ступенька короче (макет v3: 22 мс против 40, спека §5.2).
+const WHEEL_STAGGER_K: f32 = 22.0 / 40.0;
 /// Начальный масштаб вылетающего узла / чипа.
 pub(crate) const NODE_SCALE0: f32 = 0.2;
 pub(crate) const CHIP_SCALE0: f32 = 0.4;
@@ -178,10 +180,10 @@ pub(crate) fn timing(
     let a = st.anim_secs;
     // Поле сот — до 37 сот: ступенька короче (макет: 14 мс против 35–40).
     let stagger = st.stagger_ms
-        * if inp.view == ViewKind::HexField {
-            FIELD_STAGGER_K
-        } else {
-            1.0
+        * match inp.view {
+            ViewKind::HexField => FIELD_STAGGER_K,
+            ViewKind::Wheel => WHEEL_STAGGER_K,
+            _ => 1.0,
         };
     let node_span = a + stagger * 0.001 * n.saturating_sub(1) as f32;
     let ring_secs = a * RING_K;

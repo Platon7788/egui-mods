@@ -4,19 +4,20 @@ Circular and honeycomb panels for [egui](https://github.com/emilk/egui): a ring
 of round nodes around a hub, a HUD that floats over a live world without
 stealing its input, a popup palette at the pointer.
 
-Stages 1 to 3 deliver **`Orbit`** (the ring layout), the honeycomb views
-**`HexOrbit`** and **`HexField`**, and the **`Fan`** (faceted cells fanned out
-of a corner hub), all with the same four placements. The planned next stage
-reuses the same engine, model, input and accessibility code:
+Stages 1 to 4 deliver **`Orbit`** (the ring layout), the honeycomb views
+**`HexOrbit`** and **`HexField`**, the **`Fan`** (faceted cells fanned out
+of a corner hub) and the **`Wheel`** (an octagonal pie menu with a swipe
+gesture), all with the same four placements and the same engine, model, input
+and accessibility code:
 
 | Stage | View | State |
 |-------|------|-------|
 | 1 | `Orbit` (ring of nodes around a hub) | done |
 | 2 | `HexOrbit` / `HexField` (honeycomb ring and pannable field) | done |
 | 3 | `Fan` (faceted cells fanned out of a corner hub) | done: built, accepted in a real window and reviewed; the `Arrangement` trait is public (see [Arrangement extension](#arrangement-extension)) |
-| 4 | `Wheel` (pie menu with a swipe gesture) | planned, not started |
+| 4 | `Wheel` (octagonal pie menu with a swipe gesture) | in progress: the view, the keyboard and the swipe gesture are built (see [Wheel view](#wheel-view-wheel)); idle/pass-through tables, review and acceptance are open |
 
-Open work: stage 4 (`Wheel`).
+Open work: the rest of stage 4 (`Wheel` tables, review, acceptance).
 
 The crate is self-contained: it depends only on `egui`, `egui-mods-core` and
 `smallvec`. It is **independent of `egui-nav`** (no dependency in either
@@ -448,6 +449,88 @@ as for the other views: `Full` from `k` 0.75, `Compact` below it; for `k` below
 0.5 the class is at most `Tiny` (children as a list) and the smallest square
 is `Hub`. The demo has a `fan` tab with every corner, both children modes,
 HUD, pinning, hub drag and popup (see the variable list below).
+
+## Wheel view: `Wheel`
+
+A fourth view over the same engine, model, state, output, size classes, focus,
+AccessKit and the four placements. It has **the same core builders as `Orbit`**
+and one of its own:
+
+| Builder | Values | Default |
+|---|---|---|
+| `Wheel::children(ChildrenStyle)` | `Tiles` (quadrilaterals over the sector, in a band outside the wheel), `Callouts` (a column of bevelled plates at the side with a straight pointer line) | `Tiles` |
+
+The setting is permanent, with no automatic switching: for a gesture the place
+of the children must not change in the middle of an interaction. Captions use
+`Labels` (`Auto` by default). `Wheel::new(id)` has capacity 8 (clamped to 8;
+with pages position 7 is "More").
+
+```rust
+use egui_radial::{ChildrenStyle, Node, Radial, RadialState, Wheel};
+
+# fn f(ctx: &egui::Context, at: egui::Pos2, open: bool, state: &mut RadialState) {
+let radial: Radial<'_, u8> = Radial::new()
+    .node(Node::new("Select", 1).id("select"))
+    .node(Node::new("Brush", 2).id("brush"));
+
+// "Open by an application command" is `show_popup`: `at` is the centre of the
+// wheel (the square is clamped to the window), the frame in which `open`
+// turns true is the moment of opening.
+let out = Wheel::new("tools")
+    .children(ChildrenStyle::Tiles)
+    .show_popup(ctx, at, open, &radial, state);
+# let _ = out;
+# }
+```
+
+**Geometry.** Eight sectors of 45 degrees, position 0 on top, clockwise. A
+sector is a plain quadrilateral between two regular octagons (apothems 58 and
+132 at scale 1), its sides lie on the rays at +-22.5 degrees and are pulled in
+by half the gap (4 px, 3 px in a small window), the hit area is the whole cell
+(no dead gaps). The centre is a regular octagon with a card for the name and
+the hint of the target under the pointer; in a popup it shows a cross when
+nothing is hovered. Tiles are quadrilaterals of a wedge that grows with the
+number of children (41.8 to 86.8 degrees); a caption is an icon plus an
+abbreviation of at least three letters, otherwise only the icon. Callouts are
+rectangular plates with a small 3 px cut. No arcs and no circles; states are a
+colour change inside the shape plus a 1 px inner outline; progress runs along
+the perimeter. The square of the wheel is 364 pt at scale 1 (with the tile
+band; callouts reserve room for a column on each side) and shrinks with the
+area; below scale 0.6 the class is `Hub` (a lone centre).
+
+**Hot sector.** The children of the sector under the pointer (or in the roving
+focus) are shown. `RadialState::open` is not written and there is no
+`Opened` event: hovering must not spam events. The hot sector holds while the
+pointer is within 222 pt of the centre (hysteresis).
+
+**Keyboard.** Digits `1`-`8` pick a sector, left / right walk the ring, up
+goes into the children and on to the next child, down goes back, Enter and
+Space pick, Esc leaves the children and then closes a popup.
+
+**The swipe gesture.** When the application opens the wheel by a *press* and
+the button is still down in the opening frame (`show_popup` with `open` rising
+in that frame), the gesture "press, swipe, release" starts: the wheel takes
+over the drag (`Context::set_dragged_id`, so the world under it does not pan),
+input becomes passive (egui hover is not used, the target is chosen by angle
+and radius; a swipe past the rim picks a child without an upper radius limit)
+and the highlight shows exactly what the release will pick. Release after a
+movement longer than 50 pt over a target picks it (`Action` of the node or
+child, and `Closed` for a popup by `close_on_action`); release without movement
+leaves the wheel open in the *click mode* (hover, click, digits, arrows);
+release over the centre after a swipe cancels the gesture (a popup gets
+`Closed`). Esc, a lost window focus and the pointer leaving the window cancel
+the gesture without an action. A press on a sector, tile or the centre followed
+by a drag starts the same gesture in click mode. A node with
+`hold_to_confirm` is not fired by a release.
+
+**The world click after a still release (R-W9).** egui decides a click before
+the wheel's code runs and the crate cannot change it: if the application opened
+the wheel with a press on its canvas and the button is released **without a
+move** (not farther than egui's `max_click_dist`, 6 pt), the canvas receives
+`clicked()` of that button. The world must handle input after the UI and ignore
+the click while `RadialOutput::pointer_over` is true (it is also true in the
+frame of the gesture's release). A move beyond `max_click_dist` gives the
+world no click.
 
 ## Arrangement extension
 

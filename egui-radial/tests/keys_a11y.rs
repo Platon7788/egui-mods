@@ -1065,3 +1065,262 @@ mod hex {
         assert_eq!(s.take(), [RadialEvent::SlotRequested(36)]);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Колесо (Task 15–16, R-W8): клавиатура и AccessKit через публичный `Wheel`.
+
+/// Шесть действий `0..5` (`n1` — контейнер «Набор» с `kids` детьми, действия
+/// детей `100 + j`).
+fn wheel_model(kids: usize) -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    for i in 0..6u32 {
+        if i == 1 {
+            let mut n = Node::container("Набор").id(("w", i));
+            for j in 0..kids as u32 {
+                n = n.child(Child::new(format!("Дитя {j}"), 100 + j).id(("wk", j)));
+            }
+            r.push(n);
+        } else {
+            r.push(Node::new(format!("Сектор {i}"), i).id(("w", i)));
+        }
+    }
+    r
+}
+
+struct WScene {
+    rig: Rig,
+    state: RefCell<RadialState>,
+    kids: usize,
+    children: egui_radial::ChildrenStyle,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    focused: Cell<bool>,
+}
+
+impl WScene {
+    fn new(rig: Rig, kids: usize, children: egui_radial::ChildrenStyle) -> Self {
+        Self {
+            kids,
+            children,
+            rig: rig.sync_modifiers(ModifierSync::FromKeys).warmed_up(),
+            state: RefCell::default(),
+            events: RefCell::default(),
+            focused: Cell::new(false),
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        ui.put(
+            Rect::from_center_size(Pos2::new(25.0, 300.0), Vec2::splat(30.0)),
+            Button::new("До"),
+        );
+        let out = egui_radial::Wheel::new("wheelkeys")
+            .style(style())
+            .size(Size::Fixed(600.0))
+            .children(self.children)
+            .show_in(
+                ui,
+                Rect::from_center_size(C, Vec2::splat(600.0)),
+                &wheel_model(self.kids),
+                &mut self.state.borrow_mut(),
+            );
+        self.events.borrow_mut().extend(out.events);
+        self.focused.set(out.focused);
+    }
+
+    fn frame(&self, events: Vec<Event>) -> FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    /// Клавиша и кадр на последствия (горячий сектор уходит в кадр ниже).
+    fn key(&self, k: Key) {
+        self.frame(ev::key(k, M));
+        self.frame(vec![]);
+    }
+
+    fn tab_to_hub(&self) {
+        self.frame(vec![]);
+        self.frame(ev::key(Key::Tab, M));
+        self.frame(vec![]);
+        self.frame(ev::key(Key::Tab, M));
+        self.frame(vec![]);
+        assert!(self.focused.get(), "хаб получил фокус по Tab");
+        self.events.borrow_mut().clear();
+    }
+
+    fn actions(&self) -> Vec<u32> {
+        actions(&std::mem::take(&mut *self.events.borrow_mut()))
+    }
+
+    /// Клавиши, затем Enter: действие roving-цели.
+    fn walk(&self, keys: &[Key]) -> Vec<u32> {
+        for &k in keys {
+            self.key(k);
+        }
+        self.key(Key::Enter);
+        self.actions()
+    }
+}
+
+/// W5: цифры, стрелки по кругу, ↑ в детей, ↑ дальше, ↓ назад, ↓ из детей,
+/// Enter — событие ребёнка, Esc — из детей, затем фокус миру.
+#[test]
+fn wheel_keys_digits_arrows_into_kids() {
+    use Key::{
+        ArrowDown as D, ArrowLeft as L, ArrowRight as R, ArrowUp as U, Escape as Esc, Home as H,
+        Num3, Num9,
+    };
+    let s = WScene::new(
+        Rig::new([600.0, 600.0]),
+        3,
+        egui_radial::ChildrenStyle::Tiles,
+    );
+    s.tab_to_hub();
+    // `3` — действие узла 2; места 9 нет — ничего.
+    s.key(Num3);
+    assert_eq!(s.actions(), [2]);
+    s.key(Num9);
+    assert!(s.actions().is_empty());
+    // ←/→ по кругу, включая переход через край.
+    assert_eq!(s.walk(&[R]), [3]);
+    assert_eq!(s.walk(&[H, L]), [5], "← от первого — к последнему");
+    assert_eq!(s.walk(&[R]), [0], "→ от последнего — к первому");
+    // ↑ с контейнера (он горячий вслед за roving) — в детей.
+    s.key(R);
+    s.key(U);
+    assert_eq!(s.walk(&[]), [100], "Enter — действие первого ребёнка");
+    assert_eq!(s.walk(&[U]), [101]);
+    assert_eq!(s.walk(&[U]), [102]);
+    assert_eq!(s.walk(&[U]), [102], "с последнего ↑ — остаёмся");
+    assert_eq!(s.walk(&[D]), [101]);
+    assert_eq!(s.walk(&[D]), [100]);
+    // ↓ с первого — к сектору: Enter на контейнере действия не даёт.
+    s.key(D);
+    s.key(Key::Enter);
+    assert!(s.actions().is_empty(), "после ↓ roving — сектор");
+    // Esc из детей — к сектору, затем Esc отдаёт фокус миру.
+    s.key(U);
+    s.key(Esc);
+    assert!(s.focused.get(), "первый Esc — только из детей");
+    s.key(Esc);
+    s.frame(vec![]);
+    assert!(!s.focused.get(), "второй Esc отдаёт фокус миру");
+}
+
+/// Дети 10: 6 и «ещё…»; Enter на «ещё…» — следующая страница детей.
+#[test]
+fn wheel_more_tile_pages_kids() {
+    use Key::{ArrowRight as R, ArrowUp as U, Home as H};
+    let s = WScene::new(
+        Rig::new([600.0, 600.0]),
+        10,
+        egui_radial::ChildrenStyle::Tiles,
+    );
+    s.tab_to_hub();
+    s.key(H);
+    s.key(R);
+    s.key(U);
+    for _ in 0..6 {
+        s.key(U);
+    }
+    s.key(Key::Enter);
+    assert!(s.actions().is_empty(), "«ещё…» — не действие");
+    s.key(H);
+    s.key(Key::Enter);
+    assert_eq!(s.actions(), [106], "вторая страница: первый — седьмой");
+}
+
+/// AccessKit: дети — кнопки во вложенной группе под сектором; «ещё…» —
+/// кнопка «Ещё (стр. 1 из 2)».
+#[test]
+fn wheel_tiles_and_callouts_a11y() {
+    for children in [
+        egui_radial::ChildrenStyle::Tiles,
+        egui_radial::ChildrenStyle::Callouts,
+    ] {
+        let s = WScene::new(Rig::new([600.0, 600.0]).with_accesskit(), 10, children);
+        s.tab_to_hub();
+        s.key(Key::Home);
+        s.key(Key::ArrowRight);
+        let out = s.frame(vec![]);
+        let update = out.accesskit_update().expect("AccessKit включён");
+        let nodes: HashMap<NodeId, &accesskit::Node> =
+            update.nodes.iter().map(|(id, n)| (*id, n)).collect();
+        let by_label = |l: &str| {
+            nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(l))
+                .map(|(id, n)| (*id, *n))
+                .unwrap_or_else(|| panic!("{children:?}: нет узла «{l}»"))
+        };
+        let (sector, _) = by_label("Набор");
+        for l in ["Дитя 0", "Дитя 5"] {
+            let (id, n) = by_label(l);
+            assert_eq!(n.role(), Role::Button, "{l}");
+            let parent_of = |c: NodeId| {
+                nodes
+                    .iter()
+                    .find(|(_, p)| p.children().contains(&c))
+                    .map(|(pid, p)| (*pid, p.role()))
+            };
+            let (group, role) = parent_of(id).expect("родитель ребёнка");
+            assert_eq!(role, Role::Group, "{children:?}: {l}");
+            assert_eq!(
+                parent_of(group).map(|(p, _)| p),
+                Some(sector),
+                "{children:?}: родитель группы {l} — сектор"
+            );
+        }
+        let (_, more) = by_label("Ещё (стр. 1 из 2)");
+        assert_eq!(more.role(), Role::Button);
+    }
+}
+
+/// Esc у popup-колеса: первый — из детей, второй — `Closed`.
+#[test]
+fn wheel_popup_escape_out_of_kids_then_closed() {
+    let rig = Rig::new([600.0, 600.0])
+        .sync_modifiers(ModifierSync::FromKeys)
+        .warmed_up();
+    let state = RefCell::<RadialState>::default();
+    let events = RefCell::<Vec<RadialEvent<u32>>>::default();
+    let open = Cell::new(true);
+    let mut f = |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let out = egui_radial::Wheel::new("popup-keys")
+            .style(style())
+            .animate(false)
+            .show_popup(
+                &ctx,
+                C,
+                open.get(),
+                &wheel_model(3),
+                &mut state.borrow_mut(),
+            );
+        if out.events.iter().any(|e| matches!(e, RadialEvent::Closed)) {
+            open.set(false);
+        }
+        events.borrow_mut().extend(out.events);
+    };
+    for _ in 0..5 {
+        rig.frame(vec![], &mut f);
+    }
+    let closed = |e: &RefCell<Vec<RadialEvent<u32>>>| {
+        e.borrow()
+            .iter()
+            .filter(|e| matches!(e, RadialEvent::Closed))
+            .count()
+    };
+    // Фокус у popup — на хабе; → сектор 0, → «Набор», ↑ — в детей.
+    for k in [Key::ArrowRight, Key::ArrowRight, Key::ArrowUp] {
+        rig.frame(ev::key(k, M), &mut f);
+        rig.frame(vec![], &mut f);
+    }
+    events.borrow_mut().clear();
+    rig.frame(ev::key(Key::Escape, M), &mut f);
+    rig.frame(vec![], &mut f);
+    assert_eq!(closed(&events), 0, "первый Esc — только из детей");
+    rig.frame(ev::key(Key::Escape, M), &mut f);
+    rig.frame(vec![], &mut f);
+    assert_eq!(closed(&events), 1, "второй Esc закрывает popup");
+    assert!(!open.get());
+}

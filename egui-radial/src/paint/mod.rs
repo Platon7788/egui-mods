@@ -48,6 +48,7 @@ mod hex;
 pub(crate) mod poly;
 mod status;
 mod text;
+mod wheel;
 
 pub(crate) use fan::FAN_LABEL_FONT as FAN_KID_FONT;
 
@@ -143,6 +144,8 @@ pub(crate) struct PaintMemory {
     fade: Vec<std::sync::Arc<egui::epaint::Mesh>>,
     /// Веер: путь тесселятора и пул мешей (R15).
     fan: fan::FanPaint,
+    /// Колесо: путь тесселятора и пул мешей.
+    wheel: wheel::WheelPaint,
 }
 
 /// Вход рисования.
@@ -621,9 +624,13 @@ pub(crate) fn paint<A>(
         center: inp.square.center(),
         // Веер — свой масштаб текстов и значков (`s`, макет: кегли не
         // мельчают с подгонкой `k`).
-        k: inp
-            .fan
-            .map_or_else(|| scale_of(inp.square.width()), |f| f.d.s),
+        k: if inp.view == ViewKind::Wheel {
+            // Колесо — свой масштаб `k` (не мельче 0,6: кегли читаются).
+            wheel::wheel_k(inp.square.width()).max(0.6)
+        } else {
+            inp.fan
+                .map_or_else(|| scale_of(inp.square.width()), |f| f.d.s)
+        },
         fade: if inp.enabled { 1.0 } else { PANEL_DISABLED },
         arcs: &arcs,
     };
@@ -644,8 +651,9 @@ pub(crate) fn paint<A>(
         }
         ViewKind::Orbit => {}
         ViewKind::Fan(_) => fan::paint_fan(ctx, &sc, engine, &mut mem.live, &mut mem.fan, lt, t),
-        // Колесо рисует Task 16.
-        ViewKind::Wheel => {}
+        ViewKind::Wheel => {
+            wheel::paint_wheel(ctx, &sc, engine, &mut mem.live, &mut mem.wheel, lt, t);
+        }
     }
     if let Shape::Circle { c, r } = engine.decor().hub
         && inp.view == ViewKind::Orbit
@@ -678,12 +686,19 @@ pub(crate) fn paint<A>(
                 let ksc = Scene { st: &kst, ..sc };
                 chip::paint_chips(ctx, &ksc, engine, &mut mem.live, lt);
             }
+            (None, _) if inp.view == ViewKind::Wheel => {
+                // Дети колеса — значки 14, не значки секторов.
+                let mut kst = sc.st.clone();
+                kst.icon_size = wheel::WHEEL_KID_ICON * sc.k;
+                let ksc = Scene { st: &kst, ..sc };
+                chip::paint_chips(ctx, &ksc, engine, &mut mem.live, lt);
+            }
             (None, _) => chip::paint_chips(ctx, &sc, engine, &mut mem.live, lt),
         }
         // У `HexOrbit` строки состояния нет: название и подсказка — в
         // карточке хаба (R2).
         // У веера — карточка в выемке или своя строка (`fan::paint_fan`).
-        let fan_view = matches!(inp.view, ViewKind::Fan(_));
+        let fan_view = matches!(inp.view, ViewKind::Fan(_) | ViewKind::Wheel);
         if !sc.frame.collapsed && t.expand > 0.0 && !hexorbit && !fan_view {
             // Список — в своём слое, строку состояния он не закрывает.
             let chips = if engine.list().is_some() {

@@ -225,7 +225,13 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
     // Занятое: свёрнутая — только хаб раскладки вида (круг `Orbit`,
     // карточка `HexOrbit` 1,75·S; спека §6: остальное свободно).
     let hub_fd = hub_footprint(kind, &scaled, d);
-    let fd = if collapsed { hub_fd } else { d };
+    // Занятое раскрытой панелью: у колеса — его квадрат (R-W3), иначе `d`.
+    let open_d = if kind == ViewKind::Wheel {
+        super::wheel_side(v.opts().children, d)
+    } else {
+        d
+    };
+    let fd = if collapsed { hub_fd } else { open_d };
     // Мусор в сохранённом положении (не конечные числа) — к начальному;
     // движок сделает то же в `clamp_to`, но центр нужен до него.
     if state.placement.is_some_and(|p| !p.is_finite()) {
@@ -301,7 +307,7 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         rest_for(&occ_for(fd))
     } else {
         let e = egui::emath::easing::cubic_in_out(g);
-        let (a, b) = (rest_for(&occ_for(hub_fd)), rest_for(&occ_for(d)));
+        let (a, b) = (rest_for(&occ_for(hub_fd)), rest_for(&occ_for(open_d)));
         (a.0.lerp(b.0, e), b.1)
     };
     let occ = occ_for(fd);

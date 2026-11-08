@@ -196,6 +196,27 @@ pub(crate) fn fill_part(
     emit(mesh, part, &q[..n], mask, color);
 }
 
+/// Четырёхугольник `p` с двумя боковыми сторонами (не параллельной парой
+/// хорд — сектор и плитка колеса) сдвинутыми внутрь на `d`: зазор между
+/// соседями по лучам постоянен, хорды остаются на месте. Не четырёхугольник,
+/// вырождение или не конечное `d` — `None`.
+pub(crate) fn inset_sides(p: &Poly, d: f32) -> Option<Poly> {
+    let pts = p.points();
+    if pts.len() != 4 || !d.is_finite() {
+        return None;
+    }
+    let dir = |i: usize| (pts[(i + 1) % 4] - pts[i]).normalized();
+    let par = |i: usize| cross(dir(i), dir((i + 2) % 4)).abs();
+    // Хорды — пара ближе к параллельной; боковые — другая.
+    let sides: u32 = if par(0) <= par(1) { 0b1010 } else { 0b0101 };
+    let mut q = [Pos2::ZERO; MAX];
+    inner_poly(pts, sides, d.max(0.0), &mut q);
+    if q[..4].iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    Poly::new(&q[..4])
+}
+
 /// Контур ширины `width` цвета `color` целиком внутри выпуклой формы `pts`:
 /// внешний край растушёвки — край формы (α = 0), полоса — `width` внутри.
 pub(crate) fn outline_inside(

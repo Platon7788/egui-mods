@@ -668,9 +668,9 @@ fn paint_cells<A>(
 /// Линия-указатель плашек: два прямых отрезка от кромки ячейки к столбцу,
 /// цвет `line`, у наведённой (сфокусированной) плашки — `fg_dim`; гаснет с
 /// плашкой, к которой ведёт.
-fn paint_leader<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine) {
+pub(super) fn paint_leader<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine) {
     let deco = engine.child_deco();
-    if deco.mode != ChildMode::Plates || engine.list().is_some() {
+    if !matches!(deco.mode, ChildMode::Plates | ChildMode::Callouts) || engine.list().is_some() {
         return;
     }
     let Some((pts, li)) = deco.leader else {

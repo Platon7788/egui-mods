@@ -23,8 +23,6 @@
 //! Числа — таблица «Параметры» плана (константы ниже, pt при `k = 1`);
 //! масштаб — от базы [`WHEEL_BASE`] (R-F3, R-W3).
 
-#![cfg_attr(not(test), expect(dead_code, reason = "колесо — Task 15–16"))]
-
 use egui::{Align2, Pos2, Rect, Vec2, pos2, vec2};
 use egui_mods_core::sanitize::{finite_or, non_negative_or};
 
@@ -44,7 +42,7 @@ pub(crate) const WHEEL_R0: f32 = 58.0;
 /// Апофема внешнего восьмиугольника.
 pub(crate) const WHEEL_R1: f32 = 132.0;
 /// Апофема центра-хаба.
-pub(crate) const WHEEL_HUB_R: f32 = WHEEL_R0 - 6.0;
+pub(crate) const WHEEL_HUB_R: f32 = WHEEL_R0 - WHEEL_GAP;
 /// Зазор между секторами и плитками, pt (не масштабируется)…
 pub(crate) const WHEEL_GAP: f32 = 4.0;
 /// …и в малом окне (`k <` [`WHEEL_GAP_K`]).
@@ -84,8 +82,10 @@ pub(crate) const WHEEL_SWITCH_R: f32 = WHEEL_R1 + 14.0;
 pub(crate) const WHEEL_HYST_R: f32 = WHEEL_R1 + 90.0;
 /// Порог смещения жеста (W1).
 pub(crate) const WHEEL_GESTURE_MIN: f32 = WHEEL_R0 - 8.0;
-/// Колесо в `Callouts` без полосы плиток: поле за `R1` (R-W3).
-const CALL_EXTENT: f32 = WHEEL_R1 + 18.0;
+/// Колесо в `Callouts` без полосы плиток: за `R1` — отступ выноски и её
+/// наименьшая ширина (R-W3, уточнение приёмки Task 16: у края окна столбец
+/// иначе сужался бы до пустоты и выходил за рамку).
+const CALL_EXTENT: f32 = WHEEL_R1 + CALL_OFFSET + CALL_MIN_ROOM;
 /// Допуск «почти горизонтально» у столбца выносок (косинус сектора).
 const SIDE_COS: f32 = 0.2;
 /// Малость для знаков и делителей.
@@ -215,8 +215,10 @@ pub(crate) fn sector_hit(k: usize, d: &WheelDims) -> Poly {
     quad(facet_quad(m - 22.5, m + 22.5, m, d.r0, d.r1, 0.0)).unwrap_or_else(dot)
 }
 
-/// Нарисованный сектор `k`: боковые стороны сдвинуты внутрь на `gap/2`
+/// Нарисованный сектор `k` (оракул тестов; рисование сдвигает боковые
+/// стороны показанной формы тем же `gap/2`): боковые стороны сдвинуты внутрь на `gap/2`
 /// (зазор с соседом постоянен), хорды — стороны восьмиугольников (R-W2).
+#[cfg(test)]
 #[must_use]
 pub(crate) fn sector_drawn(k: usize, d: &WheelDims) -> Poly {
     let m = sector_deg(k);
@@ -259,7 +261,8 @@ pub(crate) fn tile_hit(k: usize, j: usize, n: usize, d: &WheelDims) -> Poly {
     quad(facet_quad(b0, b1, f, d.k0, d.k1, 0.0)).unwrap_or_else(dot)
 }
 
-/// Нарисованная плитка: с зазором `tile_gap` (стороны сдвинуты внутрь).
+/// Нарисованная плитка (оракул тестов): с зазором `tile_gap` (стороны сдвинуты внутрь).
+#[cfg(test)]
 #[must_use]
 pub(crate) fn tile_drawn(k: usize, j: usize, n: usize, d: &WheelDims) -> Poly {
     let (b0, b1, f) = tile_wedge(k, j, n, d);

@@ -39,7 +39,10 @@
 //! 5 детей, иначе 3), `RADIAL_DEMO_FAN_OPEN=<id>` / `RADIAL_DEMO_FAN_SELECT=<id>`
 //! (`profiler`, `overview`, …), `RADIAL_DEMO_FAN_CAPACITY=<3..7>`,
 //! `RADIAL_DEMO_FAN_W` / `RADIAL_DEMO_FAN_H` (окно сцены, по умолчанию 480 × 480),
-//! `RADIAL_DEMO_FAN_FOCUS=1` (фокус клавиатуры вееру в первом кадре).
+//! `RADIAL_DEMO_FAN_FOCUS=1` (фокус клавиатуры вееру в первом кадре). Колесо:
+//! `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL=tiles|callouts` (дети),
+//! `RADIAL_DEMO_WHEEL_AT=x,y` (открыть сразу в этой точке окна),
+//! `RADIAL_DEMO_WHEEL_MANY=1` (7 детей у профайлера).
 //!
 //! Приёмка (Task 19): `RADIAL_DEMO_TRACE=<файл>` — покадровый журнал
 //! (`pointer_over`, `is_pointer_over_egui`, фокус, счётчики мира, события),
