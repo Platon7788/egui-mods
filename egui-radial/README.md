@@ -15,9 +15,12 @@ and accessibility code:
 | 1 | `Orbit` (ring of nodes around a hub) | done |
 | 2 | `HexOrbit` / `HexField` (honeycomb ring and pannable field) | done |
 | 3 | `Fan` (faceted cells fanned out of a corner hub) | done: built, accepted in a real window and reviewed; the `Arrangement` trait is public (see [Arrangement extension](#arrangement-extension)) |
-| 4 | `Wheel` (octagonal pie menu with a swipe gesture) | in progress: the view, the keyboard and the swipe gesture are built (see [Wheel view](#wheel-view-wheel)); idle/pass-through tables, review and acceptance are open |
+| 4 | `Wheel` (octagonal pie menu with a swipe gesture) | built, idle / pass-through tables, stress, profile and review done (see [Wheel view](#wheel-view-wheel)); **acceptance in a real window is not done** |
 
-Open work: the rest of stage 4 (`Wheel` tables, review, acceptance).
+Open work (details in [Known limits](#known-limits) and `docs/NEXT.md`): real-window
+acceptance of `Wheel` (light theme and the filter are unchecked, there is no
+real-window CPU/perf measurement), touch is not claimed, a few gesture corner
+cases (see the `Wheel` list in Known limits) and the fan items from stage 3.
 
 The crate is self-contained: it depends only on `egui`, `egui-mods-core` and
 `smallvec`. It is **independent of `egui-nav`** (no dependency in either
@@ -483,6 +486,55 @@ let out = Wheel::new("tools")
 # }
 ```
 
+**Placements.** All four work, but `Wheel` is meant for `show_popup`:
+
+- `show_popup(ctx, at, open, ..)` - `at` is the **centre** of the wheel, clamped
+  so that the whole square lies in the window (in a `Host` frame for the HUD);
+  the frame in which `open` turns `false -> true` is the moment of opening.
+  There is no separate `open_at` method (it would duplicate `show_popup`). The
+  centre button closes the popup (a cross), `Closed` comes also from Esc, a
+  click outside (`close_on_click_outside`) and a picked action
+  (`close_on_action`).
+- `show_hud` - a permanent wheel in its own layer over the world; empty space
+  passes input through, the sectors, tiles and the centre do not; the hub
+  button collapses it. Gesture and click mode start from a press on the
+  wheel's own sector.
+- `show` / `show_in` - the wheel is always open: click mode, plus a gesture
+  from a press on its own sector.
+
+```rust
+use egui_radial::{ChildrenStyle, Node, Radial, RadialEvent, RadialState, Wheel};
+
+# fn f(ctx: &egui::Context, world: &egui::Response, open: &mut bool, at: &mut egui::Pos2, state: &mut RadialState) {
+// The application owns the flag and the point. A press on the world opens the wheel at the
+// pointer; the button is still down in that frame, so the gesture starts.
+let press = ctx.input(|i| i.pointer.primary_pressed());
+if world.hovered() && press && !*open {
+    *open = true;
+    *at = ctx.input(|i| i.pointer.interact_pos()).unwrap_or_default();
+}
+let radial: Radial<'_, u8> = Radial::new()
+    .node(Node::new("Select", 1).id("select"))
+    .node(Node::new("Brush", 2).id("brush"));
+
+let out = Wheel::new("tools")
+    .children(ChildrenStyle::Callouts)
+    .show_popup(ctx, *at, *open, &radial, state);
+
+for event in &out.events {
+    match event {
+        RadialEvent::Action(_value) => { /* the picked node or child */ }
+        RadialEvent::Closed => *open = false,
+        _ => {}
+    }
+}
+// The world handles its input AFTER the wheel and ignores a click while the
+// wheel owns the pointer (rule R-W9 below).
+let world_may_click = !out.pointer_over;
+# let _ = world_may_click;
+# }
+```
+
 **Geometry.** Eight sectors of 45 degrees, position 0 on top, clockwise. A
 sector is a plain quadrilateral between two regular octagons (apothems 58 and
 132 at scale 1), its sides lie on the rays at +-22.5 degrees and are pulled in
@@ -503,9 +555,20 @@ focus) are shown. `RadialState::open` is not written and there is no
 `Opened` event: hovering must not spam events. The hot sector holds while the
 pointer is within 222 pt of the centre (hysteresis).
 
+**Size classes.** The class comes from the common thresholds (`Class`), the
+wheel shrinks with the area (`k`). Below scale 0.6 the class is `Hub` (a lone
+centre: a click is `HubClicked`, the sectors are not registered; tested at a
+120 pt `Fixed` size). The wheel's tables cover `Full` and `Hub` and a tiny
+`Host` frame (no NaN, the square stays inside); `Compact` and the `Tiny`
+children list of the other views are not specially tuned or accepted for the
+wheel. A popup or a HUD never leaves its window or `Host` frame (a frame smaller
+than the square centres the wheel on that axis).
+
 **Keyboard.** Digits `1`-`8` pick a sector, left / right walk the ring, up
 goes into the children and on to the next child, down goes back, Enter and
-Space pick, Esc leaves the children and then closes a popup.
+Space pick, Esc leaves the children and then closes a popup (the arrows
+inside the children go +-1 around the tiles; there is no choice of a child by
+angle on the keyboard). Digits work only while the panel has the focus.
 
 **The swipe gesture.** When the application opens the wheel by a *press* and
 the button is still down in the opening frame (`show_popup` with `open` rising
@@ -1024,9 +1087,26 @@ checks for panics, non-finite shapes and growth of live memory.
   records at all, but egui keeps the `Areas` entry of every HUD/popup/list
   layer forever, with no API to drop it. A fresh `hud_id` per session therefore
   still leaks a small fixed amount inside egui; give panels stable ids.
-- **Not done yet (stage 4).** The stage-4 view `Wheel` has not been started.
-  Rendering a custom `Arrangement` is not exposed (see
+- **Rendering a custom `Arrangement`** is not exposed (see
   [Arrangement extension](#arrangement-extension)).
+- `Wheel` (see [its section](#wheel-view-wheel)):
+  - **Real-window acceptance is not done.** The wheel is covered by headless
+    tables (geometry oracle, input, idle, pass-through, stress) but nobody has
+    looked at it in a real window against the v7 mock-up: the light theme and
+    the filter visuals are unchecked, the real-window CPU and frame times
+    (`RADIAL_DEMO_PERF`) were not measured.
+  - **Gesture distance units.** `Gesture::max_moved` is counted in screen
+    points while the threshold (`WHEEL_GESTURE_MIN * k`) is in panel points;
+    under a layer with a scaling `TSTransform` the two differ.
+  - **Hotkey open while a button is held.** The gesture starts from egui's
+    `press_origin`, i.e. from the *old* press, not from the point of opening.
+  - **Touch is not claimed** (a tap sends `PointerGone` in the same frame; a
+    finger gesture has not been tried).
+  - **The world click after a still release** (R-W9) is the application's job.
+  - **`Callouts` reserve room.** The square of a `Callouts` wheel is clamped
+    with a reserve of `2 * (R1 + 12 + 84)` pt on the long axis, so in a small
+    window the wheel sits further from the edge than a `Tiles` wheel.
+- Fan items from the stage-3 list below remain open.
 - Honeycomb views (see [their section](#honeycomb-views-hexorbit-and-hexfield)):
   a hovered placeholder costs one
   allocation per frame with `lens(false)`; with `pan(true)` hovering the empty
@@ -1115,10 +1195,6 @@ and `cargo test --release -p egui-radial --lib engine_frame_budget -- --ignored 
 | Whole egui frame with an open `Tiny` list of 32 children (p50) | ≤ 1 ms | 46.5 µs |
 | Panel allocations with the list open, 8 vs 32 rows | 0 per row | 2 vs 2 |
 | `ctx.data` entries after 10 000 distinct ids in a row | bounded | ≤ 300 (TTL 16 passes) |
-| Engine frame `Engine::run`, `Wheel` 8 / 64 nodes, tiles (p50 / p99) | ≤ 0.3 ms | 4.0 / 6.1 µs, 5.3 / 10.1 µs |
-| Whole egui frame with `Wheel` (8 sectors, 10 kids on one node), gesture running (p50 / p99) | ≤ 1 ms | 48 / 75 µs (worst of 8 scenarios, p99: 86 µs) |
-| Panel allocations per frame, `Wheel`, 1 / 4 / 7 children | 0 per tile | 2 / 2 / 2 |
-| Frames requested after any `Wheel` trigger (popup, HUD, `show_in`, gesture held still) | 0 | 0 (50-row idle table) |
 
 ¹ The remaining one is egui's `Ui::new_child` (`Arc<UiStack>` of the panel's
 child `Ui` carrying the AccessKit role). Progress, gauge and hold arcs are
@@ -1165,6 +1241,25 @@ Details, the profile and the before/after tables are in section 13 of `docs/RADI
 | Live memory, stress with random corner / children / placement / hub drag, 10⁶ frames | bounded | plateau (font atlas excluded) |
 | 10 minutes of sweep / hub drag / clicks / collapse in the real window | 0 growth | +2.4 MB working set, the demo's own timing buffers |
 
+### Wheel (stage 4: `Wheel`)
+
+Same machine and method; benches: `cargo test --release -p egui-radial --test budget wheel_ -- --ignored --nocapture --test-threads=1`
+and `cargo test --release -p egui-radial --lib wheel_engine_frame_budget -- --ignored --nocapture`.
+Details, the profile and the stress table are in section 14 of `docs/RADIAL-PERF.md`.
+
+| What | Budget | Measured |
+|---|---|---|
+| Engine frame `Engine::run`, `Wheel` 8 / 64 nodes: tiles, callouts (p50 / p99) | ≤ 0.3 ms | 4.0 / 6.1, 5.3 / 10.1 µs; 3.9 / 5.6, 5.4 / 10.7 µs |
+| Whole egui frame, `Wheel` (8 sectors, 10 children on one node): rest / hover / tiles / gesture running (p50) | ≤ 1 ms | 38 / 37 / 54 / 48 µs (callouts 39 / 39 / 51 / 46); p99 of the worst of 8 scenarios 86 µs |
+| Panel call, tiles: rest / hover / tiles / gesture (p50) | - | 29 / 28 / 39 / 33 µs |
+| Panel allocations per frame, 1 / 4 / 7 children | 0 per tile | 2 / 2 / 2 (was 20 / 26 / 32 before the caption fix) |
+| Frames requested after any `Wheel` trigger (50-row idle table, popup / HUD / `show_in`, animation on and off) | 0 | 0 |
+| Live memory, stress with 9 panels incl. a `Wheel` popup, 10⁶ frames (release) | bounded | ok, 170 s; gesture running in 7.0 % of frames, a release pick in 0.06 % |
+
+The real window (`RADIAL_DEMO_PERF`), CPU of an idle window and a 10-minute soak
+were **not** measured for the wheel; the idle claim is proven by the headless
+table only. The default (debug) stress run uses `RADIAL_STRESS_FRAMES=5000`.
+
 ## Demo
 
 ```text
@@ -1172,7 +1267,8 @@ cargo run --release -p egui-radial --example radial-demo
 ```
 
 Tabs: orbit navigation (U1/U2), honeycomb ring and field (`hexorbit`,
-`hexfield`), the fan (`fan`), two HUDs over a radar (U8), a palette on Ctrl+Space (U3), a narrow
+`hexfield`), the fan (`fan`), the wheel (`wheel`: a popup opened by a press on
+the tab's canvas, the gesture and the click mode), two HUDs over a radar (U8), a palette on Ctrl+Space (U3), a narrow
 dock panel with all size classes (U7), and panels in a host tab with movable
 pinned positions. The demo requests no frames of its own
 (the frame counter stands still while idle). Environment variables for
@@ -1202,6 +1298,7 @@ reproducible screenshots:
 | `RADIAL_DEMO_TAB=fan`, `RADIAL_DEMO_CORNER=tl\|tr\|bl\|br\|auto`, `RADIAL_DEMO_FAN_KIDS=row\|plates` | fan tab, its corner, children mode |
 | `RADIAL_DEMO_FAN_MANY`, `RADIAL_DEMO_FAN_HUD`, `RADIAL_DEMO_FAN_PIN`, `RADIAL_DEMO_FAN_MOVE`, `RADIAL_DEMO_FAN_AT` | many children / the fan as the autobattle HUD / pinning / hub drag / hub position |
 | `RADIAL_DEMO_POPUP_FAN`, `RADIAL_DEMO_POPUP_AT` | the popup palette as a fan, and its point |
+| `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL=tiles\|callouts`, `RADIAL_DEMO_WHEEL_AT=x,y`, `RADIAL_DEMO_WHEEL_MANY=1` | wheel tab, children style, open at once at a window point, 7 children on the profiler node |
 | `RADIAL_DEMO_PERF=fanhover\|fansoak\|fanhud`, `RADIAL_DEMO_PERF_NOPANEL` | fan measurement scenarios; the second variable runs them without the panel (baseline) |
 
 The README snippets are compile-checked as doc-tests of the crate

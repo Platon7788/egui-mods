@@ -963,3 +963,30 @@ CARGO_INCREMENTAL=0 cargo test -p egui-radial --all-features --test spike_input 
 - Касание: тап шлёт `PointerGone` в том же кадре, жест пальцем не проверялся
   (спека §13).
 - Реальное окно winit: потеря фокуса и `PointerGone` — по событиям egui.
+
+### Итог этапа 4 (после построения колеса)
+
+Допущения спайка Task 13 подтвердились в построенном виде (`tests/wheel.rs`,
+`tests/input_passthrough.rs`, `tests/idle.rs`, `engine/gesture.rs`):
+
+- **Захват тяги.** `Context::set_dragged_id` в кадре открытия popup с зажатой
+  кнопкой (`PointerState::any_down`) держит мир неподвижным (`world_not_panned_during_gesture`,
+  холст и `ScrollArea`, контроль «без захвата — холст тянется»). Нажатие и
+  отпускание одним кадром (`any_down` ложен) и открытие горячей клавишей — режим
+  «щелчком», без захвата.
+- **Отмены (Ж1).** Esc egui снимает сам; `WindowFocused(false)` и `PointerGone`
+  кнопку не отпускают — их отслеживает `engine::gesture` (`escape_cancels_gesture`,
+  `focus_lost_cancels_gesture`, `pointer_gone_cancels_gesture`); у каждого теста
+  есть контроль «без отмены выбор есть».
+- **R-W9 принято без изменений** и документировано (README, rustdoc `Wheel`,
+  `RADIAL-INTEGRATION.md` «Колесо»); тест `world_click_after_still_release_is_flagged`
+  закрепляет, что холст получает клик, а `pointer_over` истинен.
+- **Поправка Ж2 реализована:** указатель, вставший на сектор в кадре открытия, при
+  отсутствии кадра движка не считается учтённым движением (`open_and_pointer_in_same_frame_opens_tiles`).
+- **Что нашли при построении.** Выход индекса в `Engine::wheel_hot` при уменьшении
+  модели между кадрами (стресс); плитка по числу детей первой страницы на последней
+  странице (ревью); цифры обходили `hold_to_confirm` (ревью).
+- **Ограничения, которых спайк не видел:** `Gesture::max_moved` в экранных pt против
+  порога в pt панели (расходятся под слоем с масштабом); открытие горячей клавишей
+  при уже зажатой кнопке берёт старый `press_origin`; касание и реальное окно
+  winit не проверялись.
