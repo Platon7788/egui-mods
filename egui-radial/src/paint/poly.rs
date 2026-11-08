@@ -384,6 +384,51 @@ mod tests {
 
     /// Две части, делящие прямоугольник швом: у шва растушёвки нет, вершины
     /// полосы на шве у обеих частей побитово равны.
+    /// Прогресс на исчезающе малой форме (вылет ячейки из точки, малый
+    /// масштаб) и на форме, почти съеденной отступом дорожки: ни одной не
+    /// конечной вершины (страж к `arc` — там стресс 10⁶ кадров нашёл NaN от
+    /// совпавших точек пути).
+    #[test]
+    fn progress_on_collapsed_form_is_finite() {
+        let mut path = Path::default();
+        let c = pos2(727.6, 384.7);
+        let mut forms = Vec::new();
+        for i in 0..400 {
+            let side = 1e-7_f32 * 1.06_f32.powi(i);
+            forms.push(Poly::new(&[
+                c,
+                c + egui::vec2(side, 0.0),
+                c + egui::vec2(side, side),
+                c + egui::vec2(0.0, side),
+            ]));
+            forms.push(Poly::new(&[
+                c,
+                c + egui::vec2(side, 0.1 * side),
+                c + egui::vec2(0.8 * side, 0.7 * side),
+                c + egui::vec2(0.1 * side, 0.6 * side),
+            ]));
+            forms.push(Some(geom::octagon(c, side, 22.5)));
+        }
+        for poly in forms.into_iter().flatten() {
+            for (start, t) in [(0, 0.42), (1, 0.9), (2, 1.0), (3, 0.01), (0, 0.999)] {
+                let mut m = Mesh::default();
+                perimeter_progress(
+                    &mut path,
+                    &mut m,
+                    &poly,
+                    start,
+                    t,
+                    PROGRESS_W,
+                    Color32::RED,
+                    1.0,
+                );
+                for v in &m.vertices {
+                    assert!(v.pos.is_finite(), "{poly:?} t {t}: {:?}", v.pos);
+                }
+            }
+        }
+    }
+
     #[test]
     fn parts_share_seam_vertices() {
         let contour = [

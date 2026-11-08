@@ -453,6 +453,11 @@ pub(crate) struct ArcMeshes {
     next: usize,
 }
 
+/// Дуга меньшего радиуса, pt, не рисуется (её не видно).
+const ARC_MIN_R: f32 = 0.05;
+/// Соседние точки дуги ближе этого, pt, сливаются.
+const ARC_MIN_STEP: f32 = 1e-3;
+
 /// Дуга радиуса `r` от `from` (градусы, −90 — верх) на `sweep` по часовой —
 /// одной связной полосой (`Path::stroke_open`, концы прямые; полный круг —
 /// замкнутый путь без шва) в меш пула `arcs`: полупрозрачная дуга без
@@ -470,6 +475,11 @@ fn arc(
         return;
     }
     if !(c.is_finite() && r.is_finite() && from.is_finite() && stroke.width > 0.0) {
+        return;
+    }
+    // Исчезающе малая дуга (узел в начале вылета) не видна, а точки её пути
+    // совпадают в `f32` — у epaint нулевые нормали дают NaN (стресс 10⁶).
+    if r < ARC_MIN_R {
         return;
     }
     let feather = 1.0 / painter.pixels_per_point().max(0.1);
@@ -498,6 +508,11 @@ fn arc(
         let n = ((sweep.min(360.0) / 360.0 * 64.0).ceil() as usize).max(2);
         pts.clear();
         pts.extend((0..=n).map(|i| geom::polar(c.x, c.y, r, from + sweep * i as f32 / n as f32)));
+        // Совпавшие соседние точки (большие координаты, малый радиус) — одна.
+        pts.dedup_by(|a, b| (*a - *b).length_sq() < ARC_MIN_STEP * ARC_MIN_STEP);
+        if pts.len() < 2 {
+            return;
+        }
         path.add_open_points(pts);
         path.stroke_open(feather, &ps, mesh);
     }
@@ -1181,6 +1196,39 @@ mod tests {
     use egui::epaint::Shape as EShape;
     use egui::pos2;
     use egui_test_rig::Rig;
+
+    /// Дуга исчезающе малого радиуса (узел в начале вылета, скачок `dt`)
+    /// не даёт не конечных вершин: стресс 10⁶ кадров нашёл полосы, у
+    /// которых все точки пути совпали в `f32` (нулевые нормали epaint).
+    #[test]
+    fn tiny_arc_is_finite() {
+        let arcs = RefCell::new(ArcMeshes::default());
+        let out = Rig::new([1000.0, 700.0]).frame(vec![], |ui| {
+            let p = ui.painter();
+            let c = pos2(727.6, 384.7);
+            for i in 0..300 {
+                let r = 1e-9_f32 * 1.1_f32.powi(i);
+                for (from, sweep) in [(-90.0, 15.0), (-90.0, 40.0), (10.0, 200.0), (0.0, 360.0)] {
+                    arcs.borrow_mut().next = 0;
+                    arc(
+                        p,
+                        &arcs,
+                        c,
+                        r,
+                        (from, sweep),
+                        Stroke::new(2.0, Color32::RED),
+                    );
+                }
+            }
+        });
+        for s in out.flat() {
+            if let EShape::Mesh(m) = s {
+                for v in &m.vertices {
+                    assert!(v.pos.is_finite(), "{:?}", v.pos);
+                }
+            }
+        }
+    }
 
     /// Контур фокуса — 1 px целиком внутри формы: круг, пилюля, шестигранник.
     #[test]
