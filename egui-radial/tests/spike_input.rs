@@ -6,7 +6,7 @@
 //!
 //! Сцена: экран 400 × 400, квадрат панели 100..300, четыре узла 40 × 40 по
 //! сторонам света вокруг центра (200, 200); центр — пустое место панели.
-//! Тесты `s2_*` — спайк этапа 2 (соты), `s3_*` — этапа 3 (веер); сцены
+//! Тесты `s2_*` — спайк этапа 2 (соты), `s3_*` — этапа 3 (веер), `s4_*` — этапа 4 (колесо); сцены
 //! описаны у их разделов.
 
 use std::cell::{Cell, RefCell};
@@ -4151,4 +4151,526 @@ fn s3_hud_drag_grab_rebase_keeps_point_under_pointer() {
         naive_dragged,
         "egui держит тягу и когда виджет ушёл из-под указателя"
     );
+}
+
+// ===========================================================================
+// Этап 4: колесо (`Wheel`). Тесты `s4_*`. Сцена 400 × 400: мир — холст
+// `CLICK | DRAG` на весь экран (`Plain`), `ScrollArea` или `Scene`; «колесо» —
+// слой `Foreground` без `Area` (как у HUD), открываемый кодом теста в кадре
+// нажатия, как это сделает приложение; площадь жеста `Sense::drag()` на
+// `content_rect`, захват тяги — `ctx.set_dragged_id` (context.rs:4776).
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum W4 {
+    Plain,
+    Scroll,
+    Scene,
+}
+
+/// Что видел код за один кадр.
+#[derive(Clone, Copy, Debug, Default)]
+struct F4 {
+    clicked: bool,
+    secondary: bool,
+    menu: bool,
+    canvas_dragged: bool,
+    canvas_started: bool,
+    area_dragged: bool,
+    area_started: bool,
+    area_stopped: bool,
+    any_down: bool,
+    focused: bool,
+    has_pos: bool,
+    over_egui: bool,
+    closed: bool,
+}
+
+struct S4 {
+    world: W4,
+    /// Захватывать ли тягу в кадре открытия (иначе — контроль).
+    capture: bool,
+    /// Открывать ли колесо по `any_pressed` (иначе — по `any_down`).
+    by_pressed: bool,
+    /// Закрывать ли по нажатию вне egui (с защитой кадра открытия или без).
+    close_rule: Cell<Option<bool>>,
+    open: Cell<bool>,
+    opened_with_down: Cell<Option<bool>>,
+    offset: Cell<Vec2>,
+    scene: Cell<Rect>,
+    moved: Cell<bool>,
+    last: Cell<F4>,
+}
+
+impl S4 {
+    fn new(world: W4, capture: bool) -> Self {
+        Self {
+            world,
+            capture,
+            by_pressed: false,
+            close_rule: Cell::new(None),
+            open: Cell::new(false),
+            opened_with_down: Cell::new(None),
+            offset: Cell::new(Vec2::ZERO),
+            scene: Cell::new(Rect::from_min_size(Pos2::ZERO, Vec2::splat(400.0))),
+            moved: Cell::new(false),
+            last: Cell::new(F4::default()),
+        }
+    }
+
+    fn body(&self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let mut f = F4::default();
+        let (any_down, pressed, focused, pos) = ctx.input(|i| {
+            (
+                i.pointer.any_down(),
+                i.pointer.any_pressed(),
+                i.focused,
+                i.pointer.hover_pos(),
+            )
+        });
+        f.any_down = any_down;
+        f.focused = focused;
+        f.has_pos = pos.is_some();
+        match self.world {
+            W4::Plain => {
+                let r = ui.interact(
+                    ctx.content_rect(),
+                    Id::unique("s4_canvas"),
+                    Sense::click_and_drag(),
+                );
+                f.clicked = r.clicked();
+                f.secondary = r.secondary_clicked();
+                f.canvas_dragged = r.dragged();
+                f.canvas_started = r.drag_started();
+                let mut menu = false;
+                r.context_menu(|_| menu = true);
+                f.menu = menu;
+            }
+            W4::Scroll => {
+                let out = ScrollArea::both()
+                    .scroll_source(egui::scroll_area::ScrollSource::ALL)
+                    .id_salt("s4_scroll")
+                    .show(ui, |ui| {
+                        ui.allocate_exact_size(Vec2::splat(4000.0), Sense::hover());
+                    });
+                let off = out.state.clamped_offset();
+                self.moved
+                    .set(self.moved.get() | (off != self.offset.get()));
+                self.offset.set(off);
+            }
+            W4::Scene => {
+                let mut r = self.scene.get();
+                let _ = egui::Scene::new().show(ui, &mut r, |ui| {
+                    ui.label("мир");
+                });
+                self.moved.set(self.moved.get() | (r != self.scene.get()));
+                self.scene.set(r);
+            }
+        }
+        let trigger = if self.by_pressed { pressed } else { any_down };
+        let first = !self.open.get() && trigger;
+        if first {
+            self.open.set(true);
+            self.opened_with_down.set(Some(any_down));
+        }
+        if self.open.get() {
+            let layer = LayerId::new(Order::Foreground, Id::unique("s4_wheel"));
+            let gid = Id::unique("s4_gesture");
+            let rect = ctx.content_rect();
+            show_hud(&ctx, layer, |hud| {
+                if first && self.capture && any_down {
+                    ctx.set_dragged_id(gid);
+                }
+                let r = hud.interact(rect, gid, Sense::drag());
+                f.area_dragged = r.dragged();
+                f.area_started = r.drag_started();
+                f.area_stopped = r.drag_stopped();
+            });
+            // Правило закрытия смотрит состояние слоёв **до** `set_state` этого
+            // кадра: слой открытия ещё не в `Areas`.
+            let over_before = ctx.is_pointer_over_egui();
+            if let Some(guard) = self.close_rule.get()
+                && pressed
+                && !over_before
+                && !(guard && first)
+            {
+                self.open.set(false);
+                f.closed = true;
+            }
+            set_hud_state(&ctx, layer, Some(rect));
+            f.over_egui = ctx.is_pointer_over_egui();
+        }
+        self.last.set(f);
+    }
+}
+
+const S4_P: Pos2 = Pos2::new(200.0, 200.0);
+
+fn s4_run(st: &S4, rig: &Rig, events: Vec<Event>) -> F4 {
+    let _ = rig.frame(events, |ui| st.body(ui));
+    st.last.get()
+}
+
+/// Нажатие, `steps` движений до `to`, отпускание; журнал кадров.
+fn s4_gesture(st: &S4, rig: &Rig, to: Pos2, steps: usize) -> Vec<F4> {
+    let mut log = vec![s4_run(st, rig, ev::press(S4_P, M))];
+    for i in 1..=steps {
+        let p = S4_P + (to - S4_P) * (i as f32 / steps as f32);
+        log.push(s4_run(st, rig, vec![Event::PointerMoved(p)]));
+    }
+    log.push(s4_run(st, rig, ev::release(to, M)));
+    log
+}
+
+fn s4_ready(st: &S4) -> Rig {
+    let rig = rig();
+    for _ in 0..3 {
+        s4_run(st, &rig, Vec::new());
+    }
+    s4_run(st, &rig, vec![Event::PointerMoved(S4_P)]);
+    rig
+}
+
+/// (а) Захват тяги в кадре нажатия: холст не получает ни `drag_started`, ни
+/// `dragged` ни в одном кадре, площадь — `dragged()` до отпускания и
+/// `drag_stopped()` в кадре отпускания. Контроль без захвата: холст тянется.
+#[test]
+fn s4_set_dragged_id_in_press_frame_blocks_world_drag() {
+    let st = S4::new(W4::Plain, true);
+    let rig = s4_ready(&st);
+    let log = s4_gesture(&st, &rig, S4_P + Vec2::new(60.0, -40.0), 8);
+    assert!(st.open.get() && st.opened_with_down.get() == Some(true));
+    for (k, f) in log.iter().enumerate() {
+        assert!(!f.canvas_dragged && !f.canvas_started, "кадр {k}: {f:?}");
+    }
+    let n = log.len();
+    for (k, f) in log.iter().enumerate().take(n - 1).skip(1) {
+        assert!(f.area_dragged, "кадр {k}: площадь тянется: {f:?}");
+    }
+    assert!(log[n - 1].area_stopped, "отпускание: {:?}", log[n - 1]);
+    assert!(!log[n - 1].clicked);
+
+    let st = S4::new(W4::Plain, false);
+    let rig = s4_ready(&st);
+    let log = s4_gesture(&st, &rig, S4_P + Vec2::new(60.0, -40.0), 8);
+    assert!(
+        log.iter().any(|f| f.canvas_dragged),
+        "контроль: без захвата тянется холст"
+    );
+}
+
+/// Сдвиг больше `max_click_dist` (6 pt): холст не получает клик ни с
+/// захватом, ни без.
+#[test]
+fn s4_release_after_move_no_world_click() {
+    for capture in [true, false] {
+        let st = S4::new(W4::Plain, capture);
+        let rig = s4_ready(&st);
+        let log = s4_gesture(&st, &rig, S4_P + Vec2::new(30.0, 0.0), 3);
+        assert!(!log.iter().any(|f| f.clicked), "capture={capture}");
+    }
+}
+
+/// Без сдвига холст получает `clicked()` (interaction.rs:174: клик решается
+/// по `potential_click_id`, взятому при нажатии, до кода колеса; захват тяги
+/// его не снимает) — R-W9 в силе. То же для вторичной кнопки: холст получает
+/// `secondary_clicked()` и открывает своё `context_menu`.
+#[test]
+fn s4_release_without_move_world_click() {
+    let st = S4::new(W4::Plain, true);
+    let rig = s4_ready(&st);
+    let log = s4_gesture(&st, &rig, S4_P, 0);
+    println!("s4 без сдвига, первичная: {:?}", log.last());
+    assert!(log.last().unwrap().clicked, "R-W9: холст получает клик");
+
+    let st = S4::new(W4::Plain, true);
+    let rig = s4_ready(&st);
+    let _ = s4_run(
+        &st,
+        &rig,
+        vec![
+            Event::PointerMoved(S4_P),
+            ev::pointer_button(S4_P, PointerButton::Secondary, true, M),
+        ],
+    );
+    let f = s4_run(
+        &st,
+        &rig,
+        vec![ev::pointer_button(S4_P, PointerButton::Secondary, false, M)],
+    );
+    println!("s4 без сдвига, вторичная: {f:?}");
+    assert!(f.secondary, "вторичный клик достаётся холсту");
+    let f = s4_run(&st, &rig, Vec::new());
+    assert!(f.menu, "context_menu холста открыт: {f:?}");
+}
+
+/// (б) Указатель ушёл за рамку: площадь по-прежнему `dragged()`, отпускание
+/// где угодно — `drag_stopped()`.
+#[test]
+fn s4_gesture_widget_dragged_outside_rect() {
+    let st = S4::new(W4::Plain, true);
+    let rig = s4_ready(&st);
+    let out = Pos2::new(-60.0, 520.0);
+    let log = s4_gesture(&st, &rig, out, 4);
+    let n = log.len();
+    for (k, f) in log.iter().enumerate().take(n - 1).skip(1) {
+        assert!(f.area_dragged, "кадр {k}: {f:?}");
+    }
+    assert!(log[n - 1].area_stopped);
+}
+
+/// Esc (interaction.rs:137) снимает тягу: площадь больше не `dragged()` и
+/// не тянется заново, пока кнопка зажата; `any_down` остаётся — отмену
+/// действия по отпусканию колесо делает само.
+#[test]
+fn s4_escape_aborts_gesture() {
+    let st = S4::new(W4::Plain, true);
+    let rig = s4_ready(&st);
+    let _ = s4_run(&st, &rig, ev::press(S4_P, M));
+    let _ = s4_run(
+        &st,
+        &rig,
+        vec![Event::PointerMoved(S4_P + Vec2::new(40.0, 0.0))],
+    );
+    let f = s4_run(&st, &rig, ev::key(Key::Escape, M));
+    assert!(f.area_stopped && !f.area_dragged, "{f:?}");
+    assert!(f.any_down, "кнопка всё ещё зажата");
+    for dx in [50.0, 60.0] {
+        let f = s4_run(
+            &st,
+            &rig,
+            vec![Event::PointerMoved(S4_P + Vec2::new(dx, 0.0))],
+        );
+        assert!(!f.area_dragged && !f.area_started, "{f:?}");
+    }
+}
+
+/// `WindowFocused(false)`: egui не отпускает кнопку (input_state/mod.rs:443
+/// чистит только клавиши и модификаторы) — `any_down` и тяга остаются, но
+/// `InputState::focused` становится ложным: отмена колеса — по `!focused`.
+#[test]
+fn s4_focus_lost_mid_gesture() {
+    let st = S4::new(W4::Plain, true);
+    let rig = s4_ready(&st);
+    let _ = s4_run(&st, &rig, ev::press(S4_P, M));
+    let _ = s4_run(
+        &st,
+        &rig,
+        vec![Event::PointerMoved(S4_P + Vec2::new(40.0, 0.0))],
+    );
+    rig.set_focused(false);
+    let f = s4_run(&st, &rig, vec![Event::WindowFocused(false)]);
+    println!("s4 потеря фокуса: {f:?}");
+    assert!(!f.focused, "{f:?}");
+    assert!(f.any_down && f.area_dragged, "кнопка и тяга живы: {f:?}");
+}
+
+/// `PointerGone`: позиции нет, `any_down` и тяга остаются (input_state/
+/// mod.rs:1219 — не отпускание); отмена колеса — по `hover_pos == None`.
+#[test]
+fn s4_pointer_gone_mid_gesture() {
+    let st = S4::new(W4::Plain, true);
+    let rig = s4_ready(&st);
+    let _ = s4_run(&st, &rig, ev::press(S4_P, M));
+    let _ = s4_run(
+        &st,
+        &rig,
+        vec![Event::PointerMoved(S4_P + Vec2::new(40.0, 0.0))],
+    );
+    let f = s4_run(&st, &rig, vec![Event::PointerGone]);
+    println!("s4 PointerGone: {f:?}");
+    assert!(!f.has_pos, "{f:?}");
+    assert!(f.any_down && f.area_dragged, "{f:?}");
+}
+
+/// (в) W8: `ScrollArea` и `Scene` под колесом не двигаются за весь жест;
+/// контроль без захвата — мир едет. Колесо мыши во время жеста над слоем
+/// колеса миру не уходит.
+#[test]
+fn s4_scroll_area_and_scene_not_panned_during_gesture() {
+    for world in [W4::Scroll, W4::Scene] {
+        let st = S4::new(world, true);
+        let rig = s4_ready(&st);
+        st.moved.set(false);
+        let log = s4_gesture(&st, &rig, S4_P + Vec2::new(-80.0, -90.0), 8);
+        assert!(!st.moved.get(), "{world:?}: мир не должен двигаться");
+        assert!(log[1].area_dragged);
+
+        let st = S4::new(world, false);
+        let rig = s4_ready(&st);
+        st.moved.set(false);
+        let _ = s4_gesture(&st, &rig, S4_P + Vec2::new(-80.0, -90.0), 8);
+        assert!(st.moved.get(), "{world:?}: контроль — без захвата мир едет");
+
+        // Колесо мыши посреди жеста (кнопка зажата).
+        let st = S4::new(world, true);
+        let rig = s4_ready(&st);
+        let _ = s4_run(&st, &rig, ev::press(S4_P, M));
+        st.moved.set(false);
+        for _ in 0..3 {
+            let _ = s4_run(
+                &st,
+                &rig,
+                vec![
+                    Event::PointerMoved(S4_P),
+                    ev::wheel(Vec2::new(0.0, -120.0), M),
+                ],
+            );
+        }
+        println!(
+            "s4 колесо мыши во время жеста, {world:?}: мир сдвинут = {}",
+            st.moved.get()
+        );
+        assert!(!st.moved.get(), "{world:?}: колесо мыши миру не уходит");
+    }
+}
+
+/// (г) Нажатие кадра открытия не закрывает колесо: в этом кадре слой ещё не
+/// в `Areas`, `is_pointer_over_egui` ложен — правило «закрыть по нажатию вне»
+/// без защиты кадра открытия закрыло бы его (контроль), с защитой — нет, и
+/// дальше нажатия попадают на слой.
+#[test]
+fn s4_open_frame_press_not_close() {
+    let st = S4::new(W4::Plain, true);
+    st.close_rule.set(Some(false));
+    let rig = s4_ready(&st);
+    let f = s4_run(&st, &rig, ev::press(S4_P, M));
+    assert!(
+        f.closed && f.over_egui,
+        "контроль: без защиты закрыло бы; после set_state того же кадра слой уже над указателем: {f:?}"
+    );
+
+    let st = S4::new(W4::Plain, true);
+    st.close_rule.set(Some(true));
+    let rig = s4_ready(&st);
+    let f = s4_run(&st, &rig, ev::press(S4_P, M));
+    assert!(!f.closed && st.open.get(), "{f:?}");
+    let _ = s4_run(&st, &rig, ev::release(S4_P, M));
+    let f = s4_run(&st, &rig, ev::click(S4_P, M));
+    assert!(
+        f.over_egui && !f.closed,
+        "следующее нажатие — над слоем: {f:?}"
+    );
+}
+
+/// Нажатие и отпускание в одном кадре: `any_down` ложен — открытие по
+/// `any_down` не случается; открытие по «нажатию» видит `any_down == false`,
+/// значит жеста нет (режим «щелчком»), тяга не захватывается; мир получает
+/// свой клик этого кадра.
+#[test]
+fn s4_press_release_same_frame() {
+    let st = S4::new(W4::Plain, true);
+    let rig = s4_ready(&st);
+    let f = s4_run(&st, &rig, ev::click(S4_P, M));
+    assert!(!f.any_down && !st.open.get(), "{f:?}");
+
+    let mut st = S4::new(W4::Plain, true);
+    st.by_pressed = true;
+    let rig = s4_ready(&st);
+    let f = s4_run(&st, &rig, ev::click(S4_P, M));
+    assert!(st.open.get() && st.opened_with_down.get() == Some(false));
+    assert!(f.clicked, "мир получил свой клик: {f:?}");
+    let f = s4_run(&st, &rig, Vec::new());
+    assert!(!f.area_dragged, "жеста нет: {f:?}");
+}
+
+/// (д) Восьмиугольные сектора под преобразованием слоя (`scaling` 1,5,
+/// `ppp` 1,25/1,5/2): `hover_pos` слоя = `T⁻¹·p`, регистрация габаритом
+/// сектора + `contains_pointer` и полуплоскости формы в координатах слоя
+/// дают тот же сектор, что оракул в глобальных (через `T`).
+#[test]
+fn s4_octagon_sectors_hit_under_transform() {
+    let t = TSTransform {
+        scaling: 1.5,
+        translation: Vec2::new(30.0, 20.0),
+    };
+    let c = Pos2::new(160.0, 160.0);
+    // Сектор k: четырёхугольник между восьмиугольниками апофем 58 и 132;
+    // вершины на лучах ±22,5°: r / cos 22,5°.
+    let sector = |k: usize| -> [Pos2; 4] {
+        let u = |deg: f32| Vec2::angled(deg.to_radians());
+        let mid = -90.0 + 45.0 * k as f32;
+        let rr = |r: f32| r / 22.5_f32.to_radians().cos();
+        [
+            c + u(mid - 22.5) * rr(58.0),
+            c + u(mid - 22.5) * rr(132.0),
+            c + u(mid + 22.5) * rr(132.0),
+            c + u(mid + 22.5) * rr(58.0),
+        ]
+    };
+    let inside = |q: &[Pos2; 4], p: Pos2| {
+        let mut sign = 0.0_f32;
+        for i in 0..4 {
+            let (a, b) = (q[i], q[(i + 1) % 4]);
+            let cr = (b - a).x * (p - a).y - (b - a).y * (p - a).x;
+            if cr.abs() > 1e-4 {
+                if sign == 0.0 {
+                    sign = cr.signum();
+                } else if sign != cr.signum() {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let find = |p: Pos2| (0..8).find(|&k| inside(&sector(k), p));
+    let mut checked = 0;
+    for ppp in [1.25_f32, 1.5, 2.0] {
+        let rig = Rig::new([400.0, 400.0]).warmed_up();
+        rig.ctx().set_pixels_per_point(ppp);
+        let hit = Cell::new((None::<usize>, None::<Pos2>));
+        let mut f = |ui: &mut Ui| {
+            let ctx = ui.ctx().clone();
+            ctx.set_transform_layer(hud_layer(), t);
+            let from = ctx
+                .layer_transform_to_global(hud_layer())
+                .map_or(TSTransform::IDENTITY, |g| g.inverse());
+            let mut found = None;
+            let mut lp = None;
+            show_hud(&ctx, hud_layer(), |hud| {
+                for k in 0..8 {
+                    let q = sector(k);
+                    let bb = Rect::from_points(&q);
+                    let r =
+                        hud.interact(bb, Id::unique(("s4_sector", k)), Sense::CLICK | Sense::DRAG);
+                    if let Some(p) = r.hover_pos() {
+                        lp = Some(p);
+                    }
+                    let g = ctx.input(|i| i.pointer.hover_pos().unwrap_or_default());
+                    if r.contains_pointer() && inside(&q, from * g) {
+                        found = Some(k);
+                    }
+                }
+            });
+            set_hud_state(
+                &ctx,
+                hud_layer(),
+                Some(Rect::from_center_size(c, Vec2::splat(320.0))),
+            );
+            hit.set((found, lp));
+        };
+        rig.settle(3, &mut f);
+        let mut y = 20.0;
+        while y < 380.0 {
+            let mut x = 20.0;
+            while x < 380.0 {
+                let p = Pos2::new(x, y);
+                rig.frame(vec![Event::PointerMoved(p)], &mut f);
+                let local = t.inverse() * p;
+                let (found, lp) = hit.get();
+                assert_eq!(found, find(local), "ppp={ppp} p={p:?}");
+                if let Some(lp) = lp {
+                    assert!(
+                        lp.distance(local) < 1e-2,
+                        "ppp={ppp}: hover_pos {lp:?} / {local:?}"
+                    );
+                }
+                checked += 1;
+                x += 9.7;
+            }
+            y += 9.7;
+        }
+    }
+    println!("s4 (д): точек {checked}");
+    assert!(checked > 3 * 1000);
 }

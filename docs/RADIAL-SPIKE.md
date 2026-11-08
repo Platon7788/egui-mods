@@ -886,3 +886,80 @@ RADIAL_SPIKE_DUMP=<scratchpad> … s3_plate_selective_feather_mesh; python p34_r
 - Ориентации, кроме `BottomRight`, проверены только формулами (отражение
   знаками; при `sx·sy = −1` обход меняет знак, `convex_contains` берёт знак
   площади).
+
+## Этап 4: колесо (`Wheel`)
+
+Предмет: риски R-W7 (захват жеста), R-W9 (клик мира), W8 плана
+`docs/superpowers/plans/2026-11-03-egui-radial-stage34.md` (Task 13). Метод
+прежний: голый egui-код, тесты `s4_*` в `egui-radial/tests/spike_input.rs`.
+Сцена 400 × 400: мир — холст `CLICK | DRAG` на весь экран, либо `ScrollArea`
+(`ScrollSource::ALL` — по умолчанию мышью она не тянется, `drag: OnTouch`,
+scroll_area.rs:282), либо `Scene`; «колесо» — слой `Foreground` без `Area`
+с площадью `Sense::drag()` на `content_rect` и `set_state` на неё же,
+открывается кодом теста в кадре нажатия.
+
+```
+CARGO_INCREMENTAL=0 cargo test -p egui-radial --all-features --test spike_input s4_ -- --nocapture
+```
+
+Итог: 11 тестов, все зелёные (файл целиком — 66). Серия **не останавливается**.
+
+| Блок | Тест | Итог |
+|---|---|---|
+| а | `s4_set_dragged_id_in_press_frame_blocks_world_drag` | ПОДТВЕРЖДЕНО: холст `dragged()`/`drag_started()` ложны во всех кадрах, площадь `dragged()` до отпускания, `drag_stopped()` в кадре отпускания; контроль без захвата — холст тянется |
+| а | `s4_release_after_move_no_world_click` | ПОДТВЕРЖДЕНО: сдвиг > 6 pt — клика мира нет |
+| а | `s4_release_without_move_world_click` | **R-W9 ПОДТВЕРЖДЕНО:** без сдвига холст получает `clicked()`; вторичная кнопка — `secondary_clicked()` и его `context_menu` открывается |
+| б | `s4_gesture_widget_dragged_outside_rect` | ПОДТВЕРЖДЕНО: за рамкой площадь `dragged()`, отпускание где угодно — `drag_stopped()` |
+| б | `s4_escape_aborts_gesture` | ПОДТВЕРЖДЕНО: `dragged()` снят, не возобновляется, `any_down` остаётся |
+| б | `s4_focus_lost_mid_gesture` | `any_down` и тяга остаются, `InputState::focused == false` |
+| б | `s4_pointer_gone_mid_gesture` | `any_down` и тяга остаются, `hover_pos == None` |
+| в | `s4_scroll_area_and_scene_not_panned_during_gesture` | ПОДТВЕРЖДЕНО (W8): смещение 0; колесо мыши в жесте миру не уходит |
+| г | `s4_open_frame_press_not_close` | ПОДТВЕРЖДЕНО с поправкой Ж2 |
+| г | `s4_press_release_same_frame` | ПОДТВЕРЖДЕНО: `any_down` ложен → режим «щелчком» |
+| д | `s4_octagon_sectors_hit_under_transform` | ПОДТВЕРЖДЕНО: 4332 точки, ppp 1,25/1,5/2, слой ×1,5 |
+
+### Механизмы (со ссылками на egui 0.37.0)
+
+- **Захват.** `Context::set_dragged_id` (context.rs:4776) ставит `dragged` и
+  `potential_drag_id` сразу; дальше `interact` берёт `dragged =
+  prev_snapshot.dragged` (interaction.rs) и не выбирает нового, пока не
+  придёт `Released` (там `dragged = None`). Холст `CLICK | DRAG` ждёт решения
+  тяги и после захвата её не получает. Вызывать до `interact` площади — тогда
+  её `Response::dragged()` истинен уже в кадре открытия.
+- **R-W9 принято без изменений.** Клик решается при `Released` по
+  `potential_click_id`, взятому при `Pressed` (interaction.rs:161–165,
+  :174–180) — от прошлого кадра, до кода колеса; `set_dragged_id` его не
+  трогает, `potential_click_id` недоступен (`pub(crate)`). Если не было
+  решительной тяги (сдвиг ≤ `max_click_dist` = 6 и ≤ `max_click_duration`),
+  холст получает клик. Мир приложения обязан игнорировать клик, пока
+  `RadialOutput::pointer_over` (истинен и в кадре отпускания).
+- **Ж1. Отмена жеста — свои проверки колеса.** Esc egui снимает сам
+  (interaction.rs:137); `WindowFocused(false)` чистит только клавиши
+  (input_state/mod.rs:443) и **не** отпускает кнопку; `PointerGone`
+  (input_state/mod.rs:1219) не отпускает кнопку и не снимает тягу. Отмена
+  колеса: `!input.focused` или `hover_pos().is_none()` при зажатой кнопке, и
+  потеря `dragged()` при ещё зажатой кнопке (Esc).
+- **Ж2. Кадр открытия.** `set_state` обновляет `Areas` сразу, поэтому после
+  него в том же кадре `is_pointer_over_egui()` уже истинен; правило «закрыть
+  по нажатию вне» нужно считать до `set_state` с защитой кадра открытия (или
+  после него — тогда защита не нужна). Колесо проверяет по `RadialOutput`
+  после `set_state`.
+- **Ж3. `any_down` как признак жеста.** В кадре, где нажатие и отпускание
+  вместе, `any_down` ложен: колесо открывается в режиме «щелчком», без
+  захвата; мир получает свой клик этого кадра.
+- **Ж4. Клип слоя.** Виджеты слоя вне `clip_rect` корня слоя (там
+  `content_rect` в координатах слоя) не попадают в хит-тест; квадрат колеса
+  у HUD должен лежать внутри `content_rect` слоя.
+
+### Ruling этапа 4
+
+- **R-W7 (захват `set_dragged_id` в кадре открытия, площадь `Sense::drag()`
+  на рамку) — принято**, дополнения Ж1–Ж3.
+- **R-W9 — принято без изменений** (документируется в Task 22).
+- W8 (мир не панорамируется) — подтверждено для холста, `ScrollArea`, `Scene`.
+
+### Не проверено спайком этапа 4
+
+- Касание: тап шлёт `PointerGone` в том же кадре, жест пальцем не проверялся
+  (спека §13).
+- Реальное окно winit: потеря фокуса и `PointerGone` — по событиям egui.
