@@ -132,7 +132,7 @@ pub(crate) fn view_scale(d: f32, base: f32) -> ViewScale {
     }
 }
 
-/// Сторона квадрата прижима колеса при диаметре `d` (R-W3): со полосой плиток
+/// Сторона квадрата прижима колеса при диаметре `d` (R-W3): с полосой плиток
 /// у `Tiles`, без неё у `Callouts` (выноски уходят от края сами).
 #[must_use]
 pub(crate) fn wheel_side(children: arrange::ChildrenStyle, d: f32) -> f32 {

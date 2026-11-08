@@ -370,7 +370,11 @@ pub(crate) fn before<A>(
             {
                 mem.forget_column();
                 mem.roving = Some(k);
-                cmds.push(Command::Activate(k));
+                // Удержание не обходится: цифра только ставит фокус (как и
+                // сочетания клавиш), подтверждение — Enter/Space с удержанием.
+                if controls::hold_of(frame, radial, k).is_none() {
+                    cmds.push(Command::Activate(k));
+                }
             }
         }
     }

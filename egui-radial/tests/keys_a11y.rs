@@ -1072,6 +1072,11 @@ mod hex {
 /// Шесть действий `0..5` (`n1` — контейнер «Набор» с `kids` детьми, действия
 /// детей `100 + j`).
 fn wheel_model(kids: usize) -> Radial<'static, u32> {
+    wheel_model_with(kids, false)
+}
+
+/// То же; `hold` — у сектора 4 удержание `hold_to_confirm`.
+fn wheel_model_with(kids: usize, hold: bool) -> Radial<'static, u32> {
     let mut r = Radial::new();
     for i in 0..6u32 {
         if i == 1 {
@@ -1080,6 +1085,12 @@ fn wheel_model(kids: usize) -> Radial<'static, u32> {
                 n = n.child(Child::new(format!("Дитя {j}"), 100 + j).id(("wk", j)));
             }
             r.push(n);
+        } else if i == 4 && hold {
+            r.push(
+                Node::new(format!("Сектор {i}"), i)
+                    .id(("w", i))
+                    .hold_to_confirm(std::time::Duration::from_millis(600)),
+            );
         } else {
             r.push(Node::new(format!("Сектор {i}"), i).id(("w", i)));
         }
@@ -1094,6 +1105,7 @@ struct WScene {
     children: egui_radial::ChildrenStyle,
     events: RefCell<Vec<RadialEvent<u32>>>,
     focused: Cell<bool>,
+    hold: Cell<bool>,
 }
 
 impl WScene {
@@ -1105,6 +1117,7 @@ impl WScene {
             state: RefCell::default(),
             events: RefCell::default(),
             focused: Cell::new(false),
+            hold: Cell::new(false),
         }
     }
 
@@ -1120,7 +1133,7 @@ impl WScene {
             .show_in(
                 ui,
                 Rect::from_center_size(C, Vec2::splat(600.0)),
-                &wheel_model(self.kids),
+                &wheel_model_with(self.kids, self.hold.get()),
                 &mut self.state.borrow_mut(),
             );
         self.events.borrow_mut().extend(out.events);
@@ -1323,4 +1336,21 @@ fn wheel_popup_escape_out_of_kids_then_closed() {
     rig.frame(vec![], &mut f);
     assert_eq!(closed(&events), 1, "второй Esc закрывает popup");
     assert!(!open.get());
+}
+
+/// Цифра не обходит `hold_to_confirm`: на секторе с удержанием она только
+/// ставит фокус, действие мгновенно не шлёт (как и сочетания клавиш).
+#[test]
+fn wheel_digit_does_not_bypass_hold_to_confirm() {
+    let s = WScene::new(
+        Rig::new([600.0, 600.0]),
+        0,
+        egui_radial::ChildrenStyle::Tiles,
+    );
+    s.hold.set(true);
+    s.tab_to_hub();
+    s.key(Key::Num5);
+    assert!(s.actions().is_empty(), "удержание обойдено цифрой");
+    s.key(Key::Num4);
+    assert_eq!(s.actions(), [3], "обычный сектор — по цифре");
 }

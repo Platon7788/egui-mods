@@ -429,6 +429,14 @@ impl Engine {
                     .filter(|c| c.data().is_visible())
                     .count()
                     .min(wheel::TILES_MAX);
+                // У раскрытого сектора дети — те, что на странице сейчас
+                // (последняя страница короче первой); у нового горячего
+                // страница сбрасывается, и детей столько же, сколько на первой.
+                let total = if frame.open_slot == Some(s) && !frame.chips.is_empty() {
+                    frame.chips.len()
+                } else {
+                    total
+                };
                 Some(match params.children {
                     arrange::ChildrenStyle::Tiles => wheel::KidsGeom::Tiles { k: s, n: total },
                     arrange::ChildrenStyle::Callouts => {

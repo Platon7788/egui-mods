@@ -121,6 +121,8 @@ struct Cfg {
     kids5: usize,
     hold4: bool,
     scroll_world: bool,
+    /// Размер окна сцены.
+    screen: Vec2,
 }
 
 impl Default for Cfg {
@@ -137,6 +139,7 @@ impl Default for Cfg {
             kids5: 7,
             hold4: false,
             scroll_world: false,
+            screen: SCREEN,
         }
     }
 }
@@ -176,7 +179,7 @@ impl Scene {
     fn new(cfg: Cfg) -> Self {
         let open = cfg.mode != Mode::Popup;
         Self {
-            rig: Rig::new(SCREEN).warmed_up(),
+            rig: Rig::new(cfg.screen).warmed_up(),
             cfg: RefCell::new(cfg),
             state: RefCell::default(),
             seen: RefCell::default(),
@@ -1204,4 +1207,94 @@ fn open_and_pointer_in_same_frame_opens_tiles() {
         let evs = s.take();
         assert_eq!(actions(&evs), [101], "settle_after={settle_after}: {evs:?}");
     }
+}
+
+/// Review Focus 3: окно меньше колеса — колесо сжимается (или центрируется),
+/// ни одна вершина, ни один текст (плитки, выноски, центр) не выходит из
+/// окна, чисел не конечных нет.
+#[test]
+fn wheel_in_tiny_host_stays_inside_without_nan() {
+    for screen in [vec2(300.0, 260.0), vec2(200.0, 150.0), vec2(120.0, 90.0)] {
+        let frame = Rect::from_min_size(Pos2::ZERO, screen).expand(0.5);
+        for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
+            for at in [Pos2::ZERO, screen.to_pos2() * 0.5, screen.to_pos2()] {
+                let s = Scene::new(Cfg {
+                    screen,
+                    at,
+                    children,
+                    kids5: 3,
+                    size: Size::default(),
+                    ..Cfg::default()
+                });
+                s.open.set(true);
+                s.settle();
+                let used = s.seen.borrow().used.expect("кадр");
+                assert!(used.is_finite(), "{screen:?} {children:?}: {used:?}");
+                let c = used.center();
+                for k in 0..8 {
+                    for scale in [1.0_f32, 0.75, 0.5, 0.3] {
+                        let p = c + u(axis(k)) * (0.5 * (R0 + R1)) * scale;
+                        let out = s.hover(p);
+                        for m in meshes(&out) {
+                            for v in &m.vertices {
+                                assert!(
+                                    v.pos.x.is_finite() && v.pos.y.is_finite(),
+                                    "{screen:?} {children:?} {at:?}: не число"
+                                );
+                                assert!(
+                                    frame.contains(v.pos),
+                                    "{screen:?} {children:?} {at:?} сектор {k}: вершина {:?}",
+                                    v.pos
+                                );
+                            }
+                        }
+                        for t in out.text_hits() {
+                            let r = t.galley.rect.translate(t.pos.to_vec2());
+                            assert!(
+                                frame.contains_rect(r),
+                                "{screen:?} {children:?} {at:?} сектор {k}: текст {:?} {r:?}",
+                                t.text
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Дети на второй странице: плиток меньше семи — жест целится по числу
+/// детей страницы, а не по первой странице (плитка 0 из 4 — ребёнок 506).
+#[test]
+fn gesture_on_second_kids_page_targets_by_page_count() {
+    let s = Scene::new(Cfg {
+        kids5: 10,
+        ..Cfg::default()
+    });
+    s.open.set(true);
+    s.settle();
+    s.hover(sector_at(C, 5));
+    // «Ещё…» — седьмая плитка из семи.
+    let evs = s.click(tile_at(C, 5, 6, 7));
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+    let p0 = sector_at(C, 5);
+    let out = s.hover(p0);
+    // Плитки подписаны одним значком («Р»): на второй странице их четыре.
+    assert_eq!(
+        out.texts().iter().filter(|t| t.as_str() == "Р").count(),
+        4,
+        "вторая страница: {:?}",
+        out.texts()
+    );
+    s.mv(p0);
+    s.take();
+    s.frame(ev::press(p0, M));
+    let to = tile_at(C, 5, 0, 4);
+    for i in 1..=6 {
+        s.mv(p0 + (to - p0) * (i as f32 / 6.0));
+    }
+    s.frame(ev::release(to, M));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(actions(&evs), [506], "{evs:?}");
 }
