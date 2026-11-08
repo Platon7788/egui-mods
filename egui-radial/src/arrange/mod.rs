@@ -41,6 +41,7 @@ use crate::style::RadialStyle;
 
 mod fan;
 mod hex;
+mod wheel;
 
 pub use crate::geom::{Plate, Poly, Shape};
 pub use fan::FanChildren;
@@ -331,7 +332,7 @@ impl Quadrant {
 pub(crate) enum ChildrenStyle {
     #[default]
     Tiles,
-    #[expect(dead_code, reason = "колесо — этап 4")]
+    #[cfg_attr(not(test), expect(dead_code, reason = "колесо — этап 4"))]
     Callouts,
 }
 

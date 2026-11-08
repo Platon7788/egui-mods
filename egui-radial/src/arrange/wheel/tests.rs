@@ -1,0 +1,587 @@
+//! Тесты геометрии колеса (Task 14 плана этапов 3–4): сетка секторов,
+//! плитки, выноски, выбор под указателем (оракул — независимая запись правил
+//! через многоугольники), прижим, вырожденные входы.
+
+use super::*;
+
+fn d1() -> WheelDims {
+    WheelDims::new(1.0)
+}
+
+fn p2(v: Vec2) -> Pos2 {
+    pos2(v.x, v.y)
+}
+
+fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = if ab.length_sq() > 0.0 {
+        ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p - (a + ab * t)).length()
+}
+
+fn edge_dist(pts: &[Pos2], p: Pos2) -> f32 {
+    (0..pts.len())
+        .map(|i| seg_dist(p, pts[i], pts[(i + 1) % pts.len()]))
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Расстояние между непересекающимися выпуклыми контурами.
+fn poly_dist(a: &[Pos2], b: &[Pos2]) -> f32 {
+    let one = |x: &[Pos2], y: &[Pos2]| {
+        x.iter()
+            .map(|&p| edge_dist(y, p))
+            .fold(f32::INFINITY, f32::min)
+    };
+    one(a, b).min(one(b, a))
+}
+
+/// Детерминированный генератор `0..1`.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> f32 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 40) as f32) / (1u64 << 24) as f32
+    }
+
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * self.next()
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        ((self.next() * n as f32) as usize).min(n - 1)
+    }
+}
+
+#[test]
+fn hub_and_page_constants() {
+    let d = d1();
+    let hub = hub_poly(&d);
+    assert_eq!(hub.points().len(), 8);
+    assert!(hub.contains(Pos2::ZERO) && !hub.contains(pos2(d.hub_a + 0.5, 0.0)));
+    assert!(hub.contains(pos2(d.hub_a - 0.01, 0.0)));
+    // Хаб внутри внутреннего восьмиугольника с зазором.
+    assert!(d.hub_a < d.r0);
+    assert_eq!(TILES_MAX, 7);
+    assert_eq!(WHEEL_SLOTS, 8);
+}
+
+#[test]
+fn wheel_base_is_364() {
+    assert!((WHEEL_BASE - 364.0).abs() <= 0.5, "{WHEEL_BASE}");
+    let d = d1();
+    assert!((d.side() - WHEEL_BASE).abs() < 1e-3);
+    let s = WheelDims::new(0.5);
+    assert!((s.side() - 0.5 * WHEEL_BASE).abs() < 1e-3);
+    assert_eq!(WheelDims::new(f32::NAN).k, 1.0);
+    assert!(WheelDims::new(-3.0).k > 0.0);
+}
+
+#[test]
+fn sectors_tile_octagon_band_without_gaps() {
+    let d = d1();
+    let hits: Vec<Poly> = (0..8).map(|k| sector_hit(k, &d)).collect();
+    let drawn: Vec<Poly> = (0..8).map(|k| sector_drawn(k, &d)).collect();
+    let eps = 1e-2;
+    let mut y = -140.0_f32;
+    let (mut inside, mut outside) = (0, 0);
+    while y <= 140.0 {
+        let mut x = -140.0_f32;
+        while x <= 140.0 {
+            let v = vec2(x, y);
+            let r = geom::oct_r(v);
+            let n = hits.iter().filter(|h| h.contains(p2(v))).count();
+            if r > d.r0 + eps && r < d.r1 - eps {
+                // На луче между секторами — оба соседа.
+                let rel = (angle_of(v) + 67.5).rem_euclid(45.0);
+                let edge = rel.min(45.0 - rel);
+                if edge > 0.05 {
+                    assert_eq!(n, 1, "{v:?}: хитов {n}");
+                } else {
+                    assert!(n >= 1, "{v:?}");
+                }
+                inside += 1;
+            } else if r < d.r0 - eps || r > d.r1 + eps {
+                assert_eq!(n, 0, "{v:?}: вне полосы");
+                outside += 1;
+            }
+            x += 0.25;
+        }
+        y += 0.25;
+    }
+    assert!(inside > 500_000 && outside > 50_000, "{inside} {outside}");
+    // Нарисованный — четырёхугольник внутри хита, зазор с соседом = gap.
+    for k in 0..8 {
+        assert_eq!(drawn[k].points().len(), 4, "четырёхугольник без срезов");
+        assert_eq!(hits[k].points().len(), 4);
+        for &p in drawn[k].points() {
+            assert!(hits[k].contains(p) || edge_dist(hits[k].points(), p) < 1e-3);
+        }
+        let gap = poly_dist(drawn[k].points(), drawn[(k + 1) % 8].points());
+        assert!((gap - d.gap).abs() <= 0.05, "сектор {k}: зазор {gap}");
+    }
+    // Малое окно — зазор 3.
+    let s = WheelDims::new(0.7);
+    let gap = poly_dist(sector_drawn(0, &s).points(), sector_drawn(1, &s).points());
+    assert!((gap - WHEEL_GAP_SMALL).abs() <= 0.05, "{gap}");
+}
+
+#[test]
+fn sector_order_from_top_clockwise() {
+    let d = d1();
+    let c = |k| sector_hit(k, &d).centroid();
+    assert!(c(0).y < -80.0 && c(0).x.abs() < 1e-2, "{:?}", c(0));
+    assert!(c(2).x > 80.0 && c(2).y.abs() < 1e-2, "{:?}", c(2));
+    assert!(c(4).y > 80.0 && c(4).x.abs() < 1e-2, "{:?}", c(4));
+    assert!(c(6).x < -80.0 && c(6).y.abs() < 1e-2, "{:?}", c(6));
+    for (deg, k) in [
+        (-90.0, 0),
+        (-45.0, 1),
+        (0.0, 2),
+        (45.0, 3),
+        (90.0, 4),
+        (180.0, 6),
+        (-135.0, 7),
+    ] {
+        assert_eq!(sector_of_angle(deg), k, "{deg}");
+        assert_eq!(sector_of_angle(deg + 360.0), k);
+        assert_eq!(sector_of_angle(deg - 360.0), k);
+    }
+    assert_eq!(sector_of_angle(f32::NAN), 0);
+    assert_eq!(sector_of_angle(f32::INFINITY), 0);
+    assert_eq!(sector_deg(8), sector_deg(0));
+}
+
+#[test]
+fn tiles_wedge_by_count() {
+    let d = d1();
+    for n in 1..=3 {
+        assert!((tiles_wedge(n, &d) - TILE_WEDGE_MIN).abs() < 1e-3, "{n}");
+    }
+    assert!(
+        (tiles_wedge(4, &d) - 49.0).abs() < 0.6,
+        "{}",
+        tiles_wedge(4, &d)
+    );
+    assert!(tiles_wedge(7, &d) <= TILE_WEDGE_MAX + 1e-3);
+    assert!(tiles_wedge(7, &d) > tiles_wedge(4, &d));
+    assert!((tiles_wedge(0, &d) - TILE_WEDGE_MIN).abs() < 1e-3);
+    for k in [0, 1, 2, 5, 7] {
+        for n in 1..=7 {
+            let (b0, _, _) = tile_wedge(k, 0, n, &d);
+            let (_, b1, _) = tile_wedge(k, n - 1, n, &d);
+            assert!(
+                (0.5 * (b0 + b1) - sector_deg(k)).abs() < 1e-3,
+                "клин по центру сектора {k}, n={n}"
+            );
+            let step = tiles_wedge(n, &d) / n as f32;
+            for j in 0..n {
+                let (a0, a1, f) = tile_wedge(k, j, n, &d);
+                // Ширина по средней хорде.
+                let q = facet_quad(a0, a1, f, d.k0, d.k1, d.tile_gap);
+                let mid = 0.5 * ((q[0] - q[3]).length() + (q[1] - q[2]).length());
+                assert!(mid >= TILE_MIN_W - 0.5, "k={k} n={n} j={j}: ширина {mid}");
+                assert!((a1 - a0 - step).abs() < 1e-3);
+                // Плитка в полосе `K0..K1` по своей оси.
+                let t = tile_drawn(k, j, n, &d);
+                for &p in t.points() {
+                    let x = (p - Pos2::ZERO).dot(u(f));
+                    assert!(x >= d.k0 - 1e-2 && x <= d.k1 + 1e-2, "{x}");
+                }
+                let h = tile_hit(k, j, n, &d);
+                assert_eq!(h.points().len(), 4);
+                assert_eq!(t.points().len(), 4);
+            }
+        }
+    }
+}
+
+#[test]
+fn callouts_side_and_room() {
+    let d = d1();
+    let big = Rect::from_center_size(Pos2::ZERO, Vec2::splat(1000.0));
+    for k in 0..8 {
+        for n in [1, 3, 6, 7] {
+            let c = callouts(k, n, &d, Pos2::ZERO, big);
+            assert_eq!(c.rows, n);
+            assert!(big.contains_rect(c.rect), "k={k} n={n}: {:?}", c.rect);
+            let cos = u(sector_deg(k)).x;
+            if cos > 0.2 {
+                assert_eq!(c.side, 1.0, "k={k}");
+            }
+            if cos < -0.2 {
+                assert_eq!(c.side, -1.0, "k={k}");
+            }
+            for j in 0..n {
+                let lead = c.leader(j);
+                assert_eq!(lead.len(), 3);
+                // Все три точки и сами отрезки — снаружи внешнего
+                // восьмиугольника.
+                for w in lead.windows(2) {
+                    for t in 0..=40 {
+                        let p = w[0].lerp(w[1], t as f32 / 40.0);
+                        assert!(
+                            geom::oct_r(p.to_vec2()) >= d.r1 - 1e-3,
+                            "k={k} n={n} j={j}: указатель в колесе {p:?}"
+                        );
+                    }
+                }
+                let r = c.row_rect(j);
+                assert!(c.rect.contains_rect(r));
+                // Конец — на ближнем к колесу краю выноски.
+                let near = if c.side > 0.0 { r.left() } else { r.right() };
+                assert!((lead[2].x - near).abs() < 1e-3);
+                assert!((c.row_shape(j).bounds().size() - r.size()).length() < 1e-3);
+            }
+            // Выноски не пересекаются друг с другом.
+            for j in 1..n {
+                assert!(c.row_rect(j).min.y >= c.row_rect(j - 1).max.y + CALL_GAP - 1e-3);
+            }
+        }
+    }
+    // Верхний сектор (косинус 0): там, где больше места.
+    let right = Rect::from_min_max(pos2(-200.0, -300.0), pos2(400.0, 300.0));
+    let left = Rect::from_min_max(pos2(-400.0, -300.0), pos2(200.0, 300.0));
+    assert_eq!(callouts(0, 3, &d, Pos2::ZERO, right).side, 1.0);
+    assert_eq!(callouts(0, 3, &d, Pos2::ZERO, left).side, -1.0);
+    // Места справа меньше `CALL_MIN_ROOM` — слева.
+    let narrow = Rect::from_min_max(
+        pos2(-400.0, -300.0),
+        pos2(d.r1 + d.call_offset + 50.0, 300.0),
+    );
+    let c = callouts(4, 3, &d, Pos2::ZERO, narrow);
+    assert_eq!(c.side, -1.0, "{c:?}");
+    // Боковой сектор не меняет сторону (указатель пересёк бы колесо), плашка
+    // сужается до места.
+    let c = callouts(2, 3, &d, Pos2::ZERO, narrow);
+    assert_eq!(c.side, 1.0);
+    assert!((c.rect.width() - 50.0).abs() < 1e-3, "{:?}", c.rect);
+}
+
+fn kids_for(s: usize, bounds: Rect, d: &WheelDims, seed: u32) -> Option<KidsGeom> {
+    match (s as u32 * 7 + seed) % 4 {
+        0 => None,
+        1 => Some(KidsGeom::Tiles {
+            k: s,
+            n: 1 + (s + seed as usize) % 7,
+        }),
+        2 => Some(KidsGeom::Tiles { k: s, n: 3 }),
+        _ => Some(KidsGeom::Callouts(callouts(
+            s,
+            1 + (s + seed as usize) % 7,
+            d,
+            Pos2::ZERO,
+            bounds,
+        ))),
+    }
+}
+
+/// Оракул: те же правила R-W6–R-W8, записанные независимо — формами
+/// (хиты `sector_hit`/`tile_hit`, восьмиугольники порогов) и перебором.
+fn reference(
+    v: Vec2,
+    hot: Option<usize>,
+    filled: usize,
+    kids: &dyn Fn(usize) -> Option<KidsGeom>,
+    d: &WheelDims,
+    gesture: bool,
+) -> Pick {
+    let none = Pick::default();
+    let filled = filled.min(8);
+    if !(v.x.is_finite() && v.y.is_finite()) || filled == 0 {
+        return none;
+    }
+    let hot = hot.filter(|&h| h < filled);
+    let p = p2(v);
+    let within = |a: f32| geom::octagon(Pos2::ZERO, a, 22.5).contains(p);
+    let ang = angle_of(v);
+    let far = !within(d.kid_r);
+    let child = |s: usize| -> Option<usize> {
+        match kids(s)? {
+            KidsGeom::Tiles { k, n } => {
+                if gesture {
+                    if !far {
+                        return None;
+                    }
+                    (0..n).find(|&j| {
+                        let (b0, b1, _) = tile_wedge(k, j, n, d);
+                        let a = angle_diff(ang, 0.5 * (b0 + b1));
+                        a.abs() <= 0.5 * (b1 - b0)
+                    })
+                } else {
+                    (0..n).find(|&j| tile_hit(k, j, n, d).contains(p))
+                }
+            }
+            KidsGeom::Callouts(c) => {
+                let rows = c.rows;
+                if !gesture {
+                    return (0..rows)
+                        .find(|&j| c.row_rect(j).expand2(vec2(0.0, 0.5 * CALL_GAP)).contains(p));
+                }
+                if !far || rows == 0 {
+                    return None;
+                }
+                let col = c.rect;
+                let beyond = c.side * v.x >= c.side * col.center().x - 0.5 * col.width();
+                let near =
+                    v.y >= col.top() - 0.5 * d.call_h && v.y <= col.bottom() + 0.5 * d.call_h;
+                if beyond && near {
+                    return (0..rows).min_by(|&a, &b| {
+                        let da = (v.y - c.row_rect(a).center().y).abs();
+                        let db = (v.y - c.row_rect(b).center().y).abs();
+                        da.total_cmp(&db)
+                    });
+                }
+                let off = angle_diff(ang, sector_deg(c.sector));
+                if off.abs() > 45.0 {
+                    return None;
+                }
+                (0..rows).find(|&j| {
+                    let lo = -45.0 + 90.0 * j as f32 / rows as f32;
+                    let hi = -45.0 + 90.0 * (j + 1) as f32 / rows as f32;
+                    off >= lo && (off < hi || j + 1 == rows)
+                })
+            }
+        }
+    };
+    if let Some(h) = hot
+        && let Some(j) = child(h)
+    {
+        return Pick {
+            sector: Some(h),
+            child: Some(j),
+        };
+    }
+    if gesture && far {
+        let nearest = (0..8).min_by(|&a, &b| {
+            angle_diff(ang, sector_deg(a))
+                .abs()
+                .total_cmp(&angle_diff(ang, sector_deg(b)).abs())
+        });
+        let sec = nearest.unwrap_or(0);
+        for s in [sec, (sec + 1) % 8, (sec + 7) % 8] {
+            if s < filled
+                && Some(s) != hot
+                && let Some(j) = child(s)
+            {
+                return Pick {
+                    sector: Some(s),
+                    child: Some(j),
+                };
+            }
+        }
+    }
+    if !within(d.r0) && within(d.switch_r) {
+        let sec = (0..8)
+            .min_by(|&a, &b| {
+                angle_diff(ang, sector_deg(a))
+                    .abs()
+                    .total_cmp(&angle_diff(ang, sector_deg(b)).abs())
+            })
+            .unwrap_or(0);
+        return Pick {
+            sector: (sec < filled).then_some(sec),
+            child: None,
+        };
+    }
+    Pick {
+        sector: hot.filter(|_| within(d.hyst_r)),
+        child: None,
+    }
+}
+
+#[test]
+fn wheel_pick_matches_reference_impl() {
+    let mut rng = Lcg(0x5EED_1234);
+    let bounds = Rect::from_center_size(Pos2::ZERO, Vec2::splat(700.0));
+    let (mut mismatches, mut with_child, mut with_sector) = (0, 0, 0);
+    let total = 100_000;
+    for i in 0..total {
+        let k = if i % 3 == 0 { 0.8 } else { 1.0 };
+        let d = WheelDims::new(k);
+        let seed = rng.below(1000) as u32;
+        let kids = |s: usize| kids_for(s, bounds, &d, seed);
+        let v = vec2(rng.range(-320.0, 320.0), rng.range(-320.0, 320.0));
+        let hot = match rng.below(11) {
+            10 => None,
+            9 => Some(11),
+            h => Some(h % 8),
+        };
+        let filled = rng.below(10);
+        let gesture = rng.below(2) == 0;
+        let got = wheel_pick(v, hot, filled, &kids, &d, gesture);
+        let want = reference(v, hot, filled, &kids, &d, gesture);
+        if got != want {
+            mismatches += 1;
+            assert!(
+                mismatches < 30,
+                "{v:?} hot={hot:?} filled={filled} g={gesture}: {got:?} / {want:?}"
+            );
+        }
+        with_child += usize::from(got.child.is_some());
+        with_sector += usize::from(got.sector.is_some());
+    }
+    // Расхождения допустимы только на границах форм (точность `f32`).
+    println!(
+        "wheel_pick: {total} точек, расхождений {mismatches}, с ребёнком {with_child}, с сектором {with_sector}"
+    );
+    assert!(mismatches <= 10);
+    assert!(with_child > 3_000 && with_sector > 20_000);
+}
+
+#[test]
+fn hysteresis_keeps_hot_until_r1_plus_90() {
+    let d = d1();
+    let none = |_: usize| None;
+    assert!((d.hyst_r - (WHEEL_R1 + 90.0)).abs() < 1e-3);
+    for deg in [0.0_f32, 10.0, 22.0, 40.0, 60.0] {
+        let mut r = 60.0_f32;
+        while r < 400.0 {
+            let v = u(deg) * r;
+            let m = geom::oct_r(v);
+            let got = wheel_pick(v, Some(2), 8, &none, &d, false);
+            if m > d.r0 + 0.01 && m < d.switch_r - 0.01 {
+                assert_eq!(got.sector, Some(sector_of_angle(deg)), "{deg} {m}");
+            } else if m > d.switch_r + 0.01 && m < d.hyst_r - 0.01 {
+                assert_eq!(got.sector, Some(2), "держится: {deg} {m}");
+            } else if m > d.hyst_r + 0.01 {
+                assert_eq!(got.sector, None, "{deg} {m}");
+            }
+            assert_eq!(got.child, None);
+            r += 1.0;
+        }
+    }
+    // Внутри хаба горячий держится (`oct_r < R0`).
+    assert_eq!(
+        wheel_pick(vec2(5.0, 5.0), Some(3), 8, &none, &d, false).sector,
+        Some(3)
+    );
+    // Без горячего вне полосы — ничего.
+    assert_eq!(
+        wheel_pick(vec2(150.0, 0.0), None, 8, &none, &d, false),
+        Pick::default()
+    );
+    // Дети держат горячий дальше гистерезиса: плитка на `K0..K1` под указателем.
+    let tiles = |s: usize| (s == 2).then_some(KidsGeom::Tiles { k: 2, n: 3 });
+    let p = wheel_pick(vec2(160.0, 0.0), Some(2), 8, &tiles, &d, false);
+    assert_eq!((p.sector, p.child), (Some(2), Some(1)));
+    // «Смах» за ободом: угол выбирает ребёнка без верхнего предела радиуса.
+    let p = wheel_pick(vec2(900.0, 0.0), Some(2), 8, &tiles, &d, true);
+    assert_eq!((p.sector, p.child), (Some(2), Some(1)));
+    let p = wheel_pick(vec2(900.0, 0.0), Some(2), 8, &tiles, &d, false);
+    assert_eq!(p, Pick::default());
+}
+
+#[test]
+fn wheel_clamped_to_tiny_host() {
+    let d = d1();
+    for style in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
+        let side = match style {
+            ChildrenStyle::Tiles => d.side(),
+            ChildrenStyle::Callouts => d.side_callouts(),
+        };
+        // Рамка вмещает колесо: оно в рамке для любого центра.
+        let host = Rect::from_min_size(pos2(10.0, 20.0), Vec2::splat(side + 100.0));
+        for c in [
+            pos2(0.0, 0.0),
+            pos2(10.0, 20.0),
+            host.center(),
+            pos2(1e9, -1e9),
+        ] {
+            let q = wheel_clamp(c, &d, style, host);
+            assert!(
+                host.contains_rect(Rect::from_center_size(q, Vec2::splat(side))),
+                "{style:?} {c:?} -> {q:?}"
+            );
+        }
+        // Меньше колеса, пусто, не число: центр рамки, конечно.
+        for h in [
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0)),
+            Rect::from_min_size(pos2(5.0, 5.0), Vec2::ZERO),
+            Rect::NOTHING,
+            Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(100.0, f32::INFINITY)),
+        ] {
+            for c in [pos2(0.0, 0.0), pos2(f32::NAN, 3.0), pos2(199.0, 199.0)] {
+                let q = wheel_clamp(c, &d, style, h);
+                assert!(q.x.is_finite() && q.y.is_finite(), "{h:?} {c:?} -> {q:?}");
+            }
+        }
+        let h = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
+        assert_eq!(wheel_clamp(pos2(0.0, 0.0), &d, style, h), h.center());
+    }
+    // Степень вырождения размеров: формы остаются конечными.
+    for k in [0.0, 1e-9, f32::NAN, -1.0, f32::INFINITY] {
+        let s = WheelDims::new(k);
+        for i in 0..8 {
+            for p in [
+                sector_hit(i, &s),
+                sector_drawn(i, &s),
+                tile_hit(i, 0, 3, &s),
+                tile_drawn(i, 2, 3, &s),
+            ] {
+                assert!(
+                    p.points()
+                        .iter()
+                        .all(|q| q.x.is_finite() && q.y.is_finite())
+                );
+            }
+        }
+        let c = callouts(
+            1,
+            4,
+            &s,
+            Pos2::ZERO,
+            Rect::from_center_size(Pos2::ZERO, Vec2::splat(300.0)),
+        );
+        assert!(c.rect.is_finite(), "{k}: {c:?}");
+    }
+}
+
+#[test]
+fn garbage_pick_is_none() {
+    let d = d1();
+    let tiles = |s: usize| Some(KidsGeom::Tiles { k: s, n: 3 });
+    let none = Pick::default();
+    for g in [false, true] {
+        assert_eq!(
+            wheel_pick(vec2(f32::NAN, 1.0), Some(1), 8, &tiles, &d, g),
+            none
+        );
+        assert_eq!(
+            wheel_pick(vec2(1.0, f32::INFINITY), Some(1), 8, &tiles, &d, g),
+            none
+        );
+        assert_eq!(
+            wheel_pick(vec2(100.0, 0.0), Some(2), 0, &tiles, &d, g),
+            none
+        );
+        // Горячий вне занятых позиций — как без горячего.
+        assert_eq!(
+            wheel_pick(vec2(300.0, 0.0), Some(7), 3, &tiles, &d, g),
+            wheel_pick(vec2(300.0, 0.0), None, 3, &tiles, &d, g)
+        );
+        assert_eq!(
+            wheel_pick(vec2(300.0, 0.0), Some(40), 8, &|_| None, &d, g),
+            none
+        );
+        // Пустая позиция под указателем в полосе — ничего.
+        assert_eq!(
+            wheel_pick(vec2(0.0, 100.0), None, 3, &|_| None, &d, g),
+            none
+        );
+    }
+    // Все 8 занятых: центр между секторами — по углу.
+    assert_eq!(
+        wheel_pick(vec2(0.0, -100.0), None, 8, &|_| None, &d, false).sector,
+        Some(0)
+    );
+    // Мусор в размерах не ломает выбор.
+    let s = WheelDims::new(f32::NAN);
+    let _ = wheel_pick(vec2(10.0, 10.0), Some(1), 8, &tiles, &s, true);
+}
