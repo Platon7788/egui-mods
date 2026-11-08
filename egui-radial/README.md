@@ -15,12 +15,12 @@ and accessibility code:
 | 1 | `Orbit` (ring of nodes around a hub) | done |
 | 2 | `HexOrbit` / `HexField` (honeycomb ring and pannable field) | done |
 | 3 | `Fan` (faceted cells fanned out of a corner hub) | done: built, accepted in a real window and reviewed; the `Arrangement` trait is public (see [Arrangement extension](#arrangement-extension)) |
-| 4 | `Wheel` (octagonal pie menu with a swipe gesture) | built, idle / pass-through tables, stress, profile and review done (see [Wheel view](#wheel-view-wheel)); **acceptance in a real window is not done** |
+| 4 | `Wheel` (octagonal pie menu with a swipe gesture) | built, idle / pass-through tables, stress, profile and review done (see [Wheel view](#wheel-view-wheel)); accepted in a real window (dark and light theme, filter, small window, HUD) without a mock-up comparison |
 
-Open work (details in [Known limits](#known-limits) and `docs/NEXT.md`): real-window
-acceptance of `Wheel` (light theme and the filter are unchecked, there is no
-real-window CPU/perf measurement), touch is not claimed, a few gesture corner
-cases (see the `Wheel` list in Known limits) and the fan items from stage 3.
+Open work (details in [Known limits](#known-limits) and `docs/NEXT.md`): `Wheel`
+has no mock-up comparison and no real-window CPU/perf measurement, touch is not
+claimed, a few visual notes (see the `Wheel` list in Known limits) and the fan
+items from stage 3.
 
 The crate is self-contained: it depends only on `egui`, `egui-mods-core` and
 `smallvec`. It is **independent of `egui-nav`** (no dependency in either
@@ -1090,16 +1090,19 @@ checks for panics, non-finite shapes and growth of live memory.
 - **Rendering a custom `Arrangement`** is not exposed (see
   [Arrangement extension](#arrangement-extension)).
 - `Wheel` (see [its section](#wheel-view-wheel)):
-  - **Real-window acceptance is not done.** The wheel is covered by headless
-    tables (geometry oracle, input, idle, pass-through, stress) but nobody has
-    looked at it in a real window against the v7 mock-up: the light theme and
-    the filter visuals are unchecked, the real-window CPU and frame times
+  - **Real-window acceptance was done without the mock-up.** Screenshots of
+    the release demo (dark and light theme, filter, small window, HUD,
+    callouts, tiles with 2 / 3 / 7 children, gesture, keyboard, window
+    corners) were reviewed, but the v5/v7 mock-up files are lost, so there is
+    no size-by-size comparison. Losing window focus in the middle of a gesture
+    was checked headless only. The real-window CPU and frame times
     (`RADIAL_DEMO_PERF`) were not measured.
-  - **Gesture distance units.** `Gesture::max_moved` is counted in screen
-    points while the threshold (`WHEEL_GESTURE_MIN * k`) is in panel points;
-    under a layer with a scaling `TSTransform` the two differ.
-  - **Hotkey open while a button is held.** The gesture starts from egui's
-    `press_origin`, i.e. from the *old* press, not from the point of opening.
+  - **Visual notes left open.** A 1 px outline on horizontal and vertical
+    edges spreads over two pixels at about 50 % (there is no pixel snapping),
+    while diagonal edges look crisp; most visible on a focused hub in the light
+    theme. A tile with no room for a badge draws no badge (callouts do). A
+    child without a glyph shows its first letter in a tile. The gaps between
+    sectors are transparent, so busy content under a popup shows through them.
   - **Touch is not claimed** (a tap sends `PointerGone` in the same frame; a
     finger gesture has not been tried).
   - **The world click after a still release** (R-W9) is the application's job.
@@ -1254,7 +1257,7 @@ Details, the profile and the stress table are in section 14 of `docs/RADIAL-PERF
 | Panel call, tiles: rest / hover / tiles / gesture (p50) | - | 29 / 28 / 39 / 33 µs |
 | Panel allocations per frame, 1 / 4 / 7 children | 0 per tile | 2 / 2 / 2 (was 20 / 26 / 32 before the caption fix) |
 | Frames requested after any `Wheel` trigger (50-row idle table, popup / HUD / `show_in`, animation on and off) | 0 | 0 |
-| Live memory, stress with 9 panels incl. a `Wheel` popup, 10⁶ frames (release) | bounded | ok, 170 s; gesture running in 7.0 % of frames, a release pick in 0.06 % |
+| Live memory, stress with 9 panels incl. a `Wheel` popup, 10⁶ frames (release) | bounded | ok, 170 s; gesture running in 7.0 % of frames, a release pick in 0.06 %; re-run after the review and acceptance fixes (both seeds, 10⁶ frames each): ok, 314.8 s in parallel, after fixing a NaN mesh from a vanishingly small arc |
 
 The real window (`RADIAL_DEMO_PERF`), CPU of an idle window and a 10-minute soak
 were **not** measured for the wheel; the idle claim is proven by the headless
@@ -1298,7 +1301,7 @@ reproducible screenshots:
 | `RADIAL_DEMO_TAB=fan`, `RADIAL_DEMO_CORNER=tl\|tr\|bl\|br\|auto`, `RADIAL_DEMO_FAN_KIDS=row\|plates` | fan tab, its corner, children mode |
 | `RADIAL_DEMO_FAN_MANY`, `RADIAL_DEMO_FAN_HUD`, `RADIAL_DEMO_FAN_PIN`, `RADIAL_DEMO_FAN_MOVE`, `RADIAL_DEMO_FAN_AT` | many children / the fan as the autobattle HUD / pinning / hub drag / hub position |
 | `RADIAL_DEMO_POPUP_FAN`, `RADIAL_DEMO_POPUP_AT` | the popup palette as a fan, and its point |
-| `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL=tiles\|callouts`, `RADIAL_DEMO_WHEEL_AT=x,y`, `RADIAL_DEMO_WHEEL_MANY=1` | wheel tab, children style, open at once at a window point, 7 children on the profiler node |
+| `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL=tiles\|callouts`, `RADIAL_DEMO_WHEEL_AT=x,y`, `RADIAL_DEMO_WHEEL_MANY=1`, `RADIAL_DEMO_WHEEL_HUD=1` | wheel tab, children style, open at once at a window point, 7 children on the profiler node, a HUD wheel over the radar of the `hud` tab |
 | `RADIAL_DEMO_PERF=fanhover\|fansoak\|fanhud`, `RADIAL_DEMO_PERF_NOPANEL` | fan measurement scenarios; the second variable runs them without the panel (baseline) |
 
 The README snippets are compile-checked as doc-tests of the crate
