@@ -860,7 +860,10 @@ pub(crate) fn panel<A: Clone>(
     if wheel && place.interactive {
         let (at, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed()));
         let moved = at != inst.wheel.ptr || pressed;
-        inst.wheel.ptr = at;
+        // Пока у движка нет кадра (первый кадр открытия, пустая модель), выбирать
+        // не из чего: движение не «съедается», иначе указатель, вставший на
+        // сектор вместе с открытием, не открыл бы его детей, пока не двинется.
+        inst.wheel.ptr = at.filter(|_| !inst.engine.frame().items.is_empty());
         let screen = match gstep {
             Some(GestureStep::Continue(p) | GestureStep::Release(p)) => Some(p),
             _ => at.filter(|_| moved),

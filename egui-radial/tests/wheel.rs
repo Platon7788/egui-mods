@@ -1180,3 +1180,28 @@ fn dump_gesture_scenes() {
     dump(&dir, "g_after", &out2);
     let _ = out;
 }
+
+/// Колесо открыто тем же кадром, в котором указатель встал на сектор (у
+/// движка ещё нет кадра): указатель не «съеден», плитки сектора открываются
+/// без нового движения, клик по плитке — действие ребёнка, а не «снаружи».
+#[test]
+fn open_and_pointer_in_same_frame_opens_tiles() {
+    for settle_after in [false, true] {
+        let s = Scene::new(Cfg::default());
+        s.settle();
+        s.open.set(true);
+        s.frame(vec![Event::PointerMoved(sector_at(C, 2))]);
+        s.frame(vec![]);
+        if settle_after {
+            s.settle();
+        }
+        s.take();
+        let t = tile_at(C, 2, 1, 3);
+        s.frame(vec![Event::PointerMoved(t)]);
+        s.frame(vec![]);
+        s.frame(ev::click(t, M));
+        s.frame(vec![]);
+        let evs = s.take();
+        assert_eq!(actions(&evs), [101], "settle_after={settle_after}: {evs:?}");
+    }
+}

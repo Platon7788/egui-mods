@@ -35,10 +35,12 @@ use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use egui::accesskit::{self, Action};
-use egui::{Event, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Sense, Ui, pos2, vec2};
+use egui::{
+    Event, Id, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Sense, Ui, pos2, vec2,
+};
 use egui_radial::{
-    Anchor, Badge, Child, Corner, Fan, FanChildren, Hub, Node, Orbit, Pinning, Placement, Radial,
-    RadialEvent, RadialId, RadialState, Selection, Size,
+    Anchor, Badge, Child, ChildrenStyle, Corner, Fan, FanChildren, Hub, Node, Orbit, Pinning,
+    Placement, Radial, RadialEvent, RadialId, RadialState, Selection, Size, Wheel,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -2662,6 +2664,842 @@ fn idle_after_fan_triggers() {
             };
             let limit = anim + EGUI_SLACK;
             let s = FanScene::new(animate, row.hud);
+            assert!(s.calm(), "«{}»: сцена не успокоилась", row.name);
+            (row.setup)(&s);
+            if !s.calm() {
+                fails.push(format!("«{}»: подготовка не успокоилась", row.name));
+                continue;
+            }
+            let _ = std::mem::take(&mut *s.events.borrow_mut());
+            (row.trigger)(&s);
+            let idle_after = (1..=limit).find(|_| s.frame(vec![]).repaint_delay() == Duration::MAX);
+            if !(row.done)(&s) {
+                fails.push(format!("«{}»: триггер не сработал", row.name));
+                continue;
+            }
+            match idle_after {
+                None => fails.push(format!(
+                    "«{}» (анимация {animate}): кадры идут дольше {limit}",
+                    row.name
+                )),
+                Some(n) => {
+                    if row.still && n != 1 {
+                        fails.push(format!("«{}»: кадр без причины ({n})", row.name));
+                    }
+                    if (0..3).any(|_| s.frame(vec![]).repaint_delay() != Duration::MAX) {
+                        fails.push(format!("«{}»: снова кадр", row.name));
+                    }
+                }
+            }
+        }
+    }
+    assert!(fails.is_empty(), "простой нарушен:\n{}", fails.join("\n"));
+}
+
+// ---------------------------------------------------------------------------
+// Колесо (этап 4): `Wheel` — `show_popup` (открывается приложением, у жеста —
+// нажатием правой кнопки по миру), `show_hud` и `show_in`. Центр колеса `WC`,
+// экран 1000 × 600, масштаб 1 (апофемы секторов 58 и 132, плитки на 140..178).
+// Каждая строка — на свежей сцене. Жест просит кадры только пока идёт ввод
+// egui (своих таймеров нет): с зажатой неподвижной кнопкой — простой.
+
+/// Центр колеса.
+const WC: Pos2 = Pos2::new(500.0, 300.0);
+const W_R0: f32 = 58.0;
+const W_R1: f32 = 132.0;
+const W_K_MID: f32 = 0.5 * (140.0 + 178.0);
+/// Точка мира вне колеса.
+const W_WORLD: Pos2 = Pos2::new(120.0, 120.0);
+const W_RIGHT: PointerButton = PointerButton::Secondary;
+/// Появление/уход колеса и раскрытие плиток: бюджет по самой длинной
+/// анимации (раскрытие 0,9 с, плитки 0,45 + 6 · 0,045 с, страница плиток
+/// 0,55 + 6 · 0,04 с — как у веера).
+const A_WHEEL_OPEN: f32 = 0.9;
+/// Семь плиток: 0,45 + 6 · 0,045 с.
+const A_TILES7: f32 = 0.45 + 6.0 * 0.045;
+
+#[derive(Clone, Copy, PartialEq)]
+enum WMode {
+    Popup,
+    Hud,
+    In,
+}
+
+fn w_u(deg: f32) -> egui::Vec2 {
+    egui::Vec2::angled(deg.to_radians())
+}
+
+fn w_axis(k: usize) -> f32 {
+    -90.0 + 45.0 * k as f32
+}
+
+/// Середина сектора `k`.
+fn w_sector(k: usize) -> Pos2 {
+    WC + w_u(w_axis(k)) * (0.5 * (W_R0 + W_R1))
+}
+
+/// Середина плитки `j` из `n` у сектора `k` (клин R-W4).
+fn w_tile(k: usize, j: usize, n: usize) -> Pos2 {
+    let w = (n as f32 * 34.0 / W_K_MID).to_degrees().clamp(41.8, 86.8);
+    let a = w_axis(k) - 0.5 * w + w / n as f32 * (j as f32 + 0.5);
+    WC + w_u(a) * W_K_MID
+}
+
+struct WScene {
+    rig: Rig,
+    animate: bool,
+    mode: WMode,
+    /// Popup открыт приложением.
+    open: Cell<bool>,
+    /// Приложение открывает popup нажатием правой кнопки на мире.
+    open_on_press: Cell<bool>,
+    at: Cell<Option<Pos2>>,
+    children: Cell<ChildrenStyle>,
+    size: Cell<f32>,
+    count: Cell<u32>,
+    progress: Cell<f32>,
+    /// Детей у узла 5: больше семи — страницы плиток.
+    kids5: Cell<u32>,
+    state: RefCell<RadialState>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    world_clicked: Cell<bool>,
+}
+
+impl WScene {
+    fn new(animate: bool, mode: WMode) -> Self {
+        Self {
+            rig: Rig::new(WIDE).warmed_up(),
+            animate,
+            mode,
+            open: Cell::new(mode != WMode::Popup),
+            open_on_press: Cell::new(false),
+            at: Cell::new(None),
+            children: Cell::new(ChildrenStyle::Tiles),
+            size: Cell::new(480.0),
+            count: Cell::new(2),
+            progress: Cell::new(0.25),
+            kids5: Cell::new(10),
+            state: RefCell::default(),
+            events: RefCell::default(),
+            world_clicked: Cell::new(false),
+        }
+    }
+
+    /// Узлы: 2 — три ребёнка, 3 — бейдж, 5 — `kids5`, 6 — прогресс.
+    fn radial(&self) -> Radial<'static, u32> {
+        let mut r = Radial::new();
+        for i in 0..8u32 {
+            let mut node = Node::new(format!("Узел {i}"), i).id(("wn", i));
+            match i {
+                2 => {
+                    for j in 0..3 {
+                        node =
+                            node.child(Child::new(format!("Дитя {j}"), 100 + j).id(("wk", i, j)));
+                    }
+                }
+                3 => node = node.badge(Badge::count(self.count.get())),
+                5 => {
+                    for j in 0..self.kids5.get() {
+                        node =
+                            node.child(Child::new(format!("Дитя {j}"), 500 + j).id(("wk", i, j)));
+                    }
+                }
+                6 => node = node.progress(self.progress.get()),
+                _ => {}
+            }
+            r.push(node);
+        }
+        r
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        let world = ui.interact(
+            ui.max_rect(),
+            Id::unique("idle-wheel-world"),
+            Sense::CLICK | Sense::DRAG,
+        );
+        self.world_clicked
+            .set(self.world_clicked.get() | world.clicked() | world.secondary_clicked());
+        let ctx = ui.ctx().clone();
+        if self.open_on_press.get()
+            && !self.open.get()
+            && let Some(p) =
+                ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()))
+            && let Some(p) = p
+        {
+            self.at.set(Some(p));
+            self.open.set(true);
+        }
+        let at = self.at.get().unwrap_or(WC);
+        let r = self.radial();
+        let w = Wheel::new("idle-wheel")
+            .size(Size::Fixed(self.size.get()))
+            .children(self.children.get())
+            .shortcuts(true)
+            .animate(self.animate);
+        let st = &mut self.state.borrow_mut();
+        let out = match self.mode {
+            WMode::Popup => w.show_popup(&ctx, at, self.open.get(), &r, st),
+            WMode::Hud => w
+                .anchor(at)
+                .show_hud(&ctx, Id::unique("idle-wheel-layer"), &r, st),
+            WMode::In => w.show_in(
+                ui,
+                Rect::from_center_size(at, egui::Vec2::splat(480.0)),
+                &r,
+                st,
+            ),
+        };
+        if out.events.iter().any(|e| matches!(e, RadialEvent::Closed)) {
+            self.open.set(false);
+        }
+        self.events.borrow_mut().extend(out.events);
+    }
+
+    fn frame(&self, events: Vec<Event>) -> FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    fn calm(&self) -> bool {
+        (0..=ANIM_BUDGET).any(|_| self.frame(vec![]).repaint_delay() == Duration::MAX)
+    }
+
+    fn to(&self, p: Pos2) {
+        let _ = self.frame(vec![Event::PointerMoved(p)]);
+    }
+
+    fn click(&self, p: Pos2) {
+        self.to(p);
+        // Плитки и горячий сектор — по кадру наведения (как `hover` в `wheel.rs`).
+        let _ = self.frame(vec![]);
+        let _ = self.frame(ev::click(p, M));
+    }
+
+    fn key(&self, k: Key) {
+        let _ = self.frame(ev::key(k, M));
+    }
+
+    fn has(&self, f: impl Fn(&RadialEvent<u32>) -> bool) -> bool {
+        self.events.borrow().iter().any(f)
+    }
+
+    fn acted(&self, a: u32) -> bool {
+        self.has(|e| matches!(e, RadialEvent::Action(x) if *x == a))
+    }
+
+    fn closed(&self) -> bool {
+        self.has(|e| matches!(e, RadialEvent::Closed))
+    }
+
+    /// Нажатие правой кнопкой по миру: popup открывается этим кадром, жест идёт.
+    fn press(&self, p: Pos2) {
+        self.open_on_press.set(true);
+        self.press_on(p);
+    }
+
+    /// Нажатие правой кнопкой на колесе, которое уже есть (HUD, `show_in`, popup
+    /// «щелчком»).
+    fn press_on(&self, p: Pos2) {
+        self.to(p);
+        let _ = self.frame(vec![
+            Event::PointerMoved(p),
+            ev::pointer_button(p, W_RIGHT, true, M),
+        ]);
+    }
+
+    /// Кадры движения из `from` к `to` (кнопка зажата).
+    fn swipe(&self, from: Pos2, to: Pos2, steps: usize) {
+        for i in 1..=steps {
+            let p = from + (to - from) * (i as f32 / steps as f32);
+            let _ = self.frame(vec![Event::PointerMoved(p)]);
+        }
+    }
+
+    fn release(&self, p: Pos2) {
+        let _ = self.frame(vec![
+            Event::PointerMoved(p),
+            ev::pointer_button(p, W_RIGHT, false, M),
+        ]);
+    }
+}
+
+struct WRow {
+    name: &'static str,
+    mode: WMode,
+    anim: f32,
+    still: bool,
+    setup: fn(&WScene),
+    trigger: fn(&WScene),
+    done: fn(&WScene) -> bool,
+}
+
+fn wrow(
+    name: &'static str,
+    mode: WMode,
+    anim: f32,
+    setup: fn(&WScene),
+    trigger: fn(&WScene),
+    done: fn(&WScene) -> bool,
+) -> WRow {
+    WRow {
+        name,
+        mode,
+        anim,
+        still: false,
+        setup,
+        trigger,
+        done,
+    }
+}
+
+fn w_nothing(_: &WScene) {}
+
+/// Жест правой кнопкой с нажатием у `WC` и смахом к `to`; кнопка остаётся
+/// зажатой.
+fn w_gesture_to(s: &WScene, to: Pos2) {
+    s.press(WC);
+    s.swipe(WC, to, 5);
+}
+
+/// Жест к плитке 1 из 3 у сектора 2; кнопка зажата.
+fn w_gesture_tile(s: &WScene) {
+    s.press(WC);
+    s.swipe(WC, w_sector(2), 4);
+    s.swipe(w_sector(2), w_tile(2, 1, 3), 4);
+}
+
+fn wheel_rows() -> Vec<WRow> {
+    use WMode::{Hud, In, Popup};
+    vec![
+        // --- Открытие и закрытие popup.
+        wrow(
+            "popup_open",
+            Popup,
+            A_WHEEL_OPEN,
+            w_nothing,
+            |s| {
+                s.open.set(true);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.open.get(),
+        ),
+        wrow(
+            "popup_close_hub",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| s.open.set(true),
+            |s| s.click(WC),
+            |s| !s.open.get(),
+        ),
+        wrow(
+            "popup_close_esc",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| s.open.set(true),
+            |s| s.key(Key::Escape),
+            |s| !s.open.get(),
+        ),
+        wrow(
+            "popup_click_outside_closes_and_reaches_world",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| s.open.set(true),
+            |s| s.click(W_WORLD),
+            |s| !s.open.get(),
+        ),
+        // --- Режим «щелчком»: наведение, выбор, клавиатура.
+        wrow(
+            "popup_click_select",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| s.open.set(true),
+            |s| s.click(w_sector(4)),
+            |s| s.acted(4),
+        ),
+        wrow(
+            "popup_digit_select",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| s.open.set(true),
+            |s| s.key(Key::Num3),
+            |s| s.acted(2),
+        ),
+        wrow(
+            "popup_hover_sectors",
+            Popup,
+            A_NONE,
+            |s| s.open.set(true),
+            |s| {
+                s.to(w_sector(1));
+                s.to(w_sector(4));
+                s.to(w_sector(7));
+            },
+            |s| s.open.get(),
+        ),
+        wrow(
+            "popup_hover_between_sectors",
+            Popup,
+            A_NONE,
+            |s| s.open.set(true),
+            |s| s.to(WC + w_u(w_axis(2) + 22.5) * 90.0),
+            |s| s.open.get(),
+        ),
+        wrow(
+            "popup_hover_tiles_open",
+            Popup,
+            A_KIDS3,
+            |s| s.open.set(true),
+            |s| {
+                s.to(w_sector(2));
+                s.to(w_tile(2, 1, 3));
+            },
+            |s| s.open.get(),
+        ),
+        wrow(
+            "popup_tile_select",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| {
+                s.open.set(true);
+                s.to(w_sector(2));
+            },
+            |s| s.click(w_tile(2, 1, 3)),
+            |s| s.acted(101),
+        ),
+        wrow(
+            "popup_hover_wedge_widens",
+            Popup,
+            A_TILES7,
+            |s| {
+                s.open.set(true);
+                s.to(w_sector(2));
+            },
+            |s| s.to(w_sector(5)),
+            |s| s.open.get(),
+        ),
+        wrow(
+            "popup_hover_leaves_tiles",
+            Popup,
+            A_KIDS3,
+            |s| {
+                s.open.set(true);
+                s.to(w_sector(2));
+            },
+            |s| s.to(WC + w_u(w_axis(2) + 30.0) * 230.0),
+            |s| s.open.get(),
+        ),
+        wrow(
+            "popup_tiles_page",
+            Popup,
+            A_FAN_PAGE,
+            |s| {
+                s.open.set(true);
+                s.to(w_sector(5));
+            },
+            // Седьмая плитка при десяти детях — «ещё…»: листает страницу.
+            |s| s.click(w_tile(5, 6, 7)),
+            |s| s.open.get(),
+        ),
+        wrow(
+            "popup_kids_style_callouts",
+            Popup,
+            A_KIDS3,
+            |s| {
+                s.open.set(true);
+                s.to(w_sector(2));
+            },
+            |s| {
+                s.children.set(ChildrenStyle::Callouts);
+                s.to(w_sector(2) + vec2(1.0, 0.0));
+            },
+            |s| s.children.get() == ChildrenStyle::Callouts,
+        ),
+        wrow(
+            "popup_resize",
+            Popup,
+            A_NONE,
+            |s| s.open.set(true),
+            |s| {
+                s.size.set(300.0);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.size.get() == 300.0,
+        ),
+        wrow(
+            "popup_badge_progress_change",
+            Popup,
+            A_LIVE + 0.35,
+            |s| s.open.set(true),
+            |s| {
+                s.count.set(5);
+                s.progress.set(0.8);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.count.get() == 5,
+        ),
+        // --- Жест: нажал, смахнул, отпустил.
+        wrow(
+            "gesture_press_held_still",
+            Popup,
+            A_WHEEL_OPEN,
+            w_nothing,
+            |s| s.press(WC),
+            |s| s.open.get(),
+        ),
+        wrow(
+            "gesture_swipe_held_still",
+            Popup,
+            A_WHEEL_OPEN,
+            w_nothing,
+            |s| w_gesture_to(s, w_sector(4)),
+            |s| s.open.get() && s.events.borrow().is_empty(),
+        ),
+        wrow(
+            "gesture_swipe_to_tile_held_still",
+            Popup,
+            A_WHEEL_OPEN,
+            w_nothing,
+            w_gesture_tile,
+            |s| s.open.get() && s.events.borrow().is_empty(),
+        ),
+        wrow(
+            "gesture_release_select_sector",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| w_gesture_to(s, w_sector(4)),
+            |s| s.release(w_sector(4)),
+            |s| s.acted(4) && s.closed(),
+        ),
+        wrow(
+            "gesture_release_select_tile",
+            Popup,
+            A_WHEEL_OPEN,
+            w_gesture_tile,
+            |s| s.release(w_tile(2, 1, 3)),
+            |s| s.acted(101) && s.closed(),
+        ),
+        wrow(
+            "gesture_release_centre_cancels",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| {
+                w_gesture_to(s, w_sector(4));
+                s.swipe(w_sector(4), WC + vec2(4.0, 0.0), 5);
+            },
+            |s| s.release(WC + vec2(4.0, 0.0)),
+            |s| s.closed() && !s.has(|e| matches!(e, RadialEvent::Action(_))),
+        ),
+        wrow(
+            "gesture_release_without_move_click_mode",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| s.press(WC),
+            |s| s.release(WC),
+            |s| s.open.get() && s.events.borrow().is_empty(),
+        ),
+        wrow(
+            "gesture_release_off_target",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| w_gesture_to(s, WC + w_u(w_axis(2) + 22.5) * 100.0),
+            |s| s.release(WC + w_u(w_axis(2) + 22.5) * 100.0),
+            |_| true,
+        ),
+        wrow(
+            "gesture_hysteresis",
+            Popup,
+            A_KIDS3,
+            |s| {
+                s.press(WC);
+                s.swipe(WC, w_sector(2), 4);
+            },
+            |s| {
+                let near = WC + w_u(w_axis(2) + 30.0) * 200.0;
+                s.swipe(w_sector(2), near, 4);
+                s.swipe(near, WC + w_u(w_axis(2) + 30.0) * 240.0, 3);
+            },
+            |s| s.open.get(),
+        ),
+        wrow(
+            "gesture_wedge_widens",
+            Popup,
+            A_TILES7,
+            |s| {
+                s.press(WC);
+                s.swipe(WC, w_sector(2), 4);
+            },
+            |s| s.swipe(w_sector(2), w_sector(5), 6),
+            |s| s.open.get(),
+        ),
+        wrow(
+            "gesture_tiles_page",
+            Popup,
+            A_FAN_PAGE,
+            |s| {
+                s.press(WC);
+                s.swipe(WC, w_sector(5), 4);
+            },
+            |s| {
+                s.swipe(w_sector(5), w_tile(5, 6, 7), 4);
+                s.release(w_tile(5, 6, 7));
+            },
+            |s| s.open.get(),
+        ),
+        wrow(
+            "gesture_escape",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| w_gesture_to(s, w_sector(4)),
+            |s| s.key(Key::Escape),
+            |s| s.closed(),
+        ),
+        wrow(
+            "gesture_focus_lost",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| w_gesture_to(s, w_sector(4)),
+            |s| {
+                s.rig.set_focused(false);
+                let _ = s.frame(vec![]);
+                s.rig.set_focused(true);
+            },
+            |s| s.open.get(),
+        ),
+        wrow(
+            "gesture_pointer_gone",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| w_gesture_to(s, w_sector(4)),
+            |s| {
+                let _ = s.frame(vec![Event::PointerGone]);
+            },
+            |s| s.open.get(),
+        ),
+        wrow(
+            "gesture_digit",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| w_gesture_to(s, w_sector(4)),
+            |s| s.key(Key::Num2),
+            |s| s.acted(1),
+        ),
+        wrow(
+            "gesture_style_change",
+            Popup,
+            A_KIDS3,
+            |s| {
+                s.press(WC);
+                s.swipe(WC, w_sector(2), 4);
+            },
+            |s| {
+                s.children.set(ChildrenStyle::Callouts);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.children.get() == ChildrenStyle::Callouts,
+        ),
+        wrow(
+            "gesture_resize",
+            Popup,
+            A_NONE,
+            |s| w_gesture_to(s, w_sector(4)),
+            |s| {
+                s.size.set(300.0);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.size.get() == 300.0,
+        ),
+        wrow(
+            "gesture_closed_by_app_mid_gesture",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| w_gesture_to(s, w_sector(4)),
+            |s| {
+                s.open.set(false);
+                let _ = s.frame(vec![]);
+                s.release(w_sector(4));
+            },
+            |s| !s.open.get(),
+        ),
+        // --- HUD: клик, наведение, жест со своего сектора, пустое место.
+        wrow(
+            "hud_hover_sectors",
+            Hud,
+            A_NONE,
+            w_nothing,
+            |s| {
+                s.to(w_sector(1));
+                s.to(w_sector(4));
+            },
+            |_| true,
+        ),
+        wrow(
+            "hud_hover_tiles_open",
+            Hud,
+            A_KIDS3,
+            w_nothing,
+            |s| {
+                s.to(w_sector(2));
+                s.to(w_tile(2, 1, 3));
+            },
+            |_| true,
+        ),
+        wrow(
+            "hud_select",
+            Hud,
+            A_NONE,
+            w_nothing,
+            |s| s.click(w_sector(4)),
+            |s| s.acted(4),
+        ),
+        wrow(
+            "hud_tile_select",
+            Hud,
+            A_KIDS3,
+            |s| s.to(w_sector(2)),
+            |s| s.click(w_tile(2, 1, 3)),
+            |s| s.acted(101),
+        ),
+        wrow(
+            "hud_gesture_press_swipe_held",
+            Hud,
+            A_KIDS3,
+            w_nothing,
+            |s| {
+                s.press_on(w_sector(2));
+                s.swipe(w_sector(2), w_tile(2, 1, 3), 5);
+            },
+            |s| s.events.borrow().is_empty(),
+        ),
+        wrow(
+            "hud_gesture_release_select",
+            Hud,
+            A_KIDS3,
+            |s| {
+                s.press_on(w_sector(2));
+                s.swipe(w_sector(2), w_tile(2, 1, 3), 5);
+            },
+            |s| s.release(w_tile(2, 1, 3)),
+            |s| s.acted(101),
+        ),
+        wrow(
+            "hud_empty_space_click",
+            Hud,
+            A_NONE,
+            w_nothing,
+            |s| s.click(W_WORLD),
+            |s| s.world_clicked.get(),
+        ),
+        wrow(
+            "hud_style_callouts",
+            Hud,
+            A_KIDS3,
+            |s| s.to(w_sector(2)),
+            |s| {
+                s.children.set(ChildrenStyle::Callouts);
+                s.to(w_sector(2) + vec2(1.0, 0.0));
+            },
+            |s| s.children.get() == ChildrenStyle::Callouts,
+        ),
+        wrow(
+            "hud_resize",
+            Hud,
+            A_NONE,
+            w_nothing,
+            |s| {
+                s.size.set(300.0);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.size.get() == 300.0,
+        ),
+        // --- `show_in`.
+        wrow(
+            "in_hover_tiles_open",
+            In,
+            A_KIDS3,
+            w_nothing,
+            |s| {
+                s.to(w_sector(2));
+                s.to(w_tile(2, 1, 3));
+            },
+            |_| true,
+        ),
+        wrow(
+            "in_select",
+            In,
+            A_NONE,
+            w_nothing,
+            |s| s.click(w_sector(4)),
+            |s| s.acted(4),
+        ),
+        wrow(
+            "in_tile_select",
+            In,
+            A_KIDS3,
+            |s| s.to(w_sector(2)),
+            |s| s.click(w_tile(2, 1, 3)),
+            |s| s.acted(101),
+        ),
+        wrow(
+            "in_gesture_release_select",
+            In,
+            A_KIDS3,
+            |s| {
+                s.press_on(w_sector(2));
+                s.swipe(w_sector(2), w_tile(2, 1, 3), 5);
+            },
+            |s| s.release(w_tile(2, 1, 3)),
+            |s| s.acted(101),
+        ),
+        // --- Неподвижный указатель над колесом.
+        WRow {
+            name: "popup_still_pointer_over_sector",
+            mode: Popup,
+            anim: A_NONE,
+            still: true,
+            setup: |s| {
+                s.open.set(true);
+                s.to(w_sector(4));
+            },
+            trigger: w_nothing,
+            done: |_| true,
+        },
+        WRow {
+            name: "hud_still_pointer_over_sector",
+            mode: Hud,
+            anim: A_NONE,
+            still: true,
+            setup: |s| s.to(w_sector(4)),
+            trigger: w_nothing,
+            done: |_| true,
+        },
+        WRow {
+            name: "in_still_pointer_over_centre",
+            mode: In,
+            anim: A_NONE,
+            still: true,
+            setup: |s| s.to(WC),
+            trigger: w_nothing,
+            done: |_| true,
+        },
+    ]
+}
+
+/// Простой после триггеров колеса: `show_popup`, `show_hud`, `show_in`, с
+/// анимацией и без. Бюджет строки — длительность самой длинной анимации
+/// триггера; жест с зажатой неподвижной кнопкой — тоже простой (кадры — только
+/// пока egui получает ввод); после любого триггера `repaint_delay == MAX`.
+#[test]
+fn idle_after_wheel_triggers() {
+    let mut fails = Vec::new();
+    for animate in [false, true] {
+        for row in wheel_rows() {
+            let anim = if animate {
+                (row.anim * 60.0).ceil() as usize
+            } else {
+                0
+            };
+            let limit = anim + EGUI_SLACK;
+            let s = WScene::new(animate, row.mode);
             assert!(s.calm(), "«{}»: сцена не успокоилась", row.name);
             (row.setup)(&s);
             if !s.calm() {

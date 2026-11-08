@@ -14,7 +14,8 @@ use egui::{
     TouchPhase, Ui, UiBuilder, Vec2, Visuals, pos2, vec2,
 };
 use egui_radial::{
-    Class, Node, Orbit, Radial, RadialEvent, RadialOutput, RadialState, RadialStyle, Size,
+    Child, Class, Node, Orbit, Radial, RadialEvent, RadialOutput, RadialState, RadialStyle, Size,
+    Wheel,
 };
 use egui_test_rig::{Rig, ev};
 
@@ -2015,4 +2016,354 @@ fn hud_fan_hub_in_screen_corner_passes_empty_space() {
     assert!(!world);
     let (evs, world) = make().click(plate);
     assert!(evs.is_empty() && !world, "подложка поглощает");
+}
+
+// ---------------------------------------------------------------------------
+// Колесо (этап 4): `Wheel` над миром — popup, HUD и `show_in`.
+//
+// Сцена: экран 600 × 600, мир — `ScrollArea` с кликабельным холстом; колесо
+// `Size::Fixed(480)` (k = 1, квадрат 364) с центром (300, 300): апофемы
+// секторов 58 и 132, плитки на 140..178. Узел 2 — с тремя детьми.
+
+const WC: Pos2 = Pos2::new(300.0, 300.0);
+const W_R0: f32 = 58.0;
+const W_R1: f32 = 132.0;
+const W_RIGHT: PointerButton = PointerButton::Secondary;
+
+#[derive(Clone, Copy, PartialEq)]
+enum WheelHost {
+    Popup,
+    Hud,
+    In,
+}
+
+fn w_u(deg: f32) -> Vec2 {
+    Vec2::angled(deg.to_radians())
+}
+
+fn w_axis(k: usize) -> f32 {
+    -90.0 + 45.0 * k as f32
+}
+
+/// Середина сектора `k`.
+fn w_sector(k: usize) -> Pos2 {
+    WC + w_u(w_axis(k)) * (0.5 * (W_R0 + W_R1))
+}
+
+struct WheelFix {
+    rig: Rig,
+    host: WheelHost,
+    /// Мир — `ScrollArea` (колесо мыши крутит его); иначе холст на весь экран,
+    /// не занимающий места (`is_pointer_over_egui` честна).
+    scroll: Cell<bool>,
+    open: Cell<bool>,
+    open_on_press: Cell<bool>,
+    at: Cell<Option<Pos2>>,
+    state: RefCell<RadialState>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+    world_clicked: Cell<bool>,
+    world_hovered: Cell<bool>,
+    offset: Cell<f32>,
+    pointer_over: Cell<bool>,
+    over_egui: Cell<bool>,
+}
+
+impl WheelFix {
+    fn new(host: WheelHost) -> Self {
+        let s = Self {
+            rig: rig(),
+            host,
+            scroll: Cell::new(true),
+            open: Cell::new(host != WheelHost::Popup),
+            open_on_press: Cell::new(false),
+            at: Cell::new(None),
+            state: RefCell::default(),
+            events: RefCell::default(),
+            world_clicked: Cell::new(false),
+            world_hovered: Cell::new(false),
+            offset: Cell::new(0.0),
+            pointer_over: Cell::new(false),
+            over_egui: Cell::new(false),
+        };
+        // Тёплый старт: первый кадр раскладки позади.
+        for _ in 0..3 {
+            let _ = s.frame(vec![]);
+        }
+        s
+    }
+
+    fn draw(&self, ui: &mut Ui) {
+        if self.scroll.get() {
+            let so = egui::ScrollArea::vertical()
+                .id_salt("wheel-world")
+                .max_height(600.0)
+                .show(ui, |ui| {
+                    let (_, canvas) = ui.allocate_exact_size(vec2(590.0, 3000.0), Sense::click());
+                    self.world_clicked.set(
+                        self.world_clicked.get() | canvas.clicked() | canvas.secondary_clicked(),
+                    );
+                    self.world_hovered.set(canvas.hovered());
+                });
+            self.offset.set(so.state.clamped_offset().y);
+        } else {
+            let canvas = ui.interact(ui.max_rect(), Id::unique("wheel-canvas"), Sense::click());
+            self.world_clicked
+                .set(self.world_clicked.get() | canvas.clicked() | canvas.secondary_clicked());
+            self.world_hovered.set(canvas.hovered());
+        }
+        let ctx = ui.ctx().clone();
+        if self.open_on_press.get()
+            && !self.open.get()
+            && let Some(p) =
+                ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()))
+            && let Some(p) = p
+        {
+            self.at.set(Some(p));
+            self.open.set(true);
+        }
+        let at = self.at.get().unwrap_or(WC);
+        let mut r = Radial::new();
+        for i in 0..8u32 {
+            let mut node = Node::new(format!("Узел {i}"), i).id(("wp", i));
+            if i == 2 {
+                for j in 0..3 {
+                    node = node.child(Child::new(format!("Дитя {j}"), 100 + j).id(("wpk", j)));
+                }
+            }
+            r.push(node);
+        }
+        let w = Wheel::new("pass-wheel")
+            .size(Size::Fixed(480.0))
+            .animate(false);
+        let st = &mut self.state.borrow_mut();
+        let out = match self.host {
+            WheelHost::Popup => w.show_popup(&ctx, at, self.open.get(), &r, st),
+            WheelHost::Hud => w
+                .anchor(at)
+                .show_hud(&ctx, Id::unique("wheel-pass-layer"), &r, st),
+            WheelHost::In => w.show_in(ui, square(), &r, st),
+        };
+        if out.events.iter().any(|e| matches!(e, RadialEvent::Closed)) {
+            self.open.set(false);
+        }
+        self.pointer_over.set(out.pointer_over);
+        self.over_egui.set(ctx.is_pointer_over_egui());
+        self.events.borrow_mut().extend(out.events);
+    }
+
+    fn frame(&self, events: Vec<Event>) -> egui_test_rig::FrameOutput {
+        self.rig.frame(events, |ui| self.draw(ui))
+    }
+
+    /// Указатель в `p` и ещё кадр: ответы виджетов успевают обновиться.
+    fn to(&self, p: Pos2) {
+        let _ = self.frame(vec![Event::PointerMoved(p)]);
+        let _ = self.frame(vec![]);
+    }
+
+    /// Клик в `p`: события панели и «миру пришёл клик».
+    fn click(&self, p: Pos2) -> (Vec<RadialEvent<u32>>, bool) {
+        self.to(p);
+        self.events.borrow_mut().clear();
+        self.world_clicked.set(false);
+        let _ = self.frame(ev::click(p, M));
+        let _ = self.frame(vec![]);
+        (
+            std::mem::take(&mut self.events.borrow_mut()),
+            self.world_clicked.get(),
+        )
+    }
+
+    /// Колесо над `p`: на сколько точек прокрутился мир.
+    fn wheel(&self, p: Pos2) -> f32 {
+        self.to(p);
+        let before = self.offset.get();
+        let _ = self.frame(vec![ev::wheel(vec2(0.0, -80.0), M)]);
+        for _ in 0..30 {
+            let _ = self.frame(vec![]);
+        }
+        self.offset.get() - before
+    }
+
+    /// Нажатие правой кнопкой в `p`: popup открывается этим кадром.
+    fn press(&self, p: Pos2) {
+        self.open_on_press.set(true);
+        self.press_on(p);
+    }
+
+    fn press_on(&self, p: Pos2) {
+        self.to(p);
+        let _ = self.frame(vec![
+            Event::PointerMoved(p),
+            ev::pointer_button(p, W_RIGHT, true, M),
+        ]);
+    }
+
+    fn swipe(&self, from: Pos2, to: Pos2, steps: usize) {
+        for i in 1..=steps {
+            let p = from + (to - from) * (i as f32 / steps as f32);
+            let _ = self.frame(vec![Event::PointerMoved(p)]);
+        }
+    }
+
+    fn release(&self, p: Pos2) {
+        let _ = self.frame(vec![
+            Event::PointerMoved(p),
+            ev::pointer_button(p, W_RIGHT, false, M),
+        ]);
+        let _ = self.frame(vec![]);
+    }
+}
+
+/// Popup: клик по миру вне колеса закрывает его (`Closed`) и доходит до мира
+/// (одно нажатие — и закрытие, и действие мира); клик по сектору — выбор без
+/// клика мира.
+#[test]
+fn wheel_popup_click_outside_closes_and_reaches_world() {
+    let outside = pos2(60.0, 60.0);
+    let s = WheelFix::new(WheelHost::Popup);
+    s.open.set(true);
+    for _ in 0..3 {
+        let _ = s.frame(vec![]);
+    }
+    let (evs, world) = s.click(outside);
+    assert!(
+        evs.iter().any(|e| matches!(e, RadialEvent::Closed)),
+        "клик снаружи закрыл popup: {evs:?}"
+    );
+    assert!(world, "клик дошёл до мира");
+    assert!(!s.open.get());
+
+    // Контроль: сектор поглощает клик.
+    let s = WheelFix::new(WheelHost::Popup);
+    s.open.set(true);
+    for _ in 0..3 {
+        let _ = s.frame(vec![]);
+    }
+    let (evs, world) = s.click(w_sector(4));
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+    assert!(!world, "сектор поглотил клик");
+}
+
+/// HUD: пустое место (угол квадрата вне колеса, вне восьмиугольника у вершины
+/// без плиток, за рамкой колеса) отдаёт миру клик и колесо; сектор, центр и
+/// выемка плитки — нет.
+#[test]
+fn hud_wheel_empty_positions_pass_through() {
+    // Вершина восьмиугольника сектора на радиусе R1 / cos(22,5°) ≈ 143;
+    // плитки без горячего сектора не показаны.
+    let beyond_vertex = WC + w_u(w_axis(0) + 22.5) * 160.0;
+    let square_corner = WC + vec2(175.0, 175.0);
+    let far = pos2(60.0, 60.0);
+    for p in [beyond_vertex, square_corner, far] {
+        let s = WheelFix::new(WheelHost::Hud);
+        s.scroll.set(false);
+        let (evs, world) = s.click(p);
+        assert!(evs.is_empty(), "{p:?}: {evs:?}");
+        assert!(world, "{p:?}: клик ушёл миру");
+        assert!(!s.pointer_over.get(), "{p:?}: панель не занята");
+        assert!(!s.over_egui.get(), "{p:?}: is_pointer_over_egui");
+        let s = WheelFix::new(WheelHost::Hud);
+        assert!(s.wheel(p) > 1.0, "{p:?}: колесо крутит мир");
+    }
+    // Контроль: сектор поглощает клик, колесо и держит `pointer_over`.
+    let s = WheelFix::new(WheelHost::Hud);
+    let (evs, world) = s.click(w_sector(4));
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+    assert!(!world, "сектор поглотил клик");
+    let s = WheelFix::new(WheelHost::Hud);
+    assert!(s.wheel(w_sector(4)) < 1.0, "сектор поглотил колесо");
+    let s = WheelFix::new(WheelHost::Hud);
+    s.scroll.set(false);
+    s.to(w_sector(4));
+    assert!(s.pointer_over.get() && s.over_egui.get());
+    // Центр поглощает.
+    let s = WheelFix::new(WheelHost::Hud);
+    let (_, world) = s.click(WC);
+    assert!(!world, "центр поглотил клик");
+}
+
+/// Жест блокирует мир только пока жив: клик, колесо, наведение мира за
+/// пределами колеса во время жеста не доходят до мира; после отпускания и
+/// закрытия — доходят.
+#[test]
+fn wheel_gesture_blocks_world_only_while_alive() {
+    let away = pos2(60.0, 540.0);
+    let s = WheelFix::new(WheelHost::Popup);
+    s.press(WC);
+    assert!(s.open.get(), "кадр нажатия открыл колесо");
+    s.swipe(WC, w_sector(4), 4);
+    // Указатель уходит в мир за гистерезис — жест жив до отпускания.
+    s.swipe(w_sector(4), away, 5);
+    assert!(!s.world_hovered.get(), "мир не наведён во время жеста");
+    let before = s.offset.get();
+    let _ = s.frame(vec![ev::wheel(vec2(0.0, -80.0), M)]);
+    for _ in 0..10 {
+        let _ = s.frame(vec![]);
+    }
+    assert!(
+        (s.offset.get() - before).abs() < 1.0,
+        "колесо мыши миру не ушло"
+    );
+    assert!(s.pointer_over.get(), "pointer_over истинен в жесте");
+    // Отпускание над сектором — выбор и закрытие.
+    s.swipe(away, w_sector(4), 6);
+    s.release(w_sector(4));
+    assert!(!s.open.get(), "после выбора popup закрыт");
+    // Жив больше нет: мир получает и колесо, и клик.
+    s.events.borrow_mut().clear();
+    s.world_clicked.set(false);
+    let (_, world) = s.click(away);
+    assert!(world, "после жеста клик доходит до мира");
+    assert!(s.wheel(away) > 1.0, "после жеста колесо крутит мир");
+}
+
+/// `ctx.is_pointer_over_egui()` в жесте истинна всюду (указатель ведёт колесо),
+/// после жеста — ложна над миром.
+#[test]
+fn is_pointer_over_egui_during_gesture_true_after_false() {
+    let away = pos2(60.0, 540.0);
+    let s = WheelFix::new(WheelHost::Popup);
+    s.scroll.set(false);
+    s.press(WC);
+    s.swipe(WC, w_sector(2), 4);
+    s.swipe(w_sector(2), away, 5);
+    assert!(s.over_egui.get(), "в жесте над миром: is_pointer_over_egui");
+    assert!(s.pointer_over.get(), "в жесте: pointer_over");
+    // Esc отменяет жест и закрывает popup.
+    let _ = s.frame(ev::key(egui::Key::Escape, M));
+    s.release(away);
+    for _ in 0..3 {
+        let _ = s.frame(vec![]);
+    }
+    s.to(away);
+    assert!(!s.open.get());
+    assert!(!s.over_egui.get(), "после жеста над миром: ложно");
+    assert!(!s.pointer_over.get(), "после жеста: pointer_over ложен");
+}
+
+/// `show_in`: сектор поглощает клик (выбор без клика мира), жест со своего
+/// сектора до плитки — выбор ребёнка без клика мира.
+#[test]
+fn show_in_wheel_absorbs_click_and_gesture() {
+    let s = WheelFix::new(WheelHost::In);
+    let (evs, world) = s.click(w_sector(4));
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+    assert!(!world, "сектор поглотил клик");
+    let s = WheelFix::new(WheelHost::In);
+    s.events.borrow_mut().clear();
+    s.world_clicked.set(false);
+    let tile = WC + w_u(w_axis(2)) * 159.0;
+    s.press_on(w_sector(2));
+    s.swipe(w_sector(2), tile, 6);
+    s.release(tile);
+    assert!(
+        s.events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, RadialEvent::Action(101..=102))),
+        "{:?}",
+        s.events.borrow().len()
+    );
+    assert!(!s.world_clicked.get(), "мир клика не получил");
 }
