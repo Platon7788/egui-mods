@@ -105,13 +105,14 @@ pub(crate) fn ring(n: u32) -> Vec<(i32, i32)> {
 
 /// Форма узла для попадания и ограничивающего прямоугольника.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Shape {
+#[non_exhaustive]
+pub enum Shape {
     /// Круг.
     Circle { c: Pos2, r: f32 },
     /// Шестигранник «острием вверх»; `s` - радиус описанной окружности
     /// (плитка - вся клетка; рисуемый шестигранник меньше, это забота рисования).
     Hex { c: Pos2, s: f32 },
-    /// Выпуклый многоугольник до [`POLY_MAX`] вершин (ячейка и хаб веера,
+    /// Выпуклый многоугольник до `POLY_MAX` вершин (ячейка и хаб веера,
     /// сектор колеса, карточка; R-C1): попадание полуплоскостями.
     Poly(Poly),
     /// Скруглённый прямоугольник (чип); радиус зажимается половиной меньшей стороны.
@@ -119,14 +120,14 @@ pub(crate) enum Shape {
     /// Скошенная пилюля (чип сот, волна 5): прямоугольник `rect`, у которого
     /// четыре угла срезаны прямыми — катет `cut.x` по горизонтали и `cut.y`
     /// по вертикали (зажимаются половинами сторон, мусор → 0). Выпуклый
-    /// восьмиугольник [`chamfer_pts`]; стороны слева и справа — вертикальные.
+    /// восьмиугольник `chamfer_pts`; стороны слева и справа — вертикальные.
     Chamfer { rect: Rect, cut: Vec2 },
 }
 
 impl Shape {
     /// Точка внутри формы (граница включена).
     #[must_use]
-    pub(crate) fn contains(&self, p: Pos2) -> bool {
+    pub fn contains(&self, p: Pos2) -> bool {
         if !p.x.is_finite() || !p.y.is_finite() {
             return false;
         }
@@ -155,7 +156,7 @@ impl Shape {
 
     /// Ограничивающий прямоугольник формы.
     #[must_use]
-    pub(crate) fn bounds(&self) -> Rect {
+    pub fn bounds(&self) -> Rect {
         match *self {
             Self::Circle { c, r } => Rect::from_center_size(c, Vec2::splat(2.0 * r)),
             Self::Hex { c, s } => Rect::from_center_size(c, vec2(SQRT_3 * s, 2.0 * s)),
@@ -448,11 +449,11 @@ fn convex_cw(pts: &[Pos2]) -> bool {
     (turn - std::f32::consts::TAU).abs() < 1e-2
 }
 
-/// Выпуклый многоугольник до [`POLY_MAX`] вершин, обход по часовой на
+/// Выпуклый многоугольник до `POLY_MAX` вершин, обход по часовой на
 /// экране (`Shape::Poly`, R-C1). Создаётся только проверенным
 /// ([`Poly::new`]); хвост массива за `n` — нули.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Poly {
+pub struct Poly {
     pts: [Pos2; POLY_MAX],
     n: u8,
 }
@@ -462,7 +463,7 @@ impl Poly {
     /// слиты, вершин `3..=POLY_MAX`, площадь не нулевая, выпуклый (допуск
     /// `1e-4` синуса поворота); обход против часовой разворачивается.
     #[must_use]
-    pub(crate) fn new(pts: &[Pos2]) -> Option<Self> {
+    pub fn new(pts: &[Pos2]) -> Option<Self> {
         let mut buf = [Pos2::ZERO; POLY_MAX];
         let n = merge_ring(pts, &mut buf)?;
         if n < 3 {
@@ -484,14 +485,14 @@ impl Poly {
 
     /// Вершины (по часовой на экране).
     #[must_use]
-    pub(crate) fn points(&self) -> &[Pos2] {
+    pub fn points(&self) -> &[Pos2] {
         &self.pts[..usize::from(self.n)]
     }
 
     /// Точка внутри (граница включена): по правую сторону от каждого ребра.
     /// Не конечная точка — мимо.
     #[must_use]
-    pub(crate) fn contains(&self, p: Pos2) -> bool {
+    pub fn contains(&self, p: Pos2) -> bool {
         // Прямоугольник — дешёвый отсев и страховка вырожденного
         // восьмиугольника (`octagon` с нулевой апофемой — точка).
         if !finite_pos(p) || !self.bounds().contains(p) {
@@ -507,7 +508,7 @@ impl Poly {
 
     /// Ограничивающий прямоугольник.
     #[must_use]
-    pub(crate) fn bounds(&self) -> Rect {
+    pub fn bounds(&self) -> Rect {
         Rect::from_points(self.points())
     }
 
@@ -604,21 +605,20 @@ fn plate_simple(pts: &[Pos2]) -> bool {
 }
 
 /// Подложка веера: простой (возможно, невыпуклый) многоугольник до
-/// [`PLATE_MAX`] вершин, обход по часовой на экране (R-C2). Рисуется и
+/// `PLATE_MAX` вершин, обход по часовой на экране (R-C2). Рисуется и
 /// регистрируется выпуклыми частями; сам контур — для попадания и оракулов.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Plate {
+pub struct Plate {
     pts: [Pos2; PLATE_MAX],
     n: u8,
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "подложка веера — Task 4–5"))]
 impl Plate {
     /// Проверенный контур: конечный, совпадающие соседние слиты, вершин
     /// `3..=PLATE_MAX`, площадь не нулевая, без самопересечений и касаний;
     /// обход против часовой разворачивается.
     #[must_use]
-    pub(crate) fn new(pts: &[Pos2]) -> Option<Self> {
+    pub fn new(pts: &[Pos2]) -> Option<Self> {
         let mut buf = [Pos2::ZERO; PLATE_MAX];
         let n = merge_ring(pts, &mut buf)?;
         if n < 3 {
@@ -640,13 +640,13 @@ impl Plate {
 
     /// Вершины контура (по часовой на экране).
     #[must_use]
-    pub(crate) fn points(&self) -> &[Pos2] {
+    pub fn points(&self) -> &[Pos2] {
         &self.pts[..usize::from(self.n)]
     }
 
     /// Точка внутри по чётности пересечений луча вправо. Не конечная — мимо.
     #[must_use]
-    pub(crate) fn contains(&self, p: Pos2) -> bool {
+    pub fn contains(&self, p: Pos2) -> bool {
         if !finite_pos(p) || !self.bounds().contains(p) {
             return false;
         }
@@ -665,7 +665,7 @@ impl Plate {
 
     /// Ограничивающий прямоугольник.
     #[must_use]
-    pub(crate) fn bounds(&self) -> Rect {
+    pub fn bounds(&self) -> Rect {
         Rect::from_points(self.points())
     }
 }

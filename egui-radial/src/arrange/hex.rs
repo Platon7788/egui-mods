@@ -12,8 +12,8 @@ use egui::{Align2, Pos2, Vec2};
 use egui_mods_core::sanitize::positive_or;
 
 use super::{
-    Anchor, Arrangement, BASE_DIAMETER, ChipAnchor, Decor, Dir, HubKind, MAX_DIAMETER, MIN_TARGET,
-    Nav, NavHint, Params, Slot, order_by_position,
+    Arrangement, BASE_DIAMETER, ChipAnchor, Decor, Dir, HubKind, LabelAnchor, MAX_DIAMETER,
+    MIN_TARGET, Nav, NavHint, Params, Slot, order_by_position,
 };
 use crate::geom::{self, Shape};
 use crate::style::RadialStyle;
@@ -606,7 +606,7 @@ fn hex_slot(c: Pos2, s: f32, angle: f32, chip: ChipAnchor, order: usize, cell: (
     Slot {
         shape: Shape::Hex { c, s },
         angle,
-        label: Anchor {
+        label: LabelAnchor {
             pos: c + Vec2::new(0.0, LABEL_DROP * s),
             align: Align2::CENTER_CENTER,
         },

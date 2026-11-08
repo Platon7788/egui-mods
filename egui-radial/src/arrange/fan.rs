@@ -31,8 +31,8 @@ use egui::{Align2, Pos2, Rect, Vec2, pos2, vec2};
 use egui_mods_core::sanitize::finite_or;
 
 use super::{
-    Anchor, Arrangement, Backdrop, ChildDeco, ChildIn, ChildKind, ChildMode, ChipAnchor, Decor,
-    Dir, Fold, HubKind, Nav, NavHint, Params, Slot,
+    Arrangement, Backdrop, ChildDeco, ChildIn, ChildKind, ChildMode, ChipAnchor, Decor, Dir, Fold,
+    HubKind, LabelAnchor, Nav, NavHint, Params, Slot,
 };
 use crate::geom::{self, Facing, Plate, Poly, Shape};
 
@@ -1410,7 +1410,7 @@ impl Arrangement for FanArrangement {
             out.push(Slot {
                 shape: Shape::Poly(hit),
                 angle,
-                label: Anchor {
+                label: LabelAnchor {
                     pos: fr.f.to_screen(u(fc) * (0.5 * (d.a0 + d.a1))),
                     align: Align2::CENTER_CENTER,
                 },

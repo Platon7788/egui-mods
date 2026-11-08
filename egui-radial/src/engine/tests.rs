@@ -1857,7 +1857,7 @@ mod poly {
 
     use super::*;
     use crate::arrange::{
-        Anchor, Backdrop, ChildDeco, ChildIn, ChildKind, ChildMode, ChipAnchor, Decor, Fold,
+        Backdrop, ChildDeco, ChildIn, ChildKind, ChildMode, ChipAnchor, Decor, Fold, LabelAnchor,
         Quadrant, Slot,
     };
     use crate::engine::a11y::{Describer, PanelRole};
@@ -1937,7 +1937,7 @@ mod poly {
                 out.push(Slot {
                     shape: Shape::Poly(shape),
                     angle,
-                    label: Anchor {
+                    label: LabelAnchor {
                         pos: shape.centroid(),
                         align: egui::Align2::CENTER_CENTER,
                     },

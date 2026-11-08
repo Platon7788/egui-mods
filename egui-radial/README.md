@@ -13,12 +13,10 @@ reuses the same engine, model, input and accessibility code:
 |-------|------|-------|
 | 1 | `Orbit` (ring of nodes around a hub) | done |
 | 2 | `HexOrbit` / `HexField` (honeycomb ring and pannable field) | done |
-| 3 | `Fan` (faceted cells fanned out of a corner hub) | built and accepted in a real window; **not yet reviewed** (the review wave over `3a52749..e4202e4` is still due); the public `Arrangement` trait is not published yet |
+| 3 | `Fan` (faceted cells fanned out of a corner hub) | done: built, accepted in a real window and reviewed; the `Arrangement` trait is public (see [Arrangement extension](#arrangement-extension)) |
 | 4 | `Wheel` (pie menu with a swipe gesture) | planned, not started |
 
-Open work, in order: the one stage-3 review wave, then publishing
-`Arrangement` (`egui_radial::arrange`), then stage 4. Until then
-`Arrangement` stays `pub(crate)`.
+Open work: stage 4 (`Wheel`).
 
 The crate is self-contained: it depends only on `egui`, `egui-mods-core` and
 `smallvec`. It is **independent of `egui-nav`** (no dependency in either
@@ -450,6 +448,30 @@ as for the other views: `Full` from `k` 0.75, `Compact` below it; for `k` below
 0.5 the class is at most `Tiny` (children as a list) and the smallest square
 is `Hub`. The demo has a `fan` tab with every corner, both children modes,
 HUD, pinning, hub drag and popup (see the variable list below).
+
+## Arrangement extension
+
+`egui_radial::arrange` publishes the layout trait that every built-in view is
+made of: `Arrangement` (a pure function without `Ui`: slot shapes, label and
+chip anchors, traversal order, keyboard neighbours, hub decor, backdrop, child
+layout) and the types of its signatures (`Params`, `Slot`, `Decor`, `HubKind`,
+`Nav`, `NavHint`, `Dir`, `LabelAnchor`, `ChipAnchor`, `Shape`, `Poly`, `Plate`,
+`Backdrop`, `ChildIn`, `ChildDeco`, `ChildMode`, `ChildKind`, `Fold`,
+`Quadrant`) plus the helper layouts `layout_chips`, `layout_chamfer_chips`,
+`ring_neighbor` and `scaled_style`.
+
+**Rendering custom arrangements is not exposed yet.** There is no public view
+that draws a user `Arrangement` (no `CustomView`); it will be added on a real
+need, without breaking this API. For now an application can implement the trait
+and unit-test its layout, neighbours and decor (`Params::new` builds the input),
+but cannot show it with `show` / `show_in` / `show_hud` / `show_popup`.
+
+Stability rules: enums and structs are `#[non_exhaustive]` (no struct literals,
+`match` needs a wildcard arm); `Params` is built by the crate and is read-only;
+`Slot::new(..)` / `Decor::new(..)` with builders construct the rest; **new trait
+methods are only ever added with a default body**, so an existing implementation
+keeps compiling. Hooks that need private types (field drag, lens, gesture, fan
+orientation) are not part of the trait.
 
 ## Model
 
@@ -919,10 +941,9 @@ checks for panics, non-finite shapes and growth of live memory.
   records at all, but egui keeps the `Areas` entry of every HUD/popup/list
   layer forever, with no API to drop it. A fresh `hud_id` per session therefore
   still leaks a small fixed amount inside egui; give panels stable ids.
-- **Not done yet (stages 3-4).** The stage-3 review wave (diff `3a52749..e4202e4`)
-  has **not** been run; publishing `Arrangement` (`egui_radial::arrange`) has not
-  been done; the stage-4 view `Wheel` has not been started. Everything below
-  about `Fan` is therefore pre-review.
+- **Not done yet (stage 4).** The stage-4 view `Wheel` has not been started.
+  Rendering a custom `Arrangement` is not exposed (see
+  [Arrangement extension](#arrangement-extension)).
 - Honeycomb views (see [their section](#honeycomb-views-hexorbit-and-hexfield)):
   a hovered placeholder costs one
   allocation per frame with `lens(false)`; with `pan(true)` hovering the empty

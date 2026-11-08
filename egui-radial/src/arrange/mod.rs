@@ -1,13 +1,34 @@
 //! Раскладки видов (спека §5.1а): чистые функции без `Ui`.
 //!
 //! Раскладка по числу мест, диаметру и масштабированному стилю кладёт формы
-//! узлов (`Shape`), якоря подписей и чипов, порядок обхода; отдаёт соседей для
-//! стрелок и декор (хаб, трек). Движок одинаково работает с любой раскладкой:
-//! попадание, фокус, страницы и чипы не знают, круг это или соты.
+//! узлов ([`Shape`]), якоря подписей и чипов, порядок обхода; отдаёт соседей
+//! для стрелок и декор (хаб, подложка, дети). Движок одинаково работает с любой
+//! раскладкой: попадание, фокус, страницы и чипы не знают, круг это или соты.
 //!
-//! Трейт `pub(crate)` до закрытия этапа 3 (потом — расширение). Реализации:
-//! [`OrbitArrangement`], соты `hex::{HexOrbitArrangement,
-//! HexFieldArrangement}` и тестовая `HexRing`.
+//! # Расширение: свой [`Arrangement`]
+//!
+//! Модуль опубликован после этапа 3. Потребитель может реализовать
+//! [`Arrangement`] у себя и проверить раскладку чистыми вызовами
+//! ([`Arrangement::layout`], [`Arrangement::neighbor`], [`Arrangement::decor`])
+//! с [`Params::new`]. **Рисовать** свою раскладку встроенными размещениями пока
+//! нельзя: публичного вида (`CustomView`) нет — он появится по явной
+//! потребности, добавить его можно без поломки этого API.
+//!
+//! Правила устойчивости (чтобы публичный API не ломался):
+//!
+//! - перечисления и структуры модуля — `#[non_exhaustive]`: потребитель не
+//!   строит их литералами, а `match` по ним требует ветку `_`;
+//! - [`Params`] строит крейт; поля только для чтения, [`Params::new`] —
+//!   для тестов раскладки;
+//! - [`Slot`] и [`Decor`] строятся через `new` и билдеры;
+//! - **новые методы [`Arrangement`] добавляются только с реализацией по
+//!   умолчанию**, новые поля — только в `#[non_exhaustive]`-типах;
+//! - внутренним крючкам, которым нужны закрытые типы (тяга и лупа поля сот,
+//!   жест, ориентация веера), в трейте места нет: они живут в диспетчере по
+//!   виду, а не в трейте.
+//!
+//! Реализации крейта: орбита, соты `hex::{HexOrbitArrangement,
+//! HexFieldArrangement}`, веер и тестовая `HexRing` — закрыты.
 
 use std::f32::consts::PI;
 
@@ -15,12 +36,13 @@ use egui::{Align2, Pos2, Rect, Vec2, vec2};
 use egui_mods_core::sanitize::positive_or;
 use smallvec::SmallVec;
 
-use crate::geom::{self, Shape};
+use crate::geom;
 use crate::style::RadialStyle;
 
 mod fan;
 mod hex;
 
+pub use crate::geom::{Plate, Poly, Shape};
 pub use fan::FanChildren;
 pub(crate) use fan::{
     FanFrame, badge_box, cell_badge, cell_drawn, fan_arrangement, fan_fit, fan_frame,
@@ -52,10 +74,10 @@ const MIN_CHIP_H: f32 = 20.0;
 const MIN_CHIP_ASPECT: f32 = 2.5;
 
 /// Стиль для диаметра `diameter`: `normalized`, затем `scaled(d / 480)`, затем
-/// нижние границы целей: узел и хаб не меньше [`MIN_TARGET`], чип не ниже
+/// нижние границы целей: узел и хаб не меньше `MIN_TARGET`, чип не ниже
 /// 20 pt и не уже `2,5 · chip_h`. Мусорный диаметр → 480.
 #[must_use]
-pub(crate) fn scaled_style(style: &RadialStyle, diameter: f32) -> RadialStyle {
+pub fn scaled_style(style: &RadialStyle, diameter: f32) -> RadialStyle {
     let d = positive_or(diameter, BASE_DIAMETER).min(MAX_DIAMETER);
     let base = style.normalized();
     let mut s = base.scaled(d / BASE_DIAMETER);
@@ -71,7 +93,8 @@ pub(crate) fn scaled_style(style: &RadialStyle, diameter: f32) -> RadialStyle {
 
 /// Направление навигации с клавиатуры.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Dir {
+#[non_exhaustive]
+pub enum Dir {
     Left,
     Right,
     Up,
@@ -82,13 +105,13 @@ pub(crate) enum Dir {
 
 /// Куда ведёт стрелка.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Nav {
+#[non_exhaustive]
+pub enum Nav {
     /// На место кольца.
     Slot(usize),
     /// Внутрь — к чипам раскрытого узла (колесо: ↑/↓ внутрь/наружу).
     IntoChips,
     /// Наружу — из чипов к узлу.
-    #[expect(dead_code, reason = "колесо — этап 4")]
     OutOfChips,
     /// Некуда.
     None,
@@ -97,38 +120,97 @@ pub(crate) enum Nav {
 /// Якорь подписи: точка и выравнивание текста относительно неё (подпись
 /// снаружи кольца «прилипает» к своей стороне).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Anchor {
-    pub(crate) pos: Pos2,
-    pub(crate) align: Align2,
+#[non_exhaustive]
+pub struct LabelAnchor {
+    pub pos: Pos2,
+    pub align: Align2,
 }
 
 /// Якорь чипов узла: чипы встают по дуге радиуса `radius` вокруг `center`,
 /// веером вокруг угла `angle` (градусы, соглашение `geom`).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct ChipAnchor {
-    pub(crate) center: Pos2,
-    pub(crate) radius: f32,
-    pub(crate) angle: f32,
+#[non_exhaustive]
+pub struct ChipAnchor {
+    pub center: Pos2,
+    pub radius: f32,
+    pub angle: f32,
 }
 
 /// Место узла в раскладке.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Slot {
+#[non_exhaustive]
+pub struct Slot {
     /// Форма попадания (и ограничивающий прямоугольник для регистрации).
-    pub(crate) shape: Shape,
+    pub shape: Shape,
     /// Направление от центра панели, градусы (комета, подпись).
-    pub(crate) angle: f32,
-    pub(crate) label: Anchor,
-    pub(crate) chip: ChipAnchor,
+    pub angle: f32,
+    pub label: LabelAnchor,
+    pub chip: ChipAnchor,
     /// Позиция в порядке обхода (перестановка `0..n`).
-    pub(crate) order: usize,
+    pub order: usize,
     /// Осевые координаты клетки у сотовых раскладок (`None` у круга).
     pub(crate) cell: Option<(i32, i32)>,
 }
 
+impl Slot {
+    /// Место с формой `shape` и направлением `angle` (градусы от центра
+    /// панели). Подпись — по центру формы, чипы — по дуге вокруг центра формы
+    /// на расстоянии полуразмера плюс 12 pt, порядок обхода — 0: раскладка
+    /// обязана задать [`Self::order`] (перестановка `0..n`), иначе стрелки по
+    /// умолчанию не отличат места.
+    #[must_use]
+    pub fn new(shape: Shape, angle: f32) -> Self {
+        let b = shape.bounds();
+        let center = b.center();
+        let radius = 0.5 * b.width().max(b.height()) + 12.0;
+        Self {
+            shape,
+            angle,
+            label: LabelAnchor {
+                pos: center,
+                align: Align2::CENTER_CENTER,
+            },
+            chip: ChipAnchor {
+                center,
+                radius,
+                angle,
+            },
+            order: 0,
+            cell: None,
+        }
+    }
+
+    /// Якорь подписи.
+    #[must_use]
+    pub fn label(mut self, pos: Pos2, align: Align2) -> Self {
+        self.label = LabelAnchor { pos, align };
+        self
+    }
+
+    /// Якорь чипов: дуга радиуса `radius` вокруг `center`, веер вокруг угла
+    /// `angle`.
+    #[must_use]
+    pub fn chip(mut self, center: Pos2, radius: f32, angle: f32) -> Self {
+        self.chip = ChipAnchor {
+            center,
+            radius,
+            angle,
+        };
+        self
+    }
+
+    /// Позиция в порядке обхода.
+    #[must_use]
+    pub fn order(mut self, order: usize) -> Self {
+        self.order = order;
+        self
+    }
+}
+
 /// Чем хаб раскладки является для ввода и рисования.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum HubKind {
+#[non_exhaustive]
+pub enum HubKind {
     /// Кнопка (`Orbit`; кнопка-хаб `HexField` в классе `Hub`): нажатие
     /// сворачивает панель или шлёт `HubClicked`.
     Button,
@@ -146,19 +228,41 @@ pub(crate) enum HubKind {
 /// Декор раскладки: хаб и его вид. Трек кольца рисует `paint::paint_ring`
 /// сам (по радиусу кольца и стилю); треки сотовых видов — их рисование.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Decor {
-    pub(crate) hub: Shape,
-    pub(crate) kind: HubKind,
+#[non_exhaustive]
+pub struct Decor {
+    pub hub: Shape,
+    pub kind: HubKind,
     /// Место названия и подсказки внутри вида (веер — пустая часть подложки,
     /// R-F8; колесо — центр); `None` — строка состояния, как у орбиты.
-    pub(crate) card: Option<Rect>,
+    pub card: Option<Rect>,
+}
+
+impl Decor {
+    /// Хаб формы `hub` и вида `kind`, без карточки (строка состояния, как у
+    /// орбиты).
+    #[must_use]
+    pub fn new(hub: Shape, kind: HubKind) -> Self {
+        Self {
+            hub,
+            kind,
+            card: None,
+        }
+    }
+
+    /// Место названия и подсказки внутри вида.
+    #[must_use]
+    pub fn card(mut self, card: Rect) -> Self {
+        self.card = Some(card);
+        self
+    }
 }
 
 /// Ориентация четверти веера (R-F1): угол рамки, из которого он раскрыт.
 /// Разрешённая — без `Auto` (её разрешает размещение, Task 6). Остальные виды
 /// её не читают.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Quadrant {
+#[non_exhaustive]
+pub enum Quadrant {
     TopLeft,
     TopRight,
     BottomLeft,
@@ -236,9 +340,10 @@ pub(crate) enum ChildrenStyle {
 /// видов без подложки (`Orbit`, соты; подложка орбиты — свой круг
 /// `Orbit::backdrop`).
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Backdrop {
-    pub(crate) outline: Option<geom::Plate>,
-    pub(crate) parts: Vec<geom::Poly>,
+#[non_exhaustive]
+pub struct Backdrop {
+    pub outline: Option<geom::Plate>,
+    pub parts: Vec<geom::Poly>,
 }
 
 impl Backdrop {
@@ -252,7 +357,8 @@ impl Backdrop {
 /// Как разложены дети раскрытого узла (рисование и стрелки выбирают по нему
 /// свою ветку).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ChildMode {
+#[non_exhaustive]
+pub enum ChildMode {
     /// Чипы по дуге (орбита, соты) — умолчание.
     #[default]
     Chips,
@@ -261,10 +367,8 @@ pub(crate) enum ChildMode {
     /// Столбец скошенных плашек сбоку с линией-указателем (веер, R-F7).
     Plates,
     /// Плитки над сектором (колесо, R-W4).
-    #[expect(dead_code, reason = "колесо — этап 4")]
     Tiles,
     /// Выноски сбоку колеса (R-W5).
-    #[expect(dead_code, reason = "колесо — этап 4")]
     Callouts,
 }
 
@@ -272,11 +376,12 @@ pub(crate) enum ChildMode {
 /// поглощают без действия), линия-указатель плашек (`[вершины], ребёнок`) и
 /// режим раскладки. Буферы переиспользуются.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct ChildDeco {
-    pub(crate) plate: Option<geom::Plate>,
-    pub(crate) plate_parts: SmallVec<[geom::Poly; 8]>,
-    pub(crate) leader: Option<([Pos2; 3], usize)>,
-    pub(crate) mode: ChildMode,
+#[non_exhaustive]
+pub struct ChildDeco {
+    pub plate: Option<geom::Plate>,
+    pub plate_parts: SmallVec<[geom::Poly; 8]>,
+    pub leader: Option<([Pos2; 3], usize)>,
+    pub mode: ChildMode,
 }
 
 impl ChildDeco {
@@ -292,7 +397,8 @@ impl ChildDeco {
 /// Вид ребёнка для раскладки детей (модель ребёнка; `More` — чип «ещё…»
 /// страниц детей, R-C4). Контейнер-ребёнок раскладывается как действие.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ChildKind {
+#[non_exhaustive]
+pub enum ChildKind {
     #[default]
     Action,
     Toggle,
@@ -303,21 +409,23 @@ pub(crate) enum ChildKind {
 
 /// Вход раскладки детей: место родителя, число детей (с «ещё…» — он
 /// последний), ширина по содержимому и вид ребёнка `j`, стиль и рамка прижима.
-pub(crate) struct ChildIn<'s> {
-    pub(crate) slot: &'s Slot,
-    pub(crate) slot_index: usize,
-    pub(crate) count: usize,
-    pub(crate) width: &'s dyn Fn(usize) -> f32,
-    pub(crate) kind: &'s dyn Fn(usize) -> ChildKind,
-    pub(crate) style: &'s RadialStyle,
-    pub(crate) bounds: Rect,
+#[non_exhaustive]
+pub struct ChildIn<'s> {
+    pub slot: &'s Slot,
+    pub slot_index: usize,
+    pub count: usize,
+    pub width: &'s dyn Fn(usize) -> f32,
+    pub kind: &'s dyn Fn(usize) -> ChildKind,
+    pub style: &'s RadialStyle,
+    pub bounds: Rect,
 }
 
 /// Как место появляется при раскрытии (A1): вылет из центра (все виды) или
 /// поворот вершин вокруг `pivot` на `deg·(1 − q)` (веер «складывается» на
 /// первый луч, R-F10).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) enum Fold {
+#[non_exhaustive]
+pub enum Fold {
     #[default]
     Fly,
     Rotate {
@@ -328,49 +436,50 @@ pub(crate) enum Fold {
 
 /// Подсказка стрелкам от клавиатуры (память между нажатиями).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct NavHint {
+#[non_exhaustive]
+pub struct NavHint {
     /// «Столбец» ↑/↓ у поля сот (R11): x центра, с которого начали ходить
     /// по вертикали, в координатах поля без сдвига.
-    pub(crate) column_x: Option<f32>,
+    pub column_x: Option<f32>,
     /// Раскрытое место (его дети — цель `Nav::IntoChips`, веер R-F9); ставит
     /// движок перед [`Arrangement::neighbor`].
-    pub(crate) open: Option<usize>,
+    pub open: Option<usize>,
 }
 
 /// Вход раскладки.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Params<'s> {
+#[non_exhaustive]
+pub struct Params<'s> {
     /// Центр панели.
-    pub(crate) center: Pos2,
+    pub center: Pos2,
     /// Диаметр квадрата панели.
-    pub(crate) diameter: f32,
+    pub diameter: f32,
     /// Стиль, уже приведённый [`scaled_style`] к `diameter`.
-    pub(crate) style: &'s RadialStyle,
+    pub style: &'s RadialStyle,
     /// Панель свёрнута: места всё равно раскладываются (анимация закрытия
     /// рисуется по ним). Регистрировать узлы свёрнутой панели — не дело
     /// раскладки (движок их пропускает). Орбита его не читает.
-    #[expect(dead_code, reason = "колесо — этап 4")]
-    pub(crate) collapsed: bool,
+    pub collapsed: bool,
     /// Площадь, к которой прижимаются чипы (обычно квадрат панели; у HUD —
     /// `content_rect`).
-    pub(crate) chip_bounds: Rect,
+    pub chip_bounds: Rect,
     /// Рамка списка детей класса `Tiny` (свой слой поверх панели): окно у
     /// `show`/`show_in`/popup, `Host` у HUD — список не обрезается узкой
     /// панелью и не выходит за рамку.
-    pub(crate) list_bounds: Rect,
+    pub list_bounds: Rect,
     /// Сдвиг поля (`HexField`, тестовая `HexRing`; `Orbit` не использует).
-    pub(crate) pan: Vec2,
+    pub pan: Vec2,
     /// Позиции мест у раскладок с фиксированной сеткой
     /// ([`Arrangement::positions`] > 0): место `i` стоит в клетке
     /// `positions[i]`. Пусто — место `i` в позиции `i` (кольцо орбиты).
     /// Позиция может оказаться вне сетки (мест больше, чем клеток, —
     /// вырожденный диаметр): такое место раскладка кладёт как сочтёт нужным,
     /// но кладёт (место `i` ↔ элемент кадра `i`).
-    pub(crate) positions: &'s [u16],
+    pub positions: &'s [u16],
     /// Класс размера `Hub` (< 160 pt): `HexField` кладёт кнопку-хаб вместо
     /// невидимой остановки Tab (R9). Ставит размещение из класса; орбиты его
     /// не читают.
-    pub(crate) hub_class: bool,
+    pub hub_class: bool,
     /// Ширина скошенного чипа сот по содержимому (волна 5): `(узел, ребёнок)`
     /// модели → ширина, pt (измеряет размещение текстом кадра). `None` —
     /// `chip_w` стиля (тесты раскладок). Раскладки с круглыми чипами её не
@@ -378,9 +487,9 @@ pub(crate) struct Params<'s> {
     pub(crate) chip_width: Option<ChipWidth<'s>>,
     /// Масштаб вида `k` от его базы (R-F3, [`Arrangement::base_side`]): у
     /// видов с базой 480 — `d / 480`.
-    pub(crate) scale: f32,
+    pub scale: f32,
     /// Разрешённая ориентация веера (остальные виды не читают).
-    pub(crate) quadrant: Quadrant,
+    pub quadrant: Quadrant,
     /// Вид детей колеса (остальные виды не читают).
     #[expect(dead_code, reason = "колесо — этап 4")]
     pub(crate) children: ChildrenStyle,
@@ -388,7 +497,7 @@ pub(crate) struct Params<'s> {
     /// подложка, дети и карточка веера зависят от числа ячеек, а
     /// [`Arrangement::backdrop`] и [`Arrangement::children`] его не получают.
     /// Остальные виды не читают; вне движка — 0.
-    pub(crate) count: usize,
+    pub count: usize,
 }
 
 /// Измеритель ширины скошенного чипа: `(node_index, child_index)` → pt.
@@ -401,7 +510,34 @@ impl std::fmt::Debug for ChipWidth<'_> {
     }
 }
 
-impl Params<'_> {
+impl<'s> Params<'s> {
+    /// Вход для проверки своей раскладки вне движка: центр, диаметр квадрата и
+    /// стиль, **уже приведённый** [`scaled_style`] к `diameter`. Остальное —
+    /// умолчания: развёрнутая панель, чипы и список в квадрате панели, без
+    /// сдвига и позиций, масштаб `diameter / 480`, ориентация по умолчанию,
+    /// число мест 0.
+    #[must_use]
+    pub fn new(center: Pos2, diameter: f32, style: &'s RadialStyle) -> Self {
+        let d = positive_or(diameter, BASE_DIAMETER).min(MAX_DIAMETER);
+        let square = Rect::from_center_size(center, Vec2::splat(d));
+        Self {
+            center,
+            diameter: d,
+            style,
+            collapsed: false,
+            chip_bounds: square,
+            list_bounds: square,
+            pan: Vec2::ZERO,
+            positions: &[],
+            hub_class: false,
+            chip_width: None,
+            scale: d / BASE_DIAMETER,
+            quadrant: Quadrant::default(),
+            children: ChildrenStyle::default(),
+            count: 0,
+        }
+    }
+
     /// Квадрат панели (тесты раскладок; размещения знают квадрат сами).
     #[must_use]
     #[cfg(test)]
@@ -411,7 +547,7 @@ impl Params<'_> {
 }
 
 /// Раскладка вида.
-pub(crate) trait Arrangement {
+pub trait Arrangement {
     /// Сколько мест помещается без перекрытия (движок берёт
     /// `min(capacity, fit_capacity)` для страниц; не меньше 1).
     fn fit_capacity(&self, p: &Params<'_>) -> usize;
@@ -523,7 +659,7 @@ pub(crate) fn order_by_position(positions: &[u16], n: usize, i: usize) -> usize 
 
 /// Сосед по кольцу в порядке `Slot::order` (см. [`Arrangement::neighbor`]).
 #[must_use]
-pub(crate) fn ring_neighbor(slots: &[Slot], i: usize, dir: Dir) -> Option<usize> {
+pub fn ring_neighbor(slots: &[Slot], i: usize, dir: Dir) -> Option<usize> {
     let n = slots.len();
     let cur = slots.get(i)?.order;
     let want = match dir {
@@ -552,7 +688,7 @@ fn side_align(angle: f32) -> Align2 {
 /// Формы `count` чипов по якорю: дуга радиуса `anchor.radius`, шаг
 /// `chip_spread_deg`, веер симметрично вокруг угла узла; каждый чип прижат к
 /// `bounds`. `out` очищается.
-pub(crate) fn layout_chips(
+pub fn layout_chips(
     anchor: ChipAnchor,
     count: usize,
     style: &RadialStyle,
@@ -642,14 +778,14 @@ fn chamfer_step(c: Pos2, r: f32, a: f32, (wa, wb): (f32, f32), h: f32, g: f32, s
 }
 
 /// Скошенные чипы сот (волна 5, спека §9.2): высота `chip_h`, ширина —
-/// `width(j)` ([`chamfer_width`]), срез [`geom::chamfer_cut`]. Веер по дуге
+/// `width(j)` (`chamfer_width`), срез `geom::chamfer_cut`. Веер по дуге
 /// якоря вокруг угла узла: каждый следующий чип — на наименьшем шаге не
 /// меньше `chip_spread_deg`, при котором он не задевает предыдущего
-/// ([`chamfer_step`]: широкие чипы у верха и низа расходятся сильнее, у боков
+/// (`chamfer_step`: широкие чипы у верха и низа расходятся сильнее, у боков
 /// — как прежде); середина веера — на угле узла (три прохода: размах веера
 /// зависит от его начала). Каждый чип прижат к `bounds`. Без выделений:
 /// ширины — в `out`.
-pub(crate) fn layout_chamfer_chips(
+pub fn layout_chamfer_chips(
     anchor: ChipAnchor,
     count: usize,
     width: &dyn Fn(usize) -> f32,
@@ -916,7 +1052,7 @@ impl Arrangement for OrbitArrangement {
                     r: node_r,
                 },
                 angle: a,
-                label: Anchor {
+                label: LabelAnchor {
                     pos: geom::polar(c.x, c.y, label_r, a),
                     align: side_align(a),
                 },
@@ -1004,7 +1140,7 @@ impl Arrangement for HexRing {
             out.push(Slot {
                 shape: Shape::Hex { c, s },
                 angle,
-                label: Anchor {
+                label: LabelAnchor {
                     pos: c + vec2(0.0, s),
                     align: Align2::CENTER_TOP,
                 },
