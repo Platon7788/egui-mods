@@ -42,7 +42,8 @@
 //! `RADIAL_DEMO_FAN_FOCUS=1` (фокус клавиатуры вееру в первом кадре). Колесо:
 //! `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL=tiles|callouts` (дети),
 //! `RADIAL_DEMO_WHEEL_AT=x,y` (открыть сразу в этой точке окна),
-//! `RADIAL_DEMO_WHEEL_MANY=1` (7 детей у профайлера).
+//! `RADIAL_DEMO_WHEEL_MANY=1` (7 детей у профайлера), `RADIAL_DEMO_WHEEL_HUD=1`
+//! (HUD-колесо над радаром вкладки `hud` вместо автобоя).
 //!
 //! Приёмка (Task 19): `RADIAL_DEMO_TRACE=<файл>` — покадровый журнал
 //! (`pointer_over`, `is_pointer_over_egui`, фокус, счётчики мира, события),

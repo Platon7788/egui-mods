@@ -429,6 +429,19 @@ impl Model {
     /// индикатором, закладки, загрузки с бейджем, ещё два узла — «Ещё» на
     /// седьмой ячейке. `many` — у профайлера 5 детей (иначе 3).
     pub fn fan(&self, many: bool) -> Radial<'static, Act> {
+        self.fan_kids(if many { 2 } else { 0 }, false)
+    }
+
+    /// Модель колеса: та же, что у веера, плюс два ребёнка у «Карты» (сектор
+    /// слева — выноски уходят влево); `many` — 7 детей у профайлера
+    /// (наибольшее число плиток без «ещё…», R-W4).
+    pub fn wheel(&self, many: bool) -> Radial<'static, Act> {
+        self.fan_kids(if many { 4 } else { 0 }, true)
+    }
+
+    /// Модель веера/колеса с `extra` (0..=4) дополнительными детьми профайлера
+    /// и (`map_kids`) детьми «Карты».
+    fn fan_kids(&self, extra: usize, map_kids: bool) -> Radial<'static, Act> {
         use egui_icons::icons::{ICON_HOME, ICON_MONITOR_HEART, ICON_VIEW_QUILT, ICON_WATER_DROP};
         let leaks = Child::new("Утечки", Act::Leaks)
             .id("fan.prof.leaks")
@@ -457,18 +470,22 @@ impl Model {
                     .hint("индикатор 62 %"),
             )
             .child(leaks);
-        if many {
-            profiler = profiler
-                .child(
-                    Child::new("Стеки", Act::Stacks)
-                        .id("fan.prof.stacks")
-                        .glyph(glyph(ICON_STACKS)),
-                )
-                .child(
-                    Child::new("Снимки", Act::Snapshots)
-                        .id("fan.prof.snap")
-                        .glyph(glyph(ICON_ANALYTICS)),
-                );
+        let more = [
+            Child::new("Стеки", Act::Stacks)
+                .id("fan.prof.stacks")
+                .glyph(glyph(ICON_STACKS)),
+            Child::new("Снимки", Act::Snapshots)
+                .id("fan.prof.snap")
+                .glyph(glyph(ICON_ANALYTICS)),
+            Child::new("Потоки", Act::Stacks)
+                .id("fan.prof.threads")
+                .glyph(glyph(ICON_BOLT)),
+            Child::new("Скорость", Act::Snapshots)
+                .id("fan.prof.speed")
+                .glyph(glyph(ICON_SPEED)),
+        ];
+        for c in more.into_iter().take(extra) {
+            profiler = profiler.child(c);
         }
         let downloads = Node::new("Загрузки", Act::Downloads)
             .id("fan.downloads")
@@ -506,11 +523,17 @@ impl Model {
                     .glyph(glyph(ICON_BOOKMARK)),
             )
             .node(downloads)
-            .node(
-                Node::new("Карта", Act::Map)
+            .node({
+                let map = Node::new("Карта", Act::Map)
                     .id("fan.map")
-                    .glyph(glyph(ICON_MAP)),
-            )
+                    .glyph(glyph(ICON_MAP));
+                if map_kids {
+                    map.child(Child::new("Высоты", Act::Layers).id("fan.map.height"))
+                        .child(Child::new("Метки", Act::Bookmarks).id("fan.map.marks"))
+                } else {
+                    map
+                }
+            })
             .node(
                 Node::new("Отладка", Act::Debug)
                     .id("fan.debug")

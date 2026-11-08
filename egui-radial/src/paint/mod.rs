@@ -87,6 +87,22 @@ const DIM: f32 = 0.26;
 const PANEL_DISABLED: f32 = 0.5;
 /// Множитель фона выключенного узла.
 const NODE_DISABLED_BG: f32 = 0.6;
+
+/// Фон формы `c` с учётом выключенности: тон и множитель альфы. У колеса
+/// выключенная форма — непрозрачный тон `c`, сдвинутый к `bg` на ту же долю
+/// (popup колеса лежит над чужим содержимым — при альфе 0,6 сквозь сектор
+/// читался текст под ним, приёмка Task 20); у остальных видов — прежняя доля
+/// альфы `NODE_DISABLED_BG`.
+fn disabled_bg(st: &RadialStyle, c: Color32, on: bool, view: ViewKind) -> (Color32, f32) {
+    match (on, view) {
+        (true, _) => (c, 1.0),
+        (false, ViewKind::Wheel) => (
+            egui_mods_core::color::mix_toward(c, st.bg, 1.0 - NODE_DISABLED_BG),
+            1.0,
+        ),
+        (false, _) => (c, NODE_DISABLED_BG),
+    }
+}
 /// Трек — тонкое кольцо снаружи кольца узлов, pt при 480.
 const TRACK_GAP: f32 = 18.0;
 /// Подложка выступает за узлы на столько, pt при 480.

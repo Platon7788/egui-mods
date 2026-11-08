@@ -20,7 +20,7 @@ use super::hex::{flush_mesh, pool_mesh};
 use super::status::status_texts;
 use super::text::{font_size, icon_galley, icon_ink_galley, stepper_face, text};
 use super::{
-    BUMP_AMP, DIM, Marks, NODE_DISABLED_BG, Scene, TEXT_BACK, TEXT_MORE, Timing, compose, hold_of,
+    BUMP_AMP, DIM, Marks, Scene, TEXT_BACK, TEXT_MORE, Timing, compose, disabled_bg, hold_of,
     more_squares, mul, poly, toggle_mark_sq,
 };
 use crate::arrange::wheel::{WHEEL_BASE, WheelDims};
@@ -43,6 +43,13 @@ const LABEL_DY: f32 = 11.0;
 const LABEL_INSET: f32 = 2.0;
 /// Наименьшая подпись — столько знаков с многоточием (R-W4).
 const MIN_CHARS: usize = 3;
+/// Сдвиг столбца сектора наружу, когда полная подпись не помещается у
+/// центроида: шаг, pt при `k = 1`, и число шагов.
+const COLUMN_STEP: f32 = 3.0;
+const COLUMN_STEPS: usize = 5;
+/// Вершины для бейджа сектора с разницей «ближе к верхнему правому углу»
+/// меньше этого, pt, — равные (выбирается верхняя).
+const BADGE_TIE: f32 = 0.5;
 /// Центр: название 12,5 и подсказка 10, pt при `k = 1`, зазор строк 1.
 const CARD_TITLE: f32 = 12.5;
 const CARD_HINT: f32 = 10.0;
@@ -188,6 +195,44 @@ pub(super) fn fit_label<A>(
     stack_fits(inner, c, lw, ich, s).then_some(lw)
 }
 
+/// Столбец «значок над подписью» сектора: от центроида `c0`; если полная
+/// подпись там не помещается, — ближайший к центроиду сдвиг по сетке с шагом
+/// `COLUMN_STEP·s` в пределах `COLUMN_STEPS` шагов по оси сектора (от центра
+/// колеса `center`) и поперёк неё, где она помещается целиком. У
+/// диагональных секторов горизонтальная строка у центроида упирается в
+/// боковой луч («Профай…», приёмка Task 20), а место для неё есть ближе к
+/// одной из сторон. Нигде — центроид и сокращение `fit_label`.
+fn column_fit<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    inner: &Poly,
+    (center, c0): (Pos2, Pos2),
+    label: &str,
+    (size, ich, s): (f32, f32, f32),
+) -> (Pos2, Option<f32>) {
+    let at_c0 = fit_label(sc, inner, c0, label, size, ich, s);
+    let full = text_w(sc.tc, sc.painter, label, size);
+    if at_c0.is_none_or(|w| w >= full - 0.5) {
+        return (c0, at_c0);
+    }
+    let along = (c0 - center).normalized();
+    let across = along.rot90();
+    let n = COLUMN_STEPS as i32;
+    let mut best: Option<(i32, Pos2)> = None;
+    for i in -n..=n {
+        for j in -n..=n {
+            let d2 = i * i + j * j;
+            if d2 == 0 || best.is_some_and(|(b, _)| b <= d2) {
+                continue;
+            }
+            let c = c0 + (along * i as f32 + across * j as f32) * (COLUMN_STEP * s);
+            if stack_fits(inner, c, full, ich, s) {
+                best = Some((d2, c));
+            }
+        }
+    }
+    best.map_or((c0, at_c0), |(_, c)| (c, Some(full)))
+}
+
 /// Сектора: тела одним мешем (заливка, контур или фокус 1 px внутри,
 /// прогресс по периметру), затем лица — значок, подпись, бейдж.
 fn paint_sectors<A>(
@@ -259,10 +304,8 @@ fn paint_sectors<A>(
             let Some(sv) = sv else { continue };
             let ink = sector_ink(sc, item, sv);
             let bg = if sv.hot { st.node_bg_hover } else { st.node_bg };
-            let bg = mul(
-                bg,
-                st.fill_opacity * sv.bg_alpha * if sv.on { 1.0 } else { NODE_DISABLED_BG },
-            );
+            let (bg, off) = disabled_bg(st, bg, sv.on, sc.inp.view);
+            let bg = mul(bg, st.fill_opacity * sv.bg_alpha * off);
             let pts = sv.drawn.points();
             poly::fill_convex(mesh, pts, bg, feather, u32::MAX);
             let line = match ink.focus {
@@ -300,13 +343,14 @@ fn paint_sectors<A>(
         let fg = mul(ink.icon, sv.alpha);
         // Столбец «значок над подписью» — по форме сектора в покое сдвинут к
         // нарисованной: центр — центр нарисованной формы по оси.
-        let c = sv.drawn.centroid();
+        let c0 = sv.drawn.centroid();
         let label = label_of(item, data);
-        let lw = if mode != Labels::None && !sc.frame.collapsed && !label.is_empty() {
-            geom::poly_inset(&sv.drawn, LABEL_INSET)
-                .and_then(|inner| fit_label(sc, &inner, c, label, lsize, ich, s))
+        let (c, lw) = if mode != Labels::None && !sc.frame.collapsed && !label.is_empty() {
+            geom::poly_inset(&sv.drawn, LABEL_INSET).map_or((c0, None), |inner| {
+                column_fit(sc, &inner, (center, c0), label, (lsize, ich, s))
+            })
         } else {
-            None
+            (c0, None)
         };
         let (ic, lc) = match lw {
             Some(_) => {
@@ -403,12 +447,22 @@ fn paint_sectors<A>(
                 v.truncate(2);
                 v
             };
+            // От центра колеса, а не по экранным координатам; равные (у
+            // диагональных секторов обе внешние вершины одинаково близки к
+            // углу) — выше на экране. Иначе выбор решал шум округления, и
+            // бейдж прыгал между вершинами от точки открытия.
             let corner = outer
                 .iter()
                 .copied()
                 .max_by(|&a, &b| {
-                    let key = |i: usize| pts[i].x - pts[i].y;
-                    key(a).total_cmp(&key(b))
+                    // Сравниваются две вершины (`outer`), допуск без потери
+                    // транзитивности не страшен.
+                    let key = |i: usize| (pts[i] - center).x - (pts[i] - center).y;
+                    if (key(a) - key(b)).abs() < BADGE_TIE {
+                        pts[b].y.total_cmp(&pts[a].y)
+                    } else {
+                        key(a).total_cmp(&key(b))
+                    }
                 })
                 .unwrap_or(0);
             let avoid = Rect::from_center_size(ic, Vec2::splat(ich)).union(match lc {

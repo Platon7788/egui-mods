@@ -172,6 +172,10 @@ pub struct App {
     wheel_at: Pos2,
     wheel_many: bool,
     wheel_class: Class,
+    /// HUD-колесо над радаром вместо автобоя (`RADIAL_DEMO_WHEEL_HUD=1`):
+    /// всегда открыто, режим «щелчком», жест — с нажатия на своём секторе.
+    hud_wheel: bool,
+    wheel_hud_state: RadialState,
     /// HUD автобоя видом «орбита из сот» (`RADIAL_DEMO_HUD_HEX=1`).
     hud_hex: bool,
     /// HUD веера над радаром вместо автобоя (`RADIAL_DEMO_FAN_HUD=1`):
@@ -419,6 +423,8 @@ impl App {
             wheel_at: pair("RADIAL_DEMO_WHEEL_AT").map_or(pos2(500.0, 360.0), |v| pos2(v.x, v.y)),
             wheel_many: flag("RADIAL_DEMO_WHEEL_MANY"),
             wheel_class: Class::Full,
+            hud_wheel: flag("RADIAL_DEMO_WHEEL_HUD"),
+            wheel_hud_state: RadialState::default(),
             hex_slots: flag("RADIAL_DEMO_SLOTS")
                 || perf.as_ref().is_some_and(Perf::wants_field_pan),
             hex_capacity: num("RADIAL_DEMO_HEX_CAPACITY", 12.0).clamp(1.0, 12.0) as usize,
@@ -1207,7 +1213,7 @@ impl App {
     /// колесо открытым (режим «щелчком»). Клик мира игнорируется, пока
     /// `pointer_over` (R-W9).
     fn wheel_tab(&mut self, ui: &mut Ui) {
-        let radial = self.model.fan(self.wheel_many);
+        let radial = self.model.wheel(self.wheel_many);
         let action = self.last_action.map_or("—", Act::name);
         ui.label(format!(
             "Правая кнопка по миру — открыть колесо; смах и отпускание — выбор. \
@@ -1510,13 +1516,43 @@ impl App {
         let battle_d = self
             .hud_d
             .unwrap_or_else(|| 360.0_f32.min(r.height() - 40.0).max(160.0));
-        if self.hud_fan {
+        if self.hud_wheel {
+            self.wheel_hud(ctx, r);
+        } else if self.hud_fan {
             // Веер занимает радар один: закрепление в любом углу не
             // перекрывается быстрыми действиями.
             self.fan_hud(ctx, r);
         } else {
             self.battle_hud(ctx, r, battle_d);
             self.quick_hud(ctx, r);
+        }
+    }
+
+    /// HUD-колесо над радаром (`RADIAL_DEMO_WHEEL_HUD=1`): в центре радара,
+    /// дети — как на вкладке «Колесо».
+    fn wheel_hud(&mut self, ctx: &Context, r: Rect) {
+        let radial = self.model.wheel(self.wheel_many);
+        let out = Wheel::new("wheel-hud")
+            .style(self.style())
+            .size(Size::Fixed(self.size_pt))
+            .children(self.wheel_children)
+            .labels(self.labels)
+            .filter(&self.query)
+            .animate(self.animate)
+            .animation_speed(self.speed())
+            .host(Host::Rect(r))
+            .anchor(r.center())
+            .show_hud(
+                ctx,
+                self.battle_id.with("wheel"),
+                &radial,
+                &mut self.wheel_hud_state,
+            );
+        self.log_events("колесо-HUD", &radial, &out.events);
+        for e in &out.events {
+            if let RadialEvent::Action(a) = e {
+                self.last_action = Some(*a);
+            }
         }
     }
 

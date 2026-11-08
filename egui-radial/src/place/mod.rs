@@ -1050,7 +1050,18 @@ pub(crate) fn panel<A: Clone>(
         {
             let _ = pui.interact(place.chip_bounds, gesture::area_id(instance), Sense::drag());
         }
+        // Отпускание жеста — клик, который egui считает «мимо» хаба (тягу
+        // держала площадь жеста, хаб не наведён) и снимает с него фокус при
+        // регистрации (`SurrenderFocusOn::Clicks`, egui-0.37.0
+        // `context.rs:1844`). Этот клик — колеса: фокус возвращается, иначе
+        // клавиатура режима «щелчком» не действует.
+        let hub_focus =
+            matches!(gstep, Some(GestureStep::Release(_))) && ctx.memory(|m| m.has_focus(kin.hub));
         (io, focused) = p.pointer(&mut pui, lui.as_mut(), &mut inst, &kin, backdrop, pan_rect);
+        if hub_focus && !ctx.memory(|m| m.has_focus(kin.hub)) {
+            ctx.memory_mut(|m| m.request_focus(kin.hub));
+            focused = true;
+        }
         // Нажатие «вне» — только то, что не досталось ни одному виджету панели
         // (поглощённое панелью миру не ушло и popup не закрывает).
         let (pressed, primary) = ctx.input(|i| {

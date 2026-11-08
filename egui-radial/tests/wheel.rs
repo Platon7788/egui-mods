@@ -70,14 +70,41 @@ fn model(progress: Option<f32>) -> Radial<'static, u32> {
 
 /// То же с `kids5` детьми у узла 5 и удержанием у узла 4.
 fn model_with(progress: Option<f32>, kids5: usize, hold4: bool) -> Radial<'static, u32> {
+    model_full(progress, kids5, hold4, false)
+}
+
+/// То же; `disabled7` — узел 7 выключен.
+fn model_full(
+    progress: Option<f32>,
+    kids5: usize,
+    hold4: bool,
+    disabled7: bool,
+) -> Radial<'static, u32> {
+    model_labels(progress, kids5, hold4, disabled7, None, false)
+}
+
+/// То же; `label3` — своя подпись узла 3 (диагональный сектор).
+fn model_labels(
+    progress: Option<f32>,
+    kids5: usize,
+    hold4: bool,
+    disabled7: bool,
+    label3: Option<&'static str>,
+    badge1: bool,
+) -> Radial<'static, u32> {
     let mut r = Radial::new();
     for i in 0..8u32 {
-        let mut node = Node::new(format!("Узел {i}"), i).id(("w", i));
+        let label = match (i, label3) {
+            (3, Some(l)) => l.to_owned(),
+            _ => format!("Узел {i}"),
+        };
+        let mut node = Node::new(label, i).id(("w", i));
         match i {
             4 if hold4 => {
                 node = node.hold_to_confirm(std::time::Duration::from_millis(600));
             }
             0 => node = node.hint("Подсказка нуля"),
+            1 if badge1 => node = node.badge(Badge::Count(7)),
             2 => {
                 for j in 0..3 {
                     node = node.child(Child::new(format!("Дитя {j}"), 100 + j).id(("k", i, j)));
@@ -94,6 +121,7 @@ fn model_with(progress: Option<f32>, kids5: usize, hold4: bool) -> Radial<'stati
                     node = node.progress(p);
                 }
             }
+            7 if disabled7 => node = node.enabled(false),
             _ => {}
         }
         r.push(node);
@@ -124,6 +152,12 @@ struct Cfg {
     /// Масштаб преобразования слоя HUD (`set_transform_layer`, точка `at`
     /// остаётся на месте); `1` — без преобразования.
     layer_scale: f32,
+    /// Узел 7 выключен.
+    disabled7: bool,
+    /// Своя подпись узла 3.
+    label3: Option<&'static str>,
+    /// Бейдж «7» у узла 1 (диагональный сектор).
+    badge1: bool,
     /// Размер окна сцены.
     screen: Vec2,
 }
@@ -143,6 +177,9 @@ impl Default for Cfg {
             hold4: false,
             scroll_world: false,
             layer_scale: 1.0,
+            disabled7: false,
+            label3: None,
+            badge1: false,
             screen: SCREEN,
         }
     }
@@ -228,7 +265,14 @@ impl Scene {
             ..cfg
         };
         let r = {
-            let mut m = model_with(cfg.progress, cfg.kids5, cfg.hold4);
+            let mut m = model_labels(
+                cfg.progress,
+                cfg.kids5,
+                cfg.hold4,
+                cfg.disabled7,
+                cfg.label3,
+                cfg.badge1,
+            );
             if cfg.nodes < 8 {
                 let mut out = Radial::new();
                 for (i, n) in m.nodes().enumerate().take(cfg.nodes as usize) {
@@ -562,6 +606,118 @@ fn wheel_states_flat_and_straight() {
     assert!(accent_seen, "полоса прогресса нарисована");
 }
 
+/// Выключенный сектор — плоский непрозрачный тон (приёмка в окне: popup над
+/// боковой панелью просвечивал её текст сквозь выключенный сектор при
+/// заливке с альфой 0,6). Все вершины заливки и контура внутри сектора 7 —
+/// либо непрозрачны, либо полоса растушёвки (альфа 0).
+#[test]
+fn wheel_disabled_sector_fill_opaque() {
+    let s = Scene::new(Cfg {
+        disabled7: true,
+        ..Cfg::default()
+    });
+    s.open.set(true);
+    s.settle();
+    let out = s.hover(AWAY);
+    let mut seen = 0;
+    for m in meshes(&out) {
+        for v in &m.vertices {
+            let d = v.pos - C;
+            let (r, ang) = (d.length(), d.y.atan2(d.x).to_degrees());
+            let diff = ((ang - axis(7) + 180.0).rem_euclid(360.0) - 180.0).abs();
+            // Вершины формы — на её контуре: углы на апофемах R0 и R1
+            // (радиус до R1 / cos 22,5°), углы до ±(22,5° − полузазор).
+            if diff >= 22.5 || r < R0 - 1.0 || r > R1 / 22.5_f32.to_radians().cos() + 1.0 {
+                continue;
+            }
+            if v.color.a() == 0 {
+                continue;
+            }
+            seen += 1;
+            assert_eq!(v.color.a(), 255, "вершина {:?}: {:?}", v.pos, v.color);
+        }
+    }
+    assert!(seen > 0, "сектор 7 нарисован");
+}
+
+/// Подпись диагонального сектора длиной «Профайлер» у центроида не
+/// помещается — столбец сдвигается наружу по оси, подпись без многоточия
+/// (приёмка в окне: было «Профай…»), и столбец целиком в секторе.
+#[test]
+fn wheel_diagonal_sector_label_not_elided() {
+    let s = Scene::new(Cfg {
+        label3: Some("Профайлер"),
+        ..Cfg::default()
+    });
+    s.open.set(true);
+    s.settle();
+    let out = s.hover(AWAY);
+    let hit = out
+        .text_hits()
+        .into_iter()
+        .find(|t| t.text == "Профайлер")
+        .expect("подпись сектора 3");
+    let shown: String = hit
+        .galley
+        .rows
+        .iter()
+        .flat_map(|r| r.row.glyphs.iter().map(|g| g.chr))
+        .collect();
+    assert_eq!(shown, "Профайлер", "подпись без сокращения");
+    // Рамка подписи — внутри сектора 3 (между лучами ±22,5° и апофемами).
+    let r = hit.galley.rect.translate(hit.pos.to_vec2());
+    for p in [
+        r.left_top(),
+        r.right_top(),
+        r.left_bottom(),
+        r.right_bottom(),
+    ] {
+        let d = p - C;
+        let ang = d.y.atan2(d.x).to_degrees();
+        let diff = ((ang - axis(3) + 180.0).rem_euclid(360.0) - 180.0).abs();
+        assert!(diff < 22.5, "угол рамки {p:?}: {diff}");
+        let along = d.dot(u(axis(3)));
+        assert!(along > R0 && along < R1, "радиус рамки {p:?}: {along}");
+    }
+}
+
+/// Бейдж диагонального сектора — у одной и той же вершины, где бы колесо ни
+/// открылось: у сектора 1 обе внешние вершины одинаково близки к верхнему
+/// правому углу экрана, и выбор по сырым экранным координатам прыгал от
+/// точки открытия (приёмка в окне: бейдж «Загрузок» у края окна уходил в
+/// другой угол сектора).
+#[test]
+fn wheel_badge_corner_stable_across_positions() {
+    let mut first: Option<Vec2> = None;
+    for at in [
+        C,
+        pos2(333.3, 271.7),
+        pos2(611.9, 402.35),
+        pos2(450.45, 300.15),
+        pos2(700.7, 333.9),
+    ] {
+        let s = Scene::new(Cfg {
+            at,
+            badge1: true,
+            ..Cfg::default()
+        });
+        s.open.set(true);
+        s.settle();
+        let out = s.hover(AWAY);
+        let c = s.seen.borrow().used.expect("кадр").center();
+        let r = text_rects(&out, "7");
+        assert_eq!(r.len(), 1, "бейдж один: {:?}", out.texts());
+        let off = r[0].center() - c;
+        match first {
+            None => first = Some(off),
+            Some(f) => assert!(
+                (off - f).length() < 0.75,
+                "у {at:?} бейдж в {off:?}, у первого — {f:?}"
+            ),
+        }
+    }
+}
+
 /// Класс `Hub` (`Size::Fixed(120)`): только центр, клик — `HubClicked`.
 #[test]
 fn wheel_class_hub_small() {
@@ -754,6 +910,23 @@ fn release_without_move_stays_open_click_mode() {
     assert!(s.open.get(), "колесо осталось открытым");
     let evs = s.click(sector_at(C, 4));
     assert_eq!(actions(&evs), [4], "{evs:?}");
+}
+
+/// W2 + W5: колесо открыто нажатием, отпущено без сдвига (режим «щелчком»)
+/// — клавиатура работает: egui снимает фокус с хаба «кликом мимо» в кадре
+/// отпускания (`SurrenderFocusOn::Clicks`, egui-0.37.0 `context.rs:1844`,
+/// хаб не наведён, пока тягу держит площадь жеста) — колесо возвращает его.
+/// Найдено приёмкой в окне: цифры и стрелки после открытия не действовали.
+#[test]
+fn keyboard_works_after_still_release() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    let evs = s.release(C);
+    assert!(evs.is_empty(), "{evs:?}");
+    s.frame(ev::key(Key::Num4, M));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(actions(&evs), [3], "цифра 4 — место 3 (R-W8): {evs:?}");
 }
 
 /// Q2: отпускание в центре после смаха — отмена и закрытие popup, без

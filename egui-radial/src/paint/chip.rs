@@ -1050,10 +1050,8 @@ fn chamfer_chip<A>(
     } else {
         st.node_bg_hover
     };
-    let bg = mul(
-        bg,
-        st.fill_opacity * bg_a * if f.enabled { 1.0 } else { NODE_DISABLED_BG },
-    );
+    let (bg, off) = super::disabled_bg(st, bg, f.enabled, sc.inp.view);
+    let bg = mul(bg, st.fill_opacity * bg_a * off);
     let ink = compose(
         st,
         Marks {
@@ -1368,10 +1366,8 @@ fn kid_quad<A>(
         },
     );
     let bg = if cs.hot { st.node_bg_hover } else { st.node_bg };
-    let bg = mul(
-        bg,
-        st.fill_opacity * bg_a * if f.enabled { 1.0 } else { NODE_DISABLED_BG },
-    );
+    let (bg, off) = super::disabled_bg(st, bg, f.enabled, sc.inp.view);
+    let bg = mul(bg, st.fill_opacity * bg_a * off);
     let feather = 1.0 / sc.painter.pixels_per_point().max(0.1);
     {
         let mut am = sc.arcs.borrow_mut();
