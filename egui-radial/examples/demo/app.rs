@@ -6,14 +6,17 @@
 
 use std::collections::VecDeque;
 
+use std::time::Duration;
+
 use egui::{
     Align2, Context, CornerRadius, FontId, Frame, Id, Key, KeyboardShortcut, Margin, Modifiers,
-    Panel, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
+    Order, Panel, PointerButton, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, TextEdit,
+    Ui, Vec2, pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Anchors, ChildrenStyle, Class, Corner, Fan, FanChildren, HexField, HexOrbit, Host,
-    Labels, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId, RadialOutput, RadialState,
-    RadialStyle, Selection, Size, Wheel,
+    Anchor, Anchors, ChildrenStyle, Class, Corner, Fan, FanChildren, Focus, HexField, HexOrbit,
+    Host, Labels, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId, RadialOutput,
+    RadialState, RadialStyle, Selection, Size, Wheel,
 };
 
 use crate::model::{Act, Camera, Mode, Model};
@@ -45,6 +48,69 @@ enum DockView {
     Orbit,
     HexOrbit,
     HexField,
+    Fan,
+    Wheel,
+}
+
+/// Что показывать HUD-ом над радаром.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HudKind {
+    /// Автобой и быстрые действия (две независимые панели).
+    Battle,
+    /// Веер (один на радаре).
+    Fan,
+    /// Колесо, всегда открытое (режим «щелчком»).
+    Wheel,
+}
+
+/// Вид палитры по Ctrl+Space.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PopupKind {
+    Orbit,
+    Fan,
+    Wheel,
+}
+
+/// Общие билдеры группы «дополнительно» (фокус, включённость, память) —
+/// одинаково для всех видов, кроме палитры.
+macro_rules! extras {
+    ($view:expr, $app:expr) => {{
+        let mut v = $view.enabled($app.panels_enabled);
+        if let Some(f) = $app.focus {
+            v = v.focus(f);
+        }
+        if $app.short_memory {
+            v = v.memory_ttl(2, Duration::from_secs(1));
+        }
+        v
+    }};
+}
+
+/// Начальное положение главного HUD из группы «дополнительно»: слой,
+/// сдвиг, `placement`.
+macro_rules! hud_extras {
+    ($view:expr, $app:expr) => {{
+        let mut v = $view.offset($app.hud_offset);
+        if let Some(o) = $app.order {
+            v = v.order(o);
+        }
+        if let Some(anchor) = $app.hud_placement {
+            v = v.placement(Placement::Pinned {
+                anchor,
+                margin: 12.0,
+            });
+        }
+        v
+    }};
+}
+
+/// Подписи кнопок мыши.
+fn button_name(b: PointerButton) -> &'static str {
+    match b {
+        PointerButton::Primary => "левая",
+        PointerButton::Middle => "средняя",
+        _ => "правая",
+    }
 }
 
 /// Режим закрепления на вкладке «Панель во вкладке-родителе».
@@ -157,7 +223,10 @@ pub struct App {
     fan_state: RadialState,
     fan_corner: Corner,
     fan_children: FanChildren,
-    fan_many: bool,
+    /// Детей у профайлера веера (3..=10; больше 6 — страница «ещё…»).
+    fan_kids: usize,
+    /// Веер и колесо с узлами-элементами и «Витриной» (13 узлов).
+    showcase: bool,
     fan_capacity: usize,
     fan_area: Vec2,
     fan_class: Class,
@@ -170,26 +239,42 @@ pub struct App {
     wheel_children: ChildrenStyle,
     wheel_open: bool,
     wheel_at: Pos2,
-    wheel_many: bool,
+    /// Детей у профайлера колеса (3..=10; 7 — наибольшее без «ещё…»).
+    wheel_kids: usize,
+    wheel_capacity: usize,
+    /// Кнопка мыши, нажатие которой по миру открывает колесо жестом.
+    wheel_button: PointerButton,
     wheel_class: Class,
-    /// HUD-колесо над радаром вместо автобоя (`RADIAL_DEMO_WHEEL_HUD=1`):
-    /// всегда открыто, режим «щелчком», жест — с нажатия на своём секторе.
-    hud_wheel: bool,
+    /// Что над радаром: автобой, веер (`RADIAL_DEMO_FAN_HUD=1`) или колесо
+    /// (`RADIAL_DEMO_WHEEL_HUD=1`: всегда открыто, режим «щелчком»).
+    hud_kind: HudKind,
     wheel_hud_state: RadialState,
     /// HUD автобоя видом «орбита из сот» (`RADIAL_DEMO_HUD_HEX=1`).
     hud_hex: bool,
-    /// HUD веера над радаром вместо автобоя (`RADIAL_DEMO_FAN_HUD=1`):
-    /// состояние, перенос хаба (`RADIAL_DEMO_FAN_MOVE=0` — выкл), закрепление
-    /// (`RADIAL_DEMO_FAN_PIN=off|nine|corners|grid`), хаб в начале
-    /// (`RADIAL_DEMO_FAN_AT=x,y` от левого верхнего угла радара).
-    hud_fan: bool,
+    /// HUD веера и колеса: состояние, перенос хаба (`RADIAL_DEMO_FAN_MOVE=0` —
+    /// выкл), закрепление (`RADIAL_DEMO_FAN_PIN=off|nine|corners|grid`), хаб
+    /// веера в начале (`RADIAL_DEMO_FAN_AT=x,y` от левого верхнего угла радара).
     fan_hud_state: RadialState,
     fan_hud_movable: bool,
     fan_hud_pin: PinMode,
     fan_hud_at: Vec2,
-    /// Палитра у указателя — веер (`RADIAL_DEMO_POPUP_FAN=1`); точка
-    /// открытия без указателя — `RADIAL_DEMO_POPUP_AT=x,y`.
-    popup_fan: bool,
+    /// Палитра у указателя — орбита, веер (`RADIAL_DEMO_POPUP_FAN=1`) или
+    /// колесо (`RADIAL_DEMO_POPUP_WHEEL=1`); точка открытия без указателя —
+    /// `RADIAL_DEMO_POPUP_AT=x,y`.
+    popup_kind: PopupKind,
+    /// Группа «дополнительно»: `focus` (нет — умолчание размещения),
+    /// `enabled`, `align` панелей во вкладках, `order`/`offset`/`placement`
+    /// HUD, короткая `memory_ttl`, разовый `request_focus`, экземпляр
+    /// панели текущей вкладки (для `forget`).
+    focus: Option<Focus>,
+    panels_enabled: bool,
+    align: Align2,
+    order: Option<Order>,
+    hud_offset: Vec2,
+    hud_placement: Option<Anchor>,
+    short_memory: bool,
+    want_focus: bool,
+    tab_instance: Option<Id>,
     /// Вид док-панели (`RADIAL_DEMO_DOCK_VIEW=orbit|hexorbit|hexfield`).
     dock_view: DockView,
     /// Вкладка-родитель: активная внутренняя вкладка, состояния и `Id`
@@ -346,6 +431,12 @@ impl App {
             model.battle_on = true;
             model.kills = 3;
         }
+        model.dark_mode = pack.palette.is_dark;
+        let kids = |name: &str| {
+            env(name)
+                .and_then(|v| v.parse::<usize>().ok())
+                .map(|n| n.clamp(3, 10))
+        };
 
         Self {
             model,
@@ -354,6 +445,8 @@ impl App {
                 _ if perf.as_ref().is_some_and(Perf::wants_fan_hud) => Tab::Hud,
                 _ if perf.as_ref().is_some_and(Perf::wants_fan_tab) => Tab::Fan,
                 _ if perf.as_ref().is_some_and(Perf::wants_field_tab) => Tab::HexField,
+                _ if perf.as_ref().is_some_and(Perf::wants_wheel_hud) => Tab::Hud,
+                _ if perf.as_ref().is_some_and(Perf::wants_wheel_tab) => Tab::Wheel,
                 Some("hud") => Tab::Hud,
                 Some("hexorbit") => Tab::HexOrbit,
                 Some("hexfield") => Tab::HexField,
@@ -404,9 +497,17 @@ impl App {
                 Some("auto") => FanChildren::Auto,
                 _ => FanChildren::Plates,
             },
-            fan_many: fan_kids.as_deref() == Some("plates")
-                || flag("RADIAL_DEMO_FAN_MANY")
-                || perf.as_ref().is_some_and(Perf::wants_fan),
+            fan_kids: kids("RADIAL_DEMO_FAN_KIDS_N").unwrap_or(
+                if fan_kids.as_deref() == Some("plates")
+                    || flag("RADIAL_DEMO_FAN_MANY")
+                    || perf.as_ref().is_some_and(Perf::wants_fan)
+                {
+                    5
+                } else {
+                    3
+                },
+            ),
+            showcase: flag("RADIAL_DEMO_SHOWCASE"),
             fan_capacity: num("RADIAL_DEMO_FAN_CAPACITY", 7.0).clamp(3.0, 7.0) as usize,
             fan_area: vec2(
                 num("RADIAL_DEMO_FAN_W", 480.0),
@@ -421,9 +522,25 @@ impl App {
             },
             wheel_open: pair("RADIAL_DEMO_WHEEL_AT").is_some(),
             wheel_at: pair("RADIAL_DEMO_WHEEL_AT").map_or(pos2(500.0, 360.0), |v| pos2(v.x, v.y)),
-            wheel_many: flag("RADIAL_DEMO_WHEEL_MANY"),
+            wheel_kids: kids("RADIAL_DEMO_WHEEL_KIDS_N")
+                .unwrap_or(if flag("RADIAL_DEMO_WHEEL_MANY") { 7 } else { 3 }),
+            wheel_capacity: num("RADIAL_DEMO_WHEEL_CAPACITY", 8.0).clamp(1.0, 8.0) as usize,
+            wheel_button: match env("RADIAL_DEMO_WHEEL_BUTTON").as_deref() {
+                Some("left") => PointerButton::Primary,
+                Some("middle") => PointerButton::Middle,
+                _ => PointerButton::Secondary,
+            },
             wheel_class: Class::Full,
-            hud_wheel: flag("RADIAL_DEMO_WHEEL_HUD"),
+            hud_kind: if flag("RADIAL_DEMO_WHEEL_HUD")
+                || perf.as_ref().is_some_and(Perf::wants_wheel_hud)
+            {
+                HudKind::Wheel
+            } else if flag("RADIAL_DEMO_FAN_HUD") || perf.as_ref().is_some_and(Perf::wants_fan_hud)
+            {
+                HudKind::Fan
+            } else {
+                HudKind::Battle
+            },
             wheel_hud_state: RadialState::default(),
             hex_slots: flag("RADIAL_DEMO_SLOTS")
                 || perf.as_ref().is_some_and(Perf::wants_field_pan),
@@ -436,7 +553,6 @@ impl App {
             field_capacity: num("RADIAL_DEMO_FIELD_CAPACITY", 37.0).clamp(1.0, 37.0) as usize,
             field_class: Class::Full,
             hud_hex: flag("RADIAL_DEMO_HUD_HEX"),
-            hud_fan: flag("RADIAL_DEMO_FAN_HUD") || perf.as_ref().is_some_and(Perf::wants_fan_hud),
             fan_hud_state: RadialState::default(),
             fan_hud_movable: env("RADIAL_DEMO_FAN_MOVE").as_deref() != Some("0"),
             fan_hud_pin: match env("RADIAL_DEMO_FAN_PIN").as_deref() {
@@ -449,10 +565,27 @@ impl App {
                 _ => PinMode::Nine,
             },
             fan_hud_at: pair("RADIAL_DEMO_FAN_AT").unwrap_or(vec2(70.0, 70.0)),
-            popup_fan: flag("RADIAL_DEMO_POPUP_FAN"),
+            popup_kind: if flag("RADIAL_DEMO_POPUP_WHEEL") {
+                PopupKind::Wheel
+            } else if flag("RADIAL_DEMO_POPUP_FAN") {
+                PopupKind::Fan
+            } else {
+                PopupKind::Orbit
+            },
+            focus: None,
+            panels_enabled: true,
+            align: Align2::CENTER_CENTER,
+            order: None,
+            hud_offset: Vec2::ZERO,
+            hud_placement: None,
+            short_memory: false,
+            want_focus: false,
+            tab_instance: None,
             dock_view: match env("RADIAL_DEMO_DOCK_VIEW").as_deref() {
                 Some("hexorbit") => DockView::HexOrbit,
                 Some("hexfield") => DockView::HexField,
+                Some("fan") => DockView::Fan,
+                Some("wheel") => DockView::Wheel,
                 _ => DockView::Orbit,
             },
             inner_tab: usize::from(env("RADIAL_DEMO_INNER").as_deref() == Some("2")),
@@ -492,6 +625,8 @@ impl App {
 
     fn set_pack(&mut self, ctx: &Context, pack: &'static egui_theme_kit::ThemePack) {
         self.pack = pack;
+        // Переключатель «Тёмная» в «Настройках» орбиты показывает тему.
+        self.model.dark_mode = pack.palette.is_dark;
         pack.apply(ctx);
         let track = self.style.track_opacity;
         self.style = egui_theme_kit::widgets::radial_theme(&pack.palette);
@@ -534,6 +669,9 @@ impl App {
         Panel::top("radial-demo.tabs")
             .resizable(false)
             .show(ui, |ui| self.tabs(ui));
+        // Экземпляр панели текущей вкладки (кнопка «Забыть память» пульта)
+        // ставит сцена этого кадра.
+        self.tab_instance = None;
         egui::CentralPanel::default().show(ui, |ui| match self.tab {
             Tab::Orbit => self.orbit_tab(ui),
             Tab::HexOrbit => self.hexorbit_tab(ui),
@@ -573,8 +711,13 @@ impl App {
         let ctrl = |k| KeyboardShortcut::new(Modifiers::CTRL, k);
         if ctx.input_mut(|i| i.consume_shortcut(&ctrl(Key::K))) {
             self.focus_query = true;
-            // Фильтр общий у орбиты и орбиты из сот.
-            if !matches!(self.tab, Tab::Orbit | Tab::HexOrbit | Tab::HexField) {
+            // Фильтр общий у орбиты, сот, веера, колеса и HUD веера/колеса.
+            let uses_filter = match self.tab {
+                Tab::Orbit | Tab::HexOrbit | Tab::HexField | Tab::Fan | Tab::Wheel => true,
+                Tab::Hud => self.hud_kind != HudKind::Battle,
+                _ => false,
+            };
+            if !uses_filter {
                 self.tab = Tab::Orbit;
             }
         }
@@ -623,7 +766,7 @@ impl App {
     // Применение событий: данные меняет приложение
     // -----------------------------------------------------------------------
 
-    fn apply_nav(&mut self, events: &[RadialEvent<Act>]) {
+    fn apply_nav(&mut self, ctx: &Context, events: &[RadialEvent<Act>]) {
         for e in events {
             match e {
                 RadialEvent::Action(a) => {
@@ -637,6 +780,20 @@ impl App {
                 }
                 RadialEvent::Toggled { id, on } => {
                     if *id == RadialId::new("settings.dark") {
+                        // Переключатель темы: противоположный пак (тот же
+                        // выбор — кнопка рядом с темой на пульте).
+                        if *on != self.pack.palette.is_dark {
+                            let next = egui_theme_kit::opposite(self.pack).or_else(|| {
+                                if *on {
+                                    egui_theme_kit::first_dark()
+                                } else {
+                                    egui_theme_kit::first_light()
+                                }
+                            });
+                            if let Some(p) = next {
+                                self.set_pack(ctx, p);
+                            }
+                        }
                         self.model.dark_mode = *on;
                     } else if *id == RadialId::new("settings.sound") {
                         self.model.sound = *on;
@@ -701,15 +858,233 @@ impl App {
             .find(|&i| self.model.targets[i].hostile);
     }
 
+    /// «Сброс»: состояния всех панелей (выбор, раскрытие, страницы,
+    /// положения HUD), открытые колесо и палитра, данные модели, журнал.
+    fn reset(&mut self) {
+        for s in [
+            &mut self.nav_state,
+            &mut self.battle_state,
+            &mut self.quick_state,
+            &mut self.palette_state,
+            &mut self.dock_state,
+            &mut self.hex_state,
+            &mut self.field_state,
+            &mut self.fan_state,
+            &mut self.wheel_state,
+            &mut self.wheel_hud_state,
+            &mut self.fan_hud_state,
+        ] {
+            *s = RadialState::default();
+        }
+        self.tab_states = [RadialState::default(), RadialState::default()];
+        self.wheel_open = false;
+        self.popup_open = false;
+        self.model = Model::new();
+        self.model.dark_mode = self.pack.palette.is_dark;
+        self.log.clear();
+    }
+
+    /// Положение HUD сменили на пульте — забыть перенос, чтобы новое
+    /// начальное положение было видно сразу.
+    fn forget_hud_placement(&mut self) {
+        self.battle_state.placement = None;
+        self.fan_hud_state.placement = None;
+        self.wheel_hud_state.placement = None;
+    }
+
+    /// Группа «дополнительно»: билдеры, которых нет на основном пульте.
+    fn extras_ui(&mut self, ui: &mut Ui, ctx: &Context) {
+        ui.label(
+            RichText::new("Действуют на панели вкладок и HUD (не на палитру).")
+                .weak()
+                .small(),
+        );
+        egui::Grid::new("radial-demo.grid-extra")
+            .num_columns(2)
+            .spacing([10.0, 6.0])
+            .show(ui, |ui| {
+                ui.label("Фокус");
+                let focuses = [
+                    (None, "умолчание"),
+                    (Some(Focus::Tab), "Tab"),
+                    (Some(Focus::Manual), "Manual"),
+                    (Some(Focus::Off), "Off"),
+                ];
+                let name = focuses
+                    .iter()
+                    .find(|(f, _)| *f == self.focus)
+                    .map_or("?", |(_, n)| n);
+                egui::ComboBox::from_id_salt("radial-demo.focus")
+                    .selected_text(name)
+                    .show_ui(ui, |ui| {
+                        for (f, n) in focuses {
+                            ui.selectable_value(&mut self.focus, f, n);
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "focus: умолчание — Tab у show/show_in, Off у show_hud; Manual — \
+                         только кнопкой «Фокус панели» (request_focus); Off — Tab мимо панели",
+                    );
+                ui.end_row();
+
+                ui.label("Выравнивание");
+                let aligns = [
+                    (Align2::LEFT_TOP, "лево-верх"),
+                    (Align2::CENTER_TOP, "центр-верх"),
+                    (Align2::RIGHT_TOP, "право-верх"),
+                    (Align2::LEFT_CENTER, "лево"),
+                    (Align2::CENTER_CENTER, "центр"),
+                    (Align2::RIGHT_CENTER, "право"),
+                    (Align2::LEFT_BOTTOM, "лево-низ"),
+                    (Align2::CENTER_BOTTOM, "центр-низ"),
+                    (Align2::RIGHT_BOTTOM, "право-низ"),
+                ];
+                let name = aligns
+                    .iter()
+                    .find(|(a, _)| *a == self.align)
+                    .map_or("?", |(_, n)| n);
+                egui::ComboBox::from_id_salt("radial-demo.align")
+                    .selected_text(name)
+                    .show_ui(ui, |ui| {
+                        for (a, n) in aligns {
+                            ui.selectable_value(&mut self.align, a, n);
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "align: квадрат орбиты и сот в лишнем месте вкладки (уменьшите «Размер»)",
+                    );
+                ui.end_row();
+
+                ui.label("Слой HUD");
+                let orders = [
+                    (None, "умолчание"),
+                    (Some(Order::Background), "Background"),
+                    (Some(Order::Middle), "Middle"),
+                    (Some(Order::Foreground), "Foreground"),
+                ];
+                let name = orders
+                    .iter()
+                    .find(|(o, _)| *o == self.order)
+                    .map_or("?", |(_, n)| n);
+                egui::ComboBox::from_id_salt("radial-demo.order")
+                    .selected_text(name)
+                    .show_ui(ui, |ui| {
+                        for (o, n) in orders {
+                            ui.selectable_value(&mut self.order, o, n);
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "order: HUD с рамкой — Middle (ниже всплывающих окон); Background \
+                         прячет HUD под центральной панелью; Foreground — над выпадающими \
+                         списками пульта",
+                    );
+                ui.end_row();
+
+                ui.label("Сдвиг HUD");
+                let changed = ui
+                    .horizontal(|ui| {
+                        let x = ui.add(egui::DragValue::new(&mut self.hud_offset.x).prefix("x "));
+                        let y = ui.add(egui::DragValue::new(&mut self.hud_offset.y).prefix("y "));
+                        x.changed() || y.changed()
+                    })
+                    .inner;
+                if changed {
+                    self.forget_hud_placement();
+                }
+                ui.end_row();
+
+                ui.label("Начало HUD");
+                let mut placement = self.hud_placement;
+                let name = |p: Option<Anchor>| {
+                    p.map_or("по якорю".to_owned(), |a| format!("{a:?}"))
+                };
+                egui::ComboBox::from_id_salt("radial-demo.placement")
+                    .selected_text(name(placement))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut placement, None, name(None));
+                        for a in [
+                            Anchor::TopLeft,
+                            Anchor::Top,
+                            Anchor::TopRight,
+                            Anchor::Left,
+                            Anchor::Center,
+                            Anchor::Right,
+                            Anchor::BottomLeft,
+                            Anchor::Bottom,
+                            Anchor::BottomRight,
+                        ] {
+                            ui.selectable_value(&mut placement, Some(a), name(Some(a)));
+                        }
+                    })
+                    .response
+                    .on_hover_text(
+                        "placement: начальное положение главного HUD (Pinned у якоря), пока \
+                         его не перенесли; смена сбрасывает перенос",
+                    );
+                if placement != self.hud_placement {
+                    self.hud_placement = placement;
+                    self.forget_hud_placement();
+                }
+                ui.end_row();
+            });
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.panels_enabled, "панели включены")
+                .on_hover_text("enabled(false): панель приглушена и поглощает ввод");
+            ui.checkbox(&mut self.short_memory, "короткая память")
+                .on_hover_text(
+                    "memory_ttl(2 прохода, 1 с): скрытая панель забывает память, когда \
+                 показывается другая (RadialState остаётся)",
+                );
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button("Фокус панели")
+                .on_hover_text("request_focus(true) панели текущей вкладки (нужно при Manual)")
+                .clicked()
+            {
+                self.want_focus = true;
+            }
+            if ui
+                .add_enabled(
+                    self.tab_instance.is_some(),
+                    egui::Button::new("Забыть память"),
+                )
+                .on_hover_text(
+                    "forget(ctx, instance) панели текущей вкладки: следующий показ — как \
+                     первый (без анимации «из ничего»)",
+                )
+                .clicked()
+                && let Some(id) = self.tab_instance
+            {
+                Orbit::forget(ctx, id);
+                self.push_log("демо", "forget: память панели забыта".to_owned(), None);
+            }
+        });
+    }
+
     // -----------------------------------------------------------------------
     // Пульт
     // -----------------------------------------------------------------------
 
     fn controls(&mut self, ui: &mut Ui, ctx: &Context) {
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| self.controls_inner(ui, ctx));
+    }
+
+    fn controls_inner(&mut self, ui: &mut Ui, ctx: &Context) {
+        // Пульт узкий: ползунки короче умолчания, чтобы строка помещалась.
+        ui.spacing_mut().slider_width = 90.0;
         ui.add_space(6.0);
         ui.heading("egui-radial");
-        ui.label(RichText::new("Круговые панели: орбита, HUD, палитра, док").weak());
-        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Круговые панели: орбита, соты, веер, колесо, HUD, палитра, док").weak(),
+        );
+        ui.add_space(4.0);
+        help(ui);
         ui.separator();
 
         egui::Grid::new("radial-demo.grid")
@@ -717,19 +1092,37 @@ impl App {
             .spacing([10.0, 6.0])
             .show(ui, |ui| {
                 ui.label("Тема");
-                let mut choice = self.pack.id;
-                egui::ComboBox::from_id_salt("radial-demo.pack")
-                    .selected_text(self.pack.name)
-                    .show_ui(ui, |ui| {
-                        for p in egui_theme_kit::packs() {
-                            ui.selectable_value(&mut choice, p.id, p.name);
-                        }
-                    });
-                if choice != self.pack.id
-                    && let Some(p) = egui_theme_kit::by_id(choice)
-                {
-                    self.set_pack(ctx, p);
-                }
+                ui.horizontal(|ui| {
+                    let mut choice = self.pack.id;
+                    egui::ComboBox::from_id_salt("radial-demo.pack")
+                        .selected_text(self.pack.name)
+                        .show_ui(ui, |ui| {
+                            for p in egui_theme_kit::packs() {
+                                ui.selectable_value(&mut choice, p.id, p.name);
+                            }
+                        });
+                    if choice != self.pack.id
+                        && let Some(p) = egui_theme_kit::by_id(choice)
+                    {
+                        self.set_pack(ctx, p);
+                    }
+                    let dark = self.pack.palette.is_dark;
+                    if ui
+                        .button(if dark {
+                            "Светлая"
+                        } else {
+                            "Тёмная"
+                        })
+                        .on_hover_text(
+                            "Пак противоположной яркости (то же — переключатель «Тёмная» \
+                             в «Настройках» орбиты)",
+                        )
+                        .clicked()
+                        && let Some(p) = egui_theme_kit::opposite(self.pack)
+                    {
+                        self.set_pack(ctx, p);
+                    }
+                });
                 ui.end_row();
 
                 ui.label("Заливка");
@@ -743,16 +1136,14 @@ impl App {
                 );
                 ui.end_row();
 
-                ui.label("Скорость анимации");
-                ui.horizontal(|ui| {
-                    ui.add_enabled(
-                        !self.slow,
-                        egui::Slider::new(&mut self.anim_speed, 0.25..=4.0)
-                            .logarithmic(true)
-                            .fixed_decimals(2)
-                            .suffix("×"),
-                    );
-                });
+                ui.label("Скорость");
+                ui.add_enabled(
+                    !self.slow,
+                    egui::Slider::new(&mut self.anim_speed, 0.25..=4.0)
+                        .logarithmic(true)
+                        .fixed_decimals(2)
+                        .suffix("×"),
+                );
                 ui.end_row();
                 ui.label("");
                 ui.checkbox(&mut self.slow, "Замедлить ×0.25");
@@ -766,51 +1157,8 @@ impl App {
                 });
                 ui.end_row();
 
-                ui.label("Ёмкость");
+                ui.label("Ёмкость орбиты");
                 ui.add(egui::Slider::new(&mut self.capacity, 3..=12).text("мест"));
-                ui.end_row();
-
-                ui.label("Ёмкость сот");
-                ui.add(egui::Slider::new(&mut self.hex_capacity, 1..=12).text("позиций"));
-                ui.end_row();
-
-                ui.label("Ёмкость поля");
-                ui.add(egui::Slider::new(&mut self.field_capacity, 1..=37).text("клеток"));
-                ui.end_row();
-
-                ui.label("Ёмкость веера");
-                ui.add(egui::Slider::new(&mut self.fan_capacity, 3..=7).text("ячеек"));
-                ui.end_row();
-
-                ui.label("Угол веера");
-                ui.horizontal_wrapped(|ui| {
-                    for (c, t) in [
-                        (Corner::TopLeft, "ЛВ"),
-                        (Corner::TopRight, "ПВ"),
-                        (Corner::BottomLeft, "ЛН"),
-                        (Corner::BottomRight, "ПН"),
-                        (Corner::Auto, "Auto"),
-                    ] {
-                        ui.radio_value(&mut self.fan_corner, c, t);
-                    }
-                });
-                ui.end_row();
-
-                ui.label("Дети веера");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.fan_children, FanChildren::Plates, "Плашки");
-                    ui.radio_value(&mut self.fan_children, FanChildren::Row, "Ряд");
-                    ui.radio_value(&mut self.fan_children, FanChildren::Auto, "Auto");
-                    ui.checkbox(&mut self.fan_many, "5 детей");
-                });
-                ui.end_row();
-
-                ui.label("Дети колеса");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.wheel_children, ChildrenStyle::Tiles, "Плитки");
-                    ui.radio_value(&mut self.wheel_children, ChildrenStyle::Callouts, "Выноски");
-                    ui.checkbox(&mut self.wheel_many, "7 детей");
-                });
                 ui.end_row();
 
                 ui.label("Размер");
@@ -829,35 +1177,173 @@ impl App {
                 ui.end_row();
             });
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.backdrop, "подложка");
+            ui.checkbox(&mut self.backdrop, "подложка")
+                .on_hover_text("backdrop: диск под панелью (орбита, соты, веер, колесо, HUD)");
             ui.checkbox(&mut self.animate, "анимация");
-            ui.checkbox(&mut self.shortcuts, "сочетания F2/F3");
-            ui.checkbox(&mut self.hex_slots, "слоты сот")
-                .on_hover_text("slots: свободная клетка — «+», нажатие добавляет узел");
-            ui.checkbox(&mut self.field_pan, "тяга поля")
-                .on_hover_text("HexField::pan: тяга с пустого места и с сот, двойной клик — домой");
-            ui.checkbox(&mut self.field_lens, "лупа")
-                .on_hover_text("HexField::lens: соты под указателем крупнее");
-            ui.checkbox(&mut self.field_parallax, "параллакс")
-                .on_hover_text("HexField::parallax: картинка поля едет к указателю");
-            ui.checkbox(&mut self.hud_hex, "HUD из сот")
-                .on_hover_text("Автобой над радаром — HexOrbit вместо Orbit");
-            ui.checkbox(&mut self.hud_fan, "HUD веера")
-                .on_hover_text("Над радаром — веер вместо автобоя (угол — с вкладки «Веер»)");
-            ui.checkbox(&mut self.fan_hud_movable, "перенос веера")
-                .on_hover_text("Fan::movable: тяга хаба, угол — по хабу");
-            egui::ComboBox::from_id_salt("fan-hud-pin")
-                .selected_text(self.fan_hud_pin.title())
-                .show_ui(ui, |ui| {
-                    for m in [PinMode::Nine, PinMode::Corners, PinMode::Grid, PinMode::Off] {
-                        ui.selectable_value(&mut self.fan_hud_pin, m, m.title());
-                    }
-                });
-            ui.checkbox(&mut self.popup_fan, "палитра-веер")
-                .on_hover_text("Ctrl+Space открывает веер у указателя вместо орбиты");
-            ui.checkbox(&mut self.live, "живой радар")
-                .on_hover_text("Мир HUD перерисовывается каждый кадр, как игра");
+            ui.checkbox(&mut self.shortcuts, "сочетания F2/F3")
+                .on_hover_text("shortcuts: F2 — «Обзор», F3 — «Карта» орбиты");
         });
+
+        egui::CollapsingHeader::new("Соты")
+            .default_open(false)
+            .show(ui, |ui| {
+                egui::Grid::new("radial-demo.grid-hex")
+                    .num_columns(2)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Ёмкость сот");
+                        ui.add(egui::Slider::new(&mut self.hex_capacity, 1..=12).text("позиций"));
+                        ui.end_row();
+                        ui.label("Ёмкость поля");
+                        ui.add(egui::Slider::new(&mut self.field_capacity, 1..=37).text("клеток"));
+                        ui.end_row();
+                    });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.hex_slots, "слоты сот")
+                        .on_hover_text("slots: свободная клетка — «+», нажатие добавляет узел");
+                    ui.checkbox(&mut self.field_pan, "тяга поля").on_hover_text(
+                        "HexField::pan: тяга с пустого места и с сот, двойной клик — домой",
+                    );
+                    ui.checkbox(&mut self.field_lens, "лупа")
+                        .on_hover_text("HexField::lens: соты под указателем крупнее");
+                    ui.checkbox(&mut self.field_parallax, "параллакс")
+                        .on_hover_text("HexField::parallax: картинка поля едет к указателю");
+                });
+            });
+
+        egui::CollapsingHeader::new("Веер и колесо")
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::Grid::new("radial-demo.grid-fan")
+                    .num_columns(2)
+                    .spacing([10.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.label("Ёмкость веера");
+                        ui.add(egui::Slider::new(&mut self.fan_capacity, 3..=7));
+                        ui.end_row();
+
+                        ui.label("Угол");
+                        ui.horizontal_wrapped(|ui| {
+                            for (c, t) in [
+                                (Corner::TopLeft, "ЛВ"),
+                                (Corner::TopRight, "ПВ"),
+                                (Corner::BottomLeft, "ЛН"),
+                                (Corner::BottomRight, "ПН"),
+                                (Corner::Auto, "Auto"),
+                            ] {
+                                ui.radio_value(&mut self.fan_corner, c, t);
+                            }
+                        });
+                        ui.end_row();
+
+                        ui.label("Дети веера");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut self.fan_children, FanChildren::Plates, "Плашки");
+                            ui.radio_value(&mut self.fan_children, FanChildren::Row, "Ряд");
+                            ui.radio_value(&mut self.fan_children, FanChildren::Auto, "Auto")
+                                .on_hover_text(
+                                    "Ряд — до 4 детей без переключателей и шагов, если подписи \
+                                     помещаются; иначе плашки («Витрина» — всегда плашки)",
+                                );
+                        });
+                        ui.end_row();
+
+                        ui.label("Детей у веера");
+                        ui.add(egui::Slider::new(&mut self.fan_kids, 3..=10))
+                            .on_hover_text("Детей «Профайлера»; больше 6 — страница плашек «ещё…»");
+                        ui.end_row();
+
+                        ui.label("Ёмкость колеса");
+                        ui.add(egui::Slider::new(&mut self.wheel_capacity, 1..=8))
+                            .on_hover_text("Узлов больше ёмкости — страницы колеса");
+                        ui.end_row();
+
+                        ui.label("Дети колеса");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(
+                                &mut self.wheel_children,
+                                ChildrenStyle::Tiles,
+                                "Плитки",
+                            );
+                            ui.radio_value(
+                                &mut self.wheel_children,
+                                ChildrenStyle::Callouts,
+                                "Выноски",
+                            );
+                        });
+                        ui.end_row();
+
+                        ui.label("Детей у колеса");
+                        ui.add(egui::Slider::new(&mut self.wheel_kids, 3..=10))
+                            .on_hover_text("Детей «Профайлера»; 7 — наибольшее число плиток; больше — 6 + «ещё…»");
+                        ui.end_row();
+
+                        ui.label("Жест колеса");
+                        ui.horizontal(|ui| {
+                            for b in [
+                                PointerButton::Primary,
+                                PointerButton::Secondary,
+                                PointerButton::Middle,
+                            ] {
+                                ui.radio_value(&mut self.wheel_button, b, button_name(b));
+                            }
+                        });
+                        ui.end_row();
+                    });
+                ui.checkbox(&mut self.showcase, "витрина: +5 узлов")
+                    .on_hover_text(
+                        "Узлы-шаг (колесо мыши), переключатель, индикатор, удержание и \
+                         «Витрина» с 9 детьми всех видов: у веера — «Ещё», у колеса — \
+                         страницы (13 узлов на 8 секторов), у детей — «ещё…»",
+                    );
+            });
+
+        egui::CollapsingHeader::new("HUD и палитра")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("HUD над радаром:");
+                    ui.radio_value(&mut self.hud_kind, HudKind::Battle, "бой");
+                    ui.radio_value(&mut self.hud_kind, HudKind::Fan, "веер");
+                    ui.radio_value(&mut self.hud_kind, HudKind::Wheel, "колесо");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_enabled(
+                        self.hud_kind == HudKind::Battle,
+                        egui::Checkbox::new(&mut self.hud_hex, "автобой из сот"),
+                    )
+                    .on_hover_text("Автобой над радаром — HexOrbit вместо Orbit");
+                    ui.add_enabled(
+                        self.hud_kind != HudKind::Battle,
+                        egui::Checkbox::new(&mut self.fan_hud_movable, "перенос"),
+                    )
+                    .on_hover_text("movable: тяга хаба веера / центра колеса");
+                    ui.add_enabled_ui(self.hud_kind != HudKind::Battle, |ui| {
+                        egui::ComboBox::from_id_salt("fan-hud-pin")
+                            .selected_text(self.fan_hud_pin.title())
+                            .show_ui(ui, |ui| {
+                                for m in
+                                    [PinMode::Nine, PinMode::Corners, PinMode::Grid, PinMode::Off]
+                                {
+                                    ui.selectable_value(&mut self.fan_hud_pin, m, m.title());
+                                }
+                            });
+                    });
+                    ui.checkbox(&mut self.live, "живой радар")
+                        .on_hover_text("Мир HUD перерисовывается каждый кадр, как игра");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Палитра Ctrl+Space:");
+                    ui.radio_value(&mut self.popup_kind, PopupKind::Orbit, "орбита");
+                    ui.radio_value(&mut self.popup_kind, PopupKind::Fan, "веер");
+                    ui.radio_value(&mut self.popup_kind, PopupKind::Wheel, "колесо");
+                });
+            });
+
+        egui::CollapsingHeader::new("Дополнительно")
+            .default_open(false)
+            .show(ui, |ui| self.extras_ui(ui, ctx));
+
         ui.add_space(4.0);
         if ui
             .add_sized(
@@ -885,18 +1371,12 @@ impl App {
             if ui.button("Щит готов").clicked() {
                 self.model.shield_ready = true;
             }
-            if ui.button("Сброс").clicked() {
-                self.nav_state = RadialState::default();
-                self.battle_state = RadialState::default();
-                self.quick_state = RadialState::default();
-                self.dock_state = RadialState::default();
-                self.hex_state = RadialState::default();
-                self.field_state = RadialState::default();
-                self.fan_state = RadialState::default();
-                self.wheel_state = RadialState::default();
-                self.fan_hud_state = RadialState::default();
-                self.model = Model::new();
-                self.log.clear();
+            if ui
+                .button("Сброс")
+                .on_hover_text("Состояния всех панелей и данные модели")
+                .clicked()
+            {
+                self.reset();
             }
         });
         ui.add_space(4.0);
@@ -963,7 +1443,7 @@ impl App {
 
     fn tabs(&mut self, ui: &mut Ui) {
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for tab in [
                 Tab::Orbit,
                 Tab::HexOrbit,
@@ -979,7 +1459,7 @@ impl App {
             }
             ui.separator();
             let edit = TextEdit::singleline(&mut self.query)
-                .hint_text("Фильтр орбиты (Ctrl+K)")
+                .hint_text("Фильтр панелей (Ctrl+K)")
                 .desired_width(ui.available_width().min(240.0));
             let r = ui.add(edit);
             if std::mem::take(&mut self.focus_query) {
@@ -1018,7 +1498,10 @@ impl App {
             }
             return;
         }
-        let orbit = Orbit::new("nav")
+        let focus = std::mem::take(&mut self.want_focus);
+        let orbit = extras!(Orbit::new("nav"), self)
+            .align(self.align)
+            .request_focus(focus)
             .style(self.style())
             .size(Size::Fit {
                 min: 160.0,
@@ -1040,8 +1523,10 @@ impl App {
             p.hub = Some((out.used_rect.center(), self.style.ring_radius * d / 480.0));
         }
         self.nav_class = out.class;
+        self.tab_instance = Some(out.instance);
+        self.trace_hex("орбита", &radial, &out, Vec2::ZERO);
         self.log_events("орбита", &radial, &out.events);
-        self.apply_nav(&out.events);
+        self.apply_nav(ui.ctx(), &out.events);
     }
 
     /// Орбита из сот в потоке вкладки (`Size::Fit`, фильтр общий с орбитой).
@@ -1057,7 +1542,10 @@ impl App {
             .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
             .badge(egui_radial::Badge::count(self.model.downloads.max(1)))
             .progress(self.model.profiler);
-        let view = HexOrbit::new("hexorbit")
+        let focus = std::mem::take(&mut self.want_focus);
+        let view = extras!(HexOrbit::new("hexorbit"), self)
+            .align(self.align)
+            .request_focus(focus)
             .style(self.style())
             .size(Size::Fit {
                 min: 160.0,
@@ -1076,6 +1564,7 @@ impl App {
             view.show(ui, &radial, &mut self.hex_state)
         });
         self.hex_class = out.class;
+        self.tab_instance = Some(out.instance);
         self.trace_hex("соты", &radial, &out, self.hex_state.pan);
         self.log_events("соты", &radial, &out.events);
         self.apply_hex(&out.events);
@@ -1103,7 +1592,9 @@ impl App {
             }
             return;
         }
-        let view = HexField::new("hexfield")
+        let focus = std::mem::take(&mut self.want_focus);
+        let view = extras!(HexField::new("hexfield"), self)
+            .request_focus(focus)
             .style(self.style())
             .size(Size::Fit {
                 min: 160.0,
@@ -1114,6 +1605,7 @@ impl App {
             .filter(&self.query)
             .animate(self.animate)
             .animation_speed(self.speed())
+            .backdrop(self.backdrop)
             .shortcuts(self.shortcuts)
             .slots(self.hex_slots)
             .pan(self.field_pan)
@@ -1128,20 +1620,30 @@ impl App {
             p.hub = Some((out.used_rect.center(), 0.3 * d));
         }
         self.field_class = out.class;
+        self.tab_instance = Some(out.instance);
         self.trace_hex("поле", &radial, &out, self.field_state.pan);
         self.log_events("поле", &radial, &out.events);
         self.apply_field(&out.events);
     }
 
     /// Веер в «сцене» вкладки (`show_in` в окне `fan_area`, по умолчанию
-    /// 480 × 480, как сцена макета): угол, дети, подписи, ёмкость, фильтр —
-    /// с пульта.
+    /// 480 × 480, как сцена макета): угол, дети, подписи, ёмкость, фильтр,
+    /// подложка — с пульта.
     fn fan_tab(&mut self, ui: &mut Ui) {
-        let radial = self.model.fan(self.fan_many);
+        let radial = self.model.fan(self.fan_kids, self.showcase);
         let action = self.last_action.map_or("—", Act::name);
         ui.label(format!(
-            "Последнее действие: {action} · класс: {:?} · угол: {:?} · дети: {:?}",
-            self.fan_class, self.fan_corner, self.fan_children
+            "Последнее действие: {action} · класс: {:?} · угол: {:?} · дети: {:?} · звук: {} · \
+             масштаб: {:.2}",
+            self.fan_class,
+            self.fan_corner,
+            self.fan_children,
+            if self.model.sound {
+                "вкл"
+            } else {
+                "выкл"
+            },
+            self.model.zoom_step,
         ));
         let avail = ui.available_rect_before_wrap();
         let size = vec2(
@@ -1171,7 +1673,8 @@ impl App {
             }
             return;
         }
-        let view = Fan::new("fan")
+        let focus = std::mem::take(&mut self.fan_focus) | std::mem::take(&mut self.want_focus);
+        let view = extras!(Fan::new("fan"), self)
             .style(self.style())
             .size(Size::Fit {
                 min: 160.0,
@@ -1184,8 +1687,9 @@ impl App {
             .filter(&self.query)
             .animate(self.animate)
             .animation_speed(self.speed())
+            .backdrop(self.backdrop)
             .shortcuts(self.shortcuts)
-            .request_focus(std::mem::take(&mut self.fan_focus))
+            .request_focus(focus)
             .hub(hub);
         let out = timed(&mut self.perf, || {
             view.show_in(ui, rect, &radial, &mut self.fan_state)
@@ -1198,27 +1702,51 @@ impl App {
             p.fan_deg = 225.0;
         }
         self.fan_class = out.class;
+        self.tab_instance = Some(out.instance);
         self.trace_hex("веер", &radial, &out, Vec2::ZERO);
         self.log_events("веер", &radial, &out.events);
-        for e in &out.events {
-            if let RadialEvent::Action(a) = e {
-                self.last_action = Some(*a);
-            }
-        }
+        self.apply_fan(&out.events);
     }
 
-    /// Колесо над «миром» вкладки: правая кнопка по миру открывает палитру-
-    /// колесо у указателя нажатием (`show_popup`), смах к сектору или плитке и
-    /// отпускание выбирают без второго клика; отпускание без сдвига оставляет
-    /// колесо открытым (режим «щелчком»). Клик мира игнорируется, пока
-    /// `pointer_over` (R-W9).
+    /// Колесо над «миром» вкладки: нажатие выбранной кнопкой по миру
+    /// открывает палитру-колесо у указателя (`show_popup`), смах к сектору или
+    /// плитке и отпускание выбирают без второго клика; отпускание без сдвига
+    /// оставляет колесо открытым (режим «щелчком»). Кнопка «Открыть колесо»
+    /// открывает его в центре мира сразу в режиме «щелчком». Клик мира
+    /// игнорируется, пока `pointer_over` (R-W9).
     fn wheel_tab(&mut self, ui: &mut Ui) {
-        let radial = self.model.wheel(self.wheel_many);
+        let radial = self.model.wheel(self.wheel_kids, self.showcase);
         let action = self.last_action.map_or("—", Act::name);
+        let mut open_center = false;
+        ui.horizontal(|ui| {
+            if ui
+                .button("Открыть колесо")
+                .on_hover_text("В центре мира, режим «щелчком»: наведение и клик, цифры, Esc")
+                .clicked()
+            {
+                open_center = true;
+            }
+            if ui
+                .add_enabled(self.wheel_open, egui::Button::new("Закрыть"))
+                .clicked()
+            {
+                self.wheel_open = false;
+            }
+            ui.label(format!(
+                "Кнопка «{}» по миру — жест: нажал, смахнул, отпустил.",
+                button_name(self.wheel_button)
+            ));
+        });
         ui.label(format!(
-            "Правая кнопка по миру — открыть колесо; смах и отпускание — выбор. \
-             Последнее действие: {action} · класс: {:?} · дети: {:?}",
-            self.wheel_class, self.wheel_children
+            "Последнее действие: {action} · класс: {:?} · дети: {:?} · звук: {} · масштаб: {:.2}",
+            self.wheel_class,
+            self.wheel_children,
+            if self.model.sound {
+                "вкл"
+            } else {
+                "выкл"
+            },
+            self.model.zoom_step,
         ));
         let rect = ui.available_rect_before_wrap();
         let world = ui.allocate_rect(rect, Sense::click_and_drag());
@@ -1231,9 +1759,18 @@ impl App {
             StrokeKind::Inside,
         );
         let ctx = ui.ctx().clone();
+        // Замер колеса: закрытое (выбор закрывает popup) открывается снова.
+        if self.perf.as_ref().is_some_and(Perf::wants_wheel_tab) && !self.wheel_open {
+            open_center = true;
+        }
+        if open_center {
+            self.wheel_at = rect.center();
+            self.wheel_open = true;
+        }
+        let button = self.wheel_button;
         let press = ctx.input(|i| {
             i.pointer
-                .button_pressed(egui::PointerButton::Secondary)
+                .button_pressed(button)
                 .then(|| i.pointer.interact_pos())
                 .flatten()
         });
@@ -1243,7 +1780,7 @@ impl App {
             self.wheel_at = at;
             self.wheel_open = true;
         }
-        let out = Wheel::new("wheel")
+        let view = extras!(Wheel::new("wheel"), self)
             .style(self.style())
             .size(Size::Fit {
                 min: 160.0,
@@ -1251,18 +1788,25 @@ impl App {
             })
             .children(self.wheel_children)
             .labels(self.labels)
+            .capacity(self.wheel_capacity)
             .filter(&self.query)
             .animate(self.animate)
             .animation_speed(self.speed())
-            .shortcuts(self.shortcuts)
-            .show_popup(
-                &ctx,
-                self.wheel_at,
-                self.wheel_open,
-                &radial,
-                &mut self.wheel_state,
-            );
+            .backdrop(self.backdrop)
+            .wheel_step(true)
+            .shortcuts(self.shortcuts);
+        let (at, open) = (self.wheel_at, self.wheel_open);
+        let out = timed(&mut self.perf, || {
+            view.show_popup(&ctx, at, open, &radial, &mut self.wheel_state)
+        });
+        if let Some(p) = &mut self.perf {
+            // Середина секторов — 95·k от центра (апофемы 58 и 132 при
+            // стороне 364).
+            let k = out.used_rect.width() / 364.0;
+            p.hub = Some((self.wheel_at, 95.0 * k));
+        }
         self.wheel_class = out.class;
+        self.tab_instance = Some(out.instance);
         if out.events.iter().any(|e| matches!(e, RadialEvent::Closed)) {
             self.wheel_open = false;
         }
@@ -1272,10 +1816,42 @@ impl App {
         }
         self.trace_hex("колесо", &radial, &out, Vec2::ZERO);
         self.log_events("колесо", &radial, &out.events);
-        for e in &out.events {
-            if let RadialEvent::Action(a) = e {
+        self.apply_fan(&out.events);
+    }
+
+    /// Элементы с префиксом `prefix` (сот, поля, веера, колеса): узлы
+    /// `.sound`/`.zoom` и дети «Витрины» `.toggle`/`.step` — звук и масштаб
+    /// модели; действие — последнее действие. Остальное — `false`.
+    fn apply_elements(&mut self, prefix: &str, e: &RadialEvent<Act>) -> bool {
+        let is = |id: &RadialId, tails: [&str; 2]| {
+            tails
+                .iter()
+                .any(|t| *id == RadialId::new(format!("{prefix}.{t}")))
+        };
+        match e {
+            RadialEvent::Action(a) => {
                 self.last_action = Some(*a);
+                if *a == Act::Downloads {
+                    self.model.downloads = 0;
+                }
+                true
             }
+            RadialEvent::Toggled { id, on } if is(id, ["sound", "toggle"]) => {
+                self.model.sound = *on;
+                true
+            }
+            RadialEvent::Stepped { id, value } if is(id, ["zoom", "step"]) => {
+                self.model.zoom_step = *value;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// События веера и колеса (вкладки, HUD, док): общие id `fan.*`.
+    fn apply_fan(&mut self, events: &[RadialEvent<Act>]) {
+        for e in events {
+            self.apply_elements("fan", e);
         }
     }
 
@@ -1283,28 +1859,22 @@ impl App {
     /// новых узлов.
     fn apply_field(&mut self, events: &[RadialEvent<Act>]) {
         for e in events {
-            match e {
-                RadialEvent::Action(a) => self.last_action = Some(*a),
-                RadialEvent::Toggled { id, on } if *id == RadialId::new("field.sound") => {
-                    self.model.sound = *on;
-                }
-                RadialEvent::Stepped { id, value } if *id == RadialId::new("field.zoom") => {
-                    self.model.zoom_step = *value;
-                }
-                RadialEvent::SlotRequested(k) => {
-                    let Ok(pos) = u8::try_from(*k) else { continue };
-                    if self.model.field_added.contains(&pos) {
-                        continue;
-                    }
-                    self.model.field_added.push(pos);
-                    let slots = &mut self.field_state.slots;
-                    if slots.len() <= *k {
-                        slots.resize(*k + 1, None);
-                    }
-                    slots[*k] = Some(RadialId::new(("field.new", pos)).value());
-                }
-                _ => {}
+            if self.apply_elements("field", e) {
+                continue;
             }
+            let RadialEvent::SlotRequested(k) = e else {
+                continue;
+            };
+            let Ok(pos) = u8::try_from(*k) else { continue };
+            if self.model.field_added.contains(&pos) {
+                continue;
+            }
+            self.model.field_added.push(pos);
+            let slots = &mut self.field_state.slots;
+            if slots.len() <= *k {
+                slots.resize(*k + 1, None);
+            }
+            slots[*k] = Some(RadialId::new(("field.new", pos)).value());
         }
     }
 
@@ -1312,28 +1882,22 @@ impl App {
     /// свободный слот — новый узел на запрошенной позиции.
     fn apply_hex(&mut self, events: &[RadialEvent<Act>]) {
         for e in events {
-            match e {
-                RadialEvent::Action(a) => self.last_action = Some(*a),
-                RadialEvent::Toggled { id, on } if *id == RadialId::new("hex.sound") => {
-                    self.model.sound = *on;
-                }
-                RadialEvent::Stepped { id, value } if *id == RadialId::new("hex.zoom") => {
-                    self.model.zoom_step = *value;
-                }
-                RadialEvent::SlotRequested(k) => {
-                    let Ok(pos) = u8::try_from(*k) else { continue };
-                    if self.model.hex_added.contains(&pos) {
-                        continue;
-                    }
-                    self.model.hex_added.push(pos);
-                    let slots = &mut self.hex_state.slots;
-                    if slots.len() <= *k {
-                        slots.resize(*k + 1, None);
-                    }
-                    slots[*k] = Some(RadialId::new(("hex.new", pos)).value());
-                }
-                _ => {}
+            if self.apply_elements("hex", e) {
+                continue;
             }
+            let RadialEvent::SlotRequested(k) = e else {
+                continue;
+            };
+            let Ok(pos) = u8::try_from(*k) else { continue };
+            if self.model.hex_added.contains(&pos) {
+                continue;
+            }
+            self.model.hex_added.push(pos);
+            let slots = &mut self.hex_state.slots;
+            if slots.len() <= *k {
+                slots.resize(*k + 1, None);
+            }
+            slots[*k] = Some(RadialId::new(("hex.new", pos)).value());
         }
     }
 
@@ -1506,8 +2070,8 @@ impl App {
         self.radar_rect = rect;
     }
 
-    /// U8: две независимые панели над радаром, у каждой свой `Id` и
-    /// `RadialState`.
+    /// U8: панели над радаром — автобой и быстрые действия (у каждой свой
+    /// `Id` и `RadialState`), или веер, или колесо (переключатель пульта).
     fn huds(&mut self, ctx: &Context) {
         if self.perf.as_ref().is_some_and(|p| p.no_panel) {
             return;
@@ -1516,66 +2080,79 @@ impl App {
         let battle_d = self
             .hud_d
             .unwrap_or_else(|| 360.0_f32.min(r.height() - 40.0).max(160.0));
-        if self.hud_wheel {
-            self.wheel_hud(ctx, r);
-        } else if self.hud_fan {
+        match self.hud_kind {
+            HudKind::Wheel => self.wheel_hud(ctx, r),
             // Веер занимает радар один: закрепление в любом углу не
             // перекрывается быстрыми действиями.
-            self.fan_hud(ctx, r);
-        } else {
-            self.battle_hud(ctx, r, battle_d);
-            self.quick_hud(ctx, r);
-        }
-    }
-
-    /// HUD-колесо над радаром (`RADIAL_DEMO_WHEEL_HUD=1`): в центре радара,
-    /// дети — как на вкладке «Колесо».
-    fn wheel_hud(&mut self, ctx: &Context, r: Rect) {
-        let radial = self.model.wheel(self.wheel_many);
-        let out = Wheel::new("wheel-hud")
-            .style(self.style())
-            .size(Size::Fixed(self.size_pt))
-            .children(self.wheel_children)
-            .labels(self.labels)
-            .filter(&self.query)
-            .animate(self.animate)
-            .animation_speed(self.speed())
-            .host(Host::Rect(r))
-            .anchor(r.center())
-            .show_hud(
-                ctx,
-                self.battle_id.with("wheel"),
-                &radial,
-                &mut self.wheel_hud_state,
-            );
-        self.log_events("колесо-HUD", &radial, &out.events);
-        for e in &out.events {
-            if let RadialEvent::Action(a) = e {
-                self.last_action = Some(*a);
+            HudKind::Fan => self.fan_hud(ctx, r),
+            HudKind::Battle => {
+                self.battle_hud(ctx, r, battle_d);
+                self.quick_hud(ctx, r);
             }
         }
     }
 
-    /// HUD веера над радаром (`RADIAL_DEMO_FAN_HUD=1`): хаб — положение,
-    /// угол по хабу, перенос и закрепление — с пульта.
+    /// HUD-колесо над радаром: в центре радара, всегда открыто (режим
+    /// «щелчком»), дети, ёмкость, перенос, закрепление — с пульта.
+    fn wheel_hud(&mut self, ctx: &Context, r: Rect) {
+        let radial = self.model.wheel(self.wheel_kids, self.showcase);
+        let view = extras!(Wheel::new("wheel-hud"), self)
+            .style(self.style())
+            .size(Size::Fixed(self.size_pt))
+            .children(self.wheel_children)
+            .labels(self.labels)
+            .capacity(self.wheel_capacity)
+            .filter(&self.query)
+            .animate(self.animate)
+            .animation_speed(self.speed())
+            .shortcuts(self.shortcuts)
+            .backdrop(self.backdrop)
+            .wheel_step(true)
+            .movable(self.fan_hud_movable)
+            .pinning(self.fan_hud_pin.pinning())
+            .host(Host::Rect(r))
+            .anchor(r.center());
+        let view = hud_extras!(view, self);
+        let id = self.battle_id.with("wheel");
+        let out = timed(&mut self.perf, || {
+            view.show_hud(ctx, id, &radial, &mut self.wheel_hud_state)
+        });
+        if let Some(p) = &mut self.perf {
+            let k = out.used_rect.width() / 364.0;
+            p.hub = Some((out.used_rect.center(), 95.0 * k));
+        }
+        self.tab_instance = Some(out.instance);
+        self.log_events("колесо-HUD", &radial, &out.events);
+        self.trace_hud(0, "колесо-HUD", &radial, &out);
+        self.apply_fan(&out.events);
+    }
+
+    /// HUD веера над радаром: хаб — положение, угол по хабу, перенос и
+    /// закрепление — с пульта.
     fn fan_hud(&mut self, ctx: &Context, r: Rect) {
-        let radial = self.model.fan(self.fan_many);
+        let radial = self.model.fan(self.fan_kids, self.showcase);
         let hub = egui_radial::Hub::new()
             .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
             .badge(egui_radial::Badge::count(self.model.downloads.max(1)));
-        let view = Fan::new("fan-hud")
+        let view = extras!(Fan::new("fan-hud"), self)
             .style(self.style())
             .size(Size::Fixed(480.0))
             .corner(self.fan_corner)
             .children(self.fan_children)
             .labels(self.labels)
+            .capacity(self.fan_capacity)
+            .filter(&self.query)
             .animate(self.animate)
             .animation_speed(self.speed())
+            .shortcuts(self.shortcuts)
+            .backdrop(self.backdrop)
+            .wheel_step(true)
             .movable(self.fan_hud_movable)
             .host(Host::Rect(r))
             .pinning(self.fan_hud_pin.pinning())
             .hub(hub)
             .anchor(r.min + self.fan_hud_at);
+        let view = hud_extras!(view, self);
         let id = self.battle_id.with("fan");
         let out = timed(&mut self.perf, || {
             view.show_hud(ctx, id, &radial, &mut self.fan_hud_state)
@@ -1586,8 +2163,9 @@ impl App {
             p.hub = Some((r.min + self.fan_hud_at, 142.0));
             p.fan_deg = 45.0;
         }
+        self.tab_instance = Some(out.instance);
         self.log_events("веер-HUD", &radial, &out.events);
-        self.trace_hud(0, &radial, &out);
+        self.trace_hud(0, "веер-HUD", &radial, &out);
         // Приёмка Task 9: квадрат веера и размещение — по ним скрипт находит
         // хаб (угол квадрата с отступом 38·k) на каждом кадре тяги (события
         // уже записал `trace_hud`).
@@ -1605,11 +2183,7 @@ impl App {
                 format!("{:?}", self.fan_hud_state.placement).replace(' ', "")
             );
         }
-        for e in &out.events {
-            if let RadialEvent::Action(a) = e {
-                self.last_action = Some(*a);
-            }
-        }
+        self.apply_fan(&out.events);
     }
 
     /// HUD автобоя (орбита или орбита из сот).
@@ -1619,7 +2193,7 @@ impl App {
         let out = if self.hud_hex {
             // Автобой видом «орбита из сот» (`RADIAL_DEMO_HUD_HEX=1`): те же
             // узлы, удержание, колесо шага, перенос и закрепление.
-            let view = HexOrbit::new("battle-hex")
+            let view = extras!(HexOrbit::new("battle-hex"), self)
                 .style(self.style())
                 .size(Size::Fixed(battle_d))
                 .selection(Selection::None)
@@ -1633,12 +2207,13 @@ impl App {
                 .wheel_step(true)
                 .hub(self.model.battle_hub())
                 .anchor(anchor);
+            let view = hud_extras!(view, self);
             let id = self.battle_id.with("hex");
             timed(&mut self.perf, || {
                 view.show_hud(ctx, id, &radial, &mut self.battle_state)
             })
         } else {
-            let orbit = Orbit::new("battle")
+            let orbit = extras!(Orbit::new("battle"), self)
                 .style(self.style())
                 .size(Size::Fixed(battle_d))
                 .selection(Selection::None)
@@ -1652,13 +2227,15 @@ impl App {
                 .wheel_step(true)
                 .hub(self.model.battle_hub())
                 .anchor(anchor);
+            let orbit = hud_extras!(orbit, self);
             let id = self.battle_id;
             timed(&mut self.perf, || {
                 orbit.show_hud(ctx, id, &radial, &mut self.battle_state)
             })
         };
+        self.tab_instance = Some(out.instance);
         self.log_events("автобой", &radial, &out.events);
-        self.trace_hud(0, &radial, &out);
+        self.trace_hud(0, "автобой", &radial, &out);
         self.apply_battle(&out.events);
     }
 
@@ -1666,7 +2243,7 @@ impl App {
     fn quick_hud(&mut self, ctx: &Context, r: Rect) {
         let quick_d = 300.0_f32.min(r.height() * 0.5).max(160.0);
         let radial = self.model.quick();
-        let orbit = Orbit::new("quick")
+        let orbit = extras!(Orbit::new("quick"), self)
             .style(self.style())
             .size(Size::Fixed(quick_d))
             .selection(Selection::Momentary)
@@ -1681,16 +2258,22 @@ impl App {
             orbit.show_hud(ctx, id, &radial, &mut self.quick_state)
         });
         self.log_events("быстрые", &radial, &out.events);
-        self.trace_hud(1, &radial, &out);
+        self.trace_hud(1, "быстрые", &radial, &out);
         self.apply_quick(&out.events);
     }
 
-    /// Записать `pointer_over` и события HUD `i` в журнал приёмки.
-    fn trace_hud(&mut self, i: usize, radial: &Radial<'_, Act>, out: &RadialOutput<Act>) {
+    /// Записать `pointer_over` и события HUD `i` (0 — главный HUD, 1 —
+    /// быстрые действия) с меткой источника `src` в журнал приёмки.
+    fn trace_hud(
+        &mut self,
+        i: usize,
+        src: &'static str,
+        radial: &Radial<'_, Act>,
+        out: &RadialOutput<Act>,
+    ) {
         if let Some(t) = &mut self.trace {
             t.over[i] = out.pointer_over;
             t.layers[i] = out.layer;
-            let src = ["автобой", "быстрые"][i];
             t.events.extend(
                 out.events
                     .iter()
@@ -1741,13 +2324,16 @@ impl App {
         } else {
             ctx.content_rect().center()
         };
-        let out = if self.popup_fan {
+        // Подписи — с пульта; палитра-орбита — всегда с подложкой (читается
+        // поверх любой вкладки), веер и колесо — по флажку «подложка».
+        let out = match self.popup_kind {
             // Хаб — в точке открытия, веер — в сторону большего места.
-            Fan::new("palette-fan")
+            PopupKind::Fan => Fan::new("palette-fan")
                 .style(self.style())
                 .size(Size::Fixed(480.0))
                 .selection(Selection::Momentary)
                 .labels(self.labels)
+                .backdrop(self.backdrop)
                 .animate(self.animate)
                 .animation_speed(self.speed())
                 .show_popup(
@@ -1756,13 +2342,27 @@ impl App {
                     self.popup_open,
                     &radial,
                     &mut self.palette_state,
-                )
-        } else {
-            Orbit::new("palette")
+                ),
+            PopupKind::Wheel => Wheel::new("palette-wheel")
+                .style(self.style())
+                .size(Size::Fixed(364.0))
+                .selection(Selection::Momentary)
+                .labels(self.labels)
+                .backdrop(self.backdrop)
+                .animate(self.animate)
+                .animation_speed(self.speed())
+                .show_popup(
+                    ctx,
+                    anchor,
+                    self.popup_open,
+                    &radial,
+                    &mut self.palette_state,
+                ),
+            PopupKind::Orbit => Orbit::new("palette")
                 .style(self.style())
                 .size(Size::Fixed(380.0))
                 .selection(Selection::Momentary)
-                .labels(Labels::Always)
+                .labels(self.labels)
                 .backdrop(true)
                 .animate(self.animate)
                 .animation_speed(self.speed())
@@ -1772,7 +2372,7 @@ impl App {
                     self.popup_open,
                     &radial,
                     &mut self.palette_state,
-                )
+                ),
         };
         if self.popup_open || !out.events.is_empty() {
             self.trace_hex("палитра", &radial, &out, Vec2::ZERO);
@@ -1801,6 +2401,8 @@ impl App {
             ui.radio_value(&mut self.dock_view, DockView::Orbit, "Orbit");
             ui.radio_value(&mut self.dock_view, DockView::HexOrbit, "HexOrbit");
             ui.radio_value(&mut self.dock_view, DockView::HexField, "HexField");
+            ui.radio_value(&mut self.dock_view, DockView::Fan, "Fan");
+            ui.radio_value(&mut self.dock_view, DockView::Wheel, "Wheel");
         });
         ui.label(
             RichText::new(
@@ -1822,7 +2424,7 @@ impl App {
         let labels = self.labels;
         let animate = self.animate;
         let speed = self.speed();
-        let focus = std::mem::take(&mut self.dock_focus);
+        let focus = std::mem::take(&mut self.dock_focus) | std::mem::take(&mut self.want_focus);
         let view = self.dock_view;
         let hub = egui_radial::Hub::new().glyph(crate::model::glyph(egui_icons::icons::ICON_BOLT));
         let state = &mut self.dock_state;
@@ -1831,7 +2433,7 @@ impl App {
                 ui.set_width(w - 12.0);
                 ui.set_height(h - 12.0);
                 ui.label(RichText::new("Действия").strong());
-                // Тот же набор билдеров у всех трёх видов (R1).
+                // Тот же набор билдеров у всех пяти видов (R1).
                 match view {
                     DockView::Orbit => Orbit::new("dock")
                         .style(style)
@@ -1860,10 +2462,29 @@ impl App {
                         .request_focus(focus)
                         .hub(hub)
                         .show(ui, &radial, state),
+                    DockView::Fan => Fan::new("dock-fan")
+                        .style(style)
+                        .selection(Selection::Momentary)
+                        .labels(labels)
+                        .animate(animate)
+                        .animation_speed(speed)
+                        .request_focus(focus)
+                        .hub(hub)
+                        .show(ui, &radial, state),
+                    DockView::Wheel => Wheel::new("dock-wheel")
+                        .style(style)
+                        .selection(Selection::Momentary)
+                        .labels(labels)
+                        .animate(animate)
+                        .animation_speed(speed)
+                        .request_focus(focus)
+                        .hub(hub)
+                        .show(ui, &radial, state),
                 }
             })
             .inner;
         self.dock_class = out.class;
+        self.tab_instance = Some(out.instance);
         let pan = self.dock_state.pan;
         self.trace_hex("док", &radial, &out, pan);
         self.log_events("док", &radial, &out.events);
@@ -2003,11 +2624,86 @@ impl App {
     }
 }
 
+/// «Что где смотреть»: краткий путеводитель по вкладкам и пульту.
+fn help(ui: &mut Ui) {
+    egui::CollapsingHeader::new("Что где смотреть")
+        .default_open(false)
+        .show(ui, |ui| {
+            let items: [(&str, &str); 12] = [
+                (
+                    "Орбита",
+                    "13 узлов на 8 мест — страницы и «Ещё»; «Память» — чипы; «Настройки» — \
+                     переключатели «Тёмная» (меняет тему) и «Звук», шаг «Масштаб»; F2/F3 — \
+                     сочетания; фильтр — Ctrl+K; «Отладка» выключена.",
+                ),
+                (
+                    "Орбита из сот",
+                    "Узлы-переключатель и шаг, «Витрина» — 9 детей всех видов (удержание \
+                     «Сброс»); «Соты» на пульте: ёмкость, слоты «+».",
+                ),
+                (
+                    "Сотовое поле",
+                    "До 37 сот, лупа, параллакс, тяга (двойной клик — домой), слоты.",
+                ),
+                (
+                    "Веер",
+                    "Угол, дети (плашки/ряд/Auto), ёмкость — «Веер и колесо». «Детей \
+                     профайлера» > 6 — страница «ещё…»; «витрина» — шаг (колесо мыши), \
+                     переключатель, индикатор, удержание и «Витрина».",
+                ),
+                (
+                    "Колесо",
+                    "«Открыть колесо» — режим «щелчком»; нажатие выбранной кнопкой по миру \
+                     — жест «нажал — смахнул — отпустил». Цифры 1–8, стрелки, Enter, Esc. \
+                     «витрина» — 13 узлов: страницы; детей > 7 — 6 плиток + «ещё…».",
+                ),
+                (
+                    "HUD над радаром",
+                    "Переключатель «бой / веер / колесо». Пустое место пропускает ввод миру \
+                     (счётчики внизу). Хаб тянется и закрепляется (призраки якорей).",
+                ),
+                (
+                    "Палитра",
+                    "Ctrl+Space на любой вкладке; вид — «орбита / веер / колесо» на пульте.",
+                ),
+                (
+                    "Док",
+                    "Ширина 80–520 pt: классы Full / Compact / Tiny / Hub у всех пяти видов; \
+                     «Сумка» — 14 детей (в Tiny — список).",
+                ),
+                (
+                    "Вкладка-родитель",
+                    "HUD в рамке Host::Rect, перенос, закрепление, две вкладки, Ctrl+D.",
+                ),
+                (
+                    "Дополнительно",
+                    "Focus, enabled, align, order, offset, placement, memory_ttl, forget.",
+                ),
+                (
+                    "Подложка",
+                    "Флажок «подложка» — все виды и HUD; палитра-орбита — всегда с подложкой.",
+                ),
+                (
+                    "Экранный диктор",
+                    "AccessKit включён: Экранный диктор Windows читает узлы и значения.",
+                ),
+            ];
+            for (title, text) in items {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.label(RichText::new(title).strong().small());
+                    ui.label(RichText::new(text).small());
+                });
+            }
+        });
+}
+
 fn popup_help(ui: &mut Ui) {
     ui.add_space(12.0);
     ui.heading("Палитра у указателя");
     ui.label(
-        "Ctrl+Space — открыть/закрыть палитру у указателя (на любой вкладке). Закрывается \
+        "Ctrl+Space — открыть/закрыть палитру у указателя (на любой вкладке; вид — орбита, \
+         веер или колесо — «Палитра Ctrl+Space» на пульте). Закрывается \
          выбором действия, Esc (первый закрывает чипы, второй — палитру), кликом вне или \
          хабом «×». Фокус возвращается тому, у кого был до открытия.",
     );

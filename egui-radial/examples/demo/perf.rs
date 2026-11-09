@@ -27,6 +27,13 @@
 //! - `fanhud` — HUD веера над радаром: обход дуги, тяга хаба (кнопка зажата,
 //!   хаб возвращается на место), клики по ячейкам и детям, сворачивание хаба.
 //!
+//! - `wheelhover` — вкладка колеса, колесо открыто в центре мира (режим
+//!   «щелчком»), указатель кружит по секторам и полосе плиток;
+//! - `wheelsoak` — вкладка колеса для долгого прогона: обход, клики по
+//!   секторам и плиткам по очереди (выбор закрывает popup — демо открывает
+//!   снова), фильтр каждые 6 кадров;
+//! - `wheelhud` — HUD-колесо над радаром: обход и клики, как у `wheelsoak`.
+//!
 //! Простой сот: `idle` с `RADIAL_DEMO_TAB=hexorbit` или `hexfield`.
 //!
 //! `RADIAL_DEMO_PERF_NOPANEL=1` — те же кадры без панелей (база для
@@ -59,6 +66,9 @@ pub enum Scenario {
     FanHover,
     FanSoak,
     FanHud,
+    WheelHover,
+    WheelSoak,
+    WheelHud,
 }
 
 /// Строки фильтра сценария `filter`.
@@ -105,6 +115,9 @@ impl Perf {
             "fanhover" => Scenario::FanHover,
             "fansoak" => Scenario::FanSoak,
             "fanhud" => Scenario::FanHud,
+            "wheelhover" => Scenario::WheelHover,
+            "wheelsoak" => Scenario::WheelSoak,
+            "wheelhud" => Scenario::WheelHud,
             _ => return None,
         };
         Some(Self {
@@ -156,17 +169,31 @@ impl Perf {
         self.scenario == Scenario::FanHud
     }
 
+    /// Вкладка колеса (`wheelhover`, `wheelsoak`).
+    pub fn wants_wheel_tab(&self) -> bool {
+        matches!(self.scenario, Scenario::WheelHover | Scenario::WheelSoak)
+    }
+
+    /// HUD-колесо над радаром (`wheelhud`).
+    pub fn wants_wheel_hud(&self) -> bool {
+        self.scenario == Scenario::WheelHud
+    }
+
     /// Любой сценарий веера (модель с пятью детьми у ячеек).
     pub fn wants_fan(&self) -> bool {
         self.wants_fan_tab() || self.wants_fan_hud()
     }
 
     /// Строка фильтра этого кадра (сценарии `filter`, `soak`, `hexsoak`,
-    /// `fansoak`).
+    /// `fansoak`, `wheelsoak`).
     pub fn query(&self) -> Option<&'static str> {
         matches!(
             self.scenario,
-            Scenario::Filter | Scenario::Soak | Scenario::HexSoak | Scenario::FanSoak
+            Scenario::Filter
+                | Scenario::Soak
+                | Scenario::HexSoak
+                | Scenario::FanSoak
+                | Scenario::WheelSoak
         )
         .then(|| QUERIES[(self.frames as usize / 6) % 6])
     }
@@ -357,6 +384,31 @@ impl Perf {
                     _ => {}
                 }
             }
+            Scenario::WheelHover => self.wheel_sweep(raw, hub, ring),
+            Scenario::WheelSoak | Scenario::WheelHud => {
+                // Круг 480 кадров: обход (0–240), клики каждые 20 кадров по
+                // сектору (чётные) и по полосе плиток над ним (нечётные).
+                let k = self.frames % 480;
+                if k < 240 {
+                    self.wheel_sweep(raw, hub, ring);
+                } else {
+                    let j = k - 240;
+                    let c = j / 20;
+                    let ph = j % 20;
+                    let a = (-90.0 + 45.0 * ((c / 2) % 8) as f32).to_radians();
+                    let r = ring * if c.is_multiple_of(2) { 1.0 } else { 1.75 };
+                    let p = hub + r * egui::vec2(a.cos(), a.sin());
+                    if ph < 2 {
+                        raw.events.push(Event::PointerMoved(p));
+                        raw.events.push(Event::PointerButton {
+                            pos: p,
+                            button: PointerButton::Primary,
+                            pressed: ph == 0,
+                            modifiers: m,
+                        });
+                    }
+                }
+            }
             Scenario::Idle | Scenario::Hud | Scenario::Filter => {}
         }
     }
@@ -368,6 +420,16 @@ impl Perf {
         let f = self.frames as f32;
         let a = (self.fan_deg + 40.0 * (f * 0.07).sin()).to_radians();
         let r = ring * (lo + (hi - lo) * 0.5 * (1.0 + (f * 0.045).sin()));
+        raw.events
+            .push(Event::PointerMoved(hub + r * egui::vec2(a.cos(), a.sin())));
+    }
+
+    /// Указатель кружит по колесу: полный оборот за 90 кадров, радиус
+    /// `ring · [0,7; 1,9]` (сектора — около `ring`, плитки — дальше).
+    fn wheel_sweep(&self, raw: &mut RawInput, hub: Pos2, ring: f32) {
+        let f = self.frames as f32;
+        let a = (f * 4.0).to_radians();
+        let r = ring * (0.7 + 0.6 * (1.0 + (f * 0.031).sin()));
         raw.events
             .push(Event::PointerMoved(hub + r * egui::vec2(a.cos(), a.sin())));
     }

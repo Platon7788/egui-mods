@@ -427,21 +427,24 @@ impl Model {
 
     /// Веер (модель макета v7): обзор, поиск, слои, профайлер с детьми и
     /// индикатором, закладки, загрузки с бейджем, ещё два узла — «Ещё» на
-    /// седьмой ячейке. `many` — у профайлера 5 детей (иначе 3).
-    pub fn fan(&self, many: bool) -> Radial<'static, Act> {
-        self.fan_kids(if many { 2 } else { 0 }, false)
+    /// седьмой ячейке. `kids` — детей у профайлера (3..=10; больше 6 —
+    /// страница «ещё…» плашек), `showcase` — ещё пять узлов: шаг,
+    /// переключатель, индикатор, удержание и «Витрина» (9 детей всех видов).
+    pub fn fan(&self, kids: usize, showcase: bool) -> Radial<'static, Act> {
+        self.fan_kids(kids, false, showcase)
     }
 
     /// Модель колеса: та же, что у веера, плюс два ребёнка у «Карты» (сектор
-    /// слева — выноски уходят влево); `many` — 7 детей у профайлера
-    /// (наибольшее число плиток без «ещё…», R-W4).
-    pub fn wheel(&self, many: bool) -> Radial<'static, Act> {
-        self.fan_kids(if many { 4 } else { 0 }, true)
+    /// слева — выноски уходят влево); `kids` 7 — наибольшее число плиток без
+    /// «ещё…» (R-W4), больше — 6 плиток + «ещё…»; `showcase` — 13 узлов при
+    /// 8 секторах: страницы колеса.
+    pub fn wheel(&self, kids: usize, showcase: bool) -> Radial<'static, Act> {
+        self.fan_kids(kids, true, showcase)
     }
 
-    /// Модель веера/колеса с `extra` (0..=4) дополнительными детьми профайлера
-    /// и (`map_kids`) детьми «Карты».
-    fn fan_kids(&self, extra: usize, map_kids: bool) -> Radial<'static, Act> {
+    /// Модель веера/колеса: `kids` (3..=10) детей профайлера, (`map_kids`)
+    /// дети «Карты», (`showcase`) узлы-элементы и «Витрина» в конце.
+    fn fan_kids(&self, kids: usize, map_kids: bool, showcase: bool) -> Radial<'static, Act> {
         use egui_icons::icons::{ICON_HOME, ICON_MONITOR_HEART, ICON_VIEW_QUILT, ICON_WATER_DROP};
         let leaks = Child::new("Утечки", Act::Leaks)
             .id("fan.prof.leaks")
@@ -471,21 +474,16 @@ impl Model {
             )
             .child(leaks);
         let more = [
-            Child::new("Стеки", Act::Stacks)
-                .id("fan.prof.stacks")
-                .glyph(glyph(ICON_STACKS)),
-            Child::new("Снимки", Act::Snapshots)
-                .id("fan.prof.snap")
-                .glyph(glyph(ICON_ANALYTICS)),
-            Child::new("Потоки", Act::Stacks)
-                .id("fan.prof.threads")
-                .glyph(glyph(ICON_BOLT)),
-            Child::new("Скорость", Act::Snapshots)
-                .id("fan.prof.speed")
-                .glyph(glyph(ICON_SPEED)),
+            ("Стеки", Act::Stacks, "fan.prof.stacks", ICON_STACKS),
+            ("Снимки", Act::Snapshots, "fan.prof.snap", ICON_ANALYTICS),
+            ("Потоки", Act::Stacks, "fan.prof.threads", ICON_BOLT),
+            ("Скорость", Act::Snapshots, "fan.prof.speed", ICON_SPEED),
+            ("Слои", Act::Layers, "fan.prof.layers", ICON_LAYERS),
+            ("Поиск", Act::Search, "fan.prof.search", ICON_SEARCH),
+            ("Метки", Act::Bookmarks, "fan.prof.marks", ICON_BOOKMARK),
         ];
-        for c in more.into_iter().take(extra) {
-            profiler = profiler.child(c);
+        for (label, act, id, icon) in more.into_iter().take(kids.saturating_sub(3)) {
+            profiler = profiler.child(Child::new(label, act).id(id).glyph(glyph(icon)));
         }
         let downloads = Node::new("Загрузки", Act::Downloads)
             .id("fan.downloads")
@@ -496,7 +494,7 @@ impl Model {
         } else {
             downloads
         };
-        Radial::new()
+        let mut r = Radial::new()
             .node(
                 Node::new("Обзор", Act::Overview)
                     .id("fan.overview")
@@ -540,7 +538,35 @@ impl Model {
                     .glyph(glyph(ICON_BUG_REPORT))
                     .enabled(false)
                     .hint("Нет процесса"),
-            )
+            );
+        if showcase {
+            r.push(
+                Node::toggle("Звук", self.sound)
+                    .id("fan.sound")
+                    .glyph(glyph(ICON_VOLUME_UP))
+                    .hint("Переключатель"),
+            );
+            r.push(
+                Node::stepper("Масштаб", self.zoom_step, 0.5..=2.0, 0.25)
+                    .id("fan.zoom")
+                    .wheel_step(true)
+                    .hint("Половины или колесо мыши"),
+            );
+            r.push(
+                Node::gauge("Заряд", self.profiler)
+                    .id("fan.gauge")
+                    .glyph(glyph(ICON_BOLT)),
+            );
+            r.push(
+                Node::new("Сброс", Act::Snapshots)
+                    .id("fan.reset")
+                    .glyph(glyph(ICON_AUTORENEW))
+                    .hold_to_confirm(Duration::from_millis(1200))
+                    .hint("Удерживайте"),
+            );
+            r.push(self.showcase("fan"));
+        }
+        r
     }
 
     /// Сотовое поле: 24 узла от центра — с детьми (в том числе в кольце 2),

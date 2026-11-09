@@ -1,10 +1,17 @@
-//! Демо egui-radial: орбита во вкладке (U1/U2), два независимых HUD над
-//! «радаром» (U8), палитра по Ctrl+Space (U3) и узкая док-панель с классами
-//! размера (U7), панели во вкладке-родителе (рамка `Host::Rect`, перенос,
-//! закрепление у якорей, две вкладки со своими положениями). Слева — пульт (тема, подписи, ёмкость, размер,
-//! `fill_opacity`, подложка, анимация), живое событие «+1 загрузка, профайлер
-//! +17 %», счётчик кадров (демо само кадров не просит — в покое он стоит) и
-//! журнал `RadialEvent`.
+//! Демо egui-radial: орбита во вкладке (U1/U2), орбита из сот, сотовое
+//! поле, веер, колесо (жест и режим «щелчком»), HUD над «радаром» (U8:
+//! автобой с быстрыми действиями, веер или колесо), палитра по Ctrl+Space
+//! (U3: орбита, веер или колесо), узкая док-панель с классами размера у всех
+//! пяти видов (U7), панели во вкладке-родителе (рамка `Host::Rect`, перенос,
+//! закрепление у якорей, две вкладки со своими положениями). Слева — пульт
+//! (тема и кнопка светлой/тёмной, подписи, ёмкости, размер, `fill_opacity`,
+//! подложка, анимация, веер и колесо, HUD и палитра, группа «Дополнительно»
+//! с `Focus`/`enabled`/`align`/`order`/`offset`/`placement`/`memory_ttl`/
+//! `forget`, путеводитель «Что где смотреть»), живое событие «+1 загрузка,
+//! профайлер +17 %», счётчик кадров (демо само кадров не просит — в покое он
+//! стоит) и журнал `RadialEvent`. AccessKit включён (фича `accesskit` eframe):
+//! экранный диктор читает панели. Всё ниже доступно и с пульта; переменные —
+//! для воспроизводимых снимков.
 //!
 //! ```text
 //! cargo run --release -p egui-radial --example radial-demo
@@ -33,7 +40,7 @@
 //! `RADIAL_DEMO_SLOTS=1`, `RADIAL_DEMO_PAN=1` (тяга поля), `RADIAL_DEMO_HEX_PAN=x,y`
 //! (начальный сдвиг поля, pt при 480), `RADIAL_DEMO_LENS=0`, `RADIAL_DEMO_PARALLAX=0`,
 //! `RADIAL_DEMO_HUD_HEX=1` (автобой над радаром — `HexOrbit`),
-//! `RADIAL_DEMO_DOCK_VIEW=hexorbit|hexfield` (вид узкой док-панели). Веер:
+//! `RADIAL_DEMO_DOCK_VIEW=hexorbit|hexfield|fan|wheel` (вид узкой док-панели). Веер:
 //! `RADIAL_DEMO_TAB=fan`, `RADIAL_DEMO_CORNER=tl|tr|bl|br|auto`,
 //! `RADIAL_DEMO_FAN_KIDS=row|plates|auto` (вид детей; `plates` — у профайлера
 //! 5 детей, иначе 3), `RADIAL_DEMO_FAN_OPEN=<id>` / `RADIAL_DEMO_FAN_SELECT=<id>`
@@ -43,13 +50,31 @@
 //! `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL=tiles|callouts` (дети),
 //! `RADIAL_DEMO_WHEEL_AT=x,y` (открыть сразу в этой точке окна),
 //! `RADIAL_DEMO_WHEEL_MANY=1` (7 детей у профайлера), `RADIAL_DEMO_WHEEL_HUD=1`
-//! (HUD-колесо над радаром вкладки `hud` вместо автобоя).
+//! (HUD-колесо над радаром вкладки `hud` вместо автобоя),
+//! `RADIAL_DEMO_WHEEL_KIDS_N=<3..10>` (детей профайлера колеса; больше 7 —
+//! 6 плиток + «ещё…»), `RADIAL_DEMO_WHEEL_CAPACITY=<1..8>`,
+//! `RADIAL_DEMO_WHEEL_BUTTON=left|right|middle` (кнопка жеста по миру).
+//! Веер, дополнительно: `RADIAL_DEMO_FAN_MANY=1` (5 детей профайлера при любом
+//! виде), `RADIAL_DEMO_FAN_KIDS_N=<3..10>` (больше 6 — страница «ещё…»),
+//! `RADIAL_DEMO_SHOWCASE=1` (веер и колесо с узлами шаг/переключатель/
+//! индикатор/удержание и «Витриной» — 13 узлов), `RADIAL_DEMO_FAN_HUD=1` (HUD
+//! веера над радаром), `RADIAL_DEMO_FAN_MOVE=0` (без переноса HUD веера/колеса),
+//! `RADIAL_DEMO_FAN_PIN=off|nine|corners|grid`, `RADIAL_DEMO_FAN_AT=x,y` (хаб
+//! HUD веера от левого верхнего угла радара). Палитра: `RADIAL_DEMO_POPUP_FAN=1`
+//! / `RADIAL_DEMO_POPUP_WHEEL=1` (веер / колесо вместо орбиты),
+//! `RADIAL_DEMO_POPUP_AT=x,y` (точка открытия). Соты: `RADIAL_DEMO_HEX_OPEN=<id>`,
+//! `RADIAL_DEMO_HEX_SELECT=<id>`, `RADIAL_DEMO_HEX_CAPACITY=<1..12>`,
+//! `RADIAL_DEMO_FIELD_OPEN=<id>`, `RADIAL_DEMO_FIELD_SELECT=<id>`,
+//! `RADIAL_DEMO_FIELD_CAPACITY=<1..37>` (id полные, например `hex.showcase`).
+//! Данные: `RADIAL_DEMO_STEP=<доля>` (шаг прогресса кнопки «Событие», по
+//! умолчанию 0,17), `RADIAL_DEMO_PROFILER=<0..1>` (начальный прогресс).
 //!
 //! Приёмка (Task 19): `RADIAL_DEMO_TRACE=<файл>` — покадровый журнал
 //! (`pointer_over`, `is_pointer_over_egui`, фокус, счётчики мира, события),
 //! см. `trace.rs`.
 //!
 //! Замер (Task 18, `docs/RADIAL-PERF.md`): `RADIAL_DEMO_PERF=idle|hud|hover|anim|filter|soak`,
+//! `hexhover|hexpan|hexsoak`, `fanhover|fansoak|fanhud`, `wheelhover|wheelsoak|wheelhud`,
 //! `RADIAL_DEMO_PERF_NOPANEL=1`, `RADIAL_DEMO_PERF_SECS`, `RADIAL_DEMO_PERF_OUT` —
 //! см. `perf.rs`.
 

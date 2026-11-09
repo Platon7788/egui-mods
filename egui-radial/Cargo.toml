@@ -22,8 +22,9 @@ serde_json    = "1.0.151"
 # Тест контраста мостом темы по всем пакам (цикл через dev-зависимость
 # допустим: мост `radial` зависит от этого крейта, не наоборот).
 egui-theme-kit = { path = "../Theme/egui-theme-kit", default-features = false, features = ["packs", "radial"] }
-# Демо `radial-demo`: eframe/wgpu как у демо egui-nav, значки из `egui-icons`.
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
+# Демо `radial-demo`: eframe/wgpu как у демо egui-nav, значки из `egui-icons`;
+# `accesskit` — дерево доступности доходит до экранного диктора.
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts", "accesskit"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "wgsl"] }
 egui-icons = { path = "../egui-icons" }
 
