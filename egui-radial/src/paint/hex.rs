@@ -46,7 +46,7 @@ use super::text::{
 };
 use super::{
     BUMP_AMP, DIM, Labels, NODE_DISABLED_BG, PaintInput, Scene, TEXT_BACK, TEXT_MORE, Timing,
-    focus_outline, hold_of, mul, toggle_mark,
+    hold_of, mul, toggle_mark,
 };
 use crate::arrange::{
     FieldFx, HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HubKind, LENS_SECS, Picture, field_activation,
@@ -521,16 +521,6 @@ fn dashed_hex(painter: &Painter, c: Pos2, s: f32, k: f32, color: Color32) {
     }
 }
 
-/// Режим подписей с учётом класса размера (как у орбиты).
-fn label_mode<A>(sc: &Scene<'_, '_, '_, '_, A>) -> Labels {
-    match sc.inp.class {
-        Class::Full => sc.inp.labels,
-        Class::Compact if sc.inp.labels == Labels::Always => Labels::Auto,
-        Class::Compact => sc.inp.labels,
-        Class::Tiny | Class::Hub => Labels::None,
-    }
-}
-
 /// Сота кадра: где и как рисовать.
 #[derive(Clone, Copy, Debug)]
 struct Cell {
@@ -672,11 +662,8 @@ pub(super) fn paint_hexfield<A>(
     {
         let col = mul(sc.st.focus_ring, sc.fade);
         let pic = field_pic(sc, c, s);
-        let shape = Shape::Hex {
-            c: c + pic.shift,
-            s: s * HEX_DRAW * pic.scale,
-        };
-        focus_outline(&painter, shape, col);
+        let (hc, hs) = (c + pic.shift, s * HEX_DRAW * pic.scale);
+        super::hex_outline(&painter, sc.arcs, hc, hs, col);
     }
 }
 
@@ -897,8 +884,7 @@ fn ph_face<A>(sc: &Scene<'_, '_, '_, '_, A>, ph: &Ph, a: f32, fill_pool: Option<
         p.line_segment([ph.c - vec2(0.0, arm), ph.c + vec2(0.0, arm)], s);
     }
     if ph.focused {
-        let shape = Shape::Hex { c: ph.c, s: ph.sd };
-        focus_outline(p, shape, mul(st.focus_ring, a));
+        super::hex_outline(p, sc.arcs, ph.c, ph.sd, mul(st.focus_ring, a));
     }
 }
 
@@ -910,19 +896,8 @@ fn cell_ink<A>(
     cell: &Cell,
     progress: Option<f32>,
 ) -> super::Ink {
-    let f = item.flags;
-    super::compose(
-        sc.st,
-        super::Marks {
-            selected: f.selected || f.child_selected,
-            matched: f.matched && !f.dimmed,
-            focused: cell.focused,
-            hovered: cell.hot,
-            enabled: cell.on,
-            checked: f.checked == Some(true),
-            progress,
-        },
-    )
+    let state = (cell.focused, cell.hot, cell.on);
+    super::item_ink(sc.st, item.flags, state, progress)
 }
 
 /// Цвет контура соты: фокус (контур 1 pt у края — он и есть контур формы),
@@ -1491,7 +1466,7 @@ fn paint_cell_face<A>(
     let show_label = !frame.collapsed
         && !f.open
         && cell.s >= LABEL_MIN_SIDE
-        && match label_mode(sc) {
+        && match super::label_mode(sc) {
             Labels::Always => frame.open.is_none() || reason,
             Labels::Auto => reason,
             Labels::None => false,

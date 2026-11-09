@@ -21,16 +21,16 @@ use super::hex::{flush_mesh, pool_mesh};
 use super::status::status_texts;
 use super::text::{font_size, icon_galley, icon_ink_galley, stepper_face, text, text_fmt};
 use super::{
-    BUMP_AMP, DIM, Marks, NODE_DISABLED_BG, Scene, TEXT_BACK, TEXT_MORE, Timing, compose, hold_of,
-    more_squares, mul, poly, toggle_mark_sq,
+    BUMP_AMP, DIM, NODE_DISABLED_BG, Scene, Timing, hold_of, label_mode, label_of, more_squares,
+    mul, poly, toggle_mark_sq,
 };
 use crate::arrange::{ChildMode, FanFrame, Fold, cell_badge, cell_drawn};
 use crate::engine::Engine;
 use crate::engine::frame::{Item, ItemKind, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
 use crate::geom::{self, Class, Poly, Shape};
-use crate::model::{Badge, Labels, NodeData, NodeKind};
-use crate::present::rotated;
+use crate::model::{Badge, Labels, NodeKind};
+use crate::present::{rotate_point, rotated};
 
 /// Значок ячейки и ребёнка, pt (макет v7: 18 и 14; × `s`).
 pub(crate) const FAN_ICON: f32 = 18.0;
@@ -91,26 +91,6 @@ pub(crate) struct FanPaint {
     meshes: Vec<Arc<Mesh>>,
 }
 
-/// Режим подписей с учётом класса (как у орбиты и сот).
-fn label_mode<A>(sc: &Scene<'_, '_, '_, '_, A>) -> Labels {
-    match sc.inp.class {
-        Class::Full => sc.inp.labels,
-        Class::Compact if sc.inp.labels == Labels::Always => Labels::Auto,
-        Class::Compact => sc.inp.labels,
-        Class::Tiny | Class::Hub => Labels::None,
-    }
-}
-
-/// Поворот точки вокруг `pivot` на `deg` (как `present::rotated`).
-fn rot(p: Pos2, pivot: Pos2, deg: f32) -> Pos2 {
-    if deg == 0.0 || !deg.is_finite() {
-        return p;
-    }
-    let (s, c) = deg.to_radians().sin_cos();
-    let d = p - pivot;
-    pivot + vec2(d.x * c - d.y * s, d.x * s + d.y * c)
-}
-
 /// Прямоугольник целиком в выпуклой форме.
 fn box_in(poly: &Poly, r: Rect) -> bool {
     r.is_finite()
@@ -160,13 +140,10 @@ pub(crate) fn stack_shift_by(
     })
 }
 
-/// Столбец «значок над подписью» с основанием `base` (макет `fitsStack`):
-/// центр значка и центр подписи.
+/// Столбец «значок над подписью» веера с основанием `base` (макет
+/// `fitsStack`): центр значка и центр подписи.
 pub(crate) fn stack_points(base: Pos2, s: f32) -> (Pos2, Pos2) {
-    (
-        base - vec2(0.0, STACK_ICON_DY * s),
-        base + vec2(0.0, STACK_LABEL_DY * s),
-    )
+    super::stack_points(base, s, (STACK_ICON_DY, STACK_LABEL_DY))
 }
 
 /// Полоса строки подписи по вертикали у подписи с центром `lc` (макет:
@@ -365,34 +342,8 @@ fn paint_plate<A>(
 
 /// Цвета ячейки (B1).
 fn cell_ink<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, cv: &CellView) -> super::Ink {
-    let f = item.flags;
-    compose(
-        sc.st,
-        Marks {
-            selected: f.selected || f.child_selected,
-            matched: f.matched && !f.dimmed,
-            focused: cv.focused,
-            hovered: cv.hot,
-            enabled: cv.on,
-            checked: f.checked == Some(true),
-            progress: cv.live.ring,
-        },
-    )
-}
-
-/// Подпись места: узел — его подпись, циклический — «Ещё» / «К началу».
-fn label_of<'d, A>(item: &Item, data: Option<&'d NodeData<'_, A>>) -> &'d str {
-    match (item.kind, data) {
-        (ItemKind::Nav { back_to_start, .. }, _) => {
-            if back_to_start {
-                TEXT_BACK
-            } else {
-                TEXT_MORE
-            }
-        }
-        (_, Some(d)) => d.label(),
-        _ => "",
-    }
+    let state = (cv.focused, cv.hot, cv.on);
+    super::item_ink(sc.st, item.flags, state, cv.live.ring)
 }
 
 /// Ячейки: тела одним мешем (заливка, контур или фокус 1 px внутри,
@@ -553,10 +504,8 @@ fn paint_cells<A>(
         let base = slot.label.pos + dir * shift.unwrap_or(0.0);
         // Значок: с подписью — выше центра, без — по центру (в покое).
         let (ic, lc) = if show_label {
-            (
-                base - vec2(0.0, STACK_ICON_DY * s),
-                Some(base + vec2(0.0, STACK_LABEL_DY * s)),
-            )
+            let (ic, lc) = stack_points(base, s);
+            (ic, Some(lc))
         } else {
             (slot.label.pos, None)
         };
@@ -570,7 +519,7 @@ fn paint_cells<A>(
         } else {
             Rect::from_center_size(ic, Vec2::splat(ich))
         };
-        let ic_s = rot(ic, hub, cv.deg);
+        let ic_s = rotate_point(ic, hub, cv.deg);
         let glyph = match (item.kind, data) {
             (ItemKind::Node { .. }, Some(d)) if !matches!(d.kind(), NodeKind::Stepper { .. }) => {
                 icon_galley(sc.tc, sc.painter, d.glyph(), d.label(), ich)
@@ -613,7 +562,7 @@ fn paint_cells<A>(
                         (_, None) => {}
                     }
                     if let NodeKind::Toggle { on } = *d.kind() {
-                        let at = rot(base + vec2(0.0, 13.0 * s), hub, cv.deg);
+                        let at = rotate_point(base + vec2(0.0, 13.0 * s), hub, cv.deg);
                         toggle_mark_sq(sc.painter, at, 3.0 * u, on, st, cv.alpha);
                     }
                 }
@@ -625,7 +574,7 @@ fn paint_cells<A>(
             text(
                 sc.tc,
                 sc.painter,
-                rot(lc, hub, cv.deg),
+                rotate_point(lc, hub, cv.deg),
                 Align2::CENTER_CENTER,
                 label_of(item, data),
                 lsize,
@@ -650,7 +599,7 @@ fn paint_cells<A>(
             let k = live::bump_scale(cv.live.bump, BUMP_AMP);
             let size = badge_size(sc.tc, sc.painter, b, s);
             if let Some(r) = cell_badge(fr, i, size, icon_box) {
-                let c = rot(r.center(), hub, cv.deg);
+                let c = rotate_point(r.center(), hub, cv.deg);
                 let r = Rect::from_center_size(c, r.size());
                 // «Подпрыгивание» — внутрь своего места (не за форму).
                 let r = if k > 1.0 {
@@ -807,7 +756,6 @@ fn paint_names<A>(
     let st = sc.st;
     let s = fr.d.s;
     let a = expand * sc.fade;
-    let (title, live) = status_texts(sc);
     let card = engine
         .decor()
         .card
@@ -833,33 +781,16 @@ fn paint_names<A>(
             poly::outline_inside(mesh, cp.points(), 1.0, mul(st.line, a), feather);
         }
         flush_mesh(sc.painter, &fp.meshes, MESH_CARD);
-        let max_w = r.width() - 2.0 * CARD_PAD * s;
-        let tf = FontId::proportional(font_size(CARD_TITLE * s));
-        let hf = FontId::proportional(font_size(CARD_HINT * s));
-        let tg = sc.tc.borrow_mut().galley(sc.painter, title, &tf, max_w);
-        let hg = sc
-            .tc
-            .borrow_mut()
-            .galley_fmt(sc.painter, format_args!("{live}"), &hf, max_w);
-        let has_hint = !hg.job.text.is_empty();
-        let gap = CARD_GAP * s;
-        let h = tg.size().y + if has_hint { gap + hg.size().y } else { 0.0 };
-        let top = r.center().y - 0.5 * h;
-        let cx = r.center().x;
-        sc.painter.galley(
-            Pos2::new(cx - 0.5 * tg.size().x, top),
-            tg.clone(),
-            mul(st.fg, a),
-        );
-        if has_hint {
-            sc.painter.galley(
-                Pos2::new(cx - 0.5 * hg.size().x, top + tg.size().y + gap),
-                hg.clone(),
-                mul(st.fg_dim, a),
-            );
-        }
+        let m = super::CardText {
+            title: CARD_TITLE,
+            hint: CARD_HINT,
+            pad: CARD_PAD,
+            gap: CARD_GAP,
+        };
+        super::card_texts(sc, r, s, a, m);
         return;
     }
+    let (title, live) = status_texts(sc);
     // Строка состояния: у угла квадрата, противоположного вееру.
     let sq = sc.inp.square;
     let (sx, sy) = (fr.f.sx.signum(), fr.f.sy.signum());

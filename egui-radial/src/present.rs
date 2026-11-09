@@ -391,6 +391,18 @@ pub(crate) fn slot_pose(
     }
 }
 
+/// Точка `p`, повёрнутая вокруг `pivot` на `deg` градусов (по часовой на
+/// экране при `deg > 0`); `deg = 0` и не конечный угол — сама точка.
+#[must_use]
+pub(crate) fn rotate_point(p: Pos2, pivot: Pos2, deg: f32) -> Pos2 {
+    if deg == 0.0 || !deg.is_finite() {
+        return p;
+    }
+    let (s, c) = deg.to_radians().sin_cos();
+    let d = p - pivot;
+    pivot + Vec2::new(d.x * c - d.y * s, d.x * s + d.y * c)
+}
+
 /// Форма, повёрнутая вокруг `pivot` на `deg` градусов (по часовой на
 /// экране при `deg > 0`, соглашение `geom::polar`). Многоугольник — повершинно,
 /// остальные формы переносятся центром. Мусор (не конечные `pivot`, `deg`,
@@ -400,11 +412,7 @@ pub(crate) fn rotated(shape: Shape, pivot: Pos2, deg: f32) -> Shape {
     if !(deg.is_finite() && pivot.x.is_finite() && pivot.y.is_finite()) || deg == 0.0 {
         return shape;
     }
-    let (s, c) = deg.to_radians().sin_cos();
-    let rot = |v: Pos2| {
-        let d = v - pivot;
-        pivot + Vec2::new(d.x * c - d.y * s, d.x * s + d.y * c)
-    };
+    let rot = |v: Pos2| rotate_point(v, pivot, deg);
     match shape {
         Shape::Poly(poly) => poly.map(rot).map_or(shape, Shape::Poly),
         other => {

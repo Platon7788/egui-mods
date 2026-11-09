@@ -443,6 +443,139 @@ pub(crate) fn compose(st: &RadialStyle, m: Marks) -> Ink {
     }
 }
 
+/// Цвета места кадра (B1, [`compose`]) по флагам цели `f`: фокус,
+/// наведение, включённость — состояние кадра, `progress` — прогресс или
+/// индикатор (`None` — нет). Общие для ячейки веера, сектора колеса и соты.
+#[must_use]
+fn item_ink(
+    st: &RadialStyle,
+    f: Flags,
+    (focused, hovered, enabled): (bool, bool, bool),
+    progress: Option<f32>,
+) -> Ink {
+    compose(
+        st,
+        Marks {
+            selected: f.selected || f.child_selected,
+            matched: f.matched && !f.dimmed,
+            focused,
+            hovered,
+            enabled,
+            checked: f.checked == Some(true),
+            progress,
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Подписи, столбец «значок над подписью», карточка (общие для видов)
+// ---------------------------------------------------------------------------
+
+/// Режим подписей с учётом класса размера: `Full` — как задано, `Compact` —
+/// `Always` становится `Auto`, `Tiny` и `Hub` — без подписей.
+#[must_use]
+fn label_mode<A>(sc: &Scene<'_, '_, '_, '_, A>) -> Labels {
+    match sc.inp.class {
+        Class::Full => sc.inp.labels,
+        Class::Compact if sc.inp.labels == Labels::Always => Labels::Auto,
+        Class::Compact => sc.inp.labels,
+        Class::Tiny | Class::Hub => Labels::None,
+    }
+}
+
+/// Подпись места: узел — его подпись, циклический — «Ещё» / «К началу»,
+/// свободное место — пусто.
+#[must_use]
+fn label_of<'d, A>(item: &Item, data: Option<&'d NodeData<'_, A>>) -> &'d str {
+    match (item.kind, data) {
+        (ItemKind::Nav { back_to_start, .. }, _) => {
+            if back_to_start {
+                TEXT_BACK
+            } else {
+                TEXT_MORE
+            }
+        }
+        (_, Some(d)) => d.label(),
+        _ => "",
+    }
+}
+
+/// Столбец «значок над подписью» с основанием `base` при масштабе `s`:
+/// центр значка выше основания на `icon_dy·s`, центр подписи ниже на
+/// `label_dy·s` (сдвиги — константы вида).
+#[must_use]
+fn stack_points(base: Pos2, s: f32, (icon_dy, label_dy): (f32, f32)) -> (Pos2, Pos2) {
+    (
+        base - vec2(0.0, icon_dy * s),
+        base + vec2(0.0, label_dy * s),
+    )
+}
+
+/// Кегли и поля карточки названия (pt при масштабе 1).
+#[derive(Clone, Copy, Debug)]
+struct CardText {
+    /// Кегль названия.
+    title: f32,
+    /// Кегль подсказки.
+    hint: f32,
+    /// Поле текста по горизонтали.
+    pad: f32,
+    /// Зазор строк.
+    gap: f32,
+}
+
+/// Название (`fg`) и подсказка (`fg_dim`) цели в карточке `r` по центру, с
+/// многоточием по ширине карточки без полей; масштаб `s`, доля `a`.
+fn card_texts<A>(sc: &Scene<'_, '_, '_, '_, A>, r: Rect, s: f32, a: f32, m: CardText) {
+    let st = sc.st;
+    let (title, live) = status::status_texts(sc);
+    let max_w = (r.width() - 2.0 * m.pad * s).max(1.0);
+    let tf = egui::FontId::proportional(text::font_size(m.title * s));
+    let hf = egui::FontId::proportional(text::font_size(m.hint * s));
+    let tg = sc.tc.borrow_mut().galley(sc.painter, title, &tf, max_w);
+    let hg = sc
+        .tc
+        .borrow_mut()
+        .galley_fmt(sc.painter, format_args!("{live}"), &hf, max_w);
+    let has_hint = !hg.job.text.is_empty();
+    let gap = m.gap * s;
+    let h = tg.size().y + if has_hint { gap + hg.size().y } else { 0.0 };
+    let top = r.center().y - 0.5 * h;
+    let cx = r.center().x;
+    sc.painter.galley(
+        Pos2::new(cx - 0.5 * tg.size().x, top),
+        tg.clone(),
+        mul(st.fg, a),
+    );
+    if has_hint {
+        sc.painter.galley(
+            Pos2::new(cx - 0.5 * hg.size().x, top + tg.size().y + gap),
+            hg.clone(),
+            mul(st.fg_dim, a),
+        );
+    }
+}
+
+/// Контур шестигранника «острием вверх» с центром `c` и радиусом `s`
+/// полосой 1 px внутри формы (внешний край сглаживания — край формы) в меш
+/// пула `arcs`: без выделений в установившемся режиме (контур фокуса соты).
+fn hex_outline(painter: &Painter, arcs: &RefCell<ArcMeshes>, c: Pos2, s: f32, color: Color32) {
+    if !(c.is_finite() && s.is_finite() && s > 1.0) || color.a() == 0 {
+        return;
+    }
+    let feather = 1.0 / painter.pixels_per_point().max(0.1);
+    let mut am = arcs.borrow_mut();
+    let ArcMeshes { meshes, next, .. } = &mut *am;
+    let i = *next;
+    *next += 1;
+    let Some(mesh) = hex::pool_mesh(meshes, i) else {
+        return;
+    };
+    let pts: [Pos2; 6] = std::array::from_fn(|k| geom::polar(c.x, c.y, s, -90.0 + 60.0 * k as f32));
+    poly::outline_inside(mesh, &pts, 1.0, color, feather);
+    hex::flush_mesh(painter, meshes, i);
+}
+
 // ---------------------------------------------------------------------------
 // Дуги, отметки
 // ---------------------------------------------------------------------------
@@ -1096,12 +1229,7 @@ fn paint_label<A>(
     np: &NodePaint<'_, '_, A>,
 ) {
     let (frame, f, k, sq) = (sc.frame, np.flags, sc.k, sc.inp.square);
-    let mode = match sc.inp.class {
-        Class::Full => sc.inp.labels,
-        Class::Compact if sc.inp.labels == Labels::Always => Labels::Auto,
-        Class::Compact => sc.inp.labels,
-        Class::Tiny | Class::Hub => Labels::None,
-    };
+    let mode = label_mode(sc);
     let reason = np.hot
         || np.focused
         || f.selected

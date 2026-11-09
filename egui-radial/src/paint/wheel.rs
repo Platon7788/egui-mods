@@ -12,23 +12,22 @@ use std::sync::Arc;
 
 use egui::epaint::Mesh;
 use egui::epaint::tessellator::Path;
-use egui::{Align2, FontId, Pos2, Rect, Stroke, Vec2, vec2};
+use egui::{Align2, Pos2, Rect, Stroke, Vec2, vec2};
 use smallvec::SmallVec;
 
 use super::fan::{badge_size, outer_edge, rect_badge, stack_fits, text_w};
 use super::hex::{flush_mesh, pool_mesh};
-use super::status::status_texts;
-use super::text::{font_size, icon_galley, icon_ink_galley, stepper_face, text};
+use super::text::{icon_galley, icon_ink_galley, stepper_face, text};
 use super::{
-    BUMP_AMP, DIM, Marks, Scene, TEXT_BACK, TEXT_MORE, Timing, compose, disabled_bg, hold_of,
-    more_squares, mul, poly, toggle_mark_sq,
+    BUMP_AMP, DIM, Scene, Timing, disabled_bg, hold_of, label_mode, label_of, more_squares, mul,
+    poly, toggle_mark_sq,
 };
 use crate::arrange::wheel::{WHEEL_BASE, WheelDims};
 use crate::engine::Engine;
 use crate::engine::frame::{Item, ItemKind, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
 use crate::geom::{self, Class, Poly, Shape};
-use crate::model::{Badge, Labels, NodeData, NodeKind};
+use crate::model::{Badge, Labels, NodeKind};
 
 /// Значок сектора и ребёнка, pt при `k = 1` (макет v3: 22 и 14).
 pub(crate) const WHEEL_ICON: f32 = 22.0;
@@ -82,31 +81,6 @@ pub(crate) fn wheel_k(side: f32) -> f32 {
     }
 }
 
-/// Режим подписей с учётом класса.
-fn label_mode<A>(sc: &Scene<'_, '_, '_, '_, A>) -> Labels {
-    match sc.inp.class {
-        Class::Full => sc.inp.labels,
-        Class::Compact if sc.inp.labels == Labels::Always => Labels::Auto,
-        Class::Compact => sc.inp.labels,
-        Class::Tiny | Class::Hub => Labels::None,
-    }
-}
-
-/// Подпись места: узел — его подпись, циклический — «Ещё» / «К началу».
-fn label_of<'d, A>(item: &Item, data: Option<&'d NodeData<'_, A>>) -> &'d str {
-    match (item.kind, data) {
-        (ItemKind::Nav { back_to_start, .. }, _) => {
-            if back_to_start {
-                TEXT_BACK
-            } else {
-                TEXT_MORE
-            }
-        }
-        (_, Some(d)) => d.label(),
-        _ => "",
-    }
-}
-
 /// Сектор кадра: нарисованная форма и доли состояния.
 #[derive(Clone, Copy, Debug)]
 struct SectorView {
@@ -142,19 +116,8 @@ pub(super) fn paint_wheel<A>(
 
 /// Цвета сектора (B1).
 fn sector_ink<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, sv: &SectorView) -> super::Ink {
-    let f = item.flags;
-    compose(
-        sc.st,
-        Marks {
-            selected: f.selected || f.child_selected,
-            matched: f.matched && !f.dimmed,
-            focused: sv.focused,
-            hovered: sv.hot,
-            enabled: sv.on,
-            checked: f.checked == Some(true),
-            progress: sv.live.ring,
-        },
-    )
+    let state = (sv.focused, sv.hot, sv.on);
+    super::item_ink(sc.st, item.flags, state, sv.live.ring)
 }
 
 /// Подпись сектора: наибольшая ширина `lw ≤ полной`, при которой столбец
@@ -354,7 +317,7 @@ fn paint_sectors<A>(
         };
         let (ic, lc) = match lw {
             Some(_) => {
-                let (ic, lc) = stack_points_k(c, s);
+                let (ic, lc) = super::stack_points(c, s, (ICON_DY, LABEL_DY));
                 (ic, Some(lc))
             }
             None => (c, None),
@@ -481,15 +444,6 @@ fn paint_sectors<A>(
     }
 }
 
-/// Центры значка и подписи столбца с основанием `base` при масштабе `s`
-/// (общая формула с веером, сдвиги ICON_DY/LABEL_DY колеса).
-fn stack_points_k(base: Pos2, s: f32) -> (Pos2, Pos2) {
-    (
-        base - vec2(0.0, ICON_DY * s),
-        base + vec2(0.0, LABEL_DY * s),
-    )
-}
-
 /// Хаб-восьмиугольник: заливка, контур (фокус) 1 px внутри, прогресс по
 /// периметру; в нём — название и подсказка цели под указателем или в фокусе
 /// (карточка), иначе знак: «×» у popup, «+» у свёрнутой и класса `Hub`
@@ -560,7 +514,13 @@ fn paint_hub<A>(
             .or(sc.inp.focus)
             .is_some_and(|k| k != TargetKey::Hub);
     if named && let Some(r) = engine.decor().card {
-        paint_card(sc, r, s, fade);
+        let m = super::CardText {
+            title: CARD_TITLE,
+            hint: CARD_HINT,
+            pad: CARD_PAD,
+            gap: CARD_GAP,
+        };
+        super::card_texts(sc, r, s, fade, m);
     } else if collapsed && let Some(g) = &hub.glyph {
         if let Some(gl) = icon_galley(sc.tc, sc.painter, Some(g), "", WHEEL_ICON * s) {
             icon_ink_galley(sc.painter, c, gl, fg);
@@ -593,36 +553,5 @@ fn paint_hub<A>(
         if let Some(r) = crate::arrange::badge_box(&hp, corner, size, Rect::NOTHING) {
             rect_badge(sc.tc, sc.painter, st, r, b, s, fade);
         }
-    }
-}
-
-/// Название и подсказка цели в карточке центра (по центру, многоточие).
-fn paint_card<A>(sc: &Scene<'_, '_, '_, '_, A>, r: Rect, s: f32, a: f32) {
-    let st = sc.st;
-    let (title, live) = status_texts(sc);
-    let max_w = (r.width() - 2.0 * CARD_PAD * s).max(1.0);
-    let tf = FontId::proportional(font_size(CARD_TITLE * s));
-    let hf = FontId::proportional(font_size(CARD_HINT * s));
-    let tg = sc.tc.borrow_mut().galley(sc.painter, title, &tf, max_w);
-    let hg = sc
-        .tc
-        .borrow_mut()
-        .galley_fmt(sc.painter, format_args!("{live}"), &hf, max_w);
-    let has_hint = !hg.job.text.is_empty();
-    let gap = CARD_GAP * s;
-    let h = tg.size().y + if has_hint { gap + hg.size().y } else { 0.0 };
-    let top = r.center().y - 0.5 * h;
-    let cx = r.center().x;
-    sc.painter.galley(
-        Pos2::new(cx - 0.5 * tg.size().x, top),
-        tg.clone(),
-        mul(st.fg, a),
-    );
-    if has_hint {
-        sc.painter.galley(
-            Pos2::new(cx - 0.5 * hg.size().x, top + tg.size().y + gap),
-            hg.clone(),
-            mul(st.fg_dim, a),
-        );
     }
 }
