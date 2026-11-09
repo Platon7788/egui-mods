@@ -18,8 +18,8 @@ and accessibility code:
 | 4 | `Wheel` (octagonal pie menu with a swipe gesture) | built, idle / pass-through tables, stress, profile and review done (see [Wheel view](#wheel-view-wheel)); accepted in a real window (dark and light theme, filter, small window, HUD) without a mock-up comparison |
 
 Open work (details in [Known limits](#known-limits) and `docs/NEXT.md`): `Wheel`
-has no mock-up comparison and no real-window CPU/perf measurement, touch is not
-claimed, a few visual notes (see the `Wheel` list in Known limits) and the fan
+has no mock-up comparison and no real-window CPU/perf measurement, touch is only
+tested headless (not claimed), a few visual notes (see the `Wheel` list in Known limits) and the fan
 items from stage 3.
 
 The crate is self-contained: it depends only on `egui`, `egui-mods-core` and
@@ -1091,9 +1091,10 @@ checks for panics, non-finite shapes and growth of live memory.
   fine (one sync frame, then idle - the panel compares *effective* states), but
   an app that changes valid state every frame or requests repaints itself is
   not idle; the crate only guarantees it has no loop of its own.
-- **Touch is not claimed.** Taps are known to work on the first frame because
-  every node is registered, but touch has not been tested on a device and is not
-  part of the contract.
+- **Touch is not claimed.** Taps and the wheel gesture are covered by headless
+  tests that replay the `egui-winit` event sequence (`Event::Touch`,
+  `PointerMoved` + press; release + `PointerGone` in one frame), but touch has
+  not been tested on a device and is not part of the contract.
 - **No debug warning for a changed id.** Duplicate explicit ids panic in debug,
   but a changed id of the selected/open node is silently dropped by `clamp_to`.
 - **egui's own per-id bookkeeping is not collected.** The panel's instance
@@ -1107,18 +1108,23 @@ checks for panics, non-finite shapes and growth of live memory.
   - **Real-window acceptance was done without the mock-up.** Screenshots of
     the release demo (dark and light theme, filter, small window, HUD,
     callouts, tiles with 2 / 3 / 7 children, gesture, keyboard, window
-    corners) were reviewed, but the v5/v7 mock-up files are lost, so there is
-    no size-by-size comparison. Losing window focus in the middle of a gesture
+    corners) were reviewed, but the v5/v7 mock-ups live only in claude.ai artifacts
+    (`CNJEaRjApd1o66BKKThKKo` v5, `5tC1qqCmZRMZBBnn2hRrBe` v7) and have not been
+    compared size by size. Losing window focus in the middle of a gesture
     was checked headless only. The real-window CPU and frame times
     (`RADIAL_DEMO_PERF`) were not measured.
-  - **Visual notes left open.** A 1 px outline on horizontal and vertical
-    edges spreads over two pixels at about 50 % (there is no pixel snapping),
-    while diagonal edges look crisp; most visible on a focused hub in the light
-    theme. A tile with no room for a badge draws no badge (callouts do). A
+  - **Visual notes left open.** The 1 px outline now snaps axis-aligned edges
+    to the physical pixel grid (headless tests at 1 / 1.25 / 1.5 / 2 / 2.5
+    pixels per point; vertices move by at most half a pixel per axis); it has
+    not been checked by eye in a window (`RADIAL_DEMO_PPP=1.25` helps). The fan
+    underlay fill is not snapped, so its edge may sit up to half a pixel off the
+    outline. A tile with no room for a badge draws no badge (callouts do). A
     child without a glyph shows its first letter in a tile. The gaps between
     sectors are transparent, so busy content under a popup shows through them.
-  - **Touch is not claimed** (a tap sends `PointerGone` in the same frame; a
-    finger gesture has not been tried).
+  - **Touch is not claimed.** Headless tests replay the `egui-winit` sequence
+    (`Event::Touch`, `PointerMoved` + press; release + `PointerGone` in one
+    frame) for the wheel gesture (popup and HUD) and taps on `Wheel`, `Fan`,
+    `Orbit`, popup and HUD; a real device and long touch were not tried.
   - **The world click after a still release** (R-W9) is the application's job.
   - **`Callouts` reserve room.** The square of a `Callouts` wheel is clamped
     with a reserve of `2 * (R1 + 12 + 84)` pt on the long axis, so in a small
@@ -1321,6 +1327,7 @@ reproducible screenshots:
 | `RADIAL_DEMO_FAN_MANY`, `RADIAL_DEMO_FAN_HUD`, `RADIAL_DEMO_FAN_PIN`, `RADIAL_DEMO_FAN_MOVE`, `RADIAL_DEMO_FAN_AT` | many children / the fan as the autobattle HUD / pinning / hub drag / hub position |
 | `RADIAL_DEMO_POPUP_FAN`, `RADIAL_DEMO_POPUP_AT` | the popup palette as a fan, and its point |
 | `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL=tiles\|callouts`, `RADIAL_DEMO_WHEEL_AT=x,y`, `RADIAL_DEMO_WHEEL_MANY=1`, `RADIAL_DEMO_WHEEL_HUD=1` | wheel tab, children style, open at once at a window point, 7 children on the profiler node, a HUD wheel over the radar of the `hud` tab |
+| `RADIAL_DEMO_PPP=<0.5..4>` | fractional pixels-per-point (e.g. `1.25`, `1.5`) to check 1 px outlines and fan-underlay seams |
 | `RADIAL_DEMO_PERF=fanhover\|fansoak\|fanhud`, `RADIAL_DEMO_PERF_NOPANEL` | fan measurement scenarios; the second variable runs them without the panel (baseline) |
 
 The README snippets are compile-checked as doc-tests of the crate

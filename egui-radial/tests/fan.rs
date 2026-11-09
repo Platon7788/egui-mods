@@ -1901,3 +1901,38 @@ fn fan_toggle_mark_clear_of_label() {
         assert!(!marks[0].intersects(icon), "on={on}: отметка на значке");
     }
 }
+
+/// Касание (NEXT.md, п. 2): тап по ячейке веера — нажатие и конец касания
+/// (отпускание + `PointerGone`) в разных кадрах и в одном — даёт то же
+/// действие, что щелчок мыши.
+#[test]
+fn touch_tap_selects_cell_like_click() {
+    let corner = Corner::BottomRight;
+    let want = {
+        let s = Scene::new(Cfg {
+            corner,
+            ..Cfg::default()
+        });
+        s.frame(vec![]);
+        actions(&s.click(cell(square(), corner, 2, 6)))
+    };
+    assert_eq!(want.len(), 1, "контроль щелчком: {want:?}");
+    for same_frame in [false, true] {
+        let s = Scene::new(Cfg {
+            corner,
+            ..Cfg::default()
+        });
+        s.frame(vec![]);
+        let p = cell(square(), corner, 2, 6);
+        s.frame(vec![egui::Event::PointerMoved(p)]);
+        s.take();
+        if same_frame {
+            s.frame(ev::tap(p, M));
+        } else {
+            s.frame(ev::touch_start(p, M));
+            s.frame(ev::touch_end(p, M));
+        }
+        s.frame(vec![]);
+        assert_eq!(actions(&s.take()), want, "same_frame={same_frame}");
+    }
+}

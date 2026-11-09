@@ -1487,3 +1487,50 @@ fn a8_invalid_layer_transform_refuses_input_safely() {
         assert!(!h.out.borrow().as_ref().expect("кадр").bad_transform);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Касание (NEXT.md, п. 2): тап по узлу popup и HUD, как шлёт `egui-winit`
+// (`Event::Touch`, `PointerMoved` + нажатие; конец — отпускание и
+// `PointerGone`), в разных кадрах и в одном.
+
+#[test]
+fn touch_tap_selects_node_in_popup_and_hud() {
+    for same_frame in [false, true] {
+        let tap = |rig: &Rig, p: Pos2, f: &mut dyn FnMut(&mut Ui)| {
+            rig.frame(vec![Event::PointerMoved(p)], &mut *f);
+            if same_frame {
+                rig.frame(ev::tap(p, M), &mut *f);
+            } else {
+                rig.frame(ev::touch_start(p, M), &mut *f);
+                rig.frame(ev::touch_end(p, M), &mut *f);
+            }
+            rig.frame(vec![], &mut *f);
+        };
+        // Popup.
+        let rig = rig();
+        let p = Pop::new();
+        let mut f = p.frame(|o| o);
+        open_settled(&rig, &p, &mut f);
+        tap(&rig, node(1), &mut f);
+        let seen = p.seen.borrow();
+        assert_eq!(
+            actions(&seen.events),
+            [22],
+            "popup, same_frame={same_frame}"
+        );
+        assert_eq!(closed(&seen.events), 1, "popup закрыт действием");
+        drop(seen);
+        // HUD.
+        let rig = self::rig();
+        let (w, st, seen) = (RefCell::default(), RefCell::default(), RefCell::default());
+        let mut f = scene(&w, &st, &seen, |o| o);
+        rig.settle(2, &mut f);
+        tap(&rig, node(1), &mut f);
+        assert_eq!(
+            actions(&seen.borrow().events),
+            [2],
+            "HUD, same_frame={same_frame}: {:?}",
+            seen.borrow().events
+        );
+    }
+}

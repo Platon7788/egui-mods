@@ -32,7 +32,8 @@ cargo build --release -p egui-radial --example radial-demo
 `shot.ps1` parameters: `-Exe` (default `target\release\examples\radial-demo.exe`,
 relative to the repository root), `-Env` (`NAME=value;NAME=value`, the demo's
 variables are listed in the header of `egui-radial/examples/demo/main.rs` and
-in the demo's "Что где смотреть" panel), `-Actions`, `-W` / `-Height` (client
+in the demo's "Что где смотреть" panel; `RADIAL_DEMO_PPP=1.25` or `1.5` runs the
+demo at a fractional pixels-per-point to check 1 px outlines and seams), `-Actions`, `-W` / `-Height` (client
 area, default 1280 x 820), `-Boot` (ms to wait after start, default 2500).
 
 Actions (separated by `;`, coordinates are client-area pixels of the demo

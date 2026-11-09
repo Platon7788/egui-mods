@@ -71,6 +71,54 @@ pub fn release(pos: Pos2, m: Modifiers) -> Vec<Event> {
     ]
 }
 
+/// Событие касания фазы `phase` (устройство 0, палец 0).
+fn touch_event(pos: Pos2, phase: TouchPhase) -> Event {
+    Event::Touch {
+        device_id: egui::TouchDeviceId(0),
+        id: egui::TouchId(0),
+        phase,
+        pos,
+        force: None,
+    }
+}
+
+/// Начало касания так, как его шлёт `egui-winit`: `Event::Touch`, затем
+/// `PointerMoved` и нажатие основной кнопки (одним кадром).
+#[must_use]
+pub fn touch_start(pos: Pos2, m: Modifiers) -> Vec<Event> {
+    vec![
+        touch_event(pos, TouchPhase::Start),
+        Event::PointerMoved(pos),
+        pointer_button(pos, PointerButton::Primary, true, m),
+    ]
+}
+
+/// Движение пальца: `Event::Touch` и `PointerMoved`.
+#[must_use]
+pub fn touch_move(pos: Pos2) -> Vec<Event> {
+    vec![touch_event(pos, TouchPhase::Move), Event::PointerMoved(pos)]
+}
+
+/// Конец касания, как у `egui-winit`: `Event::Touch`, отпускание основной
+/// кнопки и `PointerGone` — всё в одном кадре (палец убран с экрана,
+/// указателя больше нет).
+#[must_use]
+pub fn touch_end(pos: Pos2, m: Modifiers) -> Vec<Event> {
+    vec![
+        touch_event(pos, TouchPhase::End),
+        pointer_button(pos, PointerButton::Primary, false, m),
+        Event::PointerGone,
+    ]
+}
+
+/// Тап одним кадром: начало и конец касания в `pos`.
+#[must_use]
+pub fn tap(pos: Pos2, m: Modifiers) -> Vec<Event> {
+    let mut v = touch_start(pos, m);
+    v.extend(touch_end(pos, m));
+    v
+}
+
 /// Одиночное событие клавиши (`repeat = false`).
 #[must_use]
 pub fn key_event(key: Key, pressed: bool, m: Modifiers) -> Event {

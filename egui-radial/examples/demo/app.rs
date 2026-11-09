@@ -339,6 +339,14 @@ impl App {
             egui_theme_kit::by_id_or_default(env("RADIAL_DEMO_PACK").as_deref())
         };
         pack.apply(ctx);
+        // Дробный масштаб для проверки контуров и швов (125 % = 1.25): без
+        // переменной остаётся масштаб окна.
+        if let Some(ppp) = env("RADIAL_DEMO_PPP")
+            .and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| v.is_finite() && (0.5..=4.0).contains(v))
+        {
+            ctx.set_pixels_per_point(ppp);
+        }
         let num = |name: &str, d: f32| {
             env(name)
                 .and_then(|v| v.parse::<f32>().ok())
@@ -2629,7 +2637,7 @@ fn help(ui: &mut Ui) {
     egui::CollapsingHeader::new("Что где смотреть")
         .default_open(false)
         .show(ui, |ui| {
-            let items: [(&str, &str); 12] = [
+            let items: [(&str, &str); 13] = [
                 (
                     "Орбита",
                     "13 узлов на 8 мест — страницы и «Ещё»; «Память» — чипы; «Настройки» — \
@@ -2685,6 +2693,10 @@ fn help(ui: &mut Ui) {
                 (
                     "Подложка",
                     "Флажок «подложка» — все виды и HUD; палитра-орбита — всегда с подложкой.",
+                ),
+                (
+                    "Масштаб",
+                    "Запуск с `RADIAL_DEMO_PPP=1.25` (или 1.5) — дробный масштаб экрана                      (0,5–4): контур 1 px должен ложиться на пиксели, швы подложки веера не                      должны светиться.",
                 ),
                 (
                     "Экранный диктор",

@@ -18,6 +18,7 @@
 //! ```
 //!
 //! Переменные окружения (для воспроизводимых скриншотов):
+//! `RADIAL_DEMO_PPP=<0.5..4>` (дробный масштаб, например `1.25` или `1.5`),
 //! `RADIAL_DEMO_TAB=hud|popup|dock|host`, `RADIAL_DEMO_PACK=<id пака>`,
 //! `RADIAL_DEMO_LIGHT=1` (первый светлый пак), `RADIAL_DEMO_FILTER=<строка>`,
 //! `RADIAL_DEMO_COLLAPSED=1`, `RADIAL_DEMO_OPEN=<id узла>` (раскрытые чипы,

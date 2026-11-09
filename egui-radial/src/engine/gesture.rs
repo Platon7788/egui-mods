@@ -168,7 +168,20 @@ pub(crate) fn step(g: &mut Gesture, ctx: &Context, layer: LayerId) -> GestureSte
         )
     });
     if !down {
-        let at = latest.unwrap_or(g.origin);
+        // Касание: `egui-winit` шлёт отпускание и `PointerGone` одним кадром,
+        // `latest_pos` после него пуст — точка отпускания берётся из события.
+        let released_at = ctx.input(|i| {
+            i.events.iter().rev().find_map(|e| match e {
+                egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: false,
+                    ..
+                } if *button == g.button => Some(*pos),
+                _ => None,
+            })
+        });
+        let at = latest.or(released_at).unwrap_or(g.origin);
         g.max_moved = g.max_moved.max(panel_len(ctx, layer, at - g.origin));
         return GestureStep::Release(at);
     }

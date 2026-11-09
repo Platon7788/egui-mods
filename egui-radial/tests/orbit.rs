@@ -1152,3 +1152,37 @@ fn hostile_glyph_font_sizes_do_not_panic() {
         });
     }
 }
+
+/// Касание (NEXT.md, п. 2): тап по узлу орбиты — нажатие и конец касания
+/// (отпускание + `PointerGone`) в разных кадрах и в одном — выбирает узел,
+/// как щелчок мыши.
+#[test]
+fn touch_tap_selects_node_like_click() {
+    for same_frame in [false, true] {
+        let rig = rig();
+        let state = RefCell::new(RadialState::default());
+        let cfg = Cfg::default();
+        let got = RefCell::new(Vec::new());
+        let mut f = |ui: &mut Ui| {
+            let out = show(ui, &cfg, &actions(4), &mut state.borrow_mut());
+            got.borrow_mut().extend(out.events);
+        };
+        rig.settle(2, &mut f);
+        let p = node(2, 4);
+        rig.frame(vec![Event::PointerMoved(p)], &mut f);
+        got.borrow_mut().clear();
+        if same_frame {
+            rig.frame(ev::tap(p, M), &mut f);
+        } else {
+            rig.frame(ev::touch_start(p, M), &mut f);
+            rig.frame(ev::touch_end(p, M), &mut f);
+        }
+        rig.frame(vec![], &mut f);
+        let evs = got.borrow();
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, egui_radial::RadialEvent::Action(2))),
+            "same_frame={same_frame}: {evs:?}"
+        );
+    }
+}

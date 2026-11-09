@@ -1023,6 +1023,107 @@ fn pointer_gone_cancels_gesture() {
     assert!(s.open.get());
 }
 
+// Касание (NEXT.md, п. 2): `egui-winit` на тап шлёт `Event::Touch`,
+// `PointerMoved` + нажатие основной кнопки, а на конец — отпускание и
+// `PointerGone` (часто одним кадром). Те же последовательности — `ev::touch_*`.
+
+/// Смах пальцем из `from` в `to` за `steps` кадров (после начала касания).
+fn touch_swipe(s: &Scene, from: Pos2, to: Pos2, steps: usize) {
+    for i in 1..=steps {
+        s.frame(ev::touch_move(
+            from + (to - from) * (i as f32 / steps as f32),
+        ));
+    }
+}
+
+/// Жест пальцем: касание по миру открывает колесо, смах к сектору 4,
+/// конец касания (отпускание + `PointerGone` в одном кадре) выбирает узел 4.
+#[test]
+fn touch_gesture_press_swipe_release_selects() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.frame(ev::touch_start(C, M));
+    assert!(s.open.get(), "касание открыло колесо");
+    touch_swipe(&s, C, sector_at(C, 4), 6);
+    s.frame(ev::touch_end(sector_at(C, 4), M));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+    assert_eq!(closed(&evs), 1, "{evs:?}");
+    assert!(!s.seen.borrow().canvas_clicked, "второго клика мира нет");
+}
+
+/// Жест пальцем в плитку ребёнка: событие ребёнка при конце касания.
+#[test]
+fn touch_gesture_into_tile_selects_child() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.frame(ev::touch_start(C, M));
+    touch_swipe(&s, C, sector_at(C, 2), 5);
+    let to = tile_at(C, 2, 1, 3);
+    touch_swipe(&s, sector_at(C, 2), to, 5);
+    s.frame(ev::touch_end(to, M));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(actions(&evs), [101], "{evs:?}");
+}
+
+/// Касание-отмена (`TouchPhase::Cancel`: только `PointerGone`, без
+/// отпускания) посреди жеста не выбирает узел.
+#[test]
+fn touch_cancel_mid_gesture_does_not_select() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.frame(ev::touch_start(C, M));
+    touch_swipe(&s, C, sector_at(C, 4), 5);
+    s.frame(vec![Event::PointerGone]);
+    s.frame(vec![]);
+    let evs = s.take();
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+}
+
+/// Тап по открытому колесу (режим «щелчком»): нажатие и конец касания в
+/// разных кадрах и в одном — выбор сектора, один раз.
+#[test]
+fn touch_tap_in_click_mode_selects_sector() {
+    for same_frame in [false, true] {
+        let s = Scene::new(Cfg {
+            mode: Mode::Popup,
+            ..Cfg::default()
+        });
+        s.open.set(true);
+        s.settle();
+        let p = sector_at(C, 4);
+        s.frame(vec![Event::PointerMoved(p)]);
+        s.take();
+        if same_frame {
+            s.frame(ev::tap(p, M));
+        } else {
+            s.frame(ev::touch_start(p, M));
+            s.frame(ev::touch_end(p, M));
+        }
+        s.frame(vec![]);
+        let evs = s.take();
+        assert_eq!(actions(&evs), [4], "same_frame={same_frame}: {evs:?}");
+    }
+}
+
+/// Тап по миру открывает колесо, палец убран без смаха — колесо открыто
+/// (режим «щелчком»), следующий тап по сектору выбирает его.
+#[test]
+fn touch_tap_opens_then_second_tap_selects() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.frame(ev::touch_start(C, M));
+    s.frame(ev::touch_end(C, M));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert!(evs.is_empty(), "{evs:?}");
+    assert!(s.open.get(), "колесо осталось открытым");
+    let p = sector_at(C, 4);
+    s.frame(ev::touch_start(p, M));
+    s.frame(ev::touch_end(p, M));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+}
+
 /// W8: холст `CLICK | DRAG` и `ScrollArea` под колесом не тянутся весь жест;
 /// после жеста со сдвигом клика мира нет.
 #[test]
@@ -1191,6 +1292,30 @@ fn hud_wheel_gesture_from_own_sector() {
         assert!(s.seen.borrow().last_over, "pointer_over в жесте, шаг {i}");
     }
     s.frame(ev::release(to, M));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(actions(&evs), [101], "{evs:?}");
+    assert!(!s.seen.borrow().canvas_clicked);
+}
+
+/// HUD, палец: касание своего сектора, смах к плитке, конец касания
+/// (отпускание + `PointerGone`) — выбор ребёнка; мир не тянется.
+#[test]
+fn touch_hud_wheel_gesture_from_own_sector() {
+    let s = Scene::new(Cfg {
+        mode: Mode::Hud,
+        ..Cfg::default()
+    });
+    s.settle();
+    let p0 = sector_at(C, 2);
+    s.mv(p0);
+    s.mv(p0);
+    s.take();
+    s.frame(ev::touch_start(p0, M));
+    let to = tile_at(C, 2, 1, 3);
+    touch_swipe(&s, p0, to, 6);
+    assert!(!s.seen.borrow().last_dragged, "мир не тянется");
+    s.frame(ev::touch_end(to, M));
     s.frame(vec![]);
     let evs = s.take();
     assert_eq!(actions(&evs), [101], "{evs:?}");

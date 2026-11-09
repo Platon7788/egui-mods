@@ -104,6 +104,43 @@ fn emit(mesh: &mut Mesh, pts: &[Pos2], q: &[Pos2], mask: u32, color: Color32) {
     }
 }
 
+/// Допуск осевого ребра: разница координат концов, pt.
+const AXIS_TOL: f32 = 0.02;
+
+/// Привязка осевых рёбер формы к сетке физических пикселей шага `g` (в pt):
+/// у вертикального ребра `x` обоих концов, у горизонтального `y` округляются
+/// до кратного `g` (общее значение — среднее концов, поэтому не зависит от
+/// направления обхода). Вершина смещается не больше чем на `g / 2` по оси;
+/// остальные рёбра остаются прямыми между сдвинутыми вершинами. Форма,
+/// которую привязка вывернула или сплющила вдвое, — без привязки.
+fn snap_to_grid<'a>(pts: &'a [Pos2], g: f32, buf: &'a mut [Pos2; MAX]) -> &'a [Pos2] {
+    let n = pts.len();
+    if n > MAX || !(g > 0.0 && g.is_finite()) {
+        return pts;
+    }
+    buf[..n].copy_from_slice(pts);
+    let snap = |c: f32| (c / g).round() * g;
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let (a, b) = (pts[i], pts[j]);
+        if (a.x - b.x).abs() < AXIS_TOL {
+            let x = snap(0.5 * (a.x + b.x));
+            buf[i].x = x;
+            buf[j].x = x;
+        }
+        if (a.y - b.y).abs() < AXIS_TOL {
+            let y = snap(0.5 * (a.y + b.y));
+            buf[i].y = y;
+            buf[j].y = y;
+        }
+    }
+    let (before, after) = (area2(pts), area2(&buf[..n]));
+    if !after.is_finite() || after * before <= 0.0 || after.abs() < 0.5 * before.abs() {
+        return pts;
+    }
+    &buf[..n]
+}
+
 /// Выпуклый многоугольник `pts` цветом `color` в меш: растушёвка шириной
 /// `feather` внутри формы у рёбер маски `aa_edges` (бит `i` — ребро `pts[i] →
 /// pts[i+1]`), остальные рёбра — без растушёвки (шов с соседней частью).
@@ -117,6 +154,10 @@ pub(crate) fn fill_convex(
     if !(3..=MAX).contains(&pts.len()) || !(feather.is_finite() && feather >= 0.0) {
         return;
     }
+    // Осевые рёбра — на сетку пикселей (`feather` — один физический пиксель),
+    // как и у контура: заливка и линия не расходятся.
+    let mut sb = [Pos2::ZERO; MAX];
+    let pts = snap_to_grid(pts, feather, &mut sb);
     let mut q = [Pos2::ZERO; MAX];
     inner_poly(pts, aa_edges, feather, &mut q);
     emit(mesh, pts, &q[..pts.len()], aa_edges, color);
@@ -217,8 +258,15 @@ pub(crate) fn inset_sides(p: &Poly, d: f32) -> Option<Poly> {
     Poly::new(&q[..4])
 }
 
-/// Контур ширины `width` цвета `color` целиком внутри выпуклой формы `pts`:
-/// внешний край растушёвки — край формы (α = 0), полоса — `width` внутри.
+/// Контур ширины `width` цвета `color` целиком внутри выпуклой формы `pts`.
+///
+/// `feather` — один физический пиксель (`1 / ppp`). Осевые рёбра формы
+/// привязаны к сетке пикселей ([`snap_to_grid`]), ширина округлена до целых
+/// пикселей (не меньше одного, `n`), кольца — на расстояниях от края (α):
+/// 0 (0), `0,5` px (1), `n − 0,5` px (1), `n + 0,5` px (0). В центрах
+/// пикселей у осевого ребра α = 1 для первых `n` рядов и 0 для следующего:
+/// линия ровно в `n` пикселей без полутонов; у скошенных рёбер спад
+/// шириной в пиксель. Без `feather` (0) — прежняя полоса: края без привязки.
 pub(crate) fn outline_inside(
     mesh: &mut Mesh,
     pts: &[Pos2],
@@ -235,14 +283,20 @@ pub(crate) fn outline_inside(
     } else {
         0.0
     };
+    let mut sb = [Pos2::ZERO; MAX];
+    let pts = snap_to_grid(pts, f, &mut sb);
+    let (d1, d2, d3) = if f > 0.0 {
+        let px = ((width / f + 0.499).floor().max(1.0)) * f;
+        let d2 = (px - 0.5 * f).max(0.5 * f);
+        (0.5 * f, d2, d2 + f)
+    } else {
+        (0.0, width, width)
+    };
     let all = u32::MAX;
     let (mut r1, mut r2, mut r3) = ([Pos2::ZERO; MAX], [Pos2::ZERO; MAX], [Pos2::ZERO; MAX]);
-    // Кольца: край (α 0), `f` (α 1), `width` (α 1), `width + f` (α 0); при
-    // `width ≤ f` средние кольца сливаются.
-    let solid = width.max(f);
-    inner_poly(pts, all, f, &mut r1);
-    inner_poly(pts, all, solid, &mut r2);
-    inner_poly(pts, all, solid + f, &mut r3);
+    inner_poly(pts, all, d1, &mut r1);
+    inner_poly(pts, all, d2, &mut r2);
+    inner_poly(pts, all, d3, &mut r3);
     if [&r1, &r2, &r3]
         .iter()
         .any(|r| r[..n].iter().any(|p| !p.is_finite()))
@@ -475,5 +529,179 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// α вдоль оси по вершинам одного угла колец контура (4 кольца по `n`
+    /// вершин): кусочно-линейно между кольцами, как интерполирует растр.
+    fn alpha_at(rings: &[(f32, f32)], x: f32) -> f32 {
+        if x <= rings[0].0 {
+            return rings[0].1;
+        }
+        for w in rings.windows(2) {
+            if x <= w[1].0 {
+                let t = if w[1].0 > w[0].0 {
+                    (x - w[0].0) / (w[1].0 - w[0].0)
+                } else {
+                    1.0
+                };
+                return w[0].1 + t * (w[1].1 - w[0].1);
+            }
+        }
+        rings[3].1
+    }
+
+    fn on_grid(c: f32, ppp: f32) -> bool {
+        let v = c * ppp;
+        (v - v.round()).abs() < 2e-3
+    }
+
+    /// Осевой прямоугольник вне сетки: при любом `ppp` рёбра колец лежат на
+    /// пикселях, в центрах пикселей у края — целые `n` рядов с α = 1 и затем
+    /// 0 (никаких полутонов), смещение края от исходного — не больше
+    /// полпикселя по оси.
+    #[test]
+    fn axis_outline_lands_on_pixel_grid() {
+        let rect = [
+            pos2(10.3, 20.7),
+            pos2(70.1, 20.7),
+            pos2(70.1, 50.9),
+            pos2(10.3, 50.9),
+        ];
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0, 2.5] {
+            let px = 1.0 / ppp;
+            let mut m = Mesh::default();
+            outline_inside(&mut m, &rect, 1.0, Color32::GREEN, px);
+            assert_eq!(m.vertices.len(), 16);
+            let n_px = ((1.0 * ppp + 0.499).floor().max(1.0)) as usize;
+            // Левое ребро: вершина 0 каждого кольца; верхнее: тоже.
+            let ring = |axis: usize| -> Vec<(f32, f32)> {
+                (0..4)
+                    .map(|r| {
+                        let v = m.vertices[r * 4];
+                        let c = if axis == 0 { v.pos.x } else { v.pos.y };
+                        (c, f32::from(v.color.a()) / 255.0)
+                    })
+                    .collect()
+            };
+            for axis in 0..2 {
+                let r = ring(axis);
+                let orig = if axis == 0 { rect[0].x } else { rect[0].y };
+                assert!(on_grid(r[0].0, ppp), "ppp {ppp}: край {}", r[0].0);
+                assert!(
+                    (r[0].0 - orig).abs() <= 0.5 * px + 1e-4,
+                    "ppp {ppp}: край сдвинут {} → {}",
+                    orig,
+                    r[0].0
+                );
+                for k in 0..n_px + 2 {
+                    let centre = r[0].0 + (k as f32 + 0.5) * px;
+                    let a = alpha_at(&r, centre);
+                    let want = if k < n_px { 1.0 } else { 0.0 };
+                    assert!(
+                        (a - want).abs() < 2e-2,
+                        "ppp {ppp} ось {axis}: ряд {k} α {a}, ждали {want}"
+                    );
+                }
+            }
+            // Противоположные рёбра: тоже на сетке.
+            for (i, axis) in [(2usize, 0usize), (2, 1)] {
+                let v = m.vertices[i].pos;
+                assert!(on_grid(if axis == 0 { v.x } else { v.y }, ppp), "ppp {ppp}");
+            }
+            // Заливка по той же привязке: край на сетке.
+            let mut f = Mesh::default();
+            fill_convex(&mut f, &rect, Color32::RED, px, u32::MAX);
+            let tr = f.vertices.iter().filter(|v| v.color.a() == 0);
+            for v in tr {
+                assert!(on_grid(v.pos.x, ppp) && on_grid(v.pos.y, ppp), "{v:?}");
+            }
+        }
+    }
+
+    /// Скошенные рёбра привязка не трогает; у формы с осевыми и косыми
+    /// рёбрами (восьмиугольник) вершины сдвинуты не больше чем на полпикселя
+    /// по оси, форма остаётся выпуклой.
+    #[test]
+    fn snap_keeps_slanted_and_bounds_shift() {
+        let q = quad();
+        let mut b = [Pos2::ZERO; MAX];
+        assert_eq!(snap_to_grid(&q, 0.8, &mut b), &q[..]);
+        let oct = geom::octagon(pos2(101.37, 77.21), 26.0, 22.5);
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let g = 1.0 / ppp;
+            let mut b = [Pos2::ZERO; MAX];
+            let sn = snap_to_grid(oct.points(), g, &mut b);
+            let mut onaxis = 0;
+            for (a, s) in oct.points().iter().zip(sn) {
+                assert!((a.x - s.x).abs() <= 0.5 * g + 1e-4 && (a.y - s.y).abs() <= 0.5 * g + 1e-4);
+                if on_grid(s.x, ppp) || on_grid(s.y, ppp) {
+                    onaxis += 1;
+                }
+            }
+            assert!(onaxis >= 4, "ppp {ppp}");
+            assert!(area2(sn) * area2(oct.points()) > 0.0);
+        }
+    }
+
+    /// Шов подложки при дробном `ppp` (1,25 / 1,5): части настоящим
+    /// `fill_part` на косом контуре; вершины сплошных многоугольников у шва
+    /// побитово равны, а плотные (α = 1) треугольники двух частей покрывают
+    /// каждую точку шва глубже `feather` от контура — щели нет.
+    #[test]
+    fn plate_seam_has_no_gap_at_fractional_ppp() {
+        let contour = [
+            pos2(3.3, 2.1),
+            pos2(143.7, 9.9),
+            pos2(131.2, 91.4),
+            pos2(14.8, 77.6),
+        ];
+        // Шов — отрезок между серединами двух противоположных рёбер.
+        let (s0, s1) = (
+            contour[0].lerp(contour[1], 0.37),
+            contour[3].lerp(contour[2], 0.61),
+        );
+        let a = [contour[0], s0, s1, contour[3]];
+        let b = [s0, contour[1], contour[2], s1];
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let f = 1.0 / ppp;
+            let (mut ma, mut mb) = (Mesh::default(), Mesh::default());
+            fill_part(&mut ma, &a, &contour, Color32::RED, f);
+            fill_part(&mut mb, &b, &contour, Color32::RED, f);
+            let solid = |m: &Mesh| -> Vec<Pos2> {
+                m.vertices
+                    .iter()
+                    .filter(|v| v.color == Color32::RED)
+                    .map(|v| v.pos)
+                    .collect()
+            };
+            let (sa, sb) = (solid(&ma), solid(&mb));
+            assert_eq!(sa.iter().filter(|p| sb.contains(p)).count(), 2, "ppp {ppp}");
+            // Покрытие: точка в плотном треугольнике (все вершины α = 1).
+            let covered = |p: Pos2| {
+                [&ma, &mb].iter().any(|m| {
+                    m.indices.chunks(3).any(|t| {
+                        let v = [0, 1, 2].map(|i| m.vertices[t[i] as usize]);
+                        v.iter().all(|x| x.color == Color32::RED) && tri_has(&v.map(|x| x.pos), p)
+                    })
+                })
+            };
+            for i in 1..40 {
+                let p = s0.lerp(s1, i as f32 / 40.0);
+                if to_contour(&contour, p) > f + 1e-3 {
+                    assert!(covered(p), "ppp {ppp}: щель у шва в {p:?}");
+                }
+            }
+        }
+    }
+
+    fn tri_has(t: &[Pos2; 3], p: Pos2) -> bool {
+        let s = cross(t[1] - t[0], t[2] - t[0]).signum();
+        (0..3).all(|i| s * cross(t[(i + 1) % 3] - t[i], p - t[i]) >= -1e-4)
+    }
+
+    fn to_contour(c: &[Pos2], p: Pos2) -> f32 {
+        (0..c.len())
+            .map(|i| seg_dist(p, c[i], c[(i + 1) % c.len()]))
+            .fold(f32::INFINITY, f32::min)
     }
 }
