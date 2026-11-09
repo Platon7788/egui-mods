@@ -435,10 +435,26 @@ pub(crate) fn register(
 
     // Части подложки вида (R-C2) — первыми среди форм вида: всё, что выше,
     // их перекрывает; нажатие на них поглощается без действия.
-    let shown_plate = shown.backdrop && !opts.hub_only;
+    // Лента детей с полным контуром (ряд веера, ступень колеса) накрывает
+    // подложку вида целиком: части подложки тогда не регистрируются дважды.
+    let kids_shown = engine.list().is_none() && shown.chips.iter().any(crate::present::Pose::shown);
+    let full_kid_plate = kids_shown && engine.child_deco().plate.is_some();
+    let shown_plate = shown.backdrop && !opts.hub_only && !full_kid_plate;
     if shown_plate {
         for (i, part) in engine.backdrop().parts.iter().enumerate() {
             let id = instance.with(("egui-radial.plate", i));
+            plate(ui, &mut pass, id, part);
+        }
+    }
+    // Лента детей (ряд веера, ступень колеса под плитками, R-C2) — тоже
+    // внизу, до хаба и мест: её части — клинья из хаба или центра колеса, и
+    // их прямоугольники накрывают места; выше мест egui отдавал бы нажатие
+    // на сектор ленте (верхний виджет под указателем), и нажатие не
+    // закреплялось на цели (жест с сектора, клик по сектору под плитками).
+    // У списка `Tiny` ленты нет.
+    if kids_shown && !opts.hub_only {
+        for (i, part) in engine.child_deco().plate_parts.iter().enumerate() {
+            let id = instance.with(("egui-radial.kid-plate", i));
             plate(ui, &mut pass, id, part);
         }
     }
@@ -490,15 +506,6 @@ pub(crate) fn register(
             if let Some(key) = Target::Slot(i).key(frame) {
                 let t = (key, pose.shape, !pose.shown());
                 target(ui, engine, mem, opts, &mut pass, t, describe);
-            }
-        }
-        // Лента ряда детей (R-C2) — после мест, до детей: поглощает между
-        // детьми; у списка `Tiny` её нет.
-        let kids = engine.list().is_none() && shown.chips.iter().any(crate::present::Pose::shown);
-        if kids {
-            for (i, part) in engine.child_deco().plate_parts.iter().enumerate() {
-                let id = instance.with(("egui-radial.kid-plate", i));
-                plate(ui, &mut pass, id, part);
             }
         }
         // Чипы — вложенная группа под раскрытым узлом. Узел уже описан выше,
@@ -959,6 +966,7 @@ mod tests {
             scale: 1.0,
             quadrant: crate::arrange::Quadrant::default(),
             children: crate::arrange::ChildrenStyle::default(),
+            plate: true,
             count: 0,
         };
         let (r, mut st, mut events) = (radial(), RadialState::default(), Vec::new());

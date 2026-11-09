@@ -15,7 +15,7 @@ use egui::{
     Vec2, Visuals, pos2, vec2,
 };
 use egui_radial::{
-    Badge, Child, ChildrenStyle, Class, Labels, Node, Radial, RadialEvent, RadialState,
+    Badge, Child, ChildrenStyle, Class, FocusLoss, Labels, Node, Radial, RadialEvent, RadialState,
     RadialStyle, Size, Wheel,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
@@ -161,6 +161,10 @@ struct Cfg {
     badge1: bool,
     /// Размер окна сцены.
     screen: Vec2,
+    /// Popup при потере фокуса окна.
+    focus_loss: FocusLoss,
+    /// Подложка колеса (`Wheel::plate`).
+    plate: bool,
 }
 
 impl Default for Cfg {
@@ -182,6 +186,8 @@ impl Default for Cfg {
             label3: None,
             badge1: false,
             screen: SCREEN,
+            focus_loss: FocusLoss::KeepOpen,
+            plate: true,
         }
     }
 }
@@ -299,6 +305,8 @@ impl Scene {
             .labels(cfg.labels)
             .children(cfg.children)
             .filter(&filter)
+            .on_focus_loss(cfg.focus_loss)
+            .plate(cfg.plate)
             .animate(cfg.animate);
         let st = &mut self.state.borrow_mut();
         let out = match cfg.mode {
@@ -1010,6 +1018,151 @@ fn focus_lost_cancels_gesture() {
     let evs = s.release(sector_at(C, 4));
     assert!(actions(&evs).is_empty(), "{evs:?}");
     assert!(s.open.get(), "потеря фокуса не закрывает");
+}
+
+const FOCUS_LOSSES: [FocusLoss; 3] = [
+    FocusLoss::KeepOpen,
+    FocusLoss::CloseMidGesture,
+    FocusLoss::Close,
+];
+
+/// `FocusLoss`, жест popup: при любом значении жест отменён без действия
+/// (ни в кадре потери, ни при отпускании после возврата фокуса); закрывают
+/// `CloseMidGesture` и `Close` — ровно одним `Closed`.
+#[test]
+fn focus_loss_mid_gesture_per_variant() {
+    for fl in FOCUS_LOSSES {
+        let cfg = Cfg {
+            focus_loss: fl,
+            ..Cfg::default()
+        };
+        Scene::baseline_selects(cfg.clone());
+        let s = Scene::gesture_scene(cfg);
+        s.press(C);
+        s.swipe(C, sector_at(C, 4), 5);
+        s.take();
+        s.rig.set_focused(false);
+        s.frame(vec![]);
+        s.frame(vec![]);
+        let evs = s.take();
+        assert!(actions(&evs).is_empty(), "{fl:?}: {evs:?}");
+        let close = fl != FocusLoss::KeepOpen;
+        assert_eq!(closed(&evs), usize::from(close), "{fl:?}: {evs:?}");
+        assert_eq!(s.open.get(), !close, "{fl:?}");
+        s.rig.set_focused(true);
+        let evs = s.release(sector_at(C, 4));
+        assert!(actions(&evs).is_empty(), "{fl:?}: {evs:?}");
+        assert_eq!(closed(&evs), 0, "{fl:?}: повторного Closed нет: {evs:?}");
+        if !close {
+            // Колесо ждёт в режиме «щелчком».
+            let evs = s.click(sector_at(C, 4));
+            assert_eq!(actions(&evs), [4], "{fl:?}: {evs:?}");
+        }
+    }
+}
+
+/// `FocusLoss`, режим «щелчком» (жеста нет, дети сектора раскрыты
+/// наведением): закрывает только `Close`, без команды; возврат фокуса и
+/// новые кадры повторного `Closed` не дают.
+#[test]
+fn focus_loss_click_mode_per_variant() {
+    for fl in FOCUS_LOSSES {
+        let s = Scene::new(Cfg {
+            focus_loss: fl,
+            ..Cfg::default()
+        });
+        s.open.set(true);
+        s.settle();
+        s.hover(sector_at(C, 2));
+        s.take();
+        s.rig.set_focused(false);
+        s.frame(vec![]);
+        s.frame(vec![]);
+        let evs = s.take();
+        assert!(actions(&evs).is_empty(), "{fl:?}: {evs:?}");
+        let close = fl == FocusLoss::Close;
+        assert_eq!(closed(&evs), usize::from(close), "{fl:?}: {evs:?}");
+        assert_eq!(s.open.get(), !close, "{fl:?}");
+        s.rig.set_focused(true);
+        s.settle();
+        let evs = s.take();
+        assert_eq!(closed(&evs), 0, "{fl:?}: {evs:?}");
+    }
+}
+
+/// `FocusLoss::Close`: событие `WindowFocused(false)` закрывает и без смены
+/// `RawInput::focused` (порядок событий `egui-winit` не гарантирован);
+/// popup, открытый в окне **без** фокуса, перехода не видел — не
+/// закрывается, а закроется при следующей потере после возврата фокуса.
+#[test]
+fn focus_loss_close_event_and_unfocused_open() {
+    let cfg = Cfg {
+        focus_loss: FocusLoss::Close,
+        ..Cfg::default()
+    };
+    let s = Scene::new(cfg.clone());
+    s.open.set(true);
+    s.settle();
+    s.frame(vec![Event::WindowFocused(false)]);
+    let evs = s.take();
+    assert_eq!(closed(&evs), 1, "{evs:?}");
+
+    let s = Scene::new(cfg);
+    s.rig.set_focused(false);
+    s.settle();
+    s.open.set(true);
+    s.settle();
+    let evs = s.take();
+    assert_eq!(closed(&evs), 0, "открыт без фокуса: {evs:?}");
+    assert!(s.open.get());
+    s.rig.set_focused(true);
+    s.frame(vec![]);
+    s.rig.set_focused(false);
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(closed(&evs), 1, "{evs:?}");
+}
+
+/// `FocusLoss` у `show_hud` и `show_in`: закрывать нечего — `Closed` нет
+/// при любом значении, жест с собственного сектора отменён без действия,
+/// после возврата фокуса новый жест выбирает (колесо не «залипло»).
+#[test]
+fn focus_loss_hud_and_inline_cancel_gesture_only() {
+    for mode in [Mode::Hud, Mode::In] {
+        for fl in FOCUS_LOSSES {
+            let s = Scene::new(Cfg {
+                mode,
+                focus_loss: fl,
+                ..Cfg::default()
+            });
+            s.settle();
+            let p0 = sector_at(C, 2);
+            let to = tile_at(C, 2, 1, 3);
+            let gesture = |s: &Scene| {
+                s.mv(p0);
+                s.mv(p0);
+                s.take();
+                s.frame(ev::press(p0, M));
+                for i in 1..=6 {
+                    s.mv(p0 + (to - p0) * (i as f32 / 6.0));
+                }
+            };
+            gesture(&s);
+            s.rig.set_focused(false);
+            s.frame(vec![]);
+            s.rig.set_focused(true);
+            s.frame(ev::release(to, M));
+            s.frame(vec![]);
+            let evs = s.take();
+            assert!(actions(&evs).is_empty(), "{fl:?}: {evs:?}");
+            assert_eq!(closed(&evs), 0, "{fl:?}: {evs:?}");
+            gesture(&s);
+            s.frame(ev::release(to, M));
+            s.frame(vec![]);
+            let evs = s.take();
+            assert_eq!(actions(&evs), [101], "{fl:?}: после возврата: {evs:?}");
+        }
+    }
 }
 
 #[test]
@@ -2186,4 +2339,159 @@ fn wheel_gauge_sector_shows_value() {
             "side {side}: прочерк у индикатора без значения"
         );
     }
+}
+
+// Подложка (§9.5, п. 11): поле 6 pt вокруг секторов и ступень над плитками
+// поглощают ввод без команды; за краем подложки ввод уходит миру.
+
+/// Точка на оси сектора `k` на расстоянии `r` от центра `C`.
+fn on_axis(k: usize, r: f32) -> Pos2 {
+    C + u(axis(k)) * r
+}
+
+/// HUD: нажатие на поле подложки у сектора (`R1 + 3`), в зазоре сектор —
+/// плитки (`R1 + gap/2`) и на ступени над плиткой (`K1 + 3`) поглощено: мир
+/// клика не получил, событий нет, `pointer_over` истинен; за краем
+/// подложки (`R1 + 10`, `K1 + 10`) клик достаётся миру. Без подложки поле
+/// у сектора пропускает ввод, как раньше.
+#[test]
+fn plate_absorbs_in_hud_world_beyond_passes() {
+    let s = Scene::new(Cfg {
+        mode: Mode::Hud,
+        ..Cfg::default()
+    });
+    s.settle();
+    for p in [on_axis(4, R1 + 3.0), on_axis(6, R1 + 5.5)] {
+        s.seen.borrow_mut().canvas_clicked = false;
+        let evs = s.click(p);
+        assert!(evs.is_empty(), "{p:?}: {evs:?}");
+        assert!(
+            !s.seen.borrow().canvas_clicked,
+            "{p:?}: мир не получил клик"
+        );
+        s.hover(p);
+        assert!(
+            s.seen.borrow().last_over,
+            "{p:?}: pointer_over над подложкой"
+        );
+    }
+    for p in [on_axis(4, R1 + 10.0), on_axis(0, R1 + 10.0)] {
+        s.seen.borrow_mut().canvas_clicked = false;
+        let evs = s.click(p);
+        assert!(evs.is_empty(), "{p:?}: {evs:?}");
+        assert!(s.seen.borrow().canvas_clicked, "{p:?}: за подложкой — мир");
+    }
+    // Плитки сектора 2 (ось — вправо): зазор и ступень поглощают.
+    for p in [on_axis(2, R1 + 2.0), on_axis(2, K1 + 3.0)] {
+        s.hover(sector_at(C, 2));
+        s.take();
+        s.seen.borrow_mut().canvas_clicked = false;
+        s.hover(p);
+        assert!(
+            s.seen.borrow().last_over,
+            "{p:?}: pointer_over над ступенью"
+        );
+        s.frame(ev::click(p, M));
+        s.frame(vec![]);
+        let evs = s.take();
+        assert!(actions(&evs).is_empty(), "{p:?}: не команда: {evs:?}");
+        assert!(
+            !s.seen.borrow().canvas_clicked,
+            "{p:?}: мир не получил клик"
+        );
+    }
+    s.hover(sector_at(C, 2));
+    s.take();
+    s.seen.borrow_mut().canvas_clicked = false;
+    let p = on_axis(2, K1 + 10.0);
+    s.hover(p);
+    s.frame(ev::click(p, M));
+    s.frame(vec![]);
+    assert!(actions(&s.take()).is_empty());
+    assert!(s.seen.borrow().canvas_clicked, "за ступенью — мир");
+    // Попадание по формам прежнее: сектор и плитка выбираются.
+    let evs = s.click(sector_at(C, 4));
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+    s.hover(sector_at(C, 2));
+    let evs = s.click(tile_at(C, 2, 1, 3));
+    assert_eq!(actions(&evs), [101], "{evs:?}");
+
+    let s = Scene::new(Cfg {
+        mode: Mode::Hud,
+        plate: false,
+        ..Cfg::default()
+    });
+    s.settle();
+    s.seen.borrow_mut().canvas_clicked = false;
+    let evs = s.click(on_axis(4, R1 + 3.0));
+    assert!(evs.is_empty(), "{evs:?}");
+    assert!(s.seen.borrow().canvas_clicked, "без подложки поле — мир");
+}
+
+/// Popup: нажатие на подложку — не «нажатие вне» (popup открыт, событий
+/// нет), за её краем — закрытие; пустая позиция (узлов 5, позиция 6) за
+/// оффсетом центра по-прежнему пропускает клик миру.
+#[test]
+fn plate_press_in_popup_is_not_outside() {
+    let s = Scene::new(Cfg::default());
+    s.open.set(true);
+    s.settle();
+    let evs = s.click(on_axis(4, R1 + 3.0));
+    assert!(evs.is_empty(), "{evs:?}");
+    assert!(s.open.get(), "подложка — часть колеса");
+    let evs = s.click(on_axis(4, R1 + 10.0));
+    assert_eq!(closed(&evs), 1, "за подложкой — нажатие вне: {evs:?}");
+
+    let s = Scene::new(Cfg {
+        nodes: 5,
+        ..Cfg::default()
+    });
+    s.open.set(true);
+    s.settle();
+    s.seen.borrow_mut().canvas_clicked = false;
+    let evs = s.click(sector_at(C, 6));
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+    assert!(s.seen.borrow().canvas_clicked, "пустая позиция — мир");
+}
+
+/// Подложка нарисована под секторами: заливка тоном между `bg` и `node_bg`
+/// заполняет зазор между соседними секторами (точка на луче между 0 и 1 на
+/// середине полосы) и поле за внешней хордой; без подложки там пусто.
+#[test]
+fn plate_fills_gaps_between_sectors() {
+    let gap_pt = C + u(axis(0) + 22.5) * (0.5 * (R0 + R1) / 22.5_f32.to_radians().cos());
+    let margin_pt = on_axis(4, R1 + 3.0);
+    for plate in [true, false] {
+        let s = Scene::new(Cfg {
+            plate,
+            ..Cfg::default()
+        });
+        s.open.set(true);
+        s.settle();
+        let out = s.frame(vec![]);
+        let covered = |p: Pos2| {
+            meshes(&out).iter().any(|m| {
+                m.indices.chunks(3).any(|t| {
+                    let v = [0, 1, 2].map(|i| m.vertices[t[i] as usize]);
+                    v.iter().all(|x| x.color.a() > 0) && tri_has(&v.map(|x| x.pos), p)
+                })
+            })
+        };
+        assert_eq!(
+            covered(gap_pt),
+            plate,
+            "зазор между секторами, подложка {plate}"
+        );
+        assert_eq!(
+            covered(margin_pt),
+            plate,
+            "поле за хордой, подложка {plate}"
+        );
+    }
+}
+
+fn tri_has(t: &[Pos2; 3], p: Pos2) -> bool {
+    let c = |a: Pos2, b: Pos2, q: Pos2| (b.x - a.x) * (q.y - a.y) - (b.y - a.y) * (q.x - a.x);
+    let s = c(t[0], t[1], t[2]).signum();
+    (0..3).all(|i| s * c(t[i], t[(i + 1) % 3], p) >= -1e-4)
 }

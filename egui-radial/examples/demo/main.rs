@@ -54,7 +54,10 @@
 //! (HUD-колесо над радаром вкладки `hud` вместо автобоя),
 //! `RADIAL_DEMO_WHEEL_KIDS_N=<3..10>` (детей профайлера колеса; больше 7 —
 //! 6 плиток + «ещё…»), `RADIAL_DEMO_WHEEL_CAPACITY=<1..8>`,
-//! `RADIAL_DEMO_WHEEL_BUTTON=left|right|middle` (кнопка жеста по миру).
+//! `RADIAL_DEMO_WHEEL_BUTTON=left|right|middle` (кнопка жеста по миру),
+//! `RADIAL_DEMO_WHEEL_BLUR=keep|gesture|close` (popup колеса при потере
+//! фокуса окна: остаётся / закрывается посреди жеста / закрывается всегда),
+//! `RADIAL_DEMO_WHEEL_PLATE=0` (колесо без подложки),
 //! Веер, дополнительно: `RADIAL_DEMO_FAN_MANY=1` (5 детей профайлера при любом
 //! виде), `RADIAL_DEMO_FAN_KIDS_N=<3..10>` (больше 6 — страница «ещё…»),
 //! `RADIAL_DEMO_SHOWCASE=1` (веер и колесо с узлами шаг/переключатель/

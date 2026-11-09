@@ -233,7 +233,7 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
     let hub_fd = hub_footprint(kind, &scaled, d);
     // Занятое раскрытой панелью: у колеса — его квадрат (R-W3), иначе `d`.
     let open_d = if kind == ViewKind::Wheel {
-        super::wheel_side(v.opts().children, d)
+        super::wheel_side(v.opts().children, v.opts().plate, d)
     } else {
         d
     };
@@ -381,7 +381,10 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         for &a in anchors.list() {
             let (p, q) = occ.anchor(a, margin, hm.orient);
             let ghost = *hm.ghosts[q.index()].get_or_insert_with(|| {
-                let probe = super::probe_params(&scaled, d, vs.k, q, collapsed, cells);
+                let probe = arrange::Params {
+                    plate: v.opts().plate,
+                    ..super::probe_params(&scaled, d, vs.k, q, collapsed, cells)
+                };
                 Ghost::new(kind, &probe, collapsed)
             });
             if drag.magnet == Some(a) {
@@ -577,6 +580,10 @@ const FAN_GHOST_MIX: f32 = 0.3;
 /// Контур призрака относительно центра — **нарисованный** размер (у
 /// карточки сот — 0,93 клетки, как рисует панель).
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "контур подложки (до 32 вершин) живёт в кэше призраков HUD на время тяги, Box дал бы выделение на каждый призрак"
+)]
 enum Outline {
     /// Круг радиуса `r`.
     Circle(f32),
@@ -627,11 +634,16 @@ impl Ghost {
             arr.backdrop(p, &mut b);
             b.outline.map(Outline::Poly)
         } else if kind == ViewKind::Wheel {
-            // Колесо — внешний восьмиугольник секторов (апофема `R1·k`):
-            // только прямые рёбра, как у самого колеса.
-            let wd = arrange::wheel::WheelDims::new(p.scale);
-            let oct = crate::geom::octagon(Pos2::ZERO, wd.r1, 22.5);
-            Plate::new(oct.points()).map(Outline::Poly)
+            // Колесо — контур его подложки (если она есть), иначе внешний
+            // восьмиугольник секторов (апофема `R1·k`): только прямые рёбра,
+            // как у самого колеса.
+            let mut b = arrange::Backdrop::default();
+            arr.backdrop(p, &mut b);
+            b.outline.map(Outline::Poly).or_else(|| {
+                let wd = arrange::wheel::WheelDims::new(p.scale);
+                let oct = crate::geom::octagon(Pos2::ZERO, wd.r1, 22.5);
+                Plate::new(oct.points()).map(Outline::Poly)
+            })
         } else {
             // Места с позициями (соты) — огибающая «гранью вверх» около всех
             // нарисованных клеток; кольцо — внешний круг мест.

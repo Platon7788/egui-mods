@@ -14,8 +14,8 @@ use egui::{
     Ui, Vec2, pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Anchors, ChildrenStyle, Class, Corner, Fan, FanChildren, Focus, HexField, HexOrbit,
-    Host, Labels, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId, RadialOutput,
+    Anchor, Anchors, ChildrenStyle, Class, Corner, Fan, FanChildren, Focus, FocusLoss, HexField,
+    HexOrbit, Host, Labels, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId, RadialOutput,
     RadialState, RadialStyle, Selection, Size, Wheel,
 };
 
@@ -110,6 +110,15 @@ fn button_name(b: PointerButton) -> &'static str {
         PointerButton::Primary => "левая",
         PointerButton::Middle => "средняя",
         _ => "правая",
+    }
+}
+
+/// Подпись настройки «Потеря фокуса» колеса.
+fn focus_loss_name(f: FocusLoss) -> &'static str {
+    match f {
+        FocusLoss::CloseMidGesture => "Закрыть в жесте",
+        FocusLoss::Close => "Закрыть",
+        _ => "Оставить",
     }
 }
 
@@ -244,6 +253,10 @@ pub struct App {
     wheel_capacity: usize,
     /// Кнопка мыши, нажатие которой по миру открывает колесо жестом.
     wheel_button: PointerButton,
+    /// Popup колеса при потере фокуса окна (`RADIAL_DEMO_WHEEL_BLUR`).
+    wheel_focus_loss: FocusLoss,
+    /// Подложка колеса (`RADIAL_DEMO_WHEEL_PLATE=0` — без неё).
+    wheel_plate: bool,
     wheel_class: Class,
     /// Что над радаром: автобой, веер (`RADIAL_DEMO_FAN_HUD=1`) или колесо
     /// (`RADIAL_DEMO_WHEEL_HUD=1`: всегда открыто, режим «щелчком»).
@@ -538,6 +551,12 @@ impl App {
                 Some("middle") => PointerButton::Middle,
                 _ => PointerButton::Secondary,
             },
+            wheel_focus_loss: match env("RADIAL_DEMO_WHEEL_BLUR").as_deref() {
+                Some("gesture") => FocusLoss::CloseMidGesture,
+                Some("close") => FocusLoss::Close,
+                _ => FocusLoss::KeepOpen,
+            },
+            wheel_plate: env("RADIAL_DEMO_WHEEL_PLATE").as_deref() != Some("0"),
             wheel_class: Class::Full,
             hud_kind: if flag("RADIAL_DEMO_WHEEL_HUD")
                 || perf.as_ref().is_some_and(Perf::wants_wheel_hud)
@@ -1297,6 +1316,41 @@ impl App {
                             }
                         });
                         ui.end_row();
+
+                        ui.label("Подложка колеса");
+                        ui.checkbox(&mut self.wheel_plate, "оффсет 6 pt со ступенью под плитками")
+                            .on_hover_text(
+                                "Подложка под секторами (макет v7): зазоры между секторами — \
+                                 её цвета, поле вокруг и ступень над плитками поглощают \
+                                 нажатие (не команда, не «мимо»); выключена — зазоры \
+                                 прозрачны, поле пропускает ввод миру",
+                            );
+                        ui.end_row();
+
+                        ui.label("Потеря фокуса");
+                        egui::ComboBox::from_id_salt("wheel-focus-loss")
+                            .selected_text(focus_loss_name(self.wheel_focus_loss))
+                            .show_ui(ui, |ui| {
+                                for f in [
+                                    FocusLoss::KeepOpen,
+                                    FocusLoss::CloseMidGesture,
+                                    FocusLoss::Close,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.wheel_focus_loss,
+                                        f,
+                                        focus_loss_name(f),
+                                    );
+                                }
+                            })
+                            .response
+                            .on_hover_text(
+                                "Окно потеряло фокус (Alt+Tab), пока колесо открыто: жест \
+                                 отменяется всегда, команды нет; «Оставить» — колесо ждёт \
+                                 щелчка, «Закрыть в жесте» — закрыть, только если кнопка \
+                                 была зажата, «Закрыть» — закрыть всегда",
+                            );
+                        ui.end_row();
                     });
                 ui.checkbox(&mut self.showcase, "витрина: +5 узлов")
                     .on_hover_text(
@@ -1741,8 +1795,14 @@ impl App {
                 self.wheel_open = false;
             }
             ui.label(format!(
-                "Кнопка «{}» по миру — жест: нажал, смахнул, отпустил.",
-                button_name(self.wheel_button)
+                "Кнопка «{}» по миру — жест: нажал, смахнул, отпустил. Потеря фокуса окна \
+                 (Alt+Tab) отменяет жест без команды; колесо: {}.",
+                button_name(self.wheel_button),
+                match self.wheel_focus_loss {
+                    FocusLoss::CloseMidGesture => "закроется, если кнопка была зажата",
+                    FocusLoss::Close => "закроется",
+                    _ => "останется открытым",
+                }
             ));
         });
         ui.label(format!(
@@ -1804,6 +1864,8 @@ impl App {
                 max: self.size_pt,
             })
             .children(self.wheel_children)
+            .plate(self.wheel_plate)
+            .on_focus_loss(self.wheel_focus_loss)
             .labels(self.labels)
             .capacity(self.wheel_capacity)
             .filter(&self.query)
@@ -2117,6 +2179,7 @@ impl App {
             .style(self.style())
             .size(Size::Fixed(self.size_pt))
             .children(self.wheel_children)
+            .plate(self.wheel_plate)
             .labels(self.labels)
             .capacity(self.wheel_capacity)
             .filter(&self.query)
@@ -2363,6 +2426,7 @@ impl App {
             PopupKind::Wheel => Wheel::new("palette-wheel")
                 .style(self.style())
                 .size(Size::Fixed(364.0))
+                .plate(self.wheel_plate)
                 .selection(Selection::Momentary)
                 .labels(self.labels)
                 .backdrop(self.backdrop)
@@ -2675,7 +2739,10 @@ fn help(ui: &mut Ui) {
                      (не на плитке) — без действия, колесо открыто: такой сектор выбирают \
                      щелчком или клавиатурой. Цифры 1–8, стрелки, Enter, Esc. «витрина» — \
                      13 узлов: страницы, переключатель (отметка слева от подписи), \
-                     индикатор (значение под подписью); детей > 7 — 6 плиток + «ещё…».",
+                     индикатор (значение под подписью); детей > 7 — 6 плиток + «ещё…». \
+                     «Подложка колеса» — оффсет 6 pt со ступенью под плитками (поле \
+                     поглощает нажатие). «Потеря фокуса» — что делает popup при Alt+Tab: \
+                     оставить, закрыть в жесте, закрыть.",
                 ),
                 (
                     "HUD над радаром",

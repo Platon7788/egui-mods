@@ -10,7 +10,7 @@ use crate::arrange::{
     Arrangement, FanChildren, HexFieldArrangement, HexOrbitArrangement, OrbitArrangement,
     WheelArrangement, fan_arrangement,
 };
-use crate::model::{Focus, Hub, Labels, Selection};
+use crate::model::{Focus, FocusLoss, Hub, Labels, Selection};
 use crate::place::Size;
 use crate::place::pin::{Host, Pinning, Placement};
 use crate::place::registry::Ttl;
@@ -49,6 +49,8 @@ pub(crate) struct Core<'a> {
     pub(crate) close_on_click_outside: bool,
     pub(crate) close_chips_on_click_outside: bool,
     pub(crate) close_on_action: bool,
+    /// Popup при потере фокуса окна (`show_popup`).
+    pub(crate) focus_loss: FocusLoss,
     pub(crate) wheel_step: bool,
     /// Скорость анимаций экземпляра (`None` — `RadialStyle::anim_speed`).
     pub(crate) animation_speed: Option<f32>,
@@ -86,6 +88,7 @@ impl Core<'_> {
             close_on_click_outside: true,
             close_chips_on_click_outside: true,
             close_on_action: true,
+            focus_loss: FocusLoss::KeepOpen,
             wheel_step: false,
             animation_speed: None,
             memory_ttl: Ttl::default(),
@@ -135,6 +138,8 @@ pub(crate) struct ViewOpts {
     pub(crate) corner: crate::fan::Corner,
     /// Дети колеса (`Wheel::children`; остальные виды — умолчание, не читают).
     pub(crate) children: crate::arrange::ChildrenStyle,
+    /// Подложка колеса (`Wheel::plate`; остальные виды — `true`, не читают).
+    pub(crate) plate: bool,
 }
 
 /// Вид: общее ядро билдера и набор возможностей.
@@ -444,6 +449,16 @@ macro_rules! core_builders {
                 self
             }
 
+            /// Popup при потере фокуса окна (по умолчанию
+            /// [`crate::FocusLoss::KeepOpen`]: остаётся открытым). Закрытие —
+            /// `RadialEvent::Closed`, без команды; идущий жест колеса
+            /// отменяется при любом значении. Действует в `show_popup`; у
+            /// остальных размещений закрывать нечего.
+            pub fn on_focus_loss(mut self, focus_loss: $crate::FocusLoss) -> Self {
+                self.core.focus_loss = focus_loss;
+                self
+            }
+
             /// Оформление хаба: значок, бейдж и кольцо прогресса — «статус»
             /// свёрнутой панели. У [`crate::HexField`] хаба нет (R9), и
             /// оформление действует только в классе `Hub` — на кнопке-хабе.
@@ -590,6 +605,7 @@ mod tests {
             scale: 1.0,
             quadrant: crate::arrange::Quadrant::default(),
             children: crate::arrange::ChildrenStyle::default(),
+            plate: true,
             count: 0,
         };
         let n = |k: ViewKind| arrangement(k).positions(&p);

@@ -1,4 +1,5 @@
-//! Рисование колеса (спека §9.4, утверждённый вид v7): сектора-четырёхугольники
+//! Рисование колеса (спека §9.4, утверждённый вид v7): подложка (общая с
+//! веером, `fan::paint_plate`), сектора-четырёхугольники
 //! одним мешем пула, значки по чернилам и подписи-сокращения по ширине
 //! сектора, отметка переключателя слева от подписи, значение индикатора
 //! строкой под ней, бейджи у внешней вершины, прогресс по периметру, центр-
@@ -73,6 +74,10 @@ const HUB_LINE_MIX: f32 = 0.25;
 /// Меши пула колеса.
 const MESH_SECTORS: usize = 0;
 const MESH_HUB: usize = 1;
+const MESH_PLATE: usize = 2;
+/// Подложка при открытии растёт от этой доли (макет v7: `.wplate .fanbg`
+/// `scale(.55)` → 1 с перелётом) вместе с проявлением.
+const PLATE_SCALE0: f32 = 0.55;
 
 /// Память рисования колеса: путь тесселятора (прогресс) и пул мешей.
 #[derive(Clone, Debug, Default)]
@@ -118,6 +123,16 @@ pub(super) fn paint_wheel<A>(
     let feather = 1.0 / sc.painter.pixels_per_point().max(0.1);
     let wd = WheelDims::new(wheel_k(sc.inp.square.width()));
     if !hub_class && t.expand > 0.0 {
+        let grow = PLATE_SCALE0
+            + (1.0 - PLATE_SCALE0) * crate::anim::spring_overshoot_with(t.expand, t.spring);
+        super::fan::paint_plate(
+            sc,
+            engine,
+            (&mut wp.meshes, MESH_PLATE),
+            feather,
+            t,
+            Some((sc.inp.square.center(), grow)),
+        );
         paint_sectors(ctx, sc, lm, wp, &wd, feather, lt);
         super::fan::paint_leader(sc, engine);
     }

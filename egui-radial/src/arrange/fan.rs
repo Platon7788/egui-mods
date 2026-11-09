@@ -275,7 +275,7 @@ fn u(deg: f32) -> Vec2 {
     Vec2::angled(deg.to_radians())
 }
 
-fn cross(a: Vec2, b: Vec2) -> f32 {
+pub(super) fn cross(a: Vec2, b: Vec2) -> f32 {
     a.x * b.y - a.y * b.x
 }
 
@@ -403,20 +403,20 @@ pub(crate) fn cell_drawn(i: usize, n: usize, d: &FanDims, f: &Facing) -> Option<
 // Подложка: контур и выпуклые части
 // ---------------------------------------------------------------------------
 
-/// Вершин в рабочем буфере контура и частей.
-const RING: usize = 40;
+/// Вершин в рабочем буфере контура и частей (подложка колеса — тоже).
+pub(super) const RING: usize = 40;
 
 /// Многоугольник в локальных координатах (без выделений) и маска выпуклых
 /// вершин контура (фаска «ровный отступ»).
 #[derive(Clone, Copy)]
-struct Ring {
-    p: [Vec2; RING],
-    cv: [bool; RING],
-    n: usize,
+pub(super) struct Ring {
+    pub(super) p: [Vec2; RING],
+    pub(super) cv: [bool; RING],
+    pub(super) n: usize,
 }
 
 impl Ring {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             p: [Vec2::ZERO; RING],
             cv: [false; RING],
@@ -424,7 +424,7 @@ impl Ring {
         }
     }
 
-    fn push(&mut self, v: Vec2, cv: bool) {
+    pub(super) fn push(&mut self, v: Vec2, cv: bool) {
         if self.n < RING && v.x.is_finite() && v.y.is_finite() {
             self.p[self.n] = v;
             self.cv[self.n] = cv;
@@ -432,7 +432,7 @@ impl Ring {
         }
     }
 
-    fn pts(&self) -> &[Vec2] {
+    pub(super) fn pts(&self) -> &[Vec2] {
         &self.p[..self.n]
     }
 }

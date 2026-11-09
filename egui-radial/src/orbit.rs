@@ -73,6 +73,7 @@ impl<'a> View<'a> for Orbit<'a> {
             parallax: false,
             corner: crate::fan::Corner::Auto,
             children: crate::arrange::ChildrenStyle::default(),
+            plate: true,
         }
     }
 }

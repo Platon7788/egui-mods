@@ -55,7 +55,8 @@ window):
 | `sz:w,h` | resize the client area |
 
 Focus loss in the middle of a wheel gesture (with `RADIAL_DEMO_TRACE` the
-frame log shows the panel events; expected: no `Action`, the popup closes):
+frame log shows the panel events; expected: no `Action`; the popup stays open by
+default and closes with `RADIAL_DEMO_WHEEL_BLUR=gesture` or `close`):
 
 ```powershell
 .\scripts\radial-acceptance\shot.ps1 `

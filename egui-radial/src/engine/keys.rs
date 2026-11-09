@@ -589,6 +589,7 @@ mod tests {
                 parallax: false,
                 corner: crate::fan::Corner::Auto,
                 children: crate::arrange::ChildrenStyle::default(),
+                plate: true,
             }
         }
     }
@@ -878,6 +879,7 @@ mod wheel_tests {
                 parallax: false,
                 corner: crate::fan::Corner::Auto,
                 children: self.children,
+                plate: true,
             }
         }
     }

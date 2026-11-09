@@ -81,6 +81,7 @@ impl<'a> View<'a> for HexOrbit<'a> {
             parallax: false,
             corner: crate::fan::Corner::Auto,
             children: crate::arrange::ChildrenStyle::default(),
+            plate: true,
         }
     }
 }

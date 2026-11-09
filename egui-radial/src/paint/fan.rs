@@ -292,7 +292,7 @@ pub(super) fn paint_fan<A>(
     let hub_class = sc.inp.class == Class::Hub;
     let feather = 1.0 / sc.painter.pixels_per_point().max(0.1);
     if !hub_class && t.expand > 0.0 {
-        paint_plate(sc, engine, fp, feather, t);
+        paint_plate(sc, engine, (&mut fp.meshes, MESH_PLATE), feather, t, None);
         paint_cells(ctx, sc, engine, lm, fp, &fr, feather, lt);
         paint_leader(sc, engine);
     }
@@ -302,14 +302,18 @@ pub(super) fn paint_fan<A>(
     }
 }
 
-/// Подложка: контур ряда детей (со ступенью), пока дети ряда показаны,
-/// иначе — подложка веера; выпуклые части с растушёвкой только по контуру.
-fn paint_plate<A>(
+/// Подложка вида (веер, колесо): контур со ступенью (ряд детей веера,
+/// плитки колеса), пока дети показаны, иначе — подложка вида; выпуклые
+/// части с растушёвкой только по контуру. Меш — `slot` пула `meshes`.
+/// `grow` — масштаб рисунка вокруг точки (раскрытие колеса, макет v7:
+/// `.wplate` растёт от 0,55); попадание — по форме в покое.
+pub(super) fn paint_plate<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     engine: &Engine,
-    fp: &mut FanPaint,
+    (meshes, slot): (&mut Vec<Arc<Mesh>>, usize),
     feather: f32,
     t: Timing,
+    grow: Option<(Pos2, f32)>,
 ) {
     let sh = engine.presentation();
     if !sh.backdrop {
@@ -317,10 +321,9 @@ fn paint_plate<A>(
     }
     let deco = engine.child_deco();
     let kids = sh.chips.iter().any(crate::present::Pose::shown);
+    let stepped = matches!(deco.mode, ChildMode::Row | ChildMode::Tiles);
     let (outline, parts) = match deco.plate {
-        Some(o) if deco.mode == ChildMode::Row && kids && engine.list().is_none() => {
-            (o, &deco.plate_parts[..])
-        }
+        Some(o) if stepped && kids && engine.list().is_none() => (o, &deco.plate_parts[..]),
         _ => match engine.backdrop().outline {
             Some(o) => (o, &engine.backdrop().parts[..]),
             None => return,
@@ -332,14 +335,41 @@ fn paint_plate<A>(
         st.bg.lerp_to_gamma(st.node_bg, PLATE_MIX),
         st.fill_opacity * PLATE_ALPHA * a,
     );
-    if let Some(mesh) = pool_mesh(&mut fp.meshes, MESH_PLATE) {
+    // Масштаб вокруг точки — одной функцией для контура и частей: вершины
+    // частей на контуре остаются побитово равными вершинам контура.
+    let at = |p: Pos2| match grow {
+        Some((c, k)) if k != 1.0 && k.is_finite() => c + (p - c) * k,
+        _ => p,
+    };
+    let mut cb = [Pos2::ZERO; geom::PLATE_MAX];
+    let src = outline.points();
+    let cn = src.len().min(cb.len());
+    for (o, &p) in cb.iter_mut().zip(src) {
+        *o = at(p);
+    }
+    // Осевые рёбра контура — на сетку пикселей (как у линии контура); вершина
+    // части, совпадающая с вершиной контура, берёт её привязанной: заливка и
+    // линия не расходятся на полпикселя, швы частей остаются общими.
+    let mut sb = [Pos2::ZERO; 32];
+    let contour = poly::snap_contour(&cb[..cn], feather, &mut sb);
+    if let Some(mesh) = pool_mesh(meshes, slot) {
         for part in parts {
-            poly::fill_part(mesh, part.points(), outline.points(), color, feather);
+            let mut pb = [Pos2::ZERO; geom::POLY_MAX];
+            let pn = part.points().len().min(pb.len());
+            for (o, &p) in pb.iter_mut().zip(part.points()) {
+                let q = at(p);
+                *o = cb[..cn]
+                    .iter()
+                    .position(|&w| w == q)
+                    .and_then(|j| contour.get(j).copied())
+                    .unwrap_or(q);
+            }
+            poly::fill_part(mesh, &pb[..pn], contour, color, feather);
         }
         let line = mul(st.line, st.fill_opacity * PLATE_LINE_ALPHA * a);
-        poly::outline_inside(mesh, outline.points(), 1.0, line, feather);
+        poly::outline_inside(mesh, contour, 1.0, line, feather);
     }
-    flush_mesh(sc.painter, &fp.meshes, MESH_PLATE);
+    flush_mesh(sc.painter, meshes, slot);
 }
 
 /// Цвета ячейки (B1).

@@ -47,6 +47,7 @@ fn params(
         scale: k,
         quadrant: q,
         children: ChildrenStyle::default(),
+        plate: true,
         count: n,
     }
 }

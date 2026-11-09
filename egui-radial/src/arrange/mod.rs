@@ -570,6 +570,8 @@ pub struct Params<'s> {
     pub quadrant: Quadrant,
     /// Вид детей колеса (остальные виды не читают).
     pub(crate) children: ChildrenStyle,
+    /// Подложка колеса (`Wheel::plate`; остальные виды не читают).
+    pub(crate) plate: bool,
     /// Число мест раскладки (элементов кадра; ставит `Engine::relayout`):
     /// подложка, дети и карточка веера зависят от числа ячеек, а
     /// [`Arrangement::backdrop`] и [`Arrangement::children`] его не получают.
@@ -611,6 +613,7 @@ impl<'s> Params<'s> {
             scale: d / BASE_DIAMETER,
             quadrant: Quadrant::default(),
             children: ChildrenStyle::default(),
+            plate: true,
             count: 0,
         }
     }
@@ -1310,6 +1313,7 @@ mod tests {
             scale: d / BASE_DIAMETER,
             quadrant: Quadrant::default(),
             children: ChildrenStyle::default(),
+            plate: true,
             count: 0,
         }
     }

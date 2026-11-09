@@ -30,7 +30,7 @@ use crate::engine::events::RadialEvent;
 use crate::engine::frame::TargetKey;
 use crate::engine::input::widget_id;
 use crate::fan::Corner;
-use crate::model::{Focus, Radial};
+use crate::model::{Focus, FocusLoss, Radial};
 use crate::state::RadialState;
 use crate::style::RadialStyle;
 use crate::view::View;
@@ -51,6 +51,9 @@ pub(super) struct PopupMemory {
     opened_at: Option<f64>,
     /// Виджет в фокусе до открытия (ему фокус вернётся при закрытии).
     prev_focus: Option<Id>,
+    /// Окно было в фокусе в прошлом показанном кадре (переход для
+    /// `FocusLoss`).
+    window_focused: bool,
 }
 
 /// `Id` памяти popup экземпляра `instance`.
@@ -78,10 +81,21 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
         };
     }
 
-    let now = ctx.input(|i| i.time);
+    let (now, window_focused, focus_event) = ctx.input(|i| {
+        let event = i
+            .events
+            .iter()
+            .any(|e| matches!(e, egui::Event::WindowFocused(false)));
+        (i.time, i.focused, event)
+    });
     let hub = widget_id(instance, TargetKey::Hub);
     let focus = core.focus.unwrap_or(Focus::Manual);
     let rising = open && !pm.open;
+    // Потеря фокуса окна (`FocusLoss`): переход «был → нет» с прошлого
+    // показанного кадра или событие кадра. Popup, открытый в окне без
+    // фокуса, перехода не видел — не закрывается.
+    let focus_lost = (pm.window_focused && !window_focused) || focus_event;
+    pm.window_focused = window_focused;
     if rising {
         pm.opened_at = Some(now);
         if !pm.shown {
@@ -119,7 +133,7 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
         fan_square(core, v.opts().corner, kind, ctx, anchor, d, content)
     } else if kind == ViewKind::Wheel {
         // Колесо (R-W3): центр — в точке открытия, квадрат с полосой плиток
-        // (у выносок — без неё) прижат к окну целиком.
+        // и подложкой над ней (у выносок — без неё) прижат к окну целиком.
         let children = v.opts().children;
         let host = super::pin::sanitize_rect(content, Rect::ZERO);
         let at = if anchor.is_finite() {
@@ -130,7 +144,7 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
         let wd = crate::arrange::wheel::WheelDims::new(
             super::view_scale(d, arrangement(kind).base_side()).k,
         );
-        let c = crate::arrange::wheel::wheel_clamp(at, &wd, children, host);
+        let c = crate::arrange::wheel::wheel_clamp(at, &wd, children, v.opts().plate, host);
         // Квадрат размещения — диаметр `d` (от него вид берёт свой масштаб),
         // прижат центр.
         (Rect::from_center_size(c, Vec2::splat(d)), None)
@@ -162,7 +176,15 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
         // Нажатие в кадре открытия (тем же нажатием и открыли) не в счёт.
         let outside =
             core.close_on_click_outside && extra.pressed_outside && pm.opened_at != Some(now);
-        if extra.escaped || extra.hub_pressed || action || outside {
+        // Кадр открытия не в счёт (как нажатие вне): окно без фокуса при
+        // открытии перехода не видело.
+        let blur = !rising
+            && match core.focus_loss {
+                FocusLoss::KeepOpen => false,
+                FocusLoss::CloseMidGesture => extra.gesture_focus_lost,
+                FocusLoss::Close => focus_lost || extra.gesture_focus_lost,
+            };
+        if extra.escaped || extra.hub_pressed || action || outside || blur {
             out.events.push(RadialEvent::Closed);
             // Приложение ответит `open = false` следующим кадром.
             ctx.request_repaint();

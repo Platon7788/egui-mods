@@ -1337,8 +1337,8 @@ fn ghost_meshes(out: &FrameOutput) -> Vec<Vec<Pos2>> {
         .collect()
 }
 
-/// Колесо в HUD (A9, только прямые): призрак — восьмиугольник хаба и
-/// внешний восьмиугольник `R1·k` вокруг центра якоря, без кругов; все
+/// Колесо в HUD без подложки (A9, только прямые): призрак — восьмиугольник
+/// хаба и внешний восьмиугольник `R1·k` вокруг центра якоря, без кругов; все
 /// вершины призраков — в рамке и в занятом квадрате своего якоря.
 #[test]
 fn wheel_hud_ghost_is_octagons_inside_host() {
@@ -1354,6 +1354,7 @@ fn wheel_hud_ghost_is_octagons_inside_host() {
             let out = Wheel::new("w")
                 .style(style())
                 .size(Size::Fixed(D))
+                .plate(false)
                 .anchor(start)
                 .host(host)
                 .movable(true)
@@ -1406,6 +1407,68 @@ fn wheel_hud_ghost_is_octagons_inside_host() {
                 );
                 let sq = Rect::from_center_size(w, Vec2::splat(fd)).expand(0.01);
                 assert!(sq.contains(*p), "{host:?} {a:?}: {p:?} вне занятого");
+            }
+        }
+    }
+}
+
+/// Колесо в HUD с подложкой (умолчание): призрак — контур подложки
+/// (восьмиугольник апофемы `R1·k + 6` с фаской «ровный отступ»: дальние
+/// точки — концы фасок) и хаб, без кругов; девять призраков, все в рамке.
+/// Закреплённое у угла колесо целиком в рамке вместе с подложкой.
+#[test]
+fn wheel_hud_ghost_is_plate_outline_inside_host() {
+    use egui_radial::Wheel;
+    for host in [Host::Screen, Host::Rect(tab_a())] {
+        let rig = rig();
+        let host_rect = pin::host_rect(host, screen());
+        let st = RefCell::new(RadialState::default());
+        let used = Cell::new(Rect::NOTHING);
+        let start = host_rect.center();
+        let mut f = |ui: &mut Ui| {
+            let ctx = ui.ctx().clone();
+            let out = Wheel::new("w")
+                .style(style())
+                .size(Size::Fixed(D))
+                .anchor(start)
+                .host(host)
+                .movable(true)
+                .pinning(Pinning::snap())
+                .animate(false)
+                .show_hud(
+                    &ctx,
+                    Id::unique("wheel-plate-ghost"),
+                    &radial(),
+                    &mut st.borrow_mut(),
+                );
+            used.set(out.used_rect);
+        };
+        rig.settle(3, &mut f);
+        let c0 = used.get().center();
+        let k = used.get().width() / 364.0;
+        rig.frame(ev::press(c0, M), &mut f);
+        let _ = mv(&rig, c0 + vec2(-40.0, -30.0), &mut f);
+        let out = mv(&rig, c0 + vec2(-41.0, -30.0), &mut f);
+        rig.frame(ev::release(c0 + vec2(-41.0, -30.0), M), &mut f);
+        let g = ghost_meshes(&out);
+        assert_eq!(g.len(), 9, "{host:?}: призрак у каждого якоря");
+        // Конец фаски: апофема `A`, катет `(6/sin 67,5° − 6)/cos 67,5°`.
+        let a = 132.0 * k + 6.0;
+        let h = 67.5_f32.to_radians();
+        let leg = (6.0 / h.sin() - 6.0) / h.cos();
+        let want = (a * a + (a * 22.5_f32.to_radians().tan() - leg).powi(2)).sqrt();
+        for mesh in &g {
+            let c = (mesh.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2()) / mesh.len() as f32)
+                .to_pos2();
+            let far = mesh.iter().map(|p| p.distance(c)).fold(0.0, f32::max);
+            // Привязка осевых рёбер к сетке пикселей сдвигает вершины до
+            // половины пикселя по каждой оси.
+            assert!((far - want).abs() < 1.0, "{host:?}: {far} ≠ {want}");
+            for p in mesh {
+                assert!(
+                    host_rect.expand(0.01).contains(*p),
+                    "{host:?}: {p:?} вне рамки"
+                );
             }
         }
     }
@@ -1503,6 +1566,7 @@ fn wheel_hud_moves_and_pins() {
         let out = Wheel::new("w")
             .style(style())
             .size(Size::Fixed(D))
+            .plate(false)
             .anchor(host.center())
             .host(Host::Rect(host))
             .movable(true)

@@ -166,6 +166,7 @@ impl<'a> View<'a> for Fan<'a> {
             parallax: false,
             corner: self.corner,
             children: crate::arrange::ChildrenStyle::default(),
+            plate: true,
         }
     }
 }

@@ -390,8 +390,9 @@ pub(crate) fn arc_points(pts: &[Pos2], s0: f32, len: f32, out: &mut [Pos2]) -> u
 /// прямоугольник со срезом — 8 (R-C1).
 pub(crate) const POLY_MAX: usize = 8;
 /// Наибольшее число вершин контура [`Plate`] (подложка веера — 11–16,
-/// R-C2; с запасом).
-pub(crate) const PLATE_MAX: usize = 24;
+/// R-C2; колеса со ступенью под плитками — до 24; с запасом). Не больше
+/// буфера тесселятора `paint::poly` (32): контур рисуется целиком.
+pub(crate) const PLATE_MAX: usize = 32;
 /// Соседние вершины ближе этого — одна вершина, pt.
 const MERGE_EPS: f32 = 1e-4;
 /// Допуск выпуклости: синус поворота «не в ту сторону».
@@ -1920,11 +1921,11 @@ mod tests {
         ];
         assert_eq!(Plate::new(&bow), None, "бантик");
         assert_eq!(Plate::new(&contour[..2]), None);
-        let many: Vec<Pos2> = (0..25)
-            .map(|i| polar(0.0, 0.0, 50.0, 360.0 / 25.0 * i as f32))
+        let many: Vec<Pos2> = (0..PLATE_MAX + 1)
+            .map(|i| polar(0.0, 0.0, 50.0, 360.0 / (PLATE_MAX + 1) as f32 * i as f32))
             .collect();
-        assert_eq!(Plate::new(&many), None, "25 вершин");
-        assert!(Plate::new(&many[..24]).is_some(), "24 вершины");
+        assert_eq!(Plate::new(&many), None, "PLATE_MAX + 1 вершин");
+        assert!(Plate::new(&many[..PLATE_MAX]).is_some(), "PLATE_MAX вершин");
         // Касание вершиной несмежного ребра — не простой.
         let touch = [
             pos2(0.0, 0.0),

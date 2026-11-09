@@ -141,6 +141,13 @@ fn snap_to_grid<'a>(pts: &'a [Pos2], g: f32, buf: &'a mut [Pos2; MAX]) -> &'a [P
     &buf[..n]
 }
 
+/// Контур подложки `pts` с осевыми рёбрами на сетке физических пикселей шага
+/// `g` (как у [`outline_inside`]): части, чьи вершины берутся из этого
+/// контура, заливаются ровно до линии контура, без полупикселя между ними.
+pub(crate) fn snap_contour<'a>(pts: &'a [Pos2], g: f32, buf: &'a mut [Pos2; MAX]) -> &'a [Pos2] {
+    snap_to_grid(pts, g, buf)
+}
+
 /// Выпуклый многоугольник `pts` цветом `color` в меш: растушёвка шириной
 /// `feather` внутри формы у рёбер маски `aa_edges` (бит `i` — ребро `pts[i] →
 /// pts[i+1]`), остальные рёбра — без растушёвки (шов с соседней частью).
@@ -181,15 +188,15 @@ pub(crate) fn fill_part(
     let s = area2(contour).signum();
     // Ребро части на контуре: обе вершины на одном ребре контура.
     let edge_of = |p: Pos2| {
-        (0..k)
-            .min_by(|&a, &b| {
-                seg_dist(p, contour[a], contour[(a + 1) % k]).total_cmp(&seg_dist(
-                    p,
-                    contour[b],
-                    contour[(b + 1) % k],
-                ))
-            })
-            .unwrap_or(0)
+        // Расстояние до каждого ребра — один раз (не по два на сравнение).
+        let mut best = (f32::INFINITY, 0);
+        for e in 0..k {
+            let dist = seg_dist(p, contour[e], contour[(e + 1) % k]);
+            if dist < best.0 {
+                best = (dist, e);
+            }
+        }
+        best.1
     };
     let mut mask = 0u32;
     for i in 0..n {
@@ -808,6 +815,65 @@ mod tests {
                 let p = s0.lerp(s1, i as f32 / 40.0);
                 if to_contour(&contour, p) > f + 1e-3 {
                     assert!(covered(p), "ppp {ppp}: щель у шва в {p:?}");
+                }
+            }
+        }
+    }
+
+    /// Подложка колеса (§9.5, п. 11) при дробном `ppp`: части — настоящая
+    /// раскладка (`arrange::wheel::wheel_plate`: восемь мест без плиток,
+    /// ступень под семью плитками с разными лицами, три места и клин над
+    /// пустыми позициями) настоящим `fill_part`; у каждого шва (центр —
+    /// вершина контура) плотные треугольники частей покрывают шов глубже
+    /// `feather` от контура — щели нет; вершины частей на швах побитово общие
+    /// (`wheel_plate` отдаёт их из контура и центра).
+    #[test]
+    fn wheel_plate_seams_have_no_gap_at_fractional_ppp() {
+        use crate::arrange::wheel::{WheelDims, wheel_plate};
+        let c = pos2(401.37, 299.61);
+        for (k, count, tiles) in [
+            (1.0_f32, 8, None),
+            (1.0, 8, Some((1, 7))),
+            (0.7, 3, Some((2, 7))),
+            (0.45, 5, Some((0, 4))),
+        ] {
+            let d = WheelDims::new(k);
+            let mut outline = None;
+            let mut parts = Vec::new();
+            wheel_plate(&d, c, count, tiles, &mut outline, &mut |q| parts.push(q));
+            let contour = outline.expect("контур");
+            let contour = contour.points();
+            for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+                let f = 1.0 / ppp;
+                let meshes: Vec<Mesh> = parts
+                    .iter()
+                    .map(|p| {
+                        let mut m = Mesh::default();
+                        fill_part(&mut m, p.points(), contour, Color32::RED, f);
+                        m
+                    })
+                    .collect();
+                let covered = |p: Pos2| {
+                    meshes.iter().any(|m| {
+                        m.indices.chunks(3).any(|t| {
+                            let v = [0, 1, 2].map(|i| m.vertices[t[i] as usize]);
+                            v.iter().all(|x| x.color == Color32::RED)
+                                && tri_has(&v.map(|x| x.pos), p)
+                        })
+                    })
+                };
+                for part in &parts {
+                    for &v in part.points().iter().filter(|&&v| v != c) {
+                        for i in 1..16 {
+                            let p = c.lerp(v, i as f32 / 16.0);
+                            if to_contour(contour, p) > f + 1e-3 {
+                                assert!(
+                                    covered(p),
+                                    "k {k} count {count} {tiles:?} ppp {ppp}: щель у шва в {p:?}"
+                                );
+                            }
+                        }
+                    }
                 }
             }
         }

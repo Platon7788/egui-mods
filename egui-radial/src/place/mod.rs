@@ -133,12 +133,14 @@ pub(crate) fn view_scale(d: f32, base: f32) -> ViewScale {
 }
 
 /// Сторона квадрата прижима колеса при диаметре `d` (R-W3): с полосой плиток
-/// у `Tiles`, без неё у `Callouts` (выноски уходят от края сами).
+/// у `Tiles` (с подложкой над ней при `plate`), без неё у `Callouts`
+/// (выноски уходят от края сами).
 #[must_use]
-pub(crate) fn wheel_side(children: arrange::ChildrenStyle, d: f32) -> f32 {
+pub(crate) fn wheel_side(children: arrange::ChildrenStyle, plate: bool, d: f32) -> f32 {
     let wd = arrange::wheel::WheelDims::new(view_scale(d, arrange::wheel::WHEEL_BASE).k);
     match children {
         arrange::ChildrenStyle::Callouts => wd.side_callouts(),
+        _ if plate => wd.side_plate(),
         _ => wd.side(),
     }
 }
@@ -253,6 +255,7 @@ pub(crate) fn probe_params<'s>(
         scale: k,
         quadrant,
         children: arrange::ChildrenStyle::default(),
+        plate: true,
         count,
     }
 }
@@ -447,6 +450,9 @@ pub(crate) struct Extra {
     pub(crate) expand: f32,
     /// Мест в кадре (ячеек веера — подложка призраков HUD).
     pub(crate) cells: usize,
+    /// Жест колеса отменён в этом кадре потерей фокуса окна
+    /// (`FocusLoss::CloseMidGesture` у popup).
+    pub(crate) gesture_focus_lost: bool,
 }
 
 impl Default for Extra {
@@ -460,6 +466,7 @@ impl Default for Extra {
             pressed_outside: false,
             expand: 0.0,
             cells: 0,
+            gesture_focus_lost: false,
         }
     }
 }
@@ -846,6 +853,7 @@ pub(crate) fn panel<A: Clone>(
         scale: vs.k,
         quadrant,
         children: opts.children,
+        plate: opts.plate,
         count: 0,
     };
     // Системы координат (A8): слой панели, слой списка (экранное меню у
@@ -872,6 +880,7 @@ pub(crate) fn panel<A: Clone>(
     // Жест колеса (R-W7): начало (кадр открытия popup с зажатой кнопкой или
     // нажатие на своём секторе/плитке/центре и тяга), шаг, отмены.
     let mut gstep: Option<GestureStep> = None;
+    let mut gesture_focus_lost = false;
     if wheel && place.interactive {
         if !ctx.input(|i| i.pointer.any_down()) {
             inst.wheel.suppress = false;
@@ -893,6 +902,7 @@ pub(crate) fn panel<A: Clone>(
             if s == GestureStep::Cancel {
                 inst.wheel.gesture = None;
                 inst.wheel.suppress = true;
+                gesture_focus_lost = !ctx.input(|i| i.focused);
             }
             gstep = Some(s);
         }
@@ -966,7 +976,10 @@ pub(crate) fn panel<A: Clone>(
     };
 
     let mut out = RadialOutput::default();
-    let mut extra = Extra::default();
+    let mut extra = Extra {
+        gesture_focus_lost,
+        ..Extra::default()
+    };
     if place.interactive {
         // Колесо над списком прошлого кадра — прокрутка до раскладки этого.
         list::wheel(

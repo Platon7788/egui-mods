@@ -70,6 +70,7 @@ use crate::view::{Core, View, ViewKind, ViewOpts, core_builders, placements};
 pub struct Wheel<'a> {
     pub(crate) core: Core<'a>,
     children: ChildrenStyle,
+    plate: bool,
 }
 
 impl<'a> Wheel<'a> {
@@ -80,6 +81,7 @@ impl<'a> Wheel<'a> {
         Self {
             core: Core::new(id, 8),
             children: ChildrenStyle::default(),
+            plate: true,
         }
     }
 
@@ -88,6 +90,21 @@ impl<'a> Wheel<'a> {
     /// меняться по ходу взаимодействия.
     pub fn children(mut self, children: ChildrenStyle) -> Self {
         self.children = children;
+        self
+    }
+
+    /// Подложка под секторами (по умолчанию **включена**, утверждённый вид
+    /// v7): оффсет 6 pt вокруг центра и занятых секторов с фаской «ровный
+    /// отступ», над раскрытыми плитками — ступень на тот же отступ; зазоры
+    /// между секторами — цвета подложки. Тон — как у подложки веера (`bg`,
+    /// сдвинутый к `node_bg`, непрозрачность `0,78·fill_opacity`, контур
+    /// `line` 1 px внутри), из [`RadialStyle`] — мост темы тот же. Подложка
+    /// поглощает ввод (нажатие на неё — не команда и не «нажатие вне» popup,
+    /// у HUD мир под ней не получает ввод; за её краем — получает) и входит в
+    /// [`crate::RadialOutput::pointer_over`]. `false` — без подложки: зазоры
+    /// прозрачны, пустые позиции пропускают ввод миру.
+    pub fn plate(mut self, on: bool) -> Self {
+        self.plate = on;
         self
     }
 }
@@ -106,6 +123,7 @@ impl<'a> View<'a> for Wheel<'a> {
             parallax: false,
             corner: crate::fan::Corner::Auto,
             children: self.children,
+            plate: self.plate,
         }
     }
 }

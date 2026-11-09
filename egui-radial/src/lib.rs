@@ -49,8 +49,8 @@ pub use geom::Class;
 pub use hexfield::HexField;
 pub use hexorbit::HexOrbit;
 pub use model::{
-    Badge, Child, Focus, Glyph, Hub, Labels, Node, NodeData, NodeKind, Radial, RadialBuffer,
-    RadialId, Selection,
+    Badge, Child, Focus, FocusLoss, Glyph, Hub, Labels, Node, NodeData, NodeKind, Radial,
+    RadialBuffer, RadialId, Selection,
 };
 pub use orbit::Orbit;
 pub use place::Size;

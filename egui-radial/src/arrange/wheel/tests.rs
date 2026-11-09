@@ -538,7 +538,7 @@ fn wheel_clamped_to_tiny_host() {
             host.center(),
             pos2(1e9, -1e9),
         ] {
-            let q = wheel_clamp(c, &d, style, host);
+            let q = wheel_clamp(c, &d, style, false, host);
             assert!(
                 host.contains_rect(Rect::from_center_size(q, Vec2::splat(side))),
                 "{style:?} {c:?} -> {q:?}"
@@ -552,12 +552,12 @@ fn wheel_clamped_to_tiny_host() {
             Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(100.0, f32::INFINITY)),
         ] {
             for c in [pos2(0.0, 0.0), pos2(f32::NAN, 3.0), pos2(199.0, 199.0)] {
-                let q = wheel_clamp(c, &d, style, h);
+                let q = wheel_clamp(c, &d, style, false, h);
                 assert!(q.x.is_finite() && q.y.is_finite(), "{h:?} {c:?} -> {q:?}");
             }
         }
         let h = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
-        assert_eq!(wheel_clamp(pos2(0.0, 0.0), &d, style, h), h.center());
+        assert_eq!(wheel_clamp(pos2(0.0, 0.0), &d, style, false, h), h.center());
     }
     // Степень вырождения размеров: формы остаются конечными.
     for k in [0.0, 1e-9, f32::NAN, -1.0, f32::INFINITY] {
@@ -685,4 +685,282 @@ fn arrangement_neighbors_and_params() {
         assert!(hub.contains(c), "{c:?}");
     }
     assert!(card.width() <= 2.0 * d.hub_a + 1e-3);
+}
+
+// ---------------------------------------------------------------------------
+// Подложка (§9.5, п. 11)
+// ---------------------------------------------------------------------------
+
+/// Подложка с центром в `c`: контур и части.
+fn plate_of(
+    d: &WheelDims,
+    c: Pos2,
+    count: usize,
+    tiles: Option<(usize, usize)>,
+) -> (Plate, Vec<Poly>) {
+    let mut outline = None;
+    let mut parts = Vec::new();
+    wheel_plate(d, c, count, tiles, &mut outline, &mut |q| parts.push(q));
+    let o = outline.unwrap_or_else(|| panic!("контур: count {count}, tiles {tiles:?}, k {}", d.k));
+    (o, parts)
+}
+
+fn area(pts: &[Pos2]) -> f32 {
+    0.5 * (0..pts.len())
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            a.x * b.y - a.y * b.x
+        })
+        .sum::<f32>()
+        .abs()
+}
+
+/// Нарисованные формы колеса (сектора с зазором, центр, плитки) в `c`.
+fn drawn_shapes(d: &WheelDims, c: Pos2, count: usize, tiles: Option<(usize, usize)>) -> Vec<Poly> {
+    let mut v: Vec<Poly> = (0..count).map(|i| at(sector_drawn(i, d), c)).collect();
+    v.push(at(hub_poly(d), c));
+    if let Some((k, n)) = tiles {
+        v.extend((0..n).map(|j| at(tile_drawn(k, j, n, d), c)));
+    }
+    v
+}
+
+/// Случай подложки: масштаб, число мест, `(сектор, плиток)`.
+type PlateCase = (f32, usize, Option<(usize, usize)>);
+
+/// Все случаи: масштабы, число мест, сектор и число плиток.
+fn plate_cases() -> Vec<PlateCase> {
+    let mut out = Vec::new();
+    for k in [0.35_f32, 0.6, 0.79, 0.8, 1.0] {
+        for count in 1..=WHEEL_SLOTS {
+            out.push((k, count, None));
+            for s in 0..count {
+                for n in 1..=TILES_MAX {
+                    out.push((k, count, Some((s, n))));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Подложка — простой контур не длиннее `PLATE_MAX`, содержит каждую
+/// форму (сектора, центр, плитки) с отступом не меньше `pad` (оракул —
+/// расстояние вершин форм до рёбер контура), и отступ ровный: ни одна точка
+/// контура не дальше `pad + gap/2` от ближайшей формы (у углов
+/// восьмиугольника фаска стоит в `p` от вершины клетки без зазора, а
+/// вершины секторов — на `gap/2` от луча). Части точно покрывают контур:
+/// сумма площадей равна площади контура, каждая вершина части — центр
+/// колеса или **побитово** вершина контура (швы соседних частей общие).
+#[test]
+fn plate_contains_shapes_with_even_margin_and_parts_tile_it() {
+    let c = pos2(400.3, 300.7);
+    let mut worst_far = 0.0_f32;
+    let mut most = 0;
+    for (k, count, tiles) in plate_cases() {
+        let d = WheelDims::new(k);
+        let (o, parts) = plate_of(&d, c, count, tiles);
+        let pts = o.points();
+        most = most.max(pts.len());
+        assert!(pts.len() <= geom::PLATE_MAX);
+        let shapes = drawn_shapes(&d, c, count, tiles);
+        for s in &shapes {
+            for &v in s.points() {
+                assert!(
+                    o.contains(v),
+                    "k {k} count {count} {tiles:?}: вершина {v:?} вне"
+                );
+                let m = edge_dist(pts, v);
+                assert!(
+                    m >= d.pad - 5e-3,
+                    "k {k} count {count} {tiles:?}: отступ {m}"
+                );
+            }
+        }
+        // Ровность: точки рёбер контура не дальше `pad + gap/2` от форм —
+        // кроме перемычки к центру под плитками над пустой позицией (клин
+        // шире занятых секторов у края, `count < 8`): там форм нет.
+        let overhang = tiles.is_some_and(|(s, n)| {
+            let w = tiles_wedge(n, &d);
+            let a = sector_deg(s) + 90.0;
+            count < WHEEL_SLOTS && (a - 0.5 * w < -22.5 || a + 0.5 * w > 45.0 * count as f32 - 22.5)
+        });
+        for i in (0..pts.len()).filter(|_| !overhang) {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            for t in 0..=8 {
+                let q = a.lerp(b, t as f32 / 8.0);
+                let near = shapes
+                    .iter()
+                    .map(|s| {
+                        if s.contains(q) {
+                            0.0
+                        } else {
+                            edge_dist(s.points(), q)
+                        }
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                worst_far = worst_far.max(near - d.pad);
+                assert!(
+                    near <= d.pad + 0.5 * d.gap + 0.05,
+                    "k {k} count {count} {tiles:?}: точка контура {q:?} в {near} от форм"
+                );
+            }
+        }
+        let sum: f32 = parts.iter().map(|p| area(p.points())).sum();
+        let whole = area(pts);
+        assert!(
+            (sum - whole).abs() <= 1e-4 * whole,
+            "k {k} count {count} {tiles:?}: части {sum} против {whole}"
+        );
+        for p in &parts {
+            for &v in p.points() {
+                assert!(
+                    v == c || pts.contains(&v),
+                    "k {k} count {count} {tiles:?}: вершина части {v:?} не на контуре"
+                );
+            }
+        }
+    }
+    eprintln!(
+        "подложка: вершин контура не больше {most}, отступ сверх pad не больше {worst_far:.3}"
+    );
+}
+
+/// Без плиток и с восемью местами подложка — восьмиугольник апофемы
+/// `R1 + pad` с фаской у каждой вершины (16 вершин, макет v7); ступень под
+/// плитками выходит на `K1 + pad` по оси сектора и входит в квадрат
+/// прижима; у пустых позиций — только оффсет центра.
+#[test]
+fn plate_shape_matches_mockup() {
+    let d = d1();
+    let (o, parts) = plate_of(&d, Pos2::ZERO, 8, None);
+    assert_eq!(o.points().len(), 16, "{:?}", o.points());
+    assert!(parts.len() >= 3);
+    let reach = |o: &Plate, deg: f32| {
+        let u = Vec2::angled(deg.to_radians());
+        o.points()
+            .iter()
+            .map(|p| p.to_vec2().dot(u))
+            .fold(f32::MIN, f32::max)
+    };
+    for i in 0..8 {
+        let r = reach(&o, sector_deg(i));
+        assert!((r - (d.r1 + d.pad)).abs() < 1e-3, "сектор {i}: {r}");
+    }
+    // Ступень под плитками сектора 2 (ось — вправо).
+    let (o, _) = plate_of(&d, Pos2::ZERO, 8, Some((2, 3)));
+    let r = reach(&o, 0.0);
+    assert!((r - (d.k1 + d.pad)).abs() < 5e-3, "ступень {r}");
+    assert!(r <= 0.5 * d.side_plate() + 1e-3, "прижим вмещает ступень");
+    eprintln!("сторона прижима с подложкой при k = 1: {}", d.side_plate());
+    let mut tight = [0.0_f32; 101];
+    for (s, n, k) in (0..8).flat_map(|s| {
+        (1..=TILES_MAX).flat_map(move |n| [0.35_f32, 0.6, 0.8, 1.0].map(|k| (s, n, k)))
+    }) {
+        let d = WheelDims::new(k);
+        {
+            let (o, _) = plate_of(&d, Pos2::ZERO, 8, Some((s, n)));
+            let b = o.bounds();
+            let h = 0.5 * d.side_plate() + 1e-3;
+            assert!(
+                b.min.x >= -h && b.max.x <= h && b.min.y >= -h && b.max.y <= h,
+                "сектор {s}, плиток {n}, k {k}: {b:?} вне {h}"
+            );
+            tight[(k * 100.0) as usize % 101] = tight[(k * 100.0) as usize % 101]
+                .max(b.max.x.max(b.max.y).max(-b.min.x).max(-b.min.y));
+        }
+    }
+    // Прижим не шире нужного: наибольший вынос контура при каждом `k` — в
+    // пределах 0,5 pt от половины стороны прижима.
+    for k in [0.35_f32, 0.6, 0.8, 1.0] {
+        let h = 0.5 * WheelDims::new(k).side_plate();
+        let got = tight[(k * 100.0) as usize % 101];
+        assert!(h - got <= 0.5, "k {k}: прижим {h}, вынос {got}");
+    }
+    // Пять мест: у пустой позиции 6 — только оффсет центра (`hub_a + pad`).
+    let (o, _) = plate_of(&d, Pos2::ZERO, 5, None);
+    let r = reach(&o, sector_deg(6));
+    assert!(
+        (r - (d.hub_a + d.pad)).abs() < 1e-3,
+        "пустая позиция 6: {r}"
+    );
+}
+
+/// Мусор и пустое колесо: без подложки, без паники.
+#[test]
+fn plate_garbage_is_none() {
+    let d = d1();
+    let mut o = None;
+    let mut n = 0;
+    wheel_plate(&d, Pos2::ZERO, 0, None, &mut o, &mut |_| n += 1);
+    assert!(o.is_none() && n == 0);
+    wheel_plate(
+        &d,
+        pos2(f32::NAN, 1.0),
+        8,
+        Some((9, 3)),
+        &mut o,
+        &mut |_| {
+            n += 1;
+        },
+    );
+    assert!(
+        o.is_some(),
+        "мусорный центр — к нулю, сектор вне занятых — без ступени"
+    );
+    let d = WheelDims::new(f32::NAN);
+    wheel_plate(&d, Pos2::ZERO, 99, Some((0, 99)), &mut o, &mut |_| ());
+    assert!(o.is_some());
+}
+
+/// Раскладка: `backdrop` — подложка без ступени, дети `Tiles` — контур со
+/// ступенью в `ChildDeco::plate`; `plate = false` — подложки нет нигде; у
+/// выносок ступени нет.
+#[test]
+fn arrangement_backdrop_and_tiles_plate() {
+    use crate::arrange::{Arrangement, Backdrop, ChildDeco, ChildIn, Params};
+    use crate::style::RadialStyle;
+    let st = RadialStyle::from_visuals(&egui::Visuals::dark());
+    let c = pos2(300.0, 300.0);
+    let p = Params {
+        scale: 1.0,
+        count: 8,
+        ..Params::new(c, 364.0, &st)
+    };
+    let arr = WheelArrangement;
+    let mut b = Backdrop::default();
+    arr.backdrop(&p, &mut b);
+    let base = b.outline.expect("подложка");
+    assert_eq!(base.points().len(), 16);
+    let mut slots = Vec::new();
+    arr.layout(8, &p, &mut slots);
+    let cin = ChildIn {
+        slot: &slots[2],
+        slot_index: 2,
+        count: 3,
+        width: &|_| 0.0,
+        kind: &|_| crate::arrange::ChildKind::Action,
+        style: &st,
+        bounds: Rect::from_center_size(c, Vec2::splat(800.0)),
+    };
+    let mut out = Vec::new();
+    let mut deco = ChildDeco::default();
+    arr.children(&cin, &p, &mut out, &mut deco);
+    assert_eq!(out.len(), 3);
+    let step = deco.plate.expect("ступень");
+    assert!(step.points().len() > base.points().len());
+    assert!(!deco.plate_parts.is_empty());
+    let off = Params { plate: false, ..p };
+    arr.backdrop(&off, &mut b);
+    assert!(b.outline.is_none() && b.parts.is_empty());
+    let mut deco = ChildDeco::default();
+    arr.children(&cin, &off, &mut out, &mut deco);
+    assert!(deco.plate.is_none() && deco.plate_parts.is_empty());
+    let call = Params {
+        children: ChildrenStyle::Callouts,
+        ..p
+    };
+    let mut deco = ChildDeco::default();
+    arr.children(&cin, &call, &mut out, &mut deco);
+    assert!(deco.plate.is_none());
 }

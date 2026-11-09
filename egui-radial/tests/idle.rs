@@ -3472,6 +3472,39 @@ fn wheel_rows() -> Vec<WRow> {
             trigger: w_nothing,
             done: |_| true,
         },
+        // Подложка (§9.5, п. 11): неподвижный указатель над её полем у
+        // сектора и над ступенью у плиток; нажатие на поле — поглощено без
+        // события и кадров сверх одного.
+        WRow {
+            name: "hud_still_pointer_over_plate",
+            mode: Hud,
+            anim: A_NONE,
+            still: true,
+            setup: |s| s.to(WC + w_u(w_axis(4)) * (W_R1 + 3.0)),
+            trigger: w_nothing,
+            done: |_| true,
+        },
+        WRow {
+            name: "popup_still_pointer_over_plate_step",
+            mode: Popup,
+            anim: A_KIDS3,
+            still: true,
+            setup: |s| {
+                s.open.set(true);
+                s.to(w_sector(2));
+                s.to(WC + w_u(w_axis(2)) * (178.0 + 3.0));
+            },
+            trigger: w_nothing,
+            done: |_| true,
+        },
+        wrow(
+            "hud_plate_click_absorbed",
+            Hud,
+            A_NONE,
+            w_nothing,
+            |s| s.click(WC + w_u(w_axis(4)) * (W_R1 + 3.0)),
+            |s| !s.world_clicked.get() && s.events.borrow().is_empty(),
+        ),
         WRow {
             name: "in_still_pointer_over_centre",
             mode: In,

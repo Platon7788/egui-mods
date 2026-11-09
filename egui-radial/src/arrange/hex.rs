@@ -825,6 +825,7 @@ mod tests {
             scale: 1.0,
             quadrant: crate::arrange::Quadrant::default(),
             children: crate::arrange::ChildrenStyle::default(),
+            plate: true,
             count: 0,
         }
     }
@@ -1078,6 +1079,7 @@ mod tests {
             scale: 1.0,
             quadrant: crate::arrange::Quadrant::default(),
             children: crate::arrange::ChildrenStyle::default(),
+            plate: true,
             count: 0,
             pan: vec2(30.0, 0.0),
             ..p

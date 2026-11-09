@@ -30,6 +30,8 @@
 //!   (покой, наведение по секторам, семь плиток, выноски, жест в ходу с
 //!   зажатой кнопкой): вызов панели и кадр egui целиком;
 //!   `wheel_allocations_do_not_scale` — выделения не растут с плитками (1/4/7).
+//!   `RADIAL_BENCH_NO_PLATE=1` — колесо без подложки (сравнение «с / без»
+//!   поочерёдными прогонами, `docs/RADIAL-PERF.md` §14).
 //!
 //! Выделения считает глобальный аллокатор только на потоке теста, пока
 //! включён флаг (потоки каркаса libtest не мешают).
@@ -1386,6 +1388,7 @@ fn run_wheel(sc: WheelSc, children: ChildrenStyle, kids: usize, whole: bool) -> 
                 let _ = Wheel::new("wheel-bench")
                     .size(Size::Fixed(D))
                     .children(children)
+                    .plate(std::env::var_os("RADIAL_BENCH_NO_PLATE").is_none())
                     .show_popup(ui.ctx(), C, true, &r, state);
             };
             if timed {

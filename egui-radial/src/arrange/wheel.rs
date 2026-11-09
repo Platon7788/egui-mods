@@ -26,12 +26,12 @@
 use egui::{Align2, Pos2, Rect, Vec2, pos2, vec2};
 use egui_mods_core::sanitize::{finite_or, non_negative_or};
 
-use super::fan::facet_quad;
+use super::fan::{RING, Ring, cross, facet_quad, ray_chord};
 use super::{
-    Arrangement, ChildDeco, ChildIn, ChildMode, ChildrenStyle, ChipAnchor, Decor, Dir, HubKind,
-    LabelAnchor, Nav, NavHint, Params, Slot,
+    Arrangement, Backdrop, ChildDeco, ChildIn, ChildMode, ChildrenStyle, ChipAnchor, Decor, Dir,
+    HubKind, LabelAnchor, Nav, NavHint, Params, Slot,
 };
-use crate::geom::{self, Poly, Shape};
+use crate::geom::{self, Plate, Poly, Shape};
 
 // ---------------------------------------------------------------------------
 // Параметры (pt при k = 1)
@@ -55,6 +55,9 @@ pub(crate) const WHEEL_GAP_K: f32 = 0.8;
 pub(crate) const WHEEL_K1: f32 = WHEEL_R1 + 46.0;
 /// Поле у края квадрата колеса, pt.
 pub(crate) const WHEEL_MARGIN: f32 = 4.0;
+/// Отступ подложки от секторов, центра и плиток, pt (не масштабируется, как
+/// `p` веера, макет v7: `p = 6`).
+pub(crate) const WHEEL_PAD: f32 = super::fan::FAN_PAD;
 /// Сторона квадрата колеса при `k = 1` (`2·(K1 + 4)` = 364).
 pub(crate) const WHEEL_BASE: f32 = 2.0 * (WHEEL_K1 + WHEEL_MARGIN);
 /// Позиций колеса.
@@ -124,6 +127,8 @@ pub(crate) struct WheelDims {
     pub(crate) gesture_min: f32,
     /// Поле у края квадрата.
     pub(crate) margin: f32,
+    /// Отступ подложки (`WHEEL_PAD`, не масштабируется).
+    pub(crate) pad: f32,
 }
 
 impl WheelDims {
@@ -161,6 +166,7 @@ impl WheelDims {
             hyst_r: WHEEL_HYST_R * k,
             gesture_min: WHEEL_GESTURE_MIN * k,
             margin: WHEEL_MARGIN * k,
+            pad: WHEEL_PAD,
         }
     }
 
@@ -174,6 +180,63 @@ impl WheelDims {
     #[must_use]
     pub(crate) fn side_callouts(&self) -> f32 {
         2.0 * CALL_EXTENT * self.k
+    }
+
+    /// Сторона квадрата прижима `Tiles` с подложкой: наибольший вынос
+    /// оффсета плиток на `pad` по осям (плитки над соседним сектором у клина
+    /// 4+ детей выходят за `K1` по оси своего сектора — у верхнего сектора
+    /// с пятью плитками до `K1 + 15` при `k = 1`) и не меньше квадрата вида
+    /// с полем. Квадрат вида и масштаб — прежние (`WHEEL_BASE`); подложка у
+    /// прижатого к краю окна колеса не уходит за окно. Углы — с фаской, как
+    /// у контура (тест сверяет с настоящим контуром при всех `k`, секторах и
+    /// числах плиток).
+    #[must_use]
+    pub(crate) fn side_plate(&self) -> f32 {
+        let key = self.k.to_bits();
+        if let Some((k, v)) = SIDE_MEMO.with(std::cell::Cell::get)
+            && k == key
+        {
+            return v;
+        }
+        let v = self.side_plate_uncached();
+        SIDE_MEMO.with(|m| m.set(Some((key, v))));
+        v
+    }
+
+    /// [`Self::side_plate`] без памяти (зовётся каждый кадр прижима popup и
+    /// HUD; перебор плиток — десятки микросекунд).
+    fn side_plate_uncached(&self) -> f32 {
+        let mut reach = self.k1 + self.pad.max(self.margin);
+        // Осевой (0) и диагональный (1) сектор; остальные — повороты на 90°.
+        for k in 0..2 {
+            for n in 1..=TILES_MAX {
+                for j in 0..n {
+                    let (b0, b1, f) = tile_wedge(k, j, n, self);
+                    let q = facet_quad(b0, b1, f, self.k0, self.k1, self.tile_gap);
+                    let o = offset_convex(&q, self.pad);
+                    // Углы оффсета — с фаской «ровный отступ» (как у
+                    // огибающей, катет не длиннее 0,4 ребра).
+                    let pts = o.pts();
+                    let n4 = pts.len();
+                    for i in 0..n4 {
+                        let v = pts[i];
+                        let (a, b) = (pts[(i + n4 - 1) % n4], pts[(i + 1) % n4]);
+                        let (la, lb) = ((a - v).length(), (b - v).length());
+                        let (ua, ub) = ((a - v) / la.max(EPS), (b - v) / lb.max(EPS));
+                        let h = ua.dot(ub).clamp(-1.0, 1.0).acos() * 0.5;
+                        let leg = if h > BEVEL_MAX_HALF_DEG.to_radians() || h <= 1e-4 {
+                            0.0
+                        } else {
+                            ((self.pad / h.sin() - self.pad) / h.cos()).min(0.4 * la.min(lb))
+                        };
+                        for w in [v + ua * leg, v + ub * leg] {
+                            reach = reach.max(w.x.abs()).max(w.y.abs());
+                        }
+                    }
+                }
+            }
+        }
+        2.0 * reach
     }
 }
 
@@ -450,6 +513,692 @@ pub(crate) fn callouts(k: usize, n: usize, d: &WheelDims, center: Pos2, bounds: 
 }
 
 // ---------------------------------------------------------------------------
+// Подложка (§9.5, п. 11; макет v7: `wheelPlate`)
+// ---------------------------------------------------------------------------
+
+/// Компонент огибающей подложки: выпуклый многоугольник (локальные
+/// координаты) до 8 вершин.
+#[derive(Clone, Copy)]
+struct Comp {
+    p: [Vec2; 8],
+    n: usize,
+}
+
+impl Comp {
+    const EMPTY: Self = Self {
+        p: [Vec2::ZERO; 8],
+        n: 0,
+    };
+
+    fn pts(&self) -> &[Vec2] {
+        &self.p[..self.n]
+    }
+}
+
+/// Компонентов не больше: центр, восемь секторов, плитки страницы.
+const COMPS: usize = 1 + WHEEL_SLOTS + TILES_MAX;
+/// Точек сырой огибающей не больше (по две на подынтервал, с запасом).
+const ENV_MAX: usize = 4 * COMPS * 8;
+
+/// Оффсет выпуклого многоугольника `src` наружу на `p` с острыми углами:
+/// вершина — пересечение сдвинутых соседних рёбер (рёбра на расстоянии
+/// ровно `p` от рёбер формы). Вырождение — пустой компонент.
+fn offset_convex(src: &[Vec2], p: f32) -> Comp {
+    let n = src.len();
+    let mut out = Comp::EMPTY;
+    if !(3..=8).contains(&n) {
+        return out;
+    }
+    let area: f32 = (0..n).map(|i| cross(src[i], src[(i + 1) % n])).sum();
+    if !(area.abs() > EPS && area.is_finite()) {
+        return out;
+    }
+    let s = area.signum();
+    // Внешняя нормаль ребра `a → b`: справа от направления при обходе против
+    // часовой (в осях `cross`), слева — при обходе по часовой.
+    let line = |i: usize| {
+        let (a, b) = (src[i], src[(i + 1) % n]);
+        let d = b - a;
+        let l = d.length().max(EPS);
+        (a + vec2(d.y, -d.x) * (s * p / l), d)
+    };
+    for i in 0..n {
+        let (a0, d0) = line((i + n - 1) % n);
+        let (a1, d1) = line(i);
+        let den = cross(d0, d1);
+        out.p[i] = if den.abs() < 1e-9 {
+            a1
+        } else {
+            a0 + d0 * (cross(a1 - a0, d1) / den)
+        };
+    }
+    out.n = n;
+    out
+}
+
+/// Выпуклая оболочка до 8 точек (монотонная цепь Эндрю), обход против
+/// часовой в осях `cross`; точки на рёбрах отбрасываются.
+fn hull(src: &[Vec2]) -> Comp {
+    let mut pts = [Vec2::ZERO; 8];
+    let n = src.len().min(8);
+    pts[..n].copy_from_slice(&src[..n]);
+    let pts = &mut pts[..n];
+    pts.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    let mut h = [Vec2::ZERO; 16];
+    let mut k = 0;
+    for pass in 0..2 {
+        let start = k;
+        for i in 0..n {
+            let v = if pass == 0 { pts[i] } else { pts[n - 1 - i] };
+            while k >= start + 2 && cross(h[k - 1] - h[k - 2], v - h[k - 2]) <= 1e-6 {
+                k -= 1;
+            }
+            h[k] = v;
+            k += 1;
+        }
+        k -= 1;
+    }
+    let mut out = Comp::EMPTY;
+    out.n = k.min(8);
+    out.p[..out.n].copy_from_slice(&h[..out.n]);
+    out
+}
+
+/// Дальнее пересечение луча `u` из начала координат с выпуклым `poly`:
+/// `(расстояние, ребро)`; луч мимо — `None`.
+fn far_hit(poly: &[Vec2], u: Vec2) -> Option<(f32, usize)> {
+    let n = poly.len();
+    let mut best: Option<(f32, usize)> = None;
+    for i in 0..n {
+        let (a, b) = (poly[i], poly[(i + 1) % n]);
+        let d = b - a;
+        let den = cross(u, d);
+        if den.abs() < 1e-9 {
+            continue;
+        }
+        let t = cross(a, d) / den;
+        let s = cross(a, u) / den;
+        if t > 0.0 && (-1e-5..=1.0 + 1e-5).contains(&s) && best.is_none_or(|(bt, _)| t > bt) {
+            best = Some((t, i));
+        }
+    }
+    best
+}
+
+/// Расстояние вдоль луча `u` до прямой ребра `i` многоугольника `poly`.
+fn on_line(poly: &[Vec2], i: usize, u: Vec2) -> Option<f32> {
+    let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+    let d = b - a;
+    let den = cross(u, d);
+    (den.abs() > 1e-9).then(|| cross(a, d) / den)
+}
+
+/// Угол точки, радианы `0..2π`.
+fn ang(v: Vec2) -> f32 {
+    v.y.atan2(v.x).rem_euclid(std::f32::consts::TAU)
+}
+
+/// Вершина `b` между `a` и `c` лишняя: короткое ребро или три точки на одной
+/// прямой (`b` между).
+fn straight(a: Vec2, b: Vec2, c: Vec2) -> bool {
+    let (e0, e1, ac) = (b - a, c - b, c - a);
+    let (l0, l1, l) = (e0.length(), e1.length(), ac.length());
+    // Отклонение от прямой — по расстоянию (точки огибающей с лучей под
+    // углом теряют ~1e-4 pt на округлении угла), не по углу.
+    l0 < 1e-3
+        || l1 < 1e-3
+        || (l > 0.0 && cross(ac, e0).abs() / l <= STRAIGHT_TOL && e0.dot(e1) > 0.0)
+}
+
+/// Вершина ближе этого к прямой соседей — на прямой, pt.
+const STRAIGHT_TOL: f32 = 0.01;
+/// Фаска не ставится у вершин тупее `2·75°` (как у веера, `bevelSel`).
+const BEVEL_MAX_HALF_DEG: f32 = 75.0;
+
+/// Точка пересечения прямой `a + t·(b − a)` с ребром `c → d` или его
+/// продолжением за `d` не дальше `reach` (параметр ребра `0..`): за вогнутой
+/// вершиной `d` прямая фаски может встретить следующее ребро и под ней —
+/// тогда `d` уходит, новая вершина остаётся вогнутой.
+fn cut_segment(a: Vec2, b: Vec2, c: Vec2, d: Vec2, reach: f32) -> Option<Vec2> {
+    let (r, e) = (b - a, d - c);
+    let den = cross(r, e);
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let s = cross(c - a, r) / den;
+    let x = c + e * s;
+    (s >= -1e-5 && (s <= 1.0 + 1e-5 || (x - d).length() <= reach)).then_some(x)
+}
+
+/// Фаска «ровный отступ» (`bevelSel` v7) у выпуклых вершин огибающей:
+/// отрезок в `p` от вершины формы внутри (катет `(p/sin h − p)/cos h`). Если
+/// соседняя вершина вогнута и ребро до неё короче катета (ступень плиток
+/// у угла сектора), прямая фаски доводится до следующего ребра за ней, а
+/// вогнутая вершина уходит — иначе угол остался бы острым дальше `p` от
+/// формы. Между двумя выпуклыми вершинами катет не длиннее `0,4` ребра (как
+/// в макете).
+fn bevel_env(src: &Ring, p: f32) -> Ring {
+    let n = src.n;
+    let pts = src.pts();
+    let mut out = Ring::new();
+    if n < 3 {
+        return *src;
+    }
+    // Срезы: `(точка на стороне «назад», точка «вперёд»)`, убранные вершины.
+    let mut cuts: [Option<(Vec2, Vec2)>; RING] = [None; RING];
+    let mut gone = [false; RING];
+    for i in 0..n {
+        if !src.cv[i] || gone[i] {
+            continue;
+        }
+        let v = pts[i];
+        let (ip, inx) = ((i + n - 1) % n, (i + 1) % n);
+        let (a, b) = (pts[ip], pts[inx]);
+        let (la, lb) = ((a - v).length(), (b - v).length());
+        if !(la > 0.0 && lb > 0.0) {
+            continue;
+        }
+        let (ua, ub) = ((a - v) / la, (b - v) / lb);
+        let h = ua.dot(ub).clamp(-1.0, 1.0).acos() * 0.5;
+        if h > BEVEL_MAX_HALF_DEG.to_radians() || h <= 1e-4 {
+            continue;
+        }
+        let leg = (p / h.sin() - p) / h.cos();
+        let (fa, fb) = (v + ua * leg, v + ub * leg);
+        // Сторона: катет помещается (с долей у выпуклого соседа), или
+        // прямая фаски доходит до ребра за вогнутым соседом.
+        let side = |near: usize, far: usize, l: f32, foot: Vec2, u: Vec2| {
+            let cap = if src.cv[near] { 0.4 * l } else { l };
+            if leg <= cap {
+                return Some((foot, None));
+            }
+            if !src.cv[near] && !gone[near] && n > 4 {
+                if let Some(x) = cut_segment(fa, fb, pts[far], pts[near], 2.0 * leg) {
+                    return Some((x, Some(near)));
+                }
+            }
+            // Не дошла — катет по доле ребра.
+            Some((v + u * cap.min(leg), None))
+        };
+        let back = side(ip, (i + n - 2) % n, la, fa, ua);
+        let fwd = side(inx, (i + 2) % n, lb, fb, ub);
+        let (Some((pa, ga)), Some((pb, gb))) = (back, fwd) else {
+            continue;
+        };
+        // Катеты по доле — на прямой фаски не лежат: ставим как в макете
+        // (оба по меньшей доле), если хоть одна сторона не дошла.
+        let (pa, pb) = if ga.is_none() && (pa - fa).length() > 1e-4
+            || gb.is_none() && (pb - fb).length() > 1e-4
+        {
+            let l = (pa - v).length().min((pb - v).length());
+            (v + ua * l, v + ub * l)
+        } else {
+            (pa, pb)
+        };
+        if let Some(g) = ga {
+            gone[g] = true;
+        }
+        if let Some(g) = gb {
+            gone[g] = true;
+        }
+        cuts[i] = Some((pa, pb));
+    }
+    for i in 0..n {
+        if gone[i] {
+            continue;
+        }
+        match cuts[i] {
+            Some((pa, pb)) => {
+                out.push(pa, false);
+                out.push(pb, false);
+            }
+            None => out.push(pts[i], false),
+        }
+    }
+    out
+}
+
+/// Точка огибающей на границе подынтервала: угол и точная точка, если она
+/// известна (вершина компонента или пересечение двух дальних прямых), — с
+/// лучей под углом точки теряли бы ~1e-3 pt на округлении угла.
+#[derive(Clone, Copy)]
+struct Mark {
+    a: f32,
+    p: Vec2,
+    /// `(компонент, ребро)`, на прямой которых точка точна: у вершины —
+    /// оба смежных ребра, у пересечения — обе прямые.
+    on: [(usize, usize); 2],
+}
+
+/// Внешняя огибающая объединения `comps` из начала координат — контур
+/// звёздного относительно начала многоугольника: на каждом луче — дальнее
+/// пересечение (каждый компонент пересекает луч отрезком, касающимся центра
+/// или перекрывающим компонент, который его касается). Между углами вершин
+/// компонентов дальние рёбра постоянны; внутри такого интервала огибающая
+/// меняет прямую только в пересечениях прямых (они добавляются). Вершины —
+/// точные (вершина компонента или пересечение прямых), порядок — по росту
+/// угла (по часовой на экране); совпадающие соседние точки слиты, вершины
+/// на прямой убраны.
+fn envelope(comps: &[Comp], out: &mut Ring) {
+    use std::f32::consts::TAU;
+    const NONE: (usize, usize) = (usize::MAX, usize::MAX);
+    out.n = 0;
+    let mut marks = [Mark {
+        a: 0.0,
+        p: Vec2::ZERO,
+        on: [NONE; 2],
+    }; COMPS * 8];
+    let mut k = 0;
+    for (ci, c) in comps.iter().enumerate() {
+        let n = c.n;
+        for (vi, &v) in c.pts().iter().enumerate() {
+            if k < marks.len() {
+                marks[k] = Mark {
+                    a: ang(v),
+                    p: v,
+                    on: [(ci, vi), (ci, (vi + n - 1) % n)],
+                };
+                k += 1;
+            }
+        }
+    }
+    if k < 3 {
+        return;
+    }
+    let marks = &mut marks[..k];
+    marks.sort_by(|x, y| x.a.total_cmp(&y.a));
+    let mut raw = [Vec2::ZERO; ENV_MAX];
+    let mut nr = 0;
+    let mut push = |v: Vec2| {
+        if !(v.x.is_finite() && v.y.is_finite()) {
+            return;
+        }
+        if nr > 0 && (raw[nr - 1] - v).length() < MERGE_TOL {
+            return;
+        }
+        if nr < ENV_MAX {
+            raw[nr] = v;
+            nr += 1;
+        }
+    };
+    for i in 0..k {
+        let lo = marks[i].a;
+        let hi = if i + 1 < k {
+            marks[i + 1].a
+        } else {
+            marks[0].a + TAU
+        };
+        if hi - lo < 1e-6 {
+            continue;
+        }
+        let um = Vec2::angled(0.5 * (lo + hi));
+        // Дальние рёбра на этом интервале.
+        let mut act = [(0_usize, 0_usize); COMPS];
+        let mut na = 0;
+        for (ci, c) in comps.iter().enumerate() {
+            if let Some((_, e)) = far_hit(c.pts(), um) {
+                act[na] = (ci, e);
+                na += 1;
+            }
+        }
+        let act = &act[..na];
+        if act.is_empty() {
+            continue;
+        }
+        // Границы подынтервалов: концы интервала (точки — вершины с этим
+        // углом) и пересечения дальних прямых внутри него.
+        let mut cut = [Mark {
+            a: 0.0,
+            p: Vec2::ZERO,
+            on: [NONE; 2],
+        }; 2 + COMPS * COMPS / 2];
+        let mut nc = 0;
+        cut[nc] = Mark { a: lo, ..marks[i] };
+        nc += 1;
+        for a in 0..na {
+            for b in a + 1..na {
+                let (pa, ea) = (comps[act[a].0].pts(), act[a].1);
+                let (pb, eb) = (comps[act[b].0].pts(), act[b].1);
+                let (a0, a1) = (pa[ea], pa[(ea + 1) % pa.len()]);
+                let (b0, b1) = (pb[eb], pb[(eb + 1) % pb.len()]);
+                let (da, db) = (a1 - a0, b1 - b0);
+                let den = cross(da, db);
+                if den.abs() < 1e-9 {
+                    continue;
+                }
+                let x = a0 + da * (cross(b0 - a0, db) / den);
+                let mut t = ang(x);
+                if t < lo {
+                    t += TAU;
+                }
+                if t > lo + 1e-6 && t < hi - 1e-6 && nc + 1 < cut.len() {
+                    cut[nc] = Mark {
+                        a: t,
+                        p: x,
+                        on: [act[a], act[b]],
+                    };
+                    nc += 1;
+                }
+            }
+        }
+        let end = if i + 1 < k { marks[i + 1] } else { marks[0] };
+        cut[nc] = Mark { a: hi, ..end };
+        nc += 1;
+        let cut = &mut cut[..nc];
+        cut.sort_by(|x, y| x.a.total_cmp(&y.a));
+        for w in 0..nc - 1 {
+            let (m0, m1) = (cut[w], cut[w + 1]);
+            if m1.a - m0.a < 1e-7 {
+                continue;
+            }
+            let um = Vec2::angled(0.5 * (m0.a + m1.a));
+            let best = act
+                .iter()
+                .filter_map(|&(ci, e)| on_line(comps[ci].pts(), e, um).map(|t| (t, ci, e)))
+                .max_by(|x, y| x.0.total_cmp(&y.0));
+            let Some((_, ci, e)) = best else {
+                continue;
+            };
+            for m in [m0, m1] {
+                // Точная точка, если она на прямой победителя: вершина того
+                // же компонента (на углу вершины могут сойтись несколько —
+                // ищутся все с этим углом) или пересечение с его прямой.
+                let exact = m.on.contains(&(ci, e)).then_some(m.p).or_else(|| {
+                    marks
+                        .iter()
+                        .filter(|q| (q.a - m.a.rem_euclid(TAU)).abs() < 1e-6)
+                        .find(|q| q.on.contains(&(ci, e)))
+                        .map(|q| q.p)
+                });
+                let u = Vec2::angled(m.a);
+                match exact {
+                    Some(p) => push(p),
+                    None => {
+                        if let Some(t) = on_line(comps[ci].pts(), e, u) {
+                            push(u * t);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Замыкание: последняя точка совпадает с первой — убрать.
+    while nr > 1 && (raw[nr - 1] - raw[0]).length() < MERGE_TOL {
+        nr -= 1;
+    }
+    // Вершины на прямой (с замыканием).
+    let mut keep = [Vec2::ZERO; ENV_MAX];
+    let mut nk = 0;
+    for &v in &raw[..nr] {
+        while nk >= 2 && straight(keep[nk - 2], keep[nk - 1], v) {
+            nk -= 1;
+        }
+        keep[nk] = v;
+        nk += 1;
+    }
+    let mut start = 0;
+    let mut changed = true;
+    while changed && nk - start >= 3 {
+        changed = false;
+        if straight(keep[nk - 1], keep[start], keep[start + 1]) {
+            start += 1;
+            changed = true;
+        }
+        if nk - start >= 3 && straight(keep[nk - 2], keep[nk - 1], keep[start]) {
+            nk -= 1;
+            changed = true;
+        }
+    }
+    for &v in &keep[start..nk] {
+        out.push(v, false);
+    }
+}
+
+/// Соседние точки огибающей ближе этого — одна, pt.
+const MERGE_TOL: f32 = 5e-3;
+
+/// Знак обхода контура (удвоенная площадь).
+fn ring_sign(p: &[Vec2]) -> f32 {
+    (0..p.len())
+        .map(|i| cross(p[i], p[(i + 1) % p.len()]))
+        .sum::<f32>()
+        .signum()
+}
+
+/// Поворот контура в вершине `i` (`s` — знак обхода): `> 0` — выпуклая.
+fn turn(p: &[Vec2], i: usize, s: f32) -> f32 {
+    let n = p.len();
+    let (a, v, b) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+    s * cross(v - a, b - v)
+}
+
+/// Контур подложки колеса в локальных координатах: внешняя огибающая
+/// оффсетов на `pad` центра, занятых секторов (клетки без зазора между
+/// соседями — макет v7 сводит восемь секторов в один восьмиугольник
+/// `R1 + p`; у края занятых — сторона в `m = p − gap/2` за лучом, как у
+/// веера) и плиток `tiles = (сектор, n)` (каждая плитка — своим оффсетом в
+/// оболочке с центром колеса: ступень там, где у соседних плиток разные лица,
+/// получается сама, над пустой позицией — клин к центру); выпуклые вершины —
+/// фаска «ровный отступ» (`bevelSel`, [`bevel_env`]).
+fn plate_ring(d: &WheelDims, count: usize, tiles: Option<(usize, usize)>) -> Ring {
+    let count = count.min(WHEEL_SLOTS);
+    if count == 0 {
+        return Ring::new();
+    }
+    let mut comps = [Comp::EMPTY; COMPS];
+    let mut nc = 0;
+    let p = d.pad;
+    let m = (p - 0.5 * d.gap).max(0.0);
+    // Центр: оффсет восьмиугольника хаба.
+    let hub = hub_poly(d);
+    let mut hv = [Vec2::ZERO; 8];
+    let hn = hub.points().len().min(8);
+    for (o, q) in hv.iter_mut().zip(hub.points()) {
+        *o = q.to_vec2();
+    }
+    comps[nc] = offset_convex(&hv[..hn], p);
+    nc += 1;
+    // Сектора: внешняя хорда `R1 + p`, боковые стороны — на лучах (у
+    // занятого соседа) или в `m` за лучом (край занятых).
+    let full = count == WHEEL_SLOTS;
+    let (a_in, a_out) = ((d.r0 - p).max(EPS), d.r1 + p);
+    for i in 0..count {
+        let a = sector_deg(i);
+        let (b0, b1) = (a - 22.5, a + 22.5);
+        let h0 = if full || i > 0 { 0.0 } else { -m };
+        let h1 = if full || i + 1 < count { 0.0 } else { m };
+        let mut c = Comp::EMPTY;
+        c.p[..4].copy_from_slice(&[
+            ray_chord(b0, h0, a, a_in),
+            ray_chord(b0, h0, a, a_out),
+            ray_chord(b1, h1, a, a_out),
+            ray_chord(b1, h1, a, a_in),
+        ]);
+        c.n = 4;
+        comps[nc] = c;
+        nc += 1;
+    }
+    // Плитки: оффсет нарисованной плитки (с зазором) на `p`, вместе с
+    // центром колеса (выпуклая оболочка): над занятыми секторами оболочка не
+    // выходит за их подложку, а над пустой позицией (клин 4+ детей у края
+    // занятых) подложка тянется к центру клином — плитки не висят отдельно,
+    // и контур остаётся звёздным относительно центра.
+    if let Some((k, n)) = tiles.filter(|&(k, n)| n > 0 && k < count) {
+        let n = n.min(TILES_MAX);
+        for j in 0..n {
+            let (b0, b1, f) = tile_wedge(k, j, n, d);
+            let q = facet_quad(b0, b1, f, d.k0, d.k1, d.tile_gap);
+            let o = offset_convex(&q, p);
+            if o.n == 4 {
+                let pts = [Vec2::ZERO, o.p[0], o.p[1], o.p[2], o.p[3]];
+                comps[nc] = hull(&pts);
+                nc += 1;
+            }
+        }
+    }
+    let mut env = Ring::new();
+    envelope(&comps[..nc], &mut env);
+    if env.n < 3 {
+        return Ring::new();
+    }
+    let s = ring_sign(env.pts());
+    for i in 0..env.n {
+        env.cv[i] = turn(env.pts(), i, s) > 1e-6;
+    }
+    bevel_env(&env, p)
+}
+
+/// Подложка колеса с центром `c` и `count` занятыми местами (у `tiles` —
+/// со ступенью под плитками): контур `outline` (экран) и выпуклые части
+/// `part` — клинья из центра колеса между вершинами контура. Клин кончается
+/// на вогнутой вершине (шов — луч из центра через неё; обе стороны выпуклы,
+/// контур звёздный относительно центра), не длиннее `POLY_MAX − 1` вершин
+/// контура и уже 150°. Соседние части делят центр и вершину контура — швы
+/// побитово общие.
+pub(crate) fn wheel_plate(
+    d: &WheelDims,
+    c: Pos2,
+    count: usize,
+    tiles: Option<(usize, usize)>,
+    outline: &mut Option<Plate>,
+    part: &mut dyn FnMut(Poly),
+) {
+    let c = pos2(finite_or(c.x, 0.0), finite_or(c.y, 0.0));
+    // Раскладка зовёт подложку каждый кадр (и не раз за кадр); огибающая,
+    // проверка контура и частей — десятки микросекунд. Результат зависит
+    // только от масштаба, центра, числа мест и плиток — последние результаты
+    // потока запоминаются (память фиксированная, без выделений).
+    let key = PlateKey {
+        k: d.k.to_bits(),
+        c: [c.x.to_bits(), c.y.to_bits()],
+        count: count.min(WHEEL_SLOTS),
+        tiles: tiles.map(|(k, n)| (k, n.min(TILES_MAX))),
+    };
+    let hit = PLATE_MEMO.with(|m| m.borrow().iter().flatten().find(|e| e.key == key).copied());
+    if let Some(e) = hit {
+        *outline = e.outline;
+        e.parts[..e.n].iter().for_each(|&q| part(q));
+        return;
+    }
+    let mut e = PlateMemo {
+        key,
+        outline: None,
+        parts: [geom::octagon(Pos2::ZERO, 0.5, 22.5); MEMO_PARTS],
+        n: 0,
+    };
+    let mut over = false;
+    wheel_plate_uncached(d, c, count, tiles, outline, &mut |q| {
+        if e.n < MEMO_PARTS {
+            e.parts[e.n] = q;
+            e.n += 1;
+        } else {
+            over = true;
+        }
+        part(q);
+    });
+    e.outline = *outline;
+    if !over {
+        PLATE_MEMO.with(|m| {
+            let mut m = m.borrow_mut();
+            m.rotate_right(1);
+            m[0] = Some(e);
+        });
+    }
+}
+
+/// Ключ запомненной подложки.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PlateKey {
+    k: u32,
+    c: [u32; 2],
+    count: usize,
+    tiles: Option<(usize, usize)>,
+}
+
+/// Частей у запомненной подложки не больше (больше — без памяти).
+const MEMO_PARTS: usize = 16;
+
+/// Запомненная подложка: контур и части на экране.
+#[derive(Clone, Copy)]
+struct PlateMemo {
+    key: PlateKey,
+    outline: Option<Plate>,
+    parts: [Poly; MEMO_PARTS],
+    n: usize,
+}
+
+/// Последних подложек потока (без ступени и со ступенью, у двух колёс на
+/// экране — по паре).
+const PLATE_MEMO_LEN: usize = 4;
+
+thread_local! {
+    static PLATE_MEMO: std::cell::RefCell<[Option<PlateMemo>; PLATE_MEMO_LEN]> =
+        const { std::cell::RefCell::new([None; PLATE_MEMO_LEN]) };
+    /// Сторона прижима с подложкой по масштабу (`WheelDims::side_plate`).
+    static SIDE_MEMO: std::cell::Cell<Option<(u32, f32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// [`wheel_plate`] без памяти.
+fn wheel_plate_uncached(
+    d: &WheelDims,
+    c: Pos2,
+    count: usize,
+    tiles: Option<(usize, usize)>,
+    outline: &mut Option<Plate>,
+    part: &mut dyn FnMut(Poly),
+) {
+    *outline = None;
+    let ring = plate_ring(d, count, tiles);
+    if ring.n < 3 {
+        return;
+    }
+    let pts = ring.pts();
+    let n = pts.len();
+    let mut scr = [Pos2::ZERO; RING];
+    for (o, &v) in scr.iter_mut().zip(pts) {
+        *o = c + v;
+    }
+    *outline = Plate::new(&scr[..n]);
+    if outline.is_none() {
+        return;
+    }
+    let s = ring_sign(pts);
+    let reflex = |i: usize| turn(pts, i, s) < -1e-6;
+    let start = (0..n).find(|&i| reflex(i)).unwrap_or(0);
+    let emit = |idx: &[usize], part: &mut dyn FnMut(Poly)| {
+        let mut buf = [Pos2::ZERO; geom::POLY_MAX];
+        buf[0] = c;
+        for (o, &i) in buf[1..].iter_mut().zip(idx) {
+            *o = scr[i];
+        }
+        if let Some(poly) = Poly::new(&buf[..1 + idx.len()]) {
+            part(poly);
+            return;
+        }
+        // Не принят (вырождение) — треугольниками.
+        for w in idx.windows(2) {
+            if let Some(t) = Poly::new(&[c, scr[w[0]], scr[w[1]]]) {
+                part(t);
+            }
+        }
+    };
+    let mut idx = [0_usize; geom::POLY_MAX - 1];
+    idx[0] = start;
+    let mut ni = 1;
+    for step in 1..=n {
+        let i = (start + step) % n;
+        idx[ni] = i;
+        ni += 1;
+        let span = (ang(pts[i]) - ang(pts[idx[0]])).rem_euclid(std::f32::consts::TAU);
+        if step == n || reflex(i) || ni == idx.len() || span > 150_f32.to_radians() {
+            emit(&idx[..ni], part);
+            idx[0] = i;
+            ni = 1;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Выбор под указателем
 // ---------------------------------------------------------------------------
 
@@ -615,11 +1364,19 @@ pub(crate) fn wheel_pick(
 // ---------------------------------------------------------------------------
 
 /// Центр колеса, прижатый так, чтобы квадрат колеса (с полосой плиток у
-/// `Tiles`, без неё у `Callouts` — R-W3) лежал в `host`; не помещается по оси
+/// `Tiles` — с подложкой над ней при `plate`, без неё у `Callouts` — R-W3)
+/// лежал в `host`; не помещается по оси
 /// — центр рамки по этой оси. Мусор не паникует и не даёт не конечных чисел.
 #[must_use]
-pub(crate) fn wheel_clamp(center: Pos2, d: &WheelDims, style: ChildrenStyle, host: Rect) -> Pos2 {
+pub(crate) fn wheel_clamp(
+    center: Pos2,
+    d: &WheelDims,
+    style: ChildrenStyle,
+    plate: bool,
+    host: Rect,
+) -> Pos2 {
     let side = match style {
+        ChildrenStyle::Tiles if plate => d.side_plate(),
         ChildrenStyle::Tiles => d.side(),
         ChildrenStyle::Callouts => d.side_callouts(),
     };
@@ -741,6 +1498,26 @@ impl Arrangement for WheelArrangement {
         WHEEL_BASE
     }
 
+    /// Подложка (§9.5, п. 11): оффсет центра и занятых секторов на `pad`
+    /// с фаской «ровный отступ»; `Params::plate` выключен или мест нет — без
+    /// подложки. Ступень под плитками — у [`Self::children`].
+    fn backdrop(&self, p: &Params<'_>, out: &mut Backdrop) {
+        out.clear();
+        if !p.plate || p.count == 0 {
+            return;
+        }
+        let d = WheelDims::new(p.scale);
+        let parts = &mut out.parts;
+        wheel_plate(
+            &d,
+            center_of(p),
+            p.count,
+            None,
+            &mut out.outline,
+            &mut |q| parts.push(q),
+        );
+    }
+
     /// Дети горячего сектора: плитки над ним (хиты клина `K0..K1`) или
     /// столбец выносок с прямым указателем (R-W4, R-W5).
     fn children(
@@ -759,6 +1536,14 @@ impl Arrangement for WheelArrangement {
             ChildrenStyle::Tiles => {
                 out.extend((0..n).map(|j| Shape::Poly(at(tile_hit(k, j, n, &d), ctr))));
                 deco.mode = ChildMode::Tiles;
+                if p.plate && p.count > 0 {
+                    // Полный контур со ступенью под плитками — рисуется вместо
+                    // `Backdrop::outline`, части поглощают между плитками.
+                    let parts = &mut deco.plate_parts;
+                    wheel_plate(&d, ctr, p.count, Some((k, n)), &mut deco.plate, &mut |q| {
+                        parts.push(q)
+                    });
+                }
             }
             ChildrenStyle::Callouts => {
                 let co = callouts(k, n, &d, ctr, c.bounds);

@@ -15,12 +15,12 @@ and accessibility code:
 | 1 | `Orbit` (ring of nodes around a hub) | done |
 | 2 | `HexOrbit` / `HexField` (honeycomb ring and pannable field) | done |
 | 3 | `Fan` (faceted cells fanned out of a corner hub) | done: built, accepted in a real window and reviewed; the `Arrangement` trait is public (see [Arrangement extension](#arrangement-extension)) |
-| 4 | `Wheel` (octagonal pie menu with a swipe gesture) | built, idle / pass-through tables, stress, profile and review done (see [Wheel view](#wheel-view-wheel)); accepted in a real window (dark and light theme, filter, small window, HUD) without a mock-up comparison |
+| 4 | `Wheel` (octagonal pie menu with a swipe gesture) | built, idle / pass-through tables, stress, profile and review done (see [Wheel view](#wheel-view-wheel)); accepted in a real window (dark and light theme, filter, small window, HUD) and compared with the v7 mock-up, including the underlay (plate) |
 
-Open work (details in [Known limits](#known-limits) and `docs/NEXT.md`): `Wheel`
-has no mock-up comparison and no real-window CPU/perf measurement, touch is only
-tested headless (not claimed), a few visual notes (see the `Wheel` list in Known limits) and the fan
-items from stage 3.
+Open work (details in [Known limits](#known-limits) and `docs/NEXT.md`): touch
+is only tested headless (not claimed), real Windows 125 / 150 % scaling, Narrator,
+a few visual notes (see the `Wheel` list in Known limits) and the fan items from
+stage 3.
 
 The crate is self-contained: it depends only on `egui`, `egui-mods-core` and
 `smallvec`. It is **independent of `egui-nav`** (no dependency in either
@@ -156,7 +156,18 @@ for event in &out.events {
 | `show(ui, ..)` | yes, a square | the `Ui` layer | no | `Tab` | tab, nav column, dock panel |
 | `show_in(ui, rect, ..)` | **no** | the `Ui` layer | no | `Tab` | overlay in the same layer |
 | `show_hud(ctx, hud_id, ..)` | **no** | own layer | no (permanent) | `Off` | game HUD, quick actions |
-| `show_popup(ctx, anchor, open, ..)` | **no** | own layer, above HUDs | Esc, outside click, action | `Manual` | palette at the pointer |
+| `show_popup(ctx, anchor, open, ..)` | **no** | own layer, above HUDs | Esc, outside click, action; window focus loss with `on_focus_loss` | `Manual` | palette at the pointer |
+
+**Window focus loss** (Alt+Tab, a click into another window) is set by the core
+builder `on_focus_loss(FocusLoss)`: `KeepOpen` (default, the popup stays open),
+`CloseMidGesture` (close only when focus is lost in the middle of a `Wheel`
+press-swipe-release gesture; a wheel opened by a click and the popups of the
+other views stay open) or `Close` (close always, like a Windows context menu).
+Closing is a `RadialEvent::Closed` and **never** fires a command; an in-flight
+wheel gesture and a `hold_to_confirm` hold are cancelled with every value. It
+reacts to the transition "focused -> not focused" while the popup is open, so a
+popup opened in an unfocused window is not closed at once. `show`, `show_in` and
+`show_hud` have nothing to close: the gesture is cancelled, nothing else changes.
 
 ## Honeycomb views: `HexOrbit` and `HexField`
 
@@ -464,6 +475,24 @@ and one of its own:
 | Builder | Values | Default |
 |---|---|---|
 | `Wheel::children(ChildrenStyle)` | `Tiles` (quadrilaterals over the sector, in a band outside the wheel), `Callouts` (a column of bevelled plates at the side with a straight pointer line) | `Tiles` |
+| `Wheel::plate(bool)` | the underlay under the sectors (approved v7 look): a 6 pt offset around the centre and the filled sectors with the "even margin" bevel, plus a step over the open tiles; `false` - no underlay | on |
+
+**Underlay (plate).** The gaps between sectors show the underlay colour instead
+of the world. Its tone is the fan's (`bg` moved 0.45 toward `node_bg`, opacity
+`0.78 * fill_opacity`, a 1 px `line` outline inside), so the `radial` theme
+bridge covers it with no new field. The underlay follows the filled positions:
+an empty position (fewer than 8 nodes) keeps only the 6 pt offset of the centre
+and still passes input to the world. With `Tiles` the step over the open tiles is
+the same 6 pt from every tile (tiles over a neighbour sector make extra steps);
+over an empty position the step joins the centre with a straight wedge.
+`Callouts` keep the plain octagon. A press on the underlay is absorbed: it is
+not a command, not a popup's "click outside", and in a HUD the world does not
+get it (beyond the underlay's edge it does); `RadialOutput::pointer_over` is
+true over it. Hit testing of sectors and tiles is unchanged. The fill and the
+outline share the pixel-grid snapping of axis-aligned edges; the underlay
+grows from 0.55 with the opening spring and fades with it. A popup or HUD clamps
+the wheel so the underlay with its step stays inside the window or `Host` frame
+(at scale 1 the clamp square is 387 pt instead of the 364 pt view square).
 
 The setting is permanent, with no automatic switching: for a gesture the place
 of the children must not change in the middle of an interaction. Captions use
@@ -498,8 +527,8 @@ let out = Wheel::new("tools")
   click outside (`close_on_click_outside`) and a picked action
   (`close_on_action`).
 - `show_hud` - a permanent wheel in its own layer over the world; empty space
-  passes input through, the sectors, tiles and the centre do not; the hub
-  button collapses it. Gesture and click mode start from a press on the
+  passes input through, the sectors, tiles, the centre and the underlay do not;
+  the hub button collapses it. Gesture and click mode start from a press on the
   wheel's own sector.
 - `show` / `show_in` - the wheel is always open: click mode, plus a gesture
   from a press on its own sector.
@@ -593,7 +622,8 @@ child, and `Closed` for a popup by `close_on_action`); release without movement
 leaves the wheel open in the *click mode* (hover, click, digits, arrows);
 release over the centre after a swipe cancels the gesture (a popup gets
 `Closed`). Esc, a lost window focus and the pointer leaving the window cancel
-the gesture without an action. A press on a sector, tile or the centre followed
+the gesture without an action (whether a popup then stays open is
+`on_focus_loss`, see [`show_popup`](#show_popup---a-palette-at-a-point)). A press on a sector, tile or the centre followed
 by a drag starts the same gesture in click mode. A node with
 `hold_to_confirm` is not fired by a release, and neither is a sector with
 children when the release is on the sector itself rather than on one of its
@@ -1105,22 +1135,24 @@ checks for panics, non-finite shapes and growth of live memory.
 - **Rendering a custom `Arrangement`** is not exposed (see
   [Arrangement extension](#arrangement-extension)).
 - `Wheel` (see [its section](#wheel-view-wheel)):
-  - **Real-window acceptance was done without the mock-up.** Screenshots of
-    the release demo (dark and light theme, filter, small window, HUD,
-    callouts, tiles with 2 / 3 / 7 children, gesture, keyboard, window
-    corners) were reviewed, but the v5/v7 mock-ups live only in claude.ai artifacts
-    (`CNJEaRjApd1o66BKKThKKo` v5, `5tC1qqCmZRMZBBnn2hRrBe` v7) and have not been
-    compared size by size. Losing window focus in the middle of a gesture
-    was checked headless only. The real-window CPU and frame times
-    (`RADIAL_DEMO_PERF`) were not measured.
+  - **Mock-up comparison.** The release demo was compared with the v7 mock-up
+    (claude.ai artifact `5tC1qqCmZRMZBBnn2hRrBe`; the table is in the spec,
+    section 9.5), including the underlay in dark and light themes, tiles and
+    callouts, popup and HUD, at 1 / 1.25 / 1.5 pixels per point
+    (`RADIAL_DEMO_PPP`); the v5 mock-up was not compared. The underlay tone
+    follows the fan (rule R-F13), so on a dark theme it is a little lighter than
+    the world, while the mock-up's is about the world's own tone.
   - **Visual notes left open.** The 1 px outline now snaps axis-aligned edges
     to the physical pixel grid (headless tests at 1 / 1.25 / 1.5 / 2 / 2.5
-    pixels per point; vertices move by at most half a pixel per axis); it has
-    not been checked by eye in a window (`RADIAL_DEMO_PPP=1.25` helps). The fan
-    underlay fill is not snapped, so its edge may sit up to half a pixel off the
-    outline. A tile with no room for a badge draws no badge (callouts do). A
-    child without a glyph shows its first letter in a tile. The gaps between
-    sectors are transparent, so busy content under a popup shows through them.
+    pixels per point; vertices move by at most half a pixel per axis); in a
+    window it was checked by eye at `RADIAL_DEMO_PPP` 1, 1.25 and 1.5 (real
+    Windows 125 / 150 % scaling was not tried). The fan
+    and wheel underlays snap the same axis-aligned edges as their outline, so
+    the fill and the line do not drift apart. A tile with no room for a badge
+    draws no badge (callouts do). A child without a glyph shows its first
+    letter in a tile. The underlay is translucent (opacity 0.78), so busy
+    content under a popup still shows through it faintly; `plate(false)` brings
+    back transparent gaps.
   - **Touch is not claimed.** Headless tests replay the `egui-winit` sequence
     (`Event::Touch`, `PointerMoved` + press; release + `PointerGone` in one
     frame) for the wheel gesture (popup and HUD) and taps on `Wheel`, `Fan`,
