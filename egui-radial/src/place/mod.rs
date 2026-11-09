@@ -132,12 +132,17 @@ pub(crate) fn view_scale(d: f32, base: f32) -> ViewScale {
     }
 }
 
-/// Сторона квадрата прижима колеса при диаметре `d` (R-W3): с полосой плиток
-/// у `Tiles` (с подложкой над ней при `plate`), без неё у `Callouts`
-/// (выноски уходят от края сами).
+/// Сторона квадрата прижима колеса при диаметре `d` и пропорциях `g`
+/// (R-W3): с полосой плиток у `Tiles` (с подложкой над ней при `plate`), без
+/// неё у `Callouts` (выноски уходят от края сами).
 #[must_use]
-pub(crate) fn wheel_side(children: arrange::ChildrenStyle, plate: bool, d: f32) -> f32 {
-    let wd = arrange::wheel::WheelDims::new(view_scale(d, arrange::wheel::WHEEL_BASE).k);
+pub(crate) fn wheel_side(
+    children: arrange::ChildrenStyle,
+    plate: bool,
+    g: arrange::wheel::WheelGeom,
+    d: f32,
+) -> f32 {
+    let wd = arrange::wheel::WheelDims::of(view_scale(d, arrange::wheel::WHEEL_BASE).k, g);
     match children {
         arrange::ChildrenStyle::Callouts => wd.side_callouts(),
         _ if plate => wd.side_plate(),
@@ -256,6 +261,7 @@ pub(crate) fn probe_params<'s>(
         quadrant,
         children: arrange::ChildrenStyle::default(),
         plate: true,
+        wheel: arrange::wheel::WheelGeom::default(),
         count,
     }
 }
@@ -818,7 +824,7 @@ pub(crate) fn panel<A: Clone>(
         && opts.children == arrange::ChildrenStyle::Tiles
         && vs.own_base
     {
-        let k = arrange::wheel::fit_k(place.square.width(), vs.k, opts.plate);
+        let k = arrange::wheel::fit_k(place.square.width(), vs.k, opts.plate, opts.wheel);
         ViewScale {
             k,
             side: k * arrange::wheel::WHEEL_BASE,
@@ -982,6 +988,7 @@ pub(crate) fn panel<A: Clone>(
         quadrant,
         children: opts.children,
         plate: opts.plate,
+        wheel: opts.wheel,
         count: 0,
     };
     // Системы координат (A8): слой панели, слой списка (экранное меню у
@@ -1004,7 +1011,7 @@ pub(crate) fn panel<A: Clone>(
     // кадре, и roving-цели; раскладка прошлого кадра. Раскрытие кадра — им, а
     // не `RadialState::open`.
     let wheel = opts.kind == ViewKind::Wheel;
-    let wd = arrange::wheel::WheelDims::new(vs.k);
+    let wd = arrange::wheel::WheelDims::of(vs.k, opts.wheel);
     // Жест колеса (R-W7): начало (кадр открытия popup с зажатой кнопкой или
     // нажатие на своём секторе/плитке/центре и тяга), шаг, отмены.
     let mut gstep: Option<GestureStep> = None;
@@ -1209,6 +1216,7 @@ pub(crate) fn panel<A: Clone>(
         square,
         class,
         view: opts.kind,
+        wheel: opts.wheel,
         labels: core.labels,
         selection: core.selection,
         enabled,

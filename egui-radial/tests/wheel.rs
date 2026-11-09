@@ -165,6 +165,12 @@ struct Cfg {
     focus_loss: FocusLoss,
     /// Подложка колеса (`Wheel::plate`).
     plate: bool,
+    /// HUD: перенос центра (`movable`) и магнит к якорям рамки (`Pinning::snap`).
+    movable: bool,
+    snap: bool,
+    /// Пропорции колеса (`None` — билдер не вызывается).
+    hub_radius: Option<f32>,
+    tile_depth: Option<f32>,
 }
 
 impl Default for Cfg {
@@ -188,6 +194,10 @@ impl Default for Cfg {
             screen: SCREEN,
             focus_loss: FocusLoss::KeepOpen,
             plate: true,
+            movable: false,
+            snap: false,
+            hub_radius: None,
+            tile_depth: None,
         }
     }
 }
@@ -299,7 +309,14 @@ impl Scene {
         };
         let ctx = ui.ctx().clone();
         let filter = self.filter.borrow().clone();
-        let w = Wheel::new("wheel")
+        let mut w = Wheel::new("wheel");
+        if let Some(h) = cfg.hub_radius {
+            w = w.hub_radius(h);
+        }
+        if let Some(t) = cfg.tile_depth {
+            w = w.tile_depth(t);
+        }
+        let w = w
             .style(style())
             .size(cfg.size)
             .labels(cfg.labels)
@@ -320,7 +337,15 @@ impl Scene {
                     );
                     ctx.set_transform_layer(egui::LayerId::new(egui::Order::Foreground, hud), t);
                 }
-                w.anchor(cfg.at).show_hud(&ctx, hud, &r, st)
+                let pinning = if cfg.snap {
+                    egui_radial::Pinning::snap()
+                } else {
+                    egui_radial::Pinning::Off
+                };
+                w.anchor(cfg.at)
+                    .movable(cfg.movable)
+                    .pinning(pinning)
+                    .show_hud(&ctx, hud, &r, st)
             }
             Mode::In => {
                 let rect = Rect::from_center_size(cfg.at, Vec2::splat(480.0));
@@ -2785,4 +2810,368 @@ fn wheel_resize_does_not_grow_glyph_atlas() {
     let after = fill(&rig);
     eprintln!("атлас: после прогрева {warm:.4}, после 1000 шагов {after:.4}");
     assert!(after - warm < 0.01, "атлас вырос: {warm:.4} → {after:.4}");
+}
+
+// ---------------------------------------------------------------------------
+// HUD-колесо: сворачивание, перенос, закрепление (как у орбиты)
+// ---------------------------------------------------------------------------
+
+/// HUD-колесо сворачивается и разворачивается коротким нажатием центра, как
+/// орбита: `Collapsed(true)`, свёрнутое не принимает ввод секторов (клик по
+/// месту сектора уходит миру), второе нажатие — `Collapsed(false)`.
+#[test]
+fn hud_wheel_hub_click_collapses_and_expands() {
+    let s = Scene::new(Cfg {
+        mode: Mode::Hud,
+        ..Cfg::default()
+    });
+    s.settle();
+    let evs = s.click(C);
+    assert!(evs.contains(&RadialEvent::Collapsed(true)), "{evs:?}");
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+    assert!(s.state.borrow().collapsed);
+    s.settle();
+    let evs = s.click(sector_at(C, 4));
+    assert!(actions(&evs).is_empty(), "свёрнутое: сектора нет, {evs:?}");
+    assert!(
+        s.seen.borrow().canvas_clicked,
+        "клик по месту сектора — миру"
+    );
+    let evs = s.click(C);
+    assert!(evs.contains(&RadialEvent::Collapsed(false)), "{evs:?}");
+    assert!(!s.state.borrow().collapsed);
+}
+
+/// Тяга центра HUD-колеса левой кнопкой по `steps` кадрам до `to`; события.
+fn drag_hub(s: &Scene, from: Pos2, to: Pos2, steps: usize) -> Vec<RadialEvent<u32>> {
+    s.mv(from);
+    s.mv(from);
+    s.take();
+    s.frame(ev::press(from, M));
+    for i in 1..=steps {
+        s.mv(from + (to - from) * (i as f32 / steps as f32));
+    }
+    s.frame(ev::release(to, M));
+    s.frame(vec![]);
+    s.take()
+}
+
+/// `movable(true)`: тяга, начатая на центре HUD-колеса, переносит колесо
+/// (`Moved`, `RadialState::placement`), а не запускает жест: ни действия, ни
+/// раскрытия сектора под указателем по пути, мир не тянется.
+#[test]
+fn hud_wheel_movable_drag_moves_without_gesture() {
+    let s = Scene::new(Cfg {
+        mode: Mode::Hud,
+        movable: true,
+        ..Cfg::default()
+    });
+    s.settle();
+    let to = C + vec2(-120.0, 40.0);
+    let evs = drag_hub(&s, C, to, 8);
+    assert!(
+        evs.iter().any(|e| matches!(e, RadialEvent::Moved(_))),
+        "{evs:?}"
+    );
+    assert!(actions(&evs).is_empty(), "тяга — не жест: {evs:?}");
+    assert!(
+        !evs.iter().any(|e| matches!(e, RadialEvent::Collapsed(_))),
+        "{evs:?}"
+    );
+    assert!(s.state.borrow().placement.is_some());
+    assert!(!s.seen.borrow().canvas_dragged, "мир не тянется");
+    // Колесо теперь с центром в `to`: клик по его сектору 4 — действие 4.
+    s.settle();
+    let evs = s.click(sector_at(to, 4));
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+}
+
+/// Без `movable` тяга центра — по-прежнему жест колеса (контроль: перенос
+/// включается только билдером).
+#[test]
+fn hud_wheel_not_movable_drag_is_gesture() {
+    let s = Scene::new(Cfg {
+        mode: Mode::Hud,
+        ..Cfg::default()
+    });
+    s.settle();
+    let evs = drag_hub(&s, C, sector_at(C, 4), 6);
+    assert!(
+        !evs.iter().any(|e| matches!(e, RadialEvent::Moved(_))),
+        "{evs:?}"
+    );
+    assert_eq!(actions(&evs), [4], "{evs:?}");
+}
+
+/// `Pinning::snap()`: тяга центра к углу рамки — `Pinned(TopLeft)` и
+/// `Placement::Pinned`.
+#[test]
+fn hud_wheel_snaps_to_anchor() {
+    let s = Scene::new(Cfg {
+        mode: Mode::Hud,
+        movable: true,
+        snap: true,
+        ..Cfg::default()
+    });
+    s.settle();
+    let evs = drag_hub(&s, C, pos2(150.0, 150.0), 10);
+    assert!(
+        evs.contains(&RadialEvent::Pinned(egui_radial::Anchor::TopLeft)),
+        "{evs:?}"
+    );
+    assert!(matches!(
+        s.state.borrow().placement,
+        Some(egui_radial::Placement::Pinned {
+            anchor: egui_radial::Anchor::TopLeft,
+            ..
+        })
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// Пропорции колеса: `Wheel::hub_radius`, `Wheel::tile_depth` (R-W12)
+// ---------------------------------------------------------------------------
+
+/// Видимый (не текстовый) треугольник кадра накрывает точку `p`.
+fn covered(out: &FrameOutput, p: Pos2) -> bool {
+    meshes(out).iter().any(|m| {
+        m.indices.chunks(3).any(|t| {
+            let v = [0, 1, 2].map(|i| m.vertices[t[i] as usize]);
+            v.iter().all(|x| x.color.a() > 0) && tri_has(&v.map(|x| x.pos), p)
+        })
+    })
+}
+
+/// Сцена HUD-колеса с пропорциями `hub`, `tile` (без подложки — зазоры
+/// прозрачны и видны в мешах).
+fn geom_scene(hub: Option<f32>, tile: Option<f32>) -> Scene {
+    let s = Scene::new(Cfg {
+        mode: Mode::Hud,
+        plate: false,
+        hub_radius: hub,
+        tile_depth: tile,
+        ..Cfg::default()
+    });
+    s.settle();
+    s
+}
+
+/// Ожидаемые хорды (pt при `k = 1`) по приведённым пропорциям: апофема
+/// центра, внутренняя и внешняя хорды секторов, хорды плиток.
+fn chords(hub: f32, tile: f32) -> (f32, f32, f32, f32, f32) {
+    let r1 = K1 - 4.0 - tile;
+    (hub, hub + 4.0, r1, r1 + 4.0, K1)
+}
+
+/// Центр и сектора идут за `hub_radius`, плитки — за `tile_depth`: то, что
+/// нарисовано, и то, что нажимается, совпадают по каждой хорде (центр — до
+/// своей апофемы, зазор 4 pt прозрачен, сектор — от `R0` до `R1`, плитки — от
+/// `R1 + 4` до `K1 = 178`). Нажатие у внутреннего края сектора — действие
+/// сектора, у края центра — свёртка HUD. Набор: умолчание, крупный и
+/// наименьший центр, глубокие и мелкие плитки.
+#[test]
+fn wheel_proportions_drawn_equals_hit() {
+    for (hub, tile) in [
+        (54.0, 42.0),
+        (72.0, 42.0),
+        (40.0, 30.0),
+        (46.0, 70.0),
+        (60.0, 56.0),
+    ] {
+        let (a, r0, r1, k0, k1) = chords(hub, tile);
+        let case = format!("центр {hub}, плитки {tile}");
+        let s = geom_scene(Some(hub), Some(tile));
+        // Ось сектора 4 (вниз): у него детей нет.
+        let at = |r: f32| C + u(axis(4)) * r;
+        let out = s.frame(vec![]);
+        assert!(covered(&out, at(a - 2.0)), "{case}: центр до апофемы");
+        assert!(!covered(&out, at(a + 2.0)), "{case}: зазор центр — сектор");
+        assert!(covered(&out, at(r0 + 2.0)), "{case}: сектор от R0");
+        assert!(covered(&out, at(r1 - 2.0)), "{case}: сектор до R1");
+        assert!(!covered(&out, at(r1 + 2.0)), "{case}: за R1 пусто");
+        // Плитки сектора 2 (вправо, три ребёнка): наведение сектора, затем
+        // середина полосы — средняя плитка.
+        s.hover(sector_at_r(C, 2, r0, r1));
+        let out = s.hover(sector_at_r(C, 2, r0, r1));
+        let tile_at = |r: f32| C + u(axis(2)) * r;
+        assert!(covered(&out, tile_at(k0 + 2.0)), "{case}: плитка от K0");
+        assert!(covered(&out, tile_at(k1 - 2.0)), "{case}: плитка до K1");
+        assert!(
+            !covered(&out, tile_at(r1 + 2.0)),
+            "{case}: зазор сектор — плитка"
+        );
+        s.take();
+        let evs = s.click(tile_at(0.5 * (k0 + k1)));
+        assert_eq!(actions(&evs), [101], "{case}: средняя плитка, {evs:?}");
+        let evs = s.click(at(r0 + 2.0));
+        assert_eq!(actions(&evs), [4], "{case}: край сектора, {evs:?}");
+        let evs = s.click(at(a - 2.0));
+        assert!(
+            evs.contains(&RadialEvent::Collapsed(true)),
+            "{case}: край центра — центр, {evs:?}"
+        );
+    }
+}
+
+/// Середина сектора `k` с хордами `r0`, `r1`.
+fn sector_at_r(c: Pos2, k: usize, r0: f32, r1: f32) -> Pos2 {
+    c + u(axis(k)) * (0.5 * (r0 + r1))
+}
+
+/// Крупный центр забирает точку, которая при умолчании — сектор: нажатие на
+/// апофеме 66 при `hub_radius(72)` сворачивает HUD, при умолчании — действие
+/// сектора 0 (контроль). Глубокие плитки забирают точку внешней части
+/// сектора: при `tile_depth(70)` нажатие на 120 у раскрытого сектора 2 —
+/// ребёнок, при умолчании — сам сектор.
+#[test]
+fn wheel_proportions_move_targets() {
+    let p = C + u(axis(0)) * 66.0;
+    let s = geom_scene(None, None);
+    assert_eq!(actions(&s.click(p)), [0], "умолчание: сектор");
+    let s = geom_scene(Some(72.0), None);
+    let evs = s.click(p);
+    assert!(evs.contains(&RadialEvent::Collapsed(true)), "{evs:?}");
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+
+    let q = C + u(axis(2)) * 120.0;
+    for (tile, want) in [(None, 2), (Some(70.0), 101)] {
+        let s = geom_scene(None, tile);
+        s.hover(sector_at(C, 2));
+        s.take();
+        assert_eq!(actions(&s.click(q)), [want], "плитки {tile:?}");
+    }
+}
+
+/// Жест идёт за пропорциями (выбор по углу и апофеме, `wheel_pick`): смах
+/// от апофемы 66 сектора 2 до апофемы 128 (смещение 62 — больше порога 50)
+/// и отпускание при `tile_depth(70)` (плитки от 108) — средний ребёнок; при
+/// умолчании (плитки от 136) точка ещё сектор с детьми — отпускание на
+/// родителе ничего не выбирает (R-W7).
+#[test]
+fn wheel_proportions_gesture_follows_tiles() {
+    let to = C + u(axis(2)) * 128.0;
+    for (tile, want) in [(None, vec![]), (Some(70.0), vec![101])] {
+        let s = geom_scene(None, tile);
+        let from = C + u(axis(2)) * 66.0;
+        let evs = drag_hub(&s, from, to, 6);
+        assert_eq!(actions(&evs), want, "плитки {tile:?}: {evs:?}");
+    }
+}
+
+/// Мусор и края: `NaN`, `±∞`, отрицательные, ноль и огромные значения в
+/// обоих билдерах, во всех размещениях и размерах — без паники, без не
+/// конечных вершин, нарисованное — в окне; сектор не мельче наименьшего
+/// (центр уступает плиткам).
+#[test]
+fn wheel_proportions_hostile_values() {
+    let junk = [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -5.0,
+        0.0,
+        1.0e9,
+        40.0,
+        82.0,
+    ];
+    for &hub in &junk {
+        for &tile in &junk {
+            for mode in [Mode::Popup, Mode::Hud, Mode::In] {
+                for size in [Size::Fixed(480.0), Size::Fixed(150.0), Size::Fixed(20.0)] {
+                    let s = Scene::new(Cfg {
+                        mode,
+                        size,
+                        hub_radius: Some(hub),
+                        tile_depth: Some(tile),
+                        at: pos2(60.0, 60.0),
+                        ..Cfg::default()
+                    });
+                    s.open.set(true);
+                    s.settle();
+                    s.hover(pos2(60.0, 60.0) + u(axis(2)) * 60.0);
+                    let out = s.frame(vec![]);
+                    // `show_in` — в своём прямоугольнике (он сам за краем окна),
+                    // popup и HUD — в окне.
+                    let screen = match mode {
+                        Mode::In => Rect::from_center_size(pos2(60.0, 60.0), Vec2::splat(480.0)),
+                        _ => Rect::from_min_size(Pos2::ZERO, SCREEN),
+                    }
+                    .expand(0.5);
+                    for m in meshes(&out) {
+                        for v in &m.vertices {
+                            assert!(
+                                v.pos.is_finite() && screen.contains(v.pos),
+                                "центр {hub}, плитки {tile}, {size:?}: вершина {:?}",
+                                v.pos
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// HUD-колесо с крупным центром: свёрнутое занимает центр по
+/// `hub_radius` (`used_rect` — его квадрат 2·a), узел AccessKit центра — тех
+/// же размеров; разворот — обратно квадрат колеса.
+#[test]
+fn wheel_hud_collapsed_footprint_follows_hub_radius() {
+    use egui::accesskit::Role;
+    let rig = Rig::new(SCREEN).with_accesskit().warmed_up();
+    let state = RefCell::new(RadialState::default());
+    let r = model(None);
+    let hub = 70.0;
+    let used = Cell::new(Rect::NOTHING);
+    let draw = |ui: &mut Ui| {
+        let out = Wheel::new("w")
+            .style(style())
+            .size(Size::Fixed(480.0))
+            .hub_radius(hub)
+            .animate(false)
+            .anchor(C)
+            .show_hud(
+                ui.ctx(),
+                Id::unique("geom-hud"),
+                &r,
+                &mut state.borrow_mut(),
+            );
+        used.set(out.used_rect);
+    };
+    rig.settle(3, draw);
+    state.borrow_mut().collapsed = true;
+    let out = rig.settle(3, draw);
+    let want = Rect::from_center_size(C, Vec2::splat(2.0 * hub));
+    let got = used.get();
+    assert!(
+        (got.size() - want.size()).length() < 1.0 && (got.center() - C).length() < 1.0,
+        "свёрнутое занимает центр: {got:?}, ждали {want:?}"
+    );
+    let update = out.accesskit_update().expect("AccessKit включён");
+    let found = update.nodes.iter().any(|(_, n)| {
+        n.role() == Role::Button
+            && n.bounds().is_some_and(|b| {
+                ((b.x1 - b.x0) as f32 - 2.0 * hub).abs() < 1.5
+                    && ((b.y1 - b.y0) as f32 - 2.0 * hub).abs() < 1.5
+            })
+    });
+    assert!(found, "узел AccessKit центра — по hub_radius");
+}
+
+/// Простой: колесо с любыми пропорциями в покое кадров не просит.
+#[test]
+fn wheel_proportions_idle_no_repaint() {
+    for (hub, tile) in [(40.0, 30.0), (80.0, 42.0), (40.0, 82.0)] {
+        let s = geom_scene(Some(hub), Some(tile));
+        s.hover(sector_at(C, 2));
+        for _ in 0..4 {
+            s.frame(vec![]);
+        }
+        let out = s.frame(vec![]);
+        assert!(
+            out.repaint_delay() > std::time::Duration::from_secs(60),
+            "центр {hub}, плитки {tile}: {:?}",
+            out.repaint_delay()
+        );
+    }
 }

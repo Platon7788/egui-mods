@@ -33,7 +33,7 @@
 use std::f32::consts::PI;
 
 use egui::{Align2, Pos2, Rect, Vec2, vec2};
-use egui_mods_core::sanitize::positive_or;
+use egui_mods_core::sanitize::{finite_or, positive_or};
 use smallvec::SmallVec;
 
 use crate::geom;
@@ -572,6 +572,9 @@ pub struct Params<'s> {
     pub(crate) children: ChildrenStyle,
     /// Подложка колеса (`Wheel::plate`; остальные виды не читают).
     pub(crate) plate: bool,
+    /// Пропорции колеса (`Wheel::hub_radius`, `Wheel::tile_depth`;
+    /// остальные виды не читают).
+    pub(crate) wheel: wheel::WheelGeom,
     /// Число мест раскладки (элементов кадра; ставит `Engine::relayout`):
     /// подложка, дети и карточка веера зависят от числа ячеек, а
     /// [`Arrangement::backdrop`] и [`Arrangement::children`] его не получают.
@@ -614,6 +617,7 @@ impl<'s> Params<'s> {
             quadrant: Quadrant::default(),
             children: ChildrenStyle::default(),
             plate: true,
+            wheel: wheel::WheelGeom::default(),
             count: 0,
         }
     }
@@ -1173,17 +1177,29 @@ impl Arrangement for OrbitArrangement {
         }
     }
 
+    /// Хаб — круг `hub_size`, но не дальше [`HUB_RING_GAP`] от кольца узлов
+    /// (`ring_radius − node_size/2`): крупный `hub_size` не накрывает узлы ни
+    /// формой, ни попаданием, бейдж хаба на диагонали не ложится на узел.
+    /// Цель попадания (`MIN_TARGET`) важнее зазора.
     fn decor(&self, p: &Params<'_>) -> Decor {
+        let st = p.style;
+        let gap = HUB_RING_GAP * positive_or(p.diameter, BASE_DIAMETER) / BASE_DIAMETER;
+        let room = st.ring_radius - st.node_size * 0.5 - gap;
+        let r = (st.hub_size * 0.5).min(room).max(MIN_TARGET * 0.5);
         Decor {
             hub: Shape::Circle {
                 c: p.center,
-                r: p.style.hub_size * 0.5,
+                r: finite_or(r, MIN_TARGET * 0.5),
             },
             kind: HubKind::Button,
             card: None,
         }
     }
 }
+
+/// Наименьший зазор между хабом орбиты и кольцом узлов, pt при 480: место
+/// бейджа хаба (он стоит на диагонали круга и выступает наружу).
+const HUB_RING_GAP: f32 = 10.0;
 
 /// Тестовая раскладка: соты на кольце `ring(2)` (12 мест и 12 позиций), хаб
 /// — шестигранник `1.75·S` (кнопка или невидимая остановка Tab). Проверяет,
@@ -1314,6 +1330,7 @@ mod tests {
             quadrant: Quadrant::default(),
             children: ChildrenStyle::default(),
             plate: true,
+            wheel: crate::arrange::wheel::WheelGeom::default(),
             count: 0,
         }
     }

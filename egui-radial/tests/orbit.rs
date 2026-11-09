@@ -1365,3 +1365,53 @@ fn scrolled_back_panel_matches_always_visible() {
     assert_eq!(n_h, n_v, "фигуры после возврата");
     assert!(texts_h.iter().any(|t| t == "Дитя А"), "{texts_h:?}");
 }
+
+/// Хаб орбиты растёт по `hub_size`, но не заходит на кольцо узлов: при
+/// `hub_size` 400 круг хаба кончается за 10 pt до узлов (радиус
+/// 124 − 25 − 10 = 89; бейдж хаба на диагонали не ложится на узел), нажатие
+/// у внутреннего края узла — действие узла, у края хаба — свёртка; малый
+/// `hub_size` — не меньше цели попадания 28. Умолчание (60) и средние
+/// значения — как заданы.
+#[test]
+fn hub_size_grows_up_to_ring_and_never_covers_nodes() {
+    for (hub_size, want_r) in [(60.0, 30.0), (120.0, 60.0), (400.0, 89.0), (1.0, 14.0)] {
+        let rig = rig();
+        let mut cfg = Cfg {
+            animate: false,
+            hub: Hub::new().badge(Badge::Count(7)).progress(0.5),
+            ..Cfg::default()
+        };
+        cfg.style.hub_size = hub_size;
+        let r = actions(8);
+        let st = RefCell::new(RadialState::default());
+        let ev = RefCell::new(Vec::new());
+        let mut draw = |ui: &mut Ui| {
+            let out = show(ui, &cfg, &r, &mut st.borrow_mut());
+            ev.borrow_mut().extend(out.events);
+        };
+        let out = rig.settle(3, &mut draw);
+        let hub = circles(&out)
+            .into_iter()
+            .any(|c| (c.center - C).length() < 0.01 && (c.radius - (want_r - 1.5)).abs() < 0.05);
+        assert!(hub, "hub_size {hub_size}: круг хаба радиуса {want_r}");
+        let mut click = |p: Pos2| {
+            ev.borrow_mut().clear();
+            rig.frame(vec![Event::PointerMoved(p)], &mut draw);
+            rig.frame(ev::click(p, M), &mut draw);
+            rig.frame(vec![], &mut draw);
+            std::mem::take(&mut *ev.borrow_mut())
+        };
+        let inner = C + (node(1, 8) - C).normalized() * (RING - 23.0);
+        let evs = click(inner);
+        assert!(
+            evs.contains(&egui_radial::RadialEvent::Action(1)),
+            "hub_size {hub_size}: край узла — узел, {evs:?}"
+        );
+        let edge = C + vec2(0.0, want_r - 2.0);
+        let evs = click(edge);
+        assert!(
+            evs.contains(&egui_radial::RadialEvent::Collapsed(true)),
+            "hub_size {hub_size}: край хаба — хаб, {evs:?}"
+        );
+    }
+}

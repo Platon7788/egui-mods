@@ -995,6 +995,7 @@ mod tests {
             quadrant: crate::arrange::Quadrant::default(),
             children: crate::arrange::ChildrenStyle::default(),
             plate: true,
+            wheel: crate::arrange::wheel::WheelGeom::default(),
             count: 0,
         };
         let (r, mut st, mut events) = (radial(), RadialState::default(), Vec::new());

@@ -122,6 +122,8 @@ pub struct Model {
     pub dark_mode: bool,
     pub sound: bool,
     pub zoom_step: f32,
+    /// Узел «Отладка» орбиты скрыт (`Node::visible(false)`).
+    pub debug_hidden: bool,
     // Автобой.
     pub battle_on: bool,
     pub mode: Mode,
@@ -155,6 +157,7 @@ impl Model {
             dark_mode: true,
             sound: false,
             zoom_step: 1.0,
+            debug_hidden: false,
             battle_on: false,
             mode: Mode::Attack,
             auto_heal: true,
@@ -270,6 +273,7 @@ impl Model {
                     .id("debug")
                     .glyph(glyph(ICON_BUG_REPORT))
                     .enabled(false)
+                    .visible(!self.debug_hidden)
                     .hint("Нет процесса"),
             )
             .node(

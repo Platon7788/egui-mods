@@ -73,11 +73,13 @@ enum PopupKind {
     Wheel,
 }
 
-/// Общие билдеры группы «дополнительно» (фокус, включённость, память) —
-/// одинаково для всех видов, кроме палитры.
+/// Общие билдеры группы «дополнительно» (фокус, включённость, память,
+/// закрытие чипов нажатием вне) — одинаково для всех видов, кроме палитры.
 macro_rules! extras {
     ($view:expr, $app:expr) => {{
-        let mut v = $view.enabled($app.panels_enabled);
+        let mut v = $view
+            .enabled($app.panels_enabled)
+            .close_chips_on_click_outside($app.close_chips);
         if let Some(f) = $app.focus {
             v = v.focus(f);
         }
@@ -104,6 +106,72 @@ macro_rules! hud_extras {
         }
         v
     }};
+}
+
+/// Пропорции колеса по умолчанию, pt при масштабе 1 (`Wheel::hub_radius`,
+/// `Wheel::tile_depth`).
+const WHEEL_HUB: f32 = 54.0;
+const WHEEL_TILE: f32 = 42.0;
+
+/// Действующие пропорции колеса: то же приведение, что у крейта (плитки в
+/// `30..=82`, затем центр в `40..=R1 − 52`, `R1 = 174 − плитки`) — для
+/// подписи на пульте.
+fn wheel_effective(hub: f32, tile: f32) -> (f32, f32) {
+    let tile = tile.clamp(30.0, 82.0);
+    let hub = hub.clamp(40.0, 174.0 - tile - 52.0);
+    (hub, tile)
+}
+
+/// Действующий диаметр хаба орбиты (pt при 480): не меньше 28 и не больше
+/// кольца узлов без зазора 10 pt.
+fn orbit_hub_effective(st: &RadialStyle) -> f32 {
+    let room = st.ring_radius - st.node_size.max(28.0) * 0.5 - 10.0;
+    (st.hub_size * 0.5).min(room).max(14.0) * 2.0
+}
+
+/// Метрики стиля, которые правит пульт «Размеры»: при смене темы они
+/// переходят в новый стиль (тема даёт только цвета).
+fn copy_metrics(from: &RadialStyle, to: &mut RadialStyle) {
+    to.node_size = from.node_size;
+    to.ring_radius = from.ring_radius;
+    to.hex_size = from.hex_size;
+    to.hub_size = from.hub_size;
+    to.chip_w = from.chip_w;
+    to.chip_h = from.chip_h;
+    to.chip_radius = from.chip_radius;
+    to.chip_spread_deg = from.chip_spread_deg;
+    to.icon_size = from.icon_size;
+    to.anim_secs = from.anim_secs;
+    to.stagger_ms = from.stagger_ms;
+    to.track_opacity = from.track_opacity;
+}
+
+/// Какие виды показывает текущая вкладка (строки «Размеров», которые они
+/// не читают, — серые).
+#[derive(Clone, Copy, Default)]
+struct Shown {
+    orbit: bool,
+    hex: bool,
+    fan: bool,
+    wheel: bool,
+}
+
+/// Строка «Размеров»: подпись, ползунок (серый, если вкладка его не читает),
+/// подсказка.
+fn size_row(
+    ui: &mut Ui,
+    on: bool,
+    name: &str,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f64,
+    hint: &str,
+) {
+    ui.label(name);
+    ui.add_enabled(on, egui::Slider::new(v, range).step_by(step))
+        .on_hover_text(hint)
+        .on_disabled_hover_text(format!("{hint}\n\nТекущая вкладка этот размер не читает."));
+    ui.end_row();
 }
 
 /// Подписи кнопок мыши.
@@ -262,6 +330,13 @@ pub struct App {
     wheel_focus_loss: FocusLoss,
     /// Подложка колеса (`RADIAL_DEMO_WHEEL_PLATE=0` — без неё).
     wheel_plate: bool,
+    /// Пропорции колеса (`Wheel::hub_radius`, `Wheel::tile_depth`), pt при
+    /// масштабе 1: `RADIAL_DEMO_WHEEL_HUB`, `RADIAL_DEMO_WHEEL_TILE`.
+    wheel_hub: f32,
+    wheel_tile: f32,
+    /// Колесо вкладки «Колесо» закреплено на экране: тот же `RadialState`
+    /// показывается HUD-ом вместо popup (`RADIAL_DEMO_WHEEL_PIN=1`).
+    wheel_pinned: bool,
     wheel_class: Class,
     /// Что над радаром: автобой, веер (`RADIAL_DEMO_FAN_HUD=1`) или колесо
     /// (`RADIAL_DEMO_WHEEL_HUD=1`: всегда открыто, режим «щелчком»).
@@ -269,12 +344,13 @@ pub struct App {
     wheel_hud_state: RadialState,
     /// HUD автобоя видом «орбита из сот» (`RADIAL_DEMO_HUD_HEX=1`).
     hud_hex: bool,
-    /// HUD веера и колеса: состояние, перенос хаба (`RADIAL_DEMO_FAN_MOVE=0` —
-    /// выкл), закрепление (`RADIAL_DEMO_FAN_PIN=off|nine|corners|grid`), хаб
-    /// веера в начале (`RADIAL_DEMO_FAN_AT=x,y` от левого верхнего угла радара).
+    /// HUD веера: состояние, хаб в начале (`RADIAL_DEMO_FAN_AT=x,y` от
+    /// левого верхнего угла радара). Перенос хаба (`RADIAL_DEMO_FAN_MOVE=0` —
+    /// выкл) и закрепление (`RADIAL_DEMO_FAN_PIN=off|nine|corners|grid`) —
+    /// общие у всех HUD над радаром и закреплённого колеса.
     fan_hud_state: RadialState,
-    fan_hud_movable: bool,
-    fan_hud_pin: PinMode,
+    hud_movable: bool,
+    hud_pin: PinMode,
     fan_hud_at: Vec2,
     /// Палитра у указателя — орбита, веер (`RADIAL_DEMO_POPUP_FAN=1`) или
     /// колесо (`RADIAL_DEMO_POPUP_WHEEL=1`); точка открытия без указателя —
@@ -293,6 +369,17 @@ pub struct App {
     short_memory: bool,
     want_focus: bool,
     tab_instance: Option<Id>,
+    /// Popup: закрытие нажатием вне и выбором действия; чипы — нажатием вне
+    /// (`close_on_click_outside`, `close_on_action`,
+    /// `close_chips_on_click_outside`).
+    close_outside: bool,
+    close_action: bool,
+    close_chips: bool,
+    /// Поднять HUD быстрых действий над автобоем в следующем кадре
+    /// (`RadialOutput::bring_to_front`).
+    raise_quick: bool,
+    /// Первое совпадение фильтра у орбиты (`RadialOutput::first_match`).
+    nav_first: Option<RadialId>,
     /// Вид док-панели (`RADIAL_DEMO_DOCK_VIEW=orbit|hexorbit|hexfield`).
     dock_view: DockView,
     /// Вкладка-родитель: активная внутренняя вкладка, состояния и `Id`
@@ -564,6 +651,9 @@ impl App {
                 _ => FocusLoss::KeepOpen,
             },
             wheel_plate: env("RADIAL_DEMO_WHEEL_PLATE").as_deref() != Some("0"),
+            wheel_hub: num("RADIAL_DEMO_WHEEL_HUB", WHEEL_HUB),
+            wheel_tile: num("RADIAL_DEMO_WHEEL_TILE", WHEEL_TILE),
+            wheel_pinned: flag("RADIAL_DEMO_WHEEL_PIN"),
             wheel_class: Class::Full,
             hud_kind: if flag("RADIAL_DEMO_WHEEL_HUD")
                 || perf.as_ref().is_some_and(Perf::wants_wheel_hud)
@@ -588,8 +678,8 @@ impl App {
             field_class: Class::Full,
             hud_hex: flag("RADIAL_DEMO_HUD_HEX"),
             fan_hud_state: RadialState::default(),
-            fan_hud_movable: env("RADIAL_DEMO_FAN_MOVE").as_deref() != Some("0"),
-            fan_hud_pin: match env("RADIAL_DEMO_FAN_PIN").as_deref() {
+            hud_movable: env("RADIAL_DEMO_FAN_MOVE").as_deref() != Some("0"),
+            hud_pin: match env("RADIAL_DEMO_FAN_PIN").as_deref() {
                 // Замер тяги хаба: отпускание не прижимает хаб к якорю, он
                 // возвращается туда же, откуда начался цикл.
                 _ if perf.as_ref().is_some_and(Perf::wants_fan_hud) => PinMode::Off,
@@ -615,6 +705,11 @@ impl App {
             short_memory: false,
             want_focus: false,
             tab_instance: None,
+            close_outside: true,
+            close_action: true,
+            close_chips: true,
+            raise_quick: false,
+            nav_first: None,
             dock_view: match env("RADIAL_DEMO_DOCK_VIEW").as_deref() {
                 Some("hexorbit") => DockView::HexOrbit,
                 Some("hexfield") => DockView::HexField,
@@ -662,9 +757,11 @@ impl App {
         // Переключатель «Тёмная» в «Настройках» орбиты показывает тему.
         self.model.dark_mode = pack.palette.is_dark;
         pack.apply(ctx);
-        let track = self.style.track_opacity;
-        self.style = egui_theme_kit::widgets::radial_theme(&pack.palette);
-        self.style.track_opacity = track;
+        let old = std::mem::replace(
+            &mut self.style,
+            egui_theme_kit::widgets::radial_theme(&pack.palette),
+        );
+        copy_metrics(&old, &mut self.style);
     }
 
     /// Стиль панелей кадра: мост темы + ползунок `fill_opacity`.
@@ -927,6 +1024,274 @@ impl App {
         self.wheel_hud_state.placement = None;
     }
 
+    /// Какие виды показывает текущая вкладка.
+    fn shown(&self) -> Shown {
+        let mut v = Shown::default();
+        match self.tab {
+            Tab::Orbit | Tab::Host => v.orbit = true,
+            Tab::HexOrbit | Tab::HexField => v.hex = true,
+            Tab::Fan => v.fan = true,
+            Tab::Wheel => v.wheel = true,
+            Tab::Hud => match self.hud_kind {
+                HudKind::Battle => {
+                    v.orbit = true;
+                    v.hex = self.hud_hex;
+                }
+                HudKind::Fan => v.fan = true,
+                HudKind::Wheel => v.wheel = true,
+            },
+            Tab::Popup => match self.popup_kind {
+                PopupKind::Orbit => v.orbit = true,
+                PopupKind::Fan => v.fan = true,
+                PopupKind::Wheel => v.wheel = true,
+            },
+            Tab::Dock => match self.dock_view {
+                DockView::Orbit => v.orbit = true,
+                DockView::HexOrbit | DockView::HexField => v.hex = true,
+                DockView::Fan => v.fan = true,
+                DockView::Wheel => v.wheel = true,
+            },
+            // У сцены «Вкладки» — свои панели и стиль.
+            Tab::Tabs => {}
+        }
+        v
+    }
+
+    /// Состояние панели текущей вкладки, которую можно свернуть (`None` —
+    /// поле сот, палитра, popup-колесо, сцена «Вкладки»).
+    fn current_state(&mut self) -> Option<&mut RadialState> {
+        Some(match self.tab {
+            Tab::Orbit => &mut self.nav_state,
+            Tab::HexOrbit => &mut self.hex_state,
+            Tab::Fan => &mut self.fan_state,
+            Tab::Wheel if self.wheel_pinned => &mut self.wheel_state,
+            Tab::Hud => match self.hud_kind {
+                HudKind::Battle => &mut self.battle_state,
+                HudKind::Fan => &mut self.fan_hud_state,
+                HudKind::Wheel => &mut self.wheel_hud_state,
+            },
+            Tab::Dock if self.dock_view != DockView::HexField => &mut self.dock_state,
+            Tab::Host => &mut self.tab_states[self.inner_tab],
+            _ => return None,
+        })
+    }
+
+    /// Группа «Размеры и состояние»: метрики стиля, пропорции колеса,
+    /// свёрнутость панели текущей вкладки.
+    fn sizes_ui(&mut self, ui: &mut Ui) {
+        let v = self.shown();
+        let any = v.orbit || v.hex || v.fan || v.wheel;
+        ui.label(
+            RichText::new(
+                "Длины — pt стиля при площади 480 (колесо — при квадрате 364), панель \
+                 масштабирует их вместе с «Размером». Серые строки текущая вкладка не \
+                 читает. Значения держатся между кадрами, в покое кадров не просят.",
+            )
+            .weak()
+            .small(),
+        );
+        let off_hint = match self.tab {
+            Tab::HexField => "Поле сот не сворачивается: у него нет хаба (R9).",
+            Tab::Popup => "Палитра не сворачивается — она закрывается.",
+            Tab::Wheel => {
+                "Popup-колесо не сворачивается: «Закрепить на экране» показывает его \
+                 HUD-ом, а HUD сворачивается."
+            }
+            Tab::Dock => "Поле сот в доке не сворачивается (R9).",
+            _ => "У сцены «Вкладки» — свои панели.",
+        };
+        match self.current_state() {
+            Some(st) => {
+                ui.checkbox(&mut st.collapsed, "панель свёрнута")
+                    .on_hover_text(
+                        "RadialState::collapsed панели текущей вкладки — то же, что короткое \
+                     нажатие хаба (у колеса — центра). Состояние меняет приложение, \
+                     события Collapsed нет.",
+                    );
+            }
+            None => {
+                let mut off = false;
+                ui.add_enabled(false, egui::Checkbox::new(&mut off, "панель свёрнута"))
+                    .on_disabled_hover_text(off_hint);
+            }
+        }
+        let st = &mut self.style;
+        let (wheel_hub, wheel_tile) = (&mut self.wheel_hub, &mut self.wheel_tile);
+        egui::Grid::new("radial-demo.grid-sizes")
+            .num_columns(2)
+            .spacing([10.0, 4.0])
+            .show(ui, |ui| {
+                size_row(
+                    ui,
+                    v.orbit,
+                    "Хаб орбиты",
+                    &mut st.hub_size,
+                    20.0..=240.0,
+                    1.0,
+                    "hub_size: диаметр хаба орбиты. Не меньше 28 (цель попадания) и не \
+                     больше кольца узлов без зазора 10 pt — хаб с бейджем не накрывает \
+                     узлы. Центр сот, веера и колеса — свои (ниже).",
+                );
+                ui.label("");
+                ui.label(
+                    RichText::new(format!("действует: {:.0} pt", orbit_hub_effective(st)))
+                        .weak()
+                        .small(),
+                );
+                ui.end_row();
+                size_row(
+                    ui,
+                    v.orbit,
+                    "Узел орбиты",
+                    &mut st.node_size,
+                    20.0..=90.0,
+                    1.0,
+                    "node_size: диаметр узла орбиты (не меньше 28; много узлов — \
+                     ужимаются по хорде кольца)",
+                );
+                size_row(
+                    ui,
+                    v.orbit,
+                    "Кольцо орбиты",
+                    &mut st.ring_radius,
+                    60.0..=220.0,
+                    1.0,
+                    "ring_radius: радиус кольца узлов орбиты",
+                );
+                size_row(
+                    ui,
+                    v.orbit,
+                    "Дуга чипов",
+                    &mut st.chip_radius,
+                    120.0..=260.0,
+                    1.0,
+                    "chip_radius: радиус дуги, по которой стоят чипы детей орбиты",
+                );
+                size_row(
+                    ui,
+                    v.hex,
+                    "Сота",
+                    &mut st.hex_size,
+                    16.0..=60.0,
+                    1.0,
+                    "hex_size: сторона соты (орбита из сот, поле; сверху ограничена \
+                     диаметром). Центр орбиты из сот — карточка 1,75 соты: растёт вместе с \
+                     сотами, отдельного размера нет (кольцо 1 вокруг — зазор до сот).",
+                );
+                size_row(
+                    ui,
+                    v.orbit || v.hex,
+                    "Ширина чипа",
+                    &mut st.chip_w,
+                    40.0..=160.0,
+                    1.0,
+                    "chip_w: ширина чипа детей орбиты (у сот ширина — по тексту, chip_w — \
+                     запасная)",
+                );
+                size_row(
+                    ui,
+                    v.orbit || v.hex,
+                    "Высота чипа",
+                    &mut st.chip_h,
+                    16.0..=44.0,
+                    1.0,
+                    "chip_h: высота чипа детей орбиты и сот (не ниже 20)",
+                );
+                size_row(
+                    ui,
+                    v.orbit || v.hex,
+                    "Разброс чипов, °",
+                    &mut st.chip_spread_deg,
+                    8.0..=60.0,
+                    1.0,
+                    "chip_spread_deg: угловой шаг чипов по дуге (орбита, соты)",
+                );
+                size_row(
+                    ui,
+                    v.orbit || v.hex,
+                    "Значок",
+                    &mut st.icon_size,
+                    10.0..=22.0,
+                    1.0,
+                    "icon_size: значок узлов, хаба и чипов орбиты и сот (не больше 22); у \
+                     веера и колеса — размеры вида v7",
+                );
+                size_row(
+                    ui,
+                    any,
+                    "Анимация, с",
+                    &mut st.anim_secs,
+                    0.05..=2.0,
+                    0.05,
+                    "anim_secs: длительность раскрытия узла (все виды; «Скорость» делит её)",
+                );
+                size_row(
+                    ui,
+                    any,
+                    "Ступенька, мс",
+                    &mut st.stagger_ms,
+                    0.0..=200.0,
+                    5.0,
+                    "stagger_ms: задержка между соседними узлами при раскрытии (0 — разом)",
+                );
+                size_row(
+                    ui,
+                    v.wheel,
+                    "Центр колеса",
+                    wheel_hub,
+                    30.0..=90.0,
+                    1.0,
+                    "Wheel::hub_radius: апофема центра колеса, pt при квадрате 364 (40 … \
+                     R1 − 52, при плитках по умолчанию — до 80). Габарит колеса не \
+                     меняется: центр растёт за счёт секторов.",
+                );
+                size_row(
+                    ui,
+                    v.wheel,
+                    "Плитки колеса",
+                    wheel_tile,
+                    24.0..=90.0,
+                    1.0,
+                    "Wheel::tile_depth: глубина плиток детей (30 … 82). Внешний край плиток \
+                     постоянен — они растут внутрь за счёт секторов; если сектор стал бы \
+                     мельче 48 pt, уступает центр.",
+                );
+                let (h, t) = wheel_effective(*wheel_hub, *wheel_tile);
+                ui.label("");
+                ui.label(
+                    RichText::new(format!(
+                        "действует: центр {h:.0}, плитки {t:.0}, сектор {:.0} pt",
+                        174.0 - t - (h + 4.0)
+                    ))
+                    .weak()
+                    .small(),
+                );
+                ui.end_row();
+            });
+        if v.fan {
+            ui.label(
+                RichText::new(
+                    "Веер: ячейки, хаб и карточка — утверждённый вид v7, меняется только \
+                     «Размер» (Size).",
+                )
+                .weak()
+                .small(),
+            );
+        }
+        if ui
+            .button("Размеры по умолчанию")
+            .on_hover_text("Метрики стиля темы и пропорции колеса 54 / 42")
+            .clicked()
+        {
+            let d = egui_theme_kit::widgets::radial_theme(&self.pack.palette);
+            let track = self.style.track_opacity;
+            copy_metrics(&d, &mut self.style);
+            self.style.track_opacity = track;
+            self.wheel_hub = WHEEL_HUB;
+            self.wheel_tile = WHEEL_TILE;
+        }
+    }
+
     /// Группа «дополнительно»: билдеры, которых нет на основном пульте.
     fn extras_ui(&mut self, ui: &mut Ui, ctx: &Context) {
         ui.label(
@@ -1068,6 +1433,8 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.panels_enabled, "панели включены")
                 .on_hover_text("enabled(false): панель приглушена и поглощает ввод");
+            ui.checkbox(&mut self.model.debug_hidden, "скрыть «Отладку»")
+                .on_hover_text("Node::visible(false): узел «Отладка» орбиты не показывается и не занимает место");
             ui.checkbox(&mut self.short_memory, "короткая память")
                 .on_hover_text(
                     "memory_ttl(2 прохода, 1 с): скрытая панель забывает память, когда \
@@ -1218,6 +1585,10 @@ impl App {
             ui.checkbox(&mut self.shortcuts, "сочетания F2/F3")
                 .on_hover_text("shortcuts: F2 — «Обзор», F3 — «Карта» орбиты");
         });
+
+        egui::CollapsingHeader::new("Размеры и состояние")
+            .default_open(true)
+            .show(ui, |ui| self.sizes_ui(ui));
 
         egui::CollapsingHeader::new("Соты")
             .default_open(false)
@@ -1383,22 +1754,24 @@ impl App {
                         egui::Checkbox::new(&mut self.hud_hex, "автобой из сот"),
                     )
                     .on_hover_text("Автобой над радаром — HexOrbit вместо Orbit");
-                    ui.add_enabled(
-                        self.hud_kind != HudKind::Battle,
-                        egui::Checkbox::new(&mut self.fan_hud_movable, "перенос"),
-                    )
-                    .on_hover_text("movable: тяга хаба веера / центра колеса");
-                    ui.add_enabled_ui(self.hud_kind != HudKind::Battle, |ui| {
-                        egui::ComboBox::from_id_salt("fan-hud-pin")
-                            .selected_text(self.fan_hud_pin.title())
-                            .show_ui(ui, |ui| {
-                                for m in
-                                    [PinMode::Nine, PinMode::Corners, PinMode::Grid, PinMode::Off]
-                                {
-                                    ui.selectable_value(&mut self.fan_hud_pin, m, m.title());
-                                }
-                            });
-                    });
+                    ui.checkbox(&mut self.hud_movable, "перенос").on_hover_text(
+                        "movable: тяга, начатая на хабе (у колеса — на центре), переносит \
+                         HUD; короткое нажатие по-прежнему сворачивает. Все HUD над \
+                         радаром и закреплённое колесо вкладки «Колесо»",
+                    );
+                    egui::ComboBox::from_id_salt("fan-hud-pin")
+                        .selected_text(self.hud_pin.title())
+                        .show_ui(ui, |ui| {
+                            for m in [PinMode::Nine, PinMode::Corners, PinMode::Grid, PinMode::Off]
+                            {
+                                ui.selectable_value(&mut self.hud_pin, m, m.title());
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "pinning: магнит к якорям рамки (призраки видны во время тяги) \
+                             или сетка; действует вместе с «перенос»",
+                        );
                     ui.checkbox(&mut self.live, "живой радар")
                         .on_hover_text("Мир HUD перерисовывается каждый кадр, как игра");
                 });
@@ -1408,6 +1781,36 @@ impl App {
                     ui.radio_value(&mut self.popup_kind, PopupKind::Fan, "веер");
                     ui.radio_value(&mut self.popup_kind, PopupKind::Wheel, "колесо");
                 });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.close_outside, "popup: закрыть нажатием вне")
+                        .on_hover_text(
+                            "close_on_click_outside: палитра и колесо вкладки «Колесо»; \
+                             выключено — закрывают Esc, центр и выбор",
+                        );
+                    ui.checkbox(&mut self.close_action, "popup: закрыть выбором")
+                        .on_hover_text(
+                            "close_on_action: Action закрывает палитру и колесо; выключено \
+                             — остаются открытыми для серии действий",
+                        );
+                    ui.checkbox(&mut self.close_chips, "чипы: закрыть нажатием вне")
+                        .on_hover_text(
+                            "close_chips_on_click_outside: открытые чипы панелей вкладок и HUD \
+                             закрываются нажатием мимо панели",
+                        );
+                });
+                if ui
+                    .add_enabled(
+                        self.tab == Tab::Hud && self.hud_kind == HudKind::Battle,
+                        egui::Button::new("Поднять «Быстрые» наверх"),
+                    )
+                    .on_hover_text(
+                        "RadialOutput::bring_to_front: HUD быстрых действий — над автобоем \
+                         (перенесите автобой на них, чтобы увидеть порядок)",
+                    )
+                    .clicked()
+                {
+                    self.raise_quick = true;
+                }
             });
 
         egui::CollapsingHeader::new("Дополнительно")
@@ -1553,10 +1956,16 @@ impl App {
             .and_then(|id| radial.find(id))
             .map_or("—", |v| v.data.label());
         let action = self.last_action.map_or("—", Act::name);
+        let first = self
+            .nav_first
+            .and_then(|id| radial.find(id))
+            .map_or("—", |v| v.data.label());
         ui.label(format!(
-            "Выбрано: {selected} · последнее действие: {action} · класс: {:?}",
+            "Выбрано: {selected} · последнее действие: {action} · класс: {:?} · первое \
+             совпадение фильтра: {first}",
             self.nav_class
         ));
+        inline_hint(ui);
         let hub = egui_radial::Hub::new()
             .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
             .badge(egui_radial::Badge::count(self.model.downloads.max(1)))
@@ -1594,6 +2003,7 @@ impl App {
             p.hub = Some((out.used_rect.center(), self.style.ring_radius * d / 480.0));
         }
         self.nav_class = out.class;
+        self.nav_first = out.first_match;
         self.tab_instance = Some(out.instance);
         self.trace_hex("орбита", &radial, &out, Vec2::ZERO);
         self.log_events("орбита", &radial, &out.events);
@@ -1609,6 +2019,7 @@ impl App {
             self.hex_class,
             if self.hex_slots { "вкл" } else { "выкл" }
         ));
+        inline_hint(ui);
         let hub = egui_radial::Hub::new()
             .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
             .badge(egui_radial::Badge::count(self.model.downloads.max(1)))
@@ -1651,6 +2062,15 @@ impl App {
             self.field_class,
             if self.hex_slots { "вкл" } else { "выкл" }
         ));
+        ui.label(
+            RichText::new(
+                "Поле не переносится и не сворачивается (у поля нет хаба, R9): тяга поля \
+                 («тяга поля» в «Сотах») сдвигает соты внутри, место и размер поля задаёт \
+                 приложение (здесь — тело вкладки; в доке — рамка Host::Rect).",
+            )
+            .weak()
+            .small(),
+        );
         let rect = ui.available_rect_before_wrap();
         let hub = egui_radial::Hub::new()
             .glyph(crate::model::glyph(egui_icons::icons::ICON_APPS))
@@ -1716,6 +2136,7 @@ impl App {
             },
             self.model.zoom_step,
         ));
+        inline_hint(ui);
         let avail = ui.available_rect_before_wrap();
         let size = vec2(
             self.fan_area.x.min(avail.width()),
@@ -1789,9 +2210,10 @@ impl App {
         let radial = self.model.wheel(self.wheel_kids, self.showcase);
         let action = self.last_action.map_or("—", Act::name);
         let mut open_center = false;
+        let mut pin_toggle = false;
         ui.horizontal(|ui| {
             if ui
-                .button("Открыть колесо")
+                .add_enabled(!self.wheel_pinned, egui::Button::new("Открыть колесо"))
                 .on_hover_text("В центре мира, режим «щелчком»: наведение и клик, цифры, Esc")
                 .clicked()
             {
@@ -1802,6 +2224,23 @@ impl App {
                 .clicked()
             {
                 self.wheel_open = false;
+            }
+            let pin_text = if self.wheel_pinned {
+                "Открепить"
+            } else {
+                "Закрепить на экране"
+            };
+            if ui
+                .button(pin_text)
+                .on_hover_text(
+                    "Тот же RadialState показывается HUD-ом вместо popup (решение \
+                     приложения, без нового API): центр — свернуть/развернуть, тяга \
+                     центра — перенос («перенос» на пульте), у краёв мира — магнит. \
+                     «Открепить» — снова popup по жесту.",
+                )
+                .clicked()
+            {
+                pin_toggle = true;
             }
             ui.label(format!(
                 "Кнопка «{}» по миру — жест: нажал, смахнул, отпустил. Потеря фокуса окна \
@@ -1825,6 +2264,18 @@ impl App {
             },
             self.model.zoom_step,
         ));
+        ui.label(
+            RichText::new(if self.wheel_pinned {
+                "Колесо закреплено (HUD): короткое нажатие центра — свернуть/развернуть, тяга \
+                 центра — перенос, сектора — щелчком или жестом с сектора."
+            } else {
+                "Popup-колесо — жест: не сворачивается и не переносится, закрывается выбором, \
+                 Esc или нажатием вне. Постоянное колесо — «Закрепить на экране» или «HUD над \
+                 радаром» → «колесо»."
+            })
+            .weak()
+            .small(),
+        );
         let rect = ui.available_rect_before_wrap();
         let world = ui.allocate_rect(rect, Sense::click_and_drag());
         let p = ui.painter();
@@ -1836,6 +2287,21 @@ impl App {
             StrokeKind::Inside,
         );
         let ctx = ui.ctx().clone();
+        if pin_toggle {
+            // Закрепить: popup больше не вызывается (с тем же состоянием popup
+            // и HUD одновременно не показывают), HUD — в точке открытия.
+            self.wheel_pinned = !self.wheel_pinned;
+            self.wheel_open = false;
+            self.wheel_state.placement = None;
+            self.wheel_state.collapsed = false;
+            if !rect.contains(self.wheel_at) {
+                self.wheel_at = rect.center();
+            }
+        }
+        if self.wheel_pinned {
+            self.wheel_pinned_hud(&ctx, rect, &world);
+            return;
+        }
         // Замер колеса: закрытое (выбор закрывает popup) открывается снова.
         if self.perf.as_ref().is_some_and(Perf::wants_wheel_tab) && !self.wheel_open {
             open_center = true;
@@ -1875,6 +2341,10 @@ impl App {
             .children(self.wheel_children)
             .plate(self.wheel_plate)
             .on_focus_loss(self.wheel_focus_loss)
+            .hub_radius(self.wheel_hub)
+            .tile_depth(self.wheel_tile)
+            .close_on_click_outside(self.close_outside)
+            .close_on_action(self.close_action)
             .labels(self.labels)
             .capacity(self.wheel_capacity)
             .filter(&self.query)
@@ -1900,6 +2370,47 @@ impl App {
         }
         // R-W9: клик мира в кадре жеста без сдвига — не клик мира.
         if world.clicked() && !out.pointer_over && !self.wheel_open {
+            self.push_log("мир", "клик мира".to_owned(), None);
+        }
+        self.trace_hex("колесо", &radial, &out, Vec2::ZERO);
+        self.log_events("колесо", &radial, &out.events);
+        self.apply_fan(&out.events);
+    }
+
+    /// Колесо вкладки «Колесо», закреплённое на экране: тот же `RadialState`
+    /// HUD-ом в рамке мира (R-W13: решение приложения, без нового API).
+    /// Центр — свернуть/развернуть, тяга центра — перенос, магнит — по пульту.
+    fn wheel_pinned_hud(&mut self, ctx: &Context, rect: Rect, world: &egui::Response) {
+        let radial = self.model.wheel(self.wheel_kids, self.showcase);
+        let view = extras!(Wheel::new("wheel-pinned"), self)
+            .style(self.style())
+            .size(Size::Fit {
+                min: 160.0,
+                max: self.size_pt,
+            })
+            .children(self.wheel_children)
+            .plate(self.wheel_plate)
+            .hub_radius(self.wheel_hub)
+            .tile_depth(self.wheel_tile)
+            .labels(self.labels)
+            .capacity(self.wheel_capacity)
+            .filter(&self.query)
+            .animate(self.animate)
+            .animation_speed(self.speed())
+            .backdrop(self.backdrop)
+            .wheel_step(true)
+            .shortcuts(self.shortcuts)
+            .movable(self.hud_movable)
+            .pinning(self.hud_pin.pinning())
+            .host(Host::Rect(rect))
+            .anchor(self.wheel_at);
+        let id = self.battle_id.with("wheel-pinned");
+        let out = timed(&mut self.perf, || {
+            view.show_hud(ctx, id, &radial, &mut self.wheel_state)
+        });
+        self.wheel_class = out.class;
+        self.tab_instance = Some(out.instance);
+        if world.clicked() && !out.pointer_over {
             self.push_log("мир", "клик мира".to_owned(), None);
         }
         self.trace_hex("колесо", &radial, &out, Vec2::ZERO);
@@ -2147,11 +2658,29 @@ impl App {
             FontId::proportional(12.0),
             st.fg_dim,
         );
+        let move_hint = if self.hud_movable {
+            "Тяните за хаб (у колеса — за центр), чтобы перенести; у краёв — магнит \
+             (призраки якорей). Короткое нажатие хаба — свернуть/развернуть."
+        } else {
+            "Перенос выключен («перенос» на пульте); короткое нажатие хаба — \
+             свернуть/развернуть."
+        };
+        let kind_hint = match self.hud_kind {
+            HudKind::Wheel => {
+                "Колесо-HUD — постоянное: сворачивается центром, как орбита, и переносится.\n\
+                 Popup-колесо (вкладка «Колесо», Ctrl+Space) — жест: не сворачивается, \
+                 закрывается выбором или Esc."
+            }
+            HudKind::Fan => "Веер-HUD: хаб — точка панели, угол веера — по месту хаба.",
+            HudKind::Battle => "Автобой (Orbit или HexOrbit — «автобой из сот») и «Быстрые».",
+        };
         painter.text(
             rect.left_top() + vec2(12.0, 10.0),
             Align2::LEFT_TOP,
-            "Пустое место панелей пропускает клик, тягу и колесо к радару. Хаб автобоя \
-             переносится тягой и закрепляется у краёв радара.",
+            format!(
+                "Пустое место панелей пропускает клик, тягу и колесо к радару.\n{move_hint}\n\
+                 {kind_hint}"
+            ),
             FontId::proportional(12.0),
             st.fg_dim,
         );
@@ -2189,6 +2718,8 @@ impl App {
             .size(Size::Fixed(self.size_pt))
             .children(self.wheel_children)
             .plate(self.wheel_plate)
+            .hub_radius(self.wheel_hub)
+            .tile_depth(self.wheel_tile)
             .labels(self.labels)
             .capacity(self.wheel_capacity)
             .filter(&self.query)
@@ -2197,8 +2728,8 @@ impl App {
             .shortcuts(self.shortcuts)
             .backdrop(self.backdrop)
             .wheel_step(true)
-            .movable(self.fan_hud_movable)
-            .pinning(self.fan_hud_pin.pinning())
+            .movable(self.hud_movable)
+            .pinning(self.hud_pin.pinning())
             .host(Host::Rect(r))
             .anchor(r.center());
         let view = hud_extras!(view, self);
@@ -2236,9 +2767,9 @@ impl App {
             .shortcuts(self.shortcuts)
             .backdrop(self.backdrop)
             .wheel_step(true)
-            .movable(self.fan_hud_movable)
+            .movable(self.hud_movable)
             .host(Host::Rect(r))
-            .pinning(self.fan_hud_pin.pinning())
+            .pinning(self.hud_pin.pinning())
             .hub(hub)
             .anchor(r.min + self.fan_hud_at);
         let view = hud_extras!(view, self);
@@ -2290,9 +2821,9 @@ impl App {
                 .animate(self.animate)
                 .animation_speed(self.speed())
                 .backdrop(self.backdrop)
-                .movable(true)
+                .movable(self.hud_movable)
                 .host(Host::Rect(r))
-                .pinning(Pinning::snap())
+                .pinning(self.hud_pin.pinning())
                 .wheel_step(true)
                 .hub(self.model.battle_hub())
                 .anchor(anchor);
@@ -2310,9 +2841,9 @@ impl App {
                 .animate(self.animate)
                 .animation_speed(self.speed())
                 .backdrop(self.backdrop)
-                .movable(true)
+                .movable(self.hud_movable)
                 .host(Host::Rect(r))
-                .pinning(Pinning::snap())
+                .pinning(self.hud_pin.pinning())
                 .wheel_step(true)
                 .hub(self.model.battle_hub())
                 .anchor(anchor);
@@ -2346,6 +2877,9 @@ impl App {
         let out = timed(&mut self.perf, || {
             orbit.show_hud(ctx, id, &radial, &mut self.quick_state)
         });
+        if std::mem::take(&mut self.raise_quick) {
+            out.bring_to_front(ctx);
+        }
         self.log_events("быстрые", &radial, &out.events);
         self.trace_hud(1, "быстрые", &radial, &out);
         self.apply_quick(&out.events);
@@ -2420,6 +2954,8 @@ impl App {
             PopupKind::Fan => Fan::new("palette-fan")
                 .style(self.style())
                 .size(Size::Fixed(480.0))
+                .close_on_click_outside(self.close_outside)
+                .close_on_action(self.close_action)
                 .selection(Selection::Momentary)
                 .labels(self.labels)
                 .backdrop(self.backdrop)
@@ -2436,6 +2972,10 @@ impl App {
                 .style(self.style())
                 .size(Size::Fixed(364.0))
                 .plate(self.wheel_plate)
+                .hub_radius(self.wheel_hub)
+                .tile_depth(self.wheel_tile)
+                .close_on_click_outside(self.close_outside)
+                .close_on_action(self.close_action)
                 .selection(Selection::Momentary)
                 .labels(self.labels)
                 .backdrop(self.backdrop)
@@ -2451,6 +2991,8 @@ impl App {
             PopupKind::Orbit => Orbit::new("palette")
                 .style(self.style())
                 .size(Size::Fixed(380.0))
+                .close_on_click_outside(self.close_outside)
+                .close_on_action(self.close_action)
                 .selection(Selection::Momentary)
                 .labels(self.labels)
                 .backdrop(true)
@@ -2516,6 +3058,7 @@ impl App {
         let speed = self.speed();
         let focus = std::mem::take(&mut self.dock_focus) | std::mem::take(&mut self.want_focus);
         let view = self.dock_view;
+        let (wheel_hub, wheel_tile) = (self.wheel_hub, self.wheel_tile);
         let hub = egui_radial::Hub::new().glyph(crate::model::glyph(egui_icons::icons::ICON_BOLT));
         let state = &mut self.dock_state;
         let out = frame
@@ -2563,6 +3106,8 @@ impl App {
                         .show(ui, &radial, state),
                     DockView::Wheel => Wheel::new("dock-wheel")
                         .style(style)
+                        .hub_radius(wheel_hub)
+                        .tile_depth(wheel_tile)
                         .selection(Selection::Momentary)
                         .labels(labels)
                         .animate(animate)
@@ -2714,12 +3259,33 @@ impl App {
     }
 }
 
+/// Подсказка встроенных вкладок: перенос и закрепление — у HUD.
+fn inline_hint(ui: &mut Ui) {
+    ui.label(
+        RichText::new(
+            "Панель вкладки встроена в раскладку (show / show_in) и не переносится; \
+             короткое нажатие хаба сворачивает её. Перенос тягой хаба и закрепление у краёв \
+             — у HUD: «HUD над радаром» (бой — Orbit, «автобой из сот» — HexOrbit, веер, \
+             колесо) и «Панель во вкладке-родителе».",
+        )
+        .weak()
+        .small(),
+    );
+}
+
 /// «Что где смотреть»: краткий путеводитель по вкладкам и пульту.
 fn help(ui: &mut Ui) {
     egui::CollapsingHeader::new("Что где смотреть")
         .default_open(false)
         .show(ui, |ui| {
-            let items: [(&str, &str); 14] = [
+            let items: [(&str, &str); 15] = [
+                (
+                    "Размеры",
+                    "«Размеры и состояние»: хаб, узлы, кольцо орбиты, сота, чипы, значок, \
+                     анимация; центр и плитки колеса (Wheel::hub_radius, tile_depth); \
+                     «панель свёрнута» — RadialState::collapsed текущей вкладки. Серые \
+                     строки вкладка не читает.",
+                ),
                 (
                     "Орбита",
                     "13 узлов на 8 мест — страницы и «Ещё»; «Память» — чипы; «Настройки» — \
@@ -2733,7 +3299,9 @@ fn help(ui: &mut Ui) {
                 ),
                 (
                     "Сотовое поле",
-                    "До 37 сот, лупа, параллакс, тяга (двойной клик — домой), слоты.",
+                    "До 37 сот, лупа, параллакс, тяга (двойной клик — домой), слоты. Поле \
+                     не переносится и не сворачивается (нет хаба, R9): место задаёт \
+                     приложение, содержимое двигает тяга поля.",
                 ),
                 (
                     "Веер",
@@ -2751,12 +3319,16 @@ fn help(ui: &mut Ui) {
                      индикатор (значение под подписью); детей > 7 — 6 плиток + «ещё…». \
                      «Подложка колеса» — оффсет 6 pt со ступенью под плитками (поле \
                      поглощает нажатие). «Потеря фокуса» — что делает popup при Alt+Tab: \
-                     оставить, закрыть в жесте, закрыть.",
+                     оставить, закрыть в жесте, закрыть. Popup не сворачивается; \
+                     «Закрепить на экране» показывает то же колесо HUD-ом (сворачивается \
+                     центром, переносится тягой центра).",
                 ),
                 (
                     "HUD над радаром",
-                    "Переключатель «бой / веер / колесо». Пустое место пропускает ввод миру \
-                     (счётчики внизу). Хаб тянется и закрепляется (призраки якорей).",
+                    "Переключатель «бой / веер / колесо», «автобой из сот» — HexOrbit. Пустое \
+                     место пропускает ввод миру (счётчики внизу). Короткое нажатие хаба \
+                     (у колеса — центра) сворачивает, тяга — переносит («перенос»), у краёв \
+                     — магнит или сетка. «Поднять «Быстрые»» — bring_to_front.",
                 ),
                 (
                     "Палитра",
@@ -2782,7 +3354,8 @@ fn help(ui: &mut Ui) {
                 ),
                 (
                     "Дополнительно",
-                    "Focus, enabled, align, order, offset, placement, memory_ttl, forget.",
+                    "Focus, enabled, align, order, offset, placement, memory_ttl, forget, \
+                     Node::visible («скрыть «Отладку»»).",
                 ),
                 (
                     "Подложка",

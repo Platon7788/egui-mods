@@ -48,6 +48,7 @@ fn params(
         quadrant: q,
         children: ChildrenStyle::default(),
         plate: true,
+        wheel: crate::arrange::wheel::WheelGeom::default(),
         count: n,
     }
 }

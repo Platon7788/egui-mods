@@ -157,8 +157,9 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
         } else {
             host.center()
         };
-        let wd = crate::arrange::wheel::WheelDims::new(
+        let wd = crate::arrange::wheel::WheelDims::of(
             super::view_scale(d, arrangement(kind).base_side()).k,
+            v.opts().wheel,
         );
         let c = crate::arrange::wheel::wheel_clamp(at, &wd, children, v.opts().plate, host);
         // Квадрат размещения — диаметр `d` (от него вид берёт свой масштаб),

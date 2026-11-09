@@ -461,7 +461,12 @@ contains the panel reads the wheel before the panel does, and that cannot be
 undone. A click on the empty part closes chips; a drag does not.
 
 **Ignored by `HexField`:** there is no hub, so `collapsed`, `movable` and
-`pinning` do nothing (also in the `Hub` size class). Keyboard entry is an
+`pinning` do nothing (also in the `Hub` size class). A field is not moved by
+the user: its place and size come from the application (the `show_in`
+rectangle, a dock pane or a `Host::Rect` frame), and `pan(true)` moves the
+cells inside it. A drag handle on the frame or a modifier drag was considered
+and not added (the whole square already belongs to selection and `pan`, a
+modifier drag cannot be discovered and has no touch equivalent). Keyboard entry is an
 invisible focus anchor on the centre cell: `Sense::focusable_noninteractive()`
 with an empty hit rectangle, so the mouse never sees it and egui makes no fake
 click from it; Tab focuses it, Enter/Space act on the roving cell exactly once
@@ -653,12 +658,31 @@ HUD, pinning, hub drag and popup (see the variable list below).
 
 A fourth view over the same engine, model, state, output, size classes, focus,
 AccessKit and the four placements. It has **the same core builders as `Orbit`**
-and one of its own:
+and these of its own:
 
 | Builder | Values | Default |
 |---|---|---|
 | `Wheel::children(ChildrenStyle)` | `Tiles` (quadrilaterals over the sector, in a band outside the wheel), `Callouts` (a column of bevelled plates at the side with a straight pointer line) | `Tiles` |
 | `Wheel::plate(bool)` | the underlay under the sectors (approved v7 look): a 6 pt offset around the centre and the filled sectors with the "even margin" bevel, plus a step over the open tiles; `false` - no underlay | on |
+| `Wheel::hub_radius(f32)` | size of the centre: the apothem of the centre octagon, pt at scale 1; clamped to `40..=R1 - 52` (up to 80 with the default tiles) | 54 |
+| `Wheel::tile_depth(f32)` | radial depth of the child tiles, pt at scale 1; clamped to `30..=82` | 42 |
+
+**Proportions (`hub_radius`, `tile_depth`).** They divide a fixed footprint:
+the outer chord of the tiles (178 pt), the 364 pt view square, the scale `k`
+and the clamp squares do not change, so `Size` still sets the whole wheel. A
+bigger centre takes depth from the sectors (their inner chord stays 4 pt away
+from the centre); deeper tiles grow inward, also taking depth from the sectors.
+A sector never gets shallower than 48 pt (icon over caption): the tiles are
+clamped first, then the centre yields. `NaN` and infinities fall back to the
+default, negative values to the minimum; the builder order does not matter.
+Everything follows the chords: the hit areas and the drawn shapes, the
+centre's name card, badge and progress, the underlay, the AccessKit bounds,
+the collapsed HUD footprint, the gesture threshold (8 pt inside the sectors'
+inner chord), the child threshold, sector switch and hysteresis (at their old
+distances from the sectors' outer chord) and the callout column. Captions are
+fitted to the new shapes as before. The values scale with the wheel like the
+rest of its geometry. `Fan` has no such builders: its v7 cells and hub are an
+approved design, only `Size` changes it.
 
 **Underlay (plate).** The gaps between sectors show the underlay colour instead
 of the world. Its tone is the fan's (`bg` moved 0.45 toward `node_bg`, opacity
@@ -716,9 +740,12 @@ let out = Wheel::new("tools")
   click outside (`close_on_click_outside`) and a picked action
   (`close_on_action`).
 - `show_hud` - a permanent wheel in its own layer over the world; empty space
-  passes input through, the sectors, tiles, the centre and the underlay do not;
-  the hub button collapses it. Gesture and click mode start from a press on the
-  wheel's own sector.
+  passes input through, the sectors, tiles, the centre and the underlay do not.
+  A short press on the centre collapses and expands it like an orbit
+  (`Collapsed`); with `movable(true)` a drag that starts on the centre moves the
+  wheel (`Moved`, `RadialState::placement`) instead of starting a gesture, and
+  `pinning` snaps it to the frame's anchors (`Pinned`). Gesture and click mode
+  start from a press on the wheel's own sector or tile.
 - `show` / `show_in` - the wheel is always open: click mode, plus a gesture
   from a press on its own sector.
 
@@ -755,9 +782,20 @@ let world_may_click = !out.pointer_over;
 # }
 ```
 
+**Wheel on screen: HUD instead of popup.** A popup wheel is a gesture: it is
+opened by a command, does not collapse and closes on a pick, Esc or a click
+outside. To "pin the open wheel on screen" the application stops calling
+`show_popup` and, from the same frame, shows `show_hud` with **the same**
+`RadialState` (selection and page are kept) and `anchor` at the opening point;
+unpinning is the reverse. There is no event or method for it: the decision and
+the trigger (a button, a key, a node) belong to the application. While a popup
+is shown (including its closing animation) it resets `RadialState::collapsed`,
+and a HUD keeps its collapsed flag and position there, so the two are not shown
+with one state at the same time. The demo's Wheel tab has "Pin on screen".
+
 **Geometry.** Eight sectors of 45 degrees, position 0 on top, clockwise. A
 sector is a plain quadrilateral between two regular octagons (apothems 58 and
-132 at scale 1), its sides lie on the rays at +-22.5 degrees and are pulled in
+132 at scale 1 by default, see `hub_radius` / `tile_depth`), its sides lie on the rays at +-22.5 degrees and are pulled in
 by half the gap (4 px, 3 px in a small window), the hit area is the whole cell
 (no dead gaps). The centre is a regular octagon with a card for the name and
 the hint of the target under the pointer; in a popup it shows a cross when
@@ -1251,6 +1289,24 @@ bumps once. The first sight of a node and a "no value -> value" transition draw
 the final state immediately; changes under 1/1000 of a circle are noise and wake
 no frame. A count above 99 is drawn "99+" (the full number goes to AccessKit).
 
+## Sizes
+
+The lengths of `RadialStyle` are in pt for a 480 x 480 area and scale with the
+panel (`Size`). Which view reads which length:
+
+| Field | Read by | Notes |
+|---|---|---|
+| `hub_size` | `Orbit` | hub diameter; at least 28 (hit target) and at most the node ring minus a 10 pt gap (`2 * (ring_radius - node_size / 2 - 10)`, 178 by default), so a big hub with its badge never covers the nodes |
+| `node_size`, `ring_radius`, `chip_radius` | `Orbit` | `node_size` at least 28; many nodes shrink to the ring chord |
+| `hex_size` | `HexOrbit`, `HexField` | cell side, limited by the diameter; the `HexOrbit` centre card is 1.75 cells and grows with the cells (no separate size: ring 1 around it is the gap to ring 2) |
+| `chip_w`, `chip_h`, `chip_spread_deg` | `Orbit`, `HexOrbit`, `HexField` chips | honeycomb chips take their width from the text, `chip_w` is the fallback |
+| `icon_size` | `Orbit`, `HexOrbit`, `HexField`, chips | at most 22; `Fan` and `Wheel` use their v7 sizes |
+| `anim_secs`, `stagger_ms`, `anim_speed` | all views | see [Animation](#animation) |
+
+`Fan` cells, hub and card are the approved v7 design: only `Size` changes
+them. The wheel's centre and tiles are `Wheel::hub_radius` and
+`Wheel::tile_depth` (see [Wheel view](#wheel-view-wheel)).
+
 ## Theme
 
 `RadialStyle::from_visuals(&Visuals)` is the default. The bridge for the theme
@@ -1542,7 +1598,13 @@ pinned positions, and "Вкладки" (`tabs`: up to 200 document tabs, each wi
 wheel popup and a HUD on constant role ids + `.session(tab_id)`, create / close
 buttons, a churn toggle that creates, closes and switches tabs every frame, and
 a live `egui_radial::stats` readout; the "anti-pattern" toggle gives every tab
-its own id to show the layers growing). The demo requests no frames of its own
+its own id to show the layers growing). The left panel's "Размеры и состояние"
+group edits the `RadialStyle` lengths, the wheel's `hub_radius` / `tile_depth`
+and the current tab's `RadialState::collapsed` live (rows the current tab does
+not read are greyed out, each row has a tooltip); "HUD и палитра" switches
+`movable` / `pinning` for every HUD, the popup closing rules and
+`bring_to_front`; the Wheel tab can pin the popup wheel on screen as a HUD.
+The demo requests no frames of its own
 (the frame counter stands still while idle). Environment variables for
 reproducible screenshots: the table lists the main ones; the full list (also
 the fan and wheel showcase, capacities, children counts, focus-loss policy,
@@ -1562,6 +1624,7 @@ underlay, trace and measurement output) is the header of
 | `RADIAL_DEMO_OPACITY=<0..1>`, `RADIAL_DEMO_BACKDROP=1` | fill opacity, backdrop |
 | `RADIAL_DEMO_NOANIM=1`, `RADIAL_DEMO_SPEED=<0.25..4>`, `RADIAL_DEMO_SLOW=1` | animation off / speed / x0.25 |
 | `RADIAL_DEMO_POPUP=1` | palette open |
+| `RADIAL_DEMO_WHEEL_HUB=<pt>`, `RADIAL_DEMO_WHEEL_TILE=<pt>`, `RADIAL_DEMO_WHEEL_PIN=1` | wheel centre apothem / tile depth (pt at scale 1), Wheel tab's wheel pinned on screen as a HUD |
 | `RADIAL_DEMO_BATTLE=1` | autobattle running |
 | `RADIAL_DEMO_HOST_W=<0.3..1>`, `RADIAL_DEMO_HOST_H=<0.3..1>`, `RADIAL_DEMO_INNER=2` | host-tab frame size / second inner tab |
 | `RADIAL_DEMO_PINMODE=off\|corners\|grid` | pinning mode (default: nine anchors) |

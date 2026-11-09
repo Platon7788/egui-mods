@@ -167,6 +167,7 @@ impl<'a> View<'a> for Fan<'a> {
             corner: self.corner,
             children: crate::arrange::ChildrenStyle::default(),
             plate: true,
+            wheel: crate::arrange::wheel::WheelGeom::default(),
         }
     }
 }

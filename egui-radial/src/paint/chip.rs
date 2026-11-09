@@ -1399,8 +1399,10 @@ fn kid_quad<A>(
     let mut label_w = f32::INFINITY;
     let drawn;
     let p = if sc.inp.view == crate::view::ViewKind::Wheel {
-        let wd =
-            crate::arrange::wheel::WheelDims::new(super::wheel::wheel_k(sc.inp.square.width()));
+        let wd = crate::arrange::wheel::WheelDims::of(
+            super::wheel::wheel_k(sc.inp.square.width()),
+            sc.inp.wheel,
+        );
         drawn = super::poly::inset_sides(shape, 0.5 * wd.tile_gap * pose.scale).unwrap_or(*shape);
         let label = cs.label.or(data.map(|d| d.label())).unwrap_or("");
         let fit = geom::poly_inset(&drawn, 2.0).and_then(|inner| {

@@ -184,6 +184,7 @@ impl<'a> View<'a> for HexField<'a> {
             corner: crate::fan::Corner::Auto,
             children: crate::arrange::ChildrenStyle::default(),
             plate: true,
+            wheel: crate::arrange::wheel::WheelGeom::default(),
         }
     }
 }

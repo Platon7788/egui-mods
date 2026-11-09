@@ -720,6 +720,7 @@ fn params(st: &RadialStyle) -> Params<'_> {
         quadrant: crate::arrange::Quadrant::default(),
         children: crate::arrange::ChildrenStyle::default(),
         plate: true,
+        wheel: crate::arrange::wheel::WheelGeom::default(),
         count: 0,
     }
 }

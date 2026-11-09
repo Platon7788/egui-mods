@@ -118,7 +118,7 @@ pub(super) fn paint_wheel<A>(
 ) {
     let hub_class = sc.inp.class == Class::Hub;
     let feather = 1.0 / sc.painter.pixels_per_point().max(0.1);
-    let wd = WheelDims::new(wheel_k(sc.inp.square.width()));
+    let wd = WheelDims::of(wheel_k(sc.inp.square.width()), sc.inp.wheel);
     if !hub_class && t.expand > 0.0 {
         let center = sc.inp.square.center();
         super::fan::paint_plate(

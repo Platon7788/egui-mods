@@ -58,11 +58,14 @@
 //! `RADIAL_DEMO_WHEEL_BLUR=keep|gesture|close` (popup колеса при потере
 //! фокуса окна: остаётся / закрывается посреди жеста / закрывается всегда),
 //! `RADIAL_DEMO_WHEEL_PLATE=0` (колесо без подложки),
+//! `RADIAL_DEMO_WHEEL_HUB=<pt>`, `RADIAL_DEMO_WHEEL_TILE=<pt>` (апофема центра и
+//! глубина плиток колеса при масштабе 1), `RADIAL_DEMO_WHEEL_PIN=1` (колесо
+//! вкладки «Колесо» закреплено на экране — HUD вместо popup).
 //! Веер, дополнительно: `RADIAL_DEMO_FAN_MANY=1` (5 детей профайлера при любом
 //! виде), `RADIAL_DEMO_FAN_KIDS_N=<3..10>` (больше 6 — страница «ещё…»),
 //! `RADIAL_DEMO_SHOWCASE=1` (веер и колесо с узлами шаг/переключатель/
 //! индикатор/удержание и «Витриной» — 13 узлов), `RADIAL_DEMO_FAN_HUD=1` (HUD
-//! веера над радаром), `RADIAL_DEMO_FAN_MOVE=0` (без переноса HUD веера/колеса),
+//! веера над радаром), `RADIAL_DEMO_FAN_MOVE=0` (без переноса всех HUD),
 //! `RADIAL_DEMO_FAN_PIN=off|nine|corners|grid`, `RADIAL_DEMO_FAN_AT=x,y` (хаб
 //! HUD веера от левого верхнего угла радара). Палитра: `RADIAL_DEMO_POPUP_FAN=1`
 //! / `RADIAL_DEMO_POPUP_WHEEL=1` (веер / колесо вместо орбиты),

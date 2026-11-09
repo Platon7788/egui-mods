@@ -24,7 +24,7 @@
 //! масштаб — от базы [`WHEEL_BASE`] (R-F3, R-W3).
 
 use egui::{Align2, Pos2, Rect, Vec2, pos2, vec2};
-use egui_mods_core::sanitize::{finite_or, non_negative_or};
+use egui_mods_core::sanitize::{clamp_or, finite_or, non_negative_or};
 
 use super::fan::{RING, Ring, cross, facet_quad, ray_chord};
 use super::{
@@ -51,7 +51,7 @@ pub(crate) const WHEEL_GAP_SMALL: f32 = 3.0;
 pub(crate) const WHEEL_GAP_K: f32 = 0.8;
 /// Полоса плиток детей: внешняя хорда. Внутренняя — в зазоре `gap` от
 /// внешней хорды сектора (макет v7: «ряды отделены тем же зазором g»), см.
-/// [`WheelDims::new`].
+/// [`WheelDims::of`].
 pub(crate) const WHEEL_K1: f32 = WHEEL_R1 + 46.0;
 /// Поле у края квадрата колеса, pt.
 pub(crate) const WHEEL_MARGIN: f32 = 4.0;
@@ -96,6 +96,84 @@ const SIDE_COS: f32 = 0.2;
 const EPS: f32 = 1e-4;
 
 // ---------------------------------------------------------------------------
+// Пропорции (`Wheel::hub_radius`, `Wheel::tile_depth`)
+// ---------------------------------------------------------------------------
+
+/// Глубина полосы плиток по умолчанию, pt при `k = 1`: от внешней хорды
+/// сектора через зазор до внешней хорды плиток (`K1 − R1 − gap` = 42).
+pub(crate) const WHEEL_TILE: f32 = WHEEL_K1 - WHEEL_R1 - WHEEL_GAP;
+/// Наименьшая апофема центра, pt при `k = 1`: карточка названия
+/// (`hub_card`, высота `0,6·a` = 24) вмещает строку названия и строку
+/// подсказки (12,5 + 1 + 10 pt).
+pub(crate) const WHEEL_HUB_MIN: f32 = 40.0;
+/// Наименьшая глубина сектора (`R1 − R0`), pt при `k = 1`: столбец «значок
+/// над подписью» (значок 20 и строка подписи) с полями.
+pub(crate) const WHEEL_SECTOR_MIN: f32 = 48.0;
+/// Наименьшая глубина плиток, pt при `k = 1`: строка подписи ребёнка с
+/// полями (выше выноски, 24).
+pub(crate) const WHEEL_TILE_MIN: f32 = 30.0;
+/// Наибольшая глубина плиток, pt при `k = 1`: при ней центр — наименьший, а
+/// сектор — наименьшей глубины.
+pub(crate) const WHEEL_TILE_MAX: f32 =
+    WHEEL_K1 - WHEEL_GAP - (WHEEL_HUB_MIN + WHEEL_GAP + WHEEL_SECTOR_MIN);
+
+/// Пропорции колеса внутри его постоянного габарита (pt при `k = 1`):
+/// апофема центра и глубина полосы плиток; сектора получают остаток.
+/// Внешняя хорда плиток `K1`, сторона квадрата [`WHEEL_BASE`] и масштаб `k`
+/// от пропорций не зависят — `Size` по-прежнему задаёт габарит целиком
+/// (решение R-W12 спеки, `docs/RADIAL-PERF.md` §17).
+///
+/// Числа уже приведены ([`Self::new`]): конечные, в границах; порядок
+/// приведения — сначала плитки, затем центр (центр уступает).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct WheelGeom {
+    /// Апофема центра-восьмиугольника.
+    hub: f32,
+    /// Глубина полосы плиток (нарисованной, без зазора).
+    tile: f32,
+}
+
+impl Default for WheelGeom {
+    fn default() -> Self {
+        Self {
+            hub: WHEEL_HUB_R,
+            tile: WHEEL_TILE,
+        }
+    }
+}
+
+impl WheelGeom {
+    /// Пропорции из чисел приложения: мусор (`NaN`, `±∞`) — умолчание
+    /// параметра, остальное зажимается: плитки в
+    /// `WHEEL_TILE_MIN..=WHEEL_TILE_MAX`, затем центр в
+    /// `WHEEL_HUB_MIN..=R1 − WHEEL_SECTOR_MIN − gap` (сектор не мельче
+    /// наименьшего при любом сочетании).
+    #[must_use]
+    pub(crate) fn new(hub: f32, tile: f32) -> Self {
+        let tile = clamp_or(tile, WHEEL_TILE_MIN, WHEEL_TILE_MAX, WHEEL_TILE);
+        let r1 = WHEEL_K1 - WHEEL_GAP - tile;
+        let hub_max = r1 - WHEEL_SECTOR_MIN - WHEEL_GAP;
+        let hub = finite_or(hub, WHEEL_HUB_R).clamp(WHEEL_HUB_MIN, hub_max);
+        Self { hub, tile }
+    }
+
+    /// Внутренняя апофема секторов (`R0`), pt при `k = 1`.
+    fn r0(self) -> f32 {
+        self.hub + WHEEL_GAP
+    }
+
+    /// Внешняя апофема секторов (`R1`), pt при `k = 1`.
+    fn r1(self) -> f32 {
+        WHEEL_K1 - WHEEL_GAP - self.tile
+    }
+
+    /// Ключ памяти потока (биты чисел).
+    fn key(self) -> (u32, u32) {
+        (self.hub.to_bits(), self.tile.to_bits())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Размеры
 // ---------------------------------------------------------------------------
 
@@ -129,30 +207,42 @@ pub(crate) struct WheelDims {
     pub(crate) margin: f32,
     /// Отступ подложки (`WHEEL_PAD`, не масштабируется).
     pub(crate) pad: f32,
+    /// Пропорции, из которых посчитаны размеры (ключ памяти потока).
+    pub(crate) geom: WheelGeom,
 }
 
 impl WheelDims {
-    /// Размеры при масштабе `k` (мусор → 1; не больше 1, не меньше `0,01` —
-    /// формы остаются невырожденными, класс уже `Hub`).
+    /// Размеры при масштабе `k` с пропорциями по умолчанию (тесты раскладки).
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn new(k: f32) -> Self {
+        Self::of(k, WheelGeom::default())
+    }
+
+    /// Размеры при масштабе `k` и пропорциях `g` (мусорный `k` → 1; не больше
+    /// 1, не меньше `0,01` — формы остаются невырожденными, класс уже `Hub`).
+    /// Пороги идут за своими хордами: смена сектора, гистерезис, порог детей
+    /// и столбец выносок — от `R1`, порог жеста — от `R0`.
+    #[must_use]
+    pub(crate) fn of(k: f32, g: WheelGeom) -> Self {
         let k = finite_or(k, 1.0).clamp(0.01, 1.0);
         let gap = if k < WHEEL_GAP_K {
             WHEEL_GAP_SMALL
         } else {
             WHEEL_GAP
         };
+        let (r0, r1) = (g.r0(), g.r1());
         Self {
             k,
-            r0: WHEEL_R0 * k,
-            r1: WHEEL_R1 * k,
-            hub_a: WHEEL_HUB_R * k,
+            r0: r0 * k,
+            r1: r1 * k,
+            hub_a: g.hub * k,
             gap,
             // Зазор сектор — плитки — тот же `gap`, что между секторами (не
             // масштабируется, как у веера).
-            k0: WHEEL_R1 * k + gap,
+            k0: r1 * k + gap,
             k1: WHEEL_K1 * k,
-            k_mid: 0.5 * (WHEEL_R1 * k + gap + WHEEL_K1 * k),
+            k_mid: 0.5 * (r1 * k + gap + WHEEL_K1 * k),
             tile_gap: gap,
             tile_min_w: TILE_MIN_W * k,
             call_w: CALL_W * k,
@@ -161,12 +251,13 @@ impl WheelDims {
             call_cut: CALL_CUT,
             call_offset: CALL_OFFSET * k,
             call_min_room: CALL_MIN_ROOM * k,
-            kid_r: WHEEL_R1 * k + 0.5 * gap,
-            switch_r: WHEEL_SWITCH_R * k,
-            hyst_r: WHEEL_HYST_R * k,
-            gesture_min: WHEEL_GESTURE_MIN * k,
+            kid_r: r1 * k + 0.5 * gap,
+            switch_r: (r1 + (WHEEL_SWITCH_R - WHEEL_R1)) * k,
+            hyst_r: (r1 + (WHEEL_HYST_R - WHEEL_R1)) * k,
+            gesture_min: (r0 - (WHEEL_R0 - WHEEL_GESTURE_MIN)) * k,
             margin: WHEEL_MARGIN * k,
             pad: WHEEL_PAD,
+            geom: g,
         }
     }
 
@@ -179,7 +270,7 @@ impl WheelDims {
     /// Сторона квадрата колеса без полосы плиток — у `Callouts` (R-W3).
     #[must_use]
     pub(crate) fn side_callouts(&self) -> f32 {
-        2.0 * CALL_EXTENT * self.k
+        2.0 * (self.geom.r1() + (CALL_EXTENT - WHEEL_R1)) * self.k
     }
 
     /// Сторона квадрата прижима `Tiles` с подложкой: наибольший вынос
@@ -192,7 +283,7 @@ impl WheelDims {
     /// числах плиток).
     #[must_use]
     pub(crate) fn side_plate(&self) -> f32 {
-        let key = self.k.to_bits();
+        let key = (self.k.to_bits(), self.geom.key());
         if let Some(v) = SIDE_MEMO.with(|m| memo_get(m, key)) {
             return v;
         }
@@ -269,20 +360,20 @@ impl WheelDims {
 /// масштаб по одному квадрату вида (`WHEEL_BASE·k`) выносил её ступень за
 /// квадрат, и она поглощала ввод соседних виджетов. Мусор и `d ≤ 0` — `k0`
 /// (его чистит `view_scale`); результат не меньше `0,01` (как `wheel_k`) и
-/// запоминается по `(d, k0, plate)`; `k0 ≤ 0,01` — как есть.
+/// запоминается по `(d, k0, plate, g)`; `k0 ≤ 0,01` — как есть.
 #[must_use]
-pub(crate) fn fit_k(d: f32, k0: f32, plate: bool) -> f32 {
+pub(crate) fn fit_k(d: f32, k0: f32, plate: bool, g: WheelGeom) -> f32 {
     // Масштаб уже у нижнего предела — класс `Hub`, подложки нет.
     if !(d.is_finite() && d > 0.0 && k0.is_finite() && k0 > FIT_K_MIN) {
         return k0;
     }
-    let key = (d.to_bits(), k0.to_bits(), plate);
+    let key = (d.to_bits(), k0.to_bits(), plate, g.key());
     if let Some(v) = FIT_MEMO.with(|m| memo_get(m, key)) {
         return v;
     }
     #[cfg(test)]
     MISSES.with(|m| m.set([m.get()[0], m.get()[1], m.get()[2] + 1]));
-    let side = |k: f32| WheelDims::new(k).side_drawn(plate);
+    let side = |k: f32| WheelDims::of(k, g).side_drawn(plate);
     let mut k = k0.min(1.0);
     // Сторона почти линейна по `k` (`a·k + b`, `b` — подложка и зазоры):
     // `k ← k·d/side(k)` сходится за несколько шагов (множитель `b/side`).
@@ -317,8 +408,8 @@ pub(crate) fn fit_k(d: f32, k0: f32, plate: bool) -> f32 {
     k
 }
 
-/// Ключ памяти `fit_k`: биты стороны и `k0`, подложка.
-type FitKey = (u32, u32, bool);
+/// Ключ памяти `fit_k`: биты стороны и `k0`, подложка, пропорции.
+type FitKey = (u32, u32, bool, (u32, u32));
 
 /// Нижний предел масштаба встроенного колеса (как у `paint::wheel::wheel_k`).
 const FIT_K_MIN: f32 = 0.01;
@@ -1155,6 +1246,7 @@ pub(crate) fn wheel_plate(
     // несколько колёс и масштабов на экране не пересчитывают её).
     let key = PlateKey {
         k: d.k.to_bits(),
+        geom: d.geom.key(),
         count: count.min(WHEEL_SLOTS),
         tiles: tiles.map(|(k, n)| (k, n.min(TILES_MAX))),
     };
@@ -1211,6 +1303,7 @@ pub(crate) fn wheel_plate(
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PlateKey {
     k: u32,
+    geom: (u32, u32),
     count: usize,
     tiles: Option<(usize, usize)>,
 }
@@ -1257,8 +1350,9 @@ fn memo_put<K: Copy>(m: &SmallMemo<K>, key: K, v: f32) {
 thread_local! {
     static PLATE_MEMO: std::cell::RefCell<[Option<PlateMemo>; PLATE_MEMO_LEN]> =
         const { std::cell::RefCell::new([None; PLATE_MEMO_LEN]) };
-    /// Сторона прижима с подложкой по масштабу (`WheelDims::side_plate`).
-    static SIDE_MEMO: SmallMemo<u32> = const { std::cell::Cell::new([None; SMALL_MEMO_LEN]) };
+    /// Сторона прижима с подложкой по масштабу и пропорциям
+    /// (`WheelDims::side_plate`).
+    static SIDE_MEMO: SmallMemo<(u32, (u32, u32))> = const { std::cell::Cell::new([None; SMALL_MEMO_LEN]) };
     /// Масштаб встроенного колеса по стороне квадрата (`fit_k`).
     static FIT_MEMO: SmallMemo<FitKey> = const { std::cell::Cell::new([None; SMALL_MEMO_LEN]) };
 }
@@ -1558,7 +1652,7 @@ impl Arrangement for WheelArrangement {
     /// остальные позиции пусты: не регистрируются и пропускают ввод.
     fn layout(&self, n: usize, p: &Params<'_>, out: &mut Vec<Slot>) {
         out.clear();
-        let d = WheelDims::new(p.scale);
+        let d = WheelDims::of(p.scale, p.wheel);
         let c = center_of(p);
         for i in 0..n.min(WHEEL_SLOTS) {
             let m = sector_deg(i);
@@ -1581,7 +1675,7 @@ impl Arrangement for WheelArrangement {
     }
 
     fn decor(&self, p: &Params<'_>) -> Decor {
-        let d = WheelDims::new(p.scale);
+        let d = WheelDims::of(p.scale, p.wheel);
         let c = center_of(p);
         Decor {
             hub: Shape::Poly(at(hub_poly(&d), c)),
@@ -1639,7 +1733,7 @@ impl Arrangement for WheelArrangement {
         if !p.plate || p.count == 0 {
             return;
         }
-        let d = WheelDims::new(p.scale);
+        let d = WheelDims::of(p.scale, p.wheel);
         let parts = &mut out.parts;
         wheel_plate(
             &d,
@@ -1661,7 +1755,7 @@ impl Arrangement for WheelArrangement {
         deco: &mut ChildDeco,
     ) {
         out.clear();
-        let d = WheelDims::new(p.scale);
+        let d = WheelDims::of(p.scale, p.wheel);
         let ctr = center_of(p);
         let k = c.slot_index % WHEEL_SLOTS;
         let n = c.count;

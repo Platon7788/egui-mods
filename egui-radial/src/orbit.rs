@@ -74,6 +74,7 @@ impl<'a> View<'a> for Orbit<'a> {
             corner: crate::fan::Corner::Auto,
             children: crate::arrange::ChildrenStyle::default(),
             plate: true,
+            wheel: crate::arrange::wheel::WheelGeom::default(),
         }
     }
 }

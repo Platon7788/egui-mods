@@ -976,7 +976,7 @@ fn fit_k_fits_drawn_wheel_into_square() {
         let mut d = 20.0_f32;
         while d < 600.0 {
             let k0 = (d / WHEEL_BASE).min(1.0);
-            let k = fit_k(d, k0, plate);
+            let k = fit_k(d, k0, plate, WheelGeom::default());
             assert!(k.is_finite() && k > 0.0 && k <= k0, "d {d}: k {k}, k0 {k0}");
             let side = WheelDims::new(k).side_drawn(plate);
             if k > FIT_K_MIN {
@@ -995,14 +995,14 @@ fn fit_k_fits_drawn_wheel_into_square() {
             d += 1.7;
         }
         // Квадрат 480 вмещает колесо с подложкой целиком — масштаб 1.
-        assert_eq!(fit_k(480.0, 1.0, plate), 1.0);
+        assert_eq!(fit_k(480.0, 1.0, plate, WheelGeom::default()), 1.0);
     }
     for junk in [f32::NAN, f32::INFINITY, -5.0, 0.0] {
-        assert_eq!(fit_k(junk, 0.7, true), 0.7, "{junk}");
+        assert_eq!(fit_k(junk, 0.7, true, WheelGeom::default()), 0.7, "{junk}");
     }
-    assert!(fit_k(1.0, 0.002, true).is_finite());
+    assert!(fit_k(1.0, 0.002, true, WheelGeom::default()).is_finite());
     assert!(
-        fit_k(300.0, f32::NAN, true).is_nan(),
+        fit_k(300.0, f32::NAN, true, WheelGeom::default()).is_nan(),
         "мусорный k0 — как есть"
     );
 }
@@ -1034,10 +1034,152 @@ fn wheel_memos_survive_moving_centres_and_two_scales() {
             None => {}
         }
         let _ = d.side_plate();
-        let _ = fit_k([300.0, 377.0][i % 2], 1.0, true);
+        let _ = fit_k([300.0, 377.0][i % 2], 1.0, true, WheelGeom::default());
     }
     let [plate, side, fit] = MISSES.with(std::cell::Cell::get);
     assert!(plate <= 2, "подложка: {plate} пересчётов на 2 ключа");
     assert!(side <= 2, "сторона прижима: {side} пересчётов на 2 ключа");
     assert!(fit <= 2, "fit_k: {fit} пересчётов на 2 ключа");
+}
+
+// ---------------------------------------------------------------------------
+// Пропорции (`WheelGeom`, R-W10)
+// ---------------------------------------------------------------------------
+
+/// Приведение пропорций: умолчание — прежние числа побитово; мусор —
+/// умолчание параметра; плитки в `30..=82`, центр в `40..=R1 − 52`; сектор
+/// не мельче 48 pt при любом сочетании; габарит (`K1`, сторона квадрата) от
+/// пропорций не зависит.
+#[test]
+fn geom_sanitized_and_footprint_fixed() {
+    let d = WheelDims::of(1.0, WheelGeom::default());
+    assert_eq!(d, WheelDims::new(1.0));
+    assert_eq!((d.hub_a, d.r0, d.r1, d.k1), (54.0, 58.0, 132.0, 178.0));
+    assert_eq!(
+        (d.switch_r, d.hyst_r, d.gesture_min, d.side_callouts()),
+        (146.0, 222.0, 50.0, 456.0)
+    );
+    assert_eq!(
+        WheelGeom::new(f32::NAN, f32::INFINITY),
+        WheelGeom::default()
+    );
+    let junk = [
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        -5.0,
+        0.0,
+        39.0,
+        40.0,
+        54.0,
+        80.0,
+        81.0,
+        1e9,
+    ];
+    for &h in &junk {
+        for &t in &junk {
+            let g = WheelGeom::new(h, t);
+            // Хорды — при `k = 1` (зазор не масштабируется: при малом `k`
+            // полоса плиток вырождается и без пропорций, класс там `Hub`).
+            let d = WheelDims::of(1.0, g);
+            let ctx = format!("центр {h}, плитки {t}: {d:?}");
+            let tile = d.k1 - d.k0;
+            assert!(
+                (WHEEL_TILE_MIN - 1e-4..=WHEEL_TILE_MAX + 1e-4).contains(&tile),
+                "{ctx}"
+            );
+            assert!(d.hub_a >= WHEEL_HUB_MIN - 1e-4, "{ctx}");
+            assert!(d.r1 - d.r0 >= WHEEL_SECTOR_MIN - 1e-4, "{ctx}");
+            assert!(d.r0 > d.hub_a && d.k0 > d.r1 && d.k1 > d.k0, "{ctx}");
+            assert!(d.gesture_min > 0.0 && d.switch_r > d.r1, "{ctx}");
+            for k in [0.01_f32, 0.5, 0.79, 1.0] {
+                let d = WheelDims::of(k, g);
+                let ctx = format!("центр {h}, плитки {t}, k {k}: {d:?}");
+                for x in [d.r0, d.r1, d.hub_a, d.k0, d.k1, d.switch_r, d.hyst_r] {
+                    assert!(x.is_finite() && x > 0.0, "{ctx}");
+                }
+                assert_eq!(d.k1, WHEEL_K1 * d.k, "{ctx}");
+                assert_eq!(d.side(), WheelDims::new(k).side(), "{ctx}");
+            }
+        }
+    }
+}
+
+/// Хиты секторов с любыми пропорциями покрывают полосу `R0..R1` без зазоров
+/// (оракул — `wheel_pick` по углу и радиусу против принадлежности
+/// многоугольнику хита), центр лежит внутри `R0`, плитки — в `K0..K1`.
+#[test]
+fn geom_hits_match_pick() {
+    for g in [
+        WheelGeom::new(40.0, 30.0),
+        WheelGeom::new(80.0, 42.0),
+        WheelGeom::new(40.0, 82.0),
+        WheelGeom::new(60.0, 56.0),
+    ] {
+        let d = WheelDims::of(1.0, g);
+        let none = |_: usize| None;
+        for step in 0..720 {
+            // Мимо самих лучей-границ (точка на луче — общая у двух хитов).
+            let a = step as f32 * 0.5 + 0.25;
+            // Мера радиуса — апофема (`oct_r`): точка на апофеме `r` под
+            // углом `off` от оси сектора лежит на `r / cos(off)`.
+            let off = (a + 90.0 + 22.5).rem_euclid(45.0) - 22.5;
+            for r in [d.r0 + 0.5, 0.5 * (d.r0 + d.r1), d.r1 - 0.5] {
+                let v = u(a) * (r / off.to_radians().cos());
+                let pick = wheel_pick(v, None, 8, &none, &d, false);
+                let s = pick.sector.expect("сектор под точкой полосы");
+                assert!(
+                    sector_hit(s, &d).contains(p2(v)),
+                    "{g:?}: угол {a}, r {r}: сектор {s}"
+                );
+            }
+        }
+        for p in hub_poly(&d).points() {
+            assert!(geom::oct_r(p.to_vec2()) <= d.r0 - d.gap + 1e-3, "{g:?}");
+        }
+        for n in 1..=TILES_MAX {
+            for j in 0..n {
+                for p in tile_hit(1, j, n, &d).points() {
+                    let x = geom::oct_r(p.to_vec2());
+                    assert!(x >= d.k0 - 1e-2, "{g:?}: плитка {j}/{n} {x}");
+                }
+            }
+        }
+    }
+}
+
+/// Память потока различает пропорции: подложка, сторона прижима и `fit_k`
+/// для двух пропорций при одном масштабе — каждая своя (как без памяти).
+/// Ключ без пропорций отдавал бы второй подложке контур первой.
+#[test]
+fn geom_memo_keys_include_proportions() {
+    let k = 0.8231;
+    let ga = WheelGeom::new(40.0, 30.0);
+    let gb = WheelGeom::new(80.0, 42.0);
+    let outline = |g: WheelGeom, cached: bool| {
+        let d = WheelDims::of(k, g);
+        let mut o = None;
+        if cached {
+            wheel_plate(&d, Pos2::ZERO, 8, Some((2, 3)), &mut o, &mut |_| {});
+        } else {
+            wheel_plate_uncached(&d, Pos2::ZERO, 8, Some((2, 3)), &mut o, &mut |_| {});
+        }
+        o.map(|p| p.points().to_vec())
+    };
+    let (a, b) = (outline(ga, true), outline(gb, true));
+    assert_ne!(a, b, "разные пропорции — разные подложки");
+    assert_eq!(a, outline(ga, false));
+    assert_eq!(b, outline(gb, false));
+    assert_eq!(outline(gb, true), outline(gb, false));
+    for g in [ga, gb, ga] {
+        let d = WheelDims::of(k, g);
+        assert_eq!(d.side_plate(), d.side_plate_uncached(), "{g:?}");
+    }
+    for g in [ga, gb, ga] {
+        let fit = fit_k(300.0, 1.0, true, g);
+        assert!(
+            WheelDims::of(fit, g).side_drawn(true) <= 300.0 + 1e-3,
+            "{g:?}"
+        );
+    }
 }

@@ -233,10 +233,10 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
     let movable = core.movable && kind != ViewKind::HexField;
     // Занятое: свёрнутая — только хаб раскладки вида (круг `Orbit`,
     // карточка `HexOrbit` 1,75·S; спека §6: остальное свободно).
-    let hub_fd = hub_footprint(kind, &scaled, d);
+    let hub_fd = hub_footprint(kind, v.opts().wheel, &scaled, d);
     // Занятое раскрытой панелью: у колеса — его квадрат (R-W3), иначе `d`.
     let open_d = if kind == ViewKind::Wheel {
-        super::wheel_side(v.opts().children, v.opts().plate, d)
+        super::wheel_side(v.opts().children, v.opts().plate, v.opts().wheel, d)
     } else {
         d
     };
@@ -390,6 +390,7 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
             let ghost = *hm.ghosts[q.index()].get_or_insert_with(|| {
                 let probe = arrange::Params {
                     plate: v.opts().plate,
+                    wheel: v.opts().wheel,
                     ..super::probe_params(&scaled, d, vs.k, q, collapsed, cells)
                 };
                 Ghost::new(kind, &probe, collapsed)
@@ -445,10 +446,19 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
 
 /// Сторона занятого свёрнутой панелью: ограничивающий квадрат хаба
 /// раскладки вида (у `Orbit` — `hub_size`, у `HexOrbit` — карточка 1,75·S,
-/// она выше и шире круга), не больше диаметра `d`. Мусор — `hub_size`.
-fn hub_footprint(kind: ViewKind, style: &RadialStyle, d: f32) -> f32 {
+/// она выше и шире круга, у колеса — центр по `Wheel::hub_radius`), не больше
+/// диаметра `d`. Мусор — `hub_size`.
+fn hub_footprint(
+    kind: ViewKind,
+    wheel: arrange::wheel::WheelGeom,
+    style: &RadialStyle,
+    d: f32,
+) -> f32 {
     let k = super::view_scale(d, arrangement(kind).base_side()).k;
-    let p = super::probe_params(style, d, k, Quadrant::default(), true, 0);
+    let p = arrange::Params {
+        wheel,
+        ..super::probe_params(style, d, k, Quadrant::default(), true, 0)
+    };
     let s = arrangement(kind).decor(&p).hub.bounds().size().max_elem();
     if s.is_finite() && s > 0.0 {
         s.min(d)
@@ -647,7 +657,7 @@ impl Ghost {
             let mut b = arrange::Backdrop::default();
             arr.backdrop(p, &mut b);
             b.outline.map(Outline::Poly).or_else(|| {
-                let wd = arrange::wheel::WheelDims::new(p.scale);
+                let wd = arrange::wheel::WheelDims::of(p.scale, p.wheel);
                 let oct = crate::geom::octagon(Pos2::ZERO, wd.r1, 22.5);
                 Plate::new(oct.points()).map(Outline::Poly)
             })

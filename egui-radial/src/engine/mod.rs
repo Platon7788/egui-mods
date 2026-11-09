@@ -404,7 +404,7 @@ impl Engine {
             }
         }
         if let Some(p) = pointer {
-            let d = wheel::WheelDims::new(params.scale);
+            let d = wheel::WheelDims::of(params.scale, params.wheel);
             let c = Pos2::new(
                 egui_mods_core::sanitize::finite_or(params.center.x, 0.0),
                 egui_mods_core::sanitize::finite_or(params.center.y, 0.0),

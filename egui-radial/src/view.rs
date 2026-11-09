@@ -144,6 +144,9 @@ pub(crate) struct ViewOpts {
     pub(crate) children: crate::arrange::ChildrenStyle,
     /// Подложка колеса (`Wheel::plate`; остальные виды — `true`, не читают).
     pub(crate) plate: bool,
+    /// Пропорции колеса (`Wheel::hub_radius`, `Wheel::tile_depth`;
+    /// остальные виды — умолчание, не читают).
+    pub(crate) wheel: crate::arrange::wheel::WheelGeom,
 }
 
 /// Вид: общее ядро билдера и набор возможностей.
@@ -377,8 +380,10 @@ macro_rules! core_builders {
             /// целиком); при отпускании — `RadialEvent::Moved(центр в координатах
             /// рамки)`. Тяга, начатая на узле, панель не двигает; короткое нажатие
             /// хаба по-прежнему сворачивает/разворачивает. Закрепление у краёв —
-            /// [`Self::pinning`]. У [`crate::HexField`] игнорируется: хаба,
-            /// за который тянут, у поля нет (R9).
+            /// [`Self::pinning`]. У [`crate::Wheel`] тяга, начатая на центре, —
+            /// перенос, а не жест колеса (жест с секторов и плиток остаётся). У
+            /// [`crate::HexField`] игнорируется: хаба, за который тянут, у поля
+            /// нет (R9).
             pub fn movable(mut self, on: bool) -> Self {
                 self.core.movable = on;
                 self
@@ -659,6 +664,7 @@ mod tests {
             quadrant: crate::arrange::Quadrant::default(),
             children: crate::arrange::ChildrenStyle::default(),
             plate: true,
+            wheel: crate::arrange::wheel::WheelGeom::default(),
             count: 0,
         };
         let n = |k: ViewKind| arrangement(k).positions(&p);

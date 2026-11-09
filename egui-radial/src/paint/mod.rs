@@ -183,6 +183,9 @@ pub(crate) struct PaintInput<'s, 'h> {
     pub(crate) class: Class,
     /// Какой вид рисуется.
     pub(crate) view: ViewKind,
+    /// Пропорции колеса (`Wheel::hub_radius`, `Wheel::tile_depth`; остальные
+    /// виды не читают).
+    pub(crate) wheel: crate::arrange::wheel::WheelGeom,
     pub(crate) labels: Labels,
     pub(crate) selection: Selection,
     /// Панель и родительский `Ui` включены.
