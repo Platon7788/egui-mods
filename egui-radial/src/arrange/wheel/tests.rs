@@ -1006,3 +1006,38 @@ fn fit_k_fits_drawn_wheel_into_square() {
         "мусорный k0 — как есть"
     );
 }
+
+/// Память подложки, стороны прижима и `fit_k` (аудит A2): три центра (тяга
+/// HUD, прокрутка, несколько колёс) и два масштаба (popup и HUD) по очереди —
+/// пересчётов не больше, чем различных ключей без центра.
+#[test]
+fn wheel_memos_survive_moving_centres_and_two_scales() {
+    // Свои масштабы, чтобы не попасть в память, нагретую другими тестами потока.
+    let dims = [WheelDims::new(0.8137), WheelDims::new(0.9173)];
+    let centres = [pos2(200.0, 200.0), pos2(431.5, 288.25), pos2(-40.0, 977.0)];
+    MISSES.with(|m| m.set([0; 3]));
+    let mut first: Vec<Option<(Plate, Vec<Poly>)>> = vec![None; 2];
+    for i in 0..100 {
+        let d = &dims[i % 2];
+        let c = centres[i % 3];
+        let (o, parts) = plate_of(d, c, 8, Some((2, 5)));
+        // Тот же результат, что у пересчёта в этом центре (сдвиг запомненного).
+        let shift = c - centres[0];
+        match &first[i % 2] {
+            None if i % 3 == 0 => first[i % 2] = Some((o, parts)),
+            Some((o0, p0)) => {
+                for (a, b) in o.points().iter().zip(o0.points()) {
+                    assert!((*a - (*b + shift)).length() < 1e-3, "контур сдвинут");
+                }
+                assert_eq!(parts.len(), p0.len(), "число частей");
+            }
+            None => {}
+        }
+        let _ = d.side_plate();
+        let _ = fit_k([300.0, 377.0][i % 2], 1.0, true);
+    }
+    let [plate, side, fit] = MISSES.with(std::cell::Cell::get);
+    assert!(plate <= 2, "подложка: {plate} пересчётов на 2 ключа");
+    assert!(side <= 2, "сторона прижима: {side} пересчётов на 2 ключа");
+    assert!(fit <= 2, "fit_k: {fit} пересчётов на 2 ключа");
+}

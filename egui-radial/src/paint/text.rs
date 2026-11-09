@@ -121,6 +121,8 @@ impl TextCache {
             job.wrap = TextWrapping::truncate_at_width(wrap);
         }
         let galley = painter.layout_job(job);
+        #[cfg(test)]
+        MISSES.with(|m| m.set(m.get() + 1));
         self.map.insert(
             key,
             Entry {
@@ -184,6 +186,8 @@ impl TextCache {
             overflow_character: Some('…'),
         };
         let galley = painter.layout_job(job);
+        #[cfg(test)]
+        MISSES.with(|m| m.set(m.get() + 1));
         self.map.insert(
             key,
             Entry {
@@ -216,6 +220,12 @@ impl TextCache {
     pub(crate) fn len(&self) -> usize {
         self.map.len()
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Новые записи кэша галлей на этом потоке (тесты: приток за кадр).
+    pub(crate) static MISSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Кэш текстов кадра: общий для слоёв рисования (`Scene` раздаётся по `&`).
@@ -870,5 +880,71 @@ mod tests {
         assert_eq!(stepper_value_size(1.0), 11.0);
         assert_eq!(stepper_value_size(2.0), 22.0);
         assert_eq!(sign_half(f32::NAN), 4.5);
+    }
+
+    /// Приток в кэш текстов, пока колесо раскрывается (C6): после первого
+    /// кадра (все подписи впервые) кадр анимации добавляет не больше записей,
+    /// чем секторов, а в покое — ни одной. Подпись, обрезанная по ширине
+    /// формы, которая растёт с анимацией, иначе давала бы новую галлею на
+    /// каждый кадр раскрытия.
+    #[test]
+    fn wheel_expand_does_not_churn_text_cache() {
+        use crate::{Child, Node, Radial, RadialState, Size, Wheel};
+        use egui::pos2;
+        let names = [
+            "Навигация",
+            "Профайлер",
+            "Инструменты",
+            "Настройки",
+            "Документы",
+            "Сценарии",
+            "Ресурсы",
+            "Справка",
+        ];
+        let mut r: Radial<'static, u32> = Radial::new();
+        for (i, n) in names.iter().enumerate() {
+            let mut node = Node::new(*n, i as u32);
+            if i == 2 {
+                node = node
+                    .child(Child::new("Дитя один", 20))
+                    .child(Child::new("Дитя два", 21));
+            }
+            r.push(node);
+        }
+        let rig = egui_test_rig::Rig::new([1000.0, 640.0]).warmed_up();
+        let mut st = RadialState::default();
+        let mut per_frame = Vec::new();
+        for f in 0..90 {
+            MISSES.with(|m| m.set(0));
+            let ptr = if f < 40 {
+                pos2(40.0, 40.0)
+            } else {
+                pos2(500.0, 320.0 - 95.0)
+            };
+            let _ = rig.frame(vec![egui::Event::PointerMoved(ptr)], |ui| {
+                let ctx = ui.ctx().clone();
+                let _ = Wheel::new("churn").size(Size::Fixed(480.0)).show_popup(
+                    &ctx,
+                    pos2(500.0, 320.0),
+                    true,
+                    &r,
+                    &mut st,
+                );
+            });
+            per_frame.push(MISSES.with(std::cell::Cell::get));
+        }
+        eprintln!("новых записей кэша текстов по кадрам: {per_frame:?}");
+        assert!(
+            per_frame[1..].iter().all(|&n| n <= names.len() as u64),
+            "кадр анимации добавляет больше записей, чем секторов: {per_frame:?}"
+        );
+        assert!(
+            per_frame[30..40].iter().all(|&n| n == 0),
+            "покой: {per_frame:?}"
+        );
+        assert!(
+            per_frame[80..].iter().all(|&n| n == 0),
+            "покой после наведения: {per_frame:?}"
+        );
     }
 }

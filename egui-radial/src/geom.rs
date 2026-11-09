@@ -564,6 +564,17 @@ impl Poly {
         Self::new(&buf[..usize::from(self.n)])
     }
 
+    /// Сдвиг на `v` без повторной проверки (сдвиг сохраняет выпуклость и
+    /// обход; запомненная подложка колеса).
+    #[must_use]
+    pub(crate) fn translated(&self, v: Vec2) -> Self {
+        let mut s = *self;
+        s.pts[..usize::from(self.n)]
+            .iter_mut()
+            .for_each(|p| *p += v);
+        s
+    }
+
     /// Повершинная смесь `self → b` при доле `t`: только при равном числе
     /// вершин и выпуклом итоге с тем же обходом (вывернутая середина —
     /// `None`).
@@ -663,6 +674,17 @@ impl Plate {
     #[must_use]
     pub fn points(&self) -> &[Pos2] {
         &self.pts[..usize::from(self.n)]
+    }
+
+    /// Сдвиг на `v` без повторной проверки (сдвиг сохраняет простоту и
+    /// обход; запомненная подложка колеса).
+    #[must_use]
+    pub(crate) fn translated(&self, v: Vec2) -> Self {
+        let mut s = *self;
+        s.pts[..usize::from(self.n)]
+            .iter_mut()
+            .for_each(|p| *p += v);
+        s
     }
 
     /// Точка внутри по чётности пересечений луча вправо. Не конечная — мимо.

@@ -225,6 +225,25 @@ pub(crate) struct PaintInput<'s, 'h> {
 pub(crate) type Texts = TextCell;
 
 impl PaintMemory {
+    /// Кадр без рисования (встроенная панель за краем обрезки, аудит A3):
+    /// доли анимаций и позы — как у рисования ([`present_frame`]), а память
+    /// «увиденного» рисованием забывается — при возврате в видимую область
+    /// живые значения и комета показываются сразу итоговыми, как при первом
+    /// показе (без «подпрыгивания» и перелёта за изменения, которых никто не
+    /// видел). Возвращает долю раскрытия, как [`paint`].
+    pub(crate) fn skip(
+        &mut self,
+        ctx: &egui::Context,
+        engine: &mut Engine,
+        inp: &PaintInput<'_, '_>,
+    ) -> f32 {
+        let t = present_frame(ctx, engine, &mut self.timing, inp);
+        // `clear` сохраняет ёмкость: возврат выделений не добавляет.
+        self.live.clear();
+        self.comet_hidden = true;
+        t.expand
+    }
+
     /// Забрать кэш галлей (измерение ширин скошенных чипов до рисования).
     pub(crate) fn take_texts(&mut self) -> Texts {
         TextCell::new(std::mem::take(&mut self.texts))

@@ -29,6 +29,15 @@
 //!
 //! Таймеров и запросов кадра нет: уборка идёт только внутри показа другой
 //! панели того же окна. `Orbit::forget` убирает экземпляр сразу.
+//!
+//! Закрытое окно: `ctx.data` общий для всех окон, а проходов у закрытого окна
+//! больше нет — его реестр не обошёл бы никто. Поэтому список окон с реестрами
+//! (одна запись на контекст) проверяется по одному окну за проход любого
+//! окна: окно, которое egui уже забыл (`cumulative_pass_nr_for == 0` — egui
+//! убирает состояние окна, когда родитель перестал его показывать или окно
+//! закрыто), закрыто — его экземпляры (вместе с кэшем текстов) и реестр
+//! убираются целиком. Источник — сам egui, а не `raw.viewports` интеграции:
+//! интеграция на `egui-winit` может перечислять там только текущее окно.
 
 use std::time::Duration;
 
@@ -110,9 +119,24 @@ impl Seen {
     }
 }
 
+/// Окна, у которых есть реестр (одна запись на контекст), и курсор проверки
+/// закрытых.
+#[derive(Clone, Debug, Default)]
+struct Viewports {
+    ids: Vec<ViewportId>,
+    cursor: usize,
+}
+
+/// `Id` списка окон с реестрами.
+fn viewports_id() -> Id {
+    Id::NULL.with("egui-radial.viewports")
+}
+
 /// Реестр экземпляров окна.
 #[derive(Clone, Debug, Default)]
 struct Registry {
+    /// Окно реестра (`None` — реестр только что создан и ещё не в списке окон).
+    viewport: Option<ViewportId>,
     ids: Vec<Id>,
     /// Следующая проверяемая запись.
     cursor: usize,
@@ -224,16 +248,71 @@ pub(crate) struct Show {
     pub(crate) time: f64,
     pub(crate) viewport: ViewportId,
     pub(crate) ttl: Ttl,
+    /// Окно, проверяемое на закрытие в этом проходе, и закрыто ли оно
+    /// (`None` — проверять нечего или список окон интеграции неполон).
+    pub(crate) closed: Option<ViewportId>,
 }
 
 impl Show {
     pub(crate) fn of(ctx: &Context, ttl: Ttl) -> Self {
+        let viewport = ctx.viewport_id();
+        // Кандидат — по курсору списка окон (чтение без выделений).
+        let candidate = ctx.data(|d| {
+            let v = d.get_temp_raw(RawKey::new::<Viewports>(viewports_id()))?;
+            let v = v.downcast_ref::<Viewports>()?;
+            v.ids.get(v.cursor % v.ids.len().max(1)).copied()
+        });
+        // Окно, прошедшее хотя бы один проход, egui помнит, пока оно живо.
+        let closed = candidate
+            .filter(|&c| c != viewport && c != ViewportId::ROOT)
+            .filter(|&c| ctx.cumulative_pass_nr_for(c) == 0);
         Self {
             pass: ctx.cumulative_pass_nr(),
             time: ctx.input(|i| i.time),
-            viewport: ctx.viewport_id(),
+            viewport,
             ttl,
+            closed,
         }
+    }
+}
+
+/// Убрать реестр закрытого окна `dead` и память его экземпляров (кроме
+/// переехавших в другое окно).
+fn collect_closed(d: &mut IdTypeMap, dead: ViewportId) {
+    let rid = registry_id(dead);
+    let Some(reg) = d
+        .get_temp_raw_mut(RawKey::new::<Registry>(rid))
+        .and_then(|r| r.downcast_mut::<Registry>())
+        .map(std::mem::take)
+    else {
+        return;
+    };
+    for &id in &reg.ids {
+        let moved = instance_ref(d, id).is_some_and(|i| i.seen.viewport != dead);
+        if !moved {
+            remove_memory(d, id);
+        }
+    }
+    d.remove::<Registry>(rid);
+}
+
+/// Шаг проверки закрытых окон за проход окна: внести окно реестра в список
+/// (один раз), убрать закрытое окно `show.closed`, сдвинуть курсор.
+fn viewports_step(d: &mut IdTypeMap, reg: &mut Registry, show: Show) {
+    let list = d.get_temp_mut_or_default::<Viewports>(viewports_id());
+    if reg.viewport.is_none() {
+        reg.viewport = Some(show.viewport);
+        if !list.ids.contains(&show.viewport) {
+            list.ids.push(show.viewport);
+        }
+    }
+    if let Some(dead) = show.closed
+        && let Some(i) = list.ids.iter().position(|&v| v == dead)
+    {
+        let _ = list.ids.swap_remove(i);
+        collect_closed(d, dead);
+    } else if !list.ids.is_empty() {
+        list.cursor = (list.cursor + 1) % list.ids.len();
     }
 }
 
@@ -267,6 +346,16 @@ pub(super) fn put_back(d: &mut IdTypeMap, instance: Id, mut inst: Instance, show
     if reg.pass != Some(show.pass) {
         reg.pass = Some(show.pass);
         budget += SCAN_PER_PASS;
+        viewports_step(d, &mut reg, show);
+    } else if reg.viewport.is_none() {
+        viewports_step(
+            d,
+            &mut reg,
+            Show {
+                closed: None,
+                ..show
+            },
+        );
     }
     reg.sweep(d, budget, show.viewport, show.pass, show.time);
     *d.get_temp_mut_or_default::<Registry>(rid) = reg;
@@ -649,5 +738,73 @@ mod tests {
         assert_eq!(counts(rig.ctx()).0, 1, "убраны все ушедшие");
         let tail = &delays[delays.len() - 5..];
         assert!(tail.iter().all(|d| *d == Duration::MAX), "{delays:?}");
+    }
+
+    /// Кадр окна `vp` (`raw.viewports` — окна, которые перечисляет интеграция;
+    /// часы стенда стоят — уборке закрытых окон время не нужно).
+    fn frame_in(
+        rig: &Rig,
+        vp: egui::ViewportId,
+        live: &[egui::ViewportId],
+        f: impl FnMut(&mut Ui),
+    ) {
+        let mut input = rig.input_at(Some(rig.time() + rig.dt_secs()), vec![]);
+        input.viewport_id = vp;
+        for v in live {
+            input.viewports.insert(*v, egui::ViewportInfo::default());
+        }
+        let _ = rig.run(input, f);
+    }
+
+    /// Закрытое окно (аудит A4): реестр в `ctx.data` общий для окон, а уборка
+    /// идёт только в своём окне — экземпляры закрытого окна оставались
+    /// навсегда. После закрытия их убирает показ в другом окне.
+    #[test]
+    fn closed_viewport_instances_are_collected() {
+        let rig = Rig::new([1400.0, 600.0]).warmed_up();
+        rig.ctx().set_embed_viewports(false);
+        let (root, v2) = (egui::ViewportId::ROOT, egui::ViewportId::from_hash_of("v2"));
+        for _ in 0..3 {
+            // Корень держит окно 2 (иначе egui закрывает его в конце прохода).
+            frame_in(&rig, root, &[root, v2], |ui| {
+                ui.ctx()
+                    .show_viewport_deferred(v2, egui::ViewportBuilder::default(), |_, _| {});
+                show_aside(ui, "root", None);
+            });
+            frame_in(&rig, v2, &[root, v2], |ui| {
+                for k in 0..10 {
+                    show_aside(ui, ("v2", k), None);
+                }
+            });
+        }
+        assert_eq!(counts(rig.ctx()).0, 11, "10 в окне 2 и одна в корне");
+        // Окно 2 закрыто: только корень, 2000 проходов.
+        for _ in 0..2000 {
+            frame_in(&rig, root, &[root], |ui| show_aside(ui, "root", None));
+        }
+        assert_eq!(counts(rig.ctx()).0, 1, "остались только панели корня");
+    }
+
+    /// Живое второе окно (корень показывает его каждый проход), даже если
+    /// интеграция перечисляет в `raw.viewports` только текущее окно, — не
+    /// закрыто: его экземпляры не убираются.
+    #[test]
+    fn live_viewport_is_kept_without_viewports_list() {
+        let rig = Rig::new([1400.0, 600.0]).warmed_up();
+        rig.ctx().set_embed_viewports(false);
+        let (root, v2) = (egui::ViewportId::ROOT, egui::ViewportId::from_hash_of("v2"));
+        frame_in(&rig, root, &[root], |ui| {
+            ui.ctx()
+                .show_viewport_deferred(v2, egui::ViewportBuilder::default(), |_, _| {});
+        });
+        frame_in(&rig, v2, &[v2], |ui| show_aside(ui, "in-v2", None));
+        for _ in 0..50 {
+            frame_in(&rig, root, &[root], |ui| {
+                ui.ctx()
+                    .show_viewport_deferred(v2, egui::ViewportBuilder::default(), |_, _| {});
+                show_aside(ui, "root", None);
+            });
+        }
+        assert_eq!(counts(rig.ctx()).0, 2);
     }
 }

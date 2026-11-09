@@ -1366,6 +1366,9 @@ fn run_wheel(sc: WheelSc, children: ChildrenStyle, kids: usize, whole: bool) -> 
     let names = labels(8);
     let mut state = RadialState::default();
     let mut st = Stats::default();
+    // Переменная окружения — до замера: `var_os` выделяет ключ (UTF-16 на
+    // Windows) и зовёт ОС, внутри замера это было третье «выделение панели».
+    let plate = std::env::var_os("RADIAL_BENCH_NO_PLATE").is_none();
     for f in 0..(WARMUP + FRAMES) {
         let mut events = vec![Event::PointerMoved(wheel_ptr(sc, f))];
         if sc == WheelSc::Gesture && f == 0 {
@@ -1388,7 +1391,7 @@ fn run_wheel(sc: WheelSc, children: ChildrenStyle, kids: usize, whole: bool) -> 
                 let _ = Wheel::new("wheel-bench")
                     .size(Size::Fixed(D))
                     .children(children)
-                    .plate(std::env::var_os("RADIAL_BENCH_NO_PLATE").is_none())
+                    .plate(plate)
                     .show_popup(ui.ctx(), C, true, &r, state);
             };
             if timed {
@@ -1468,6 +1471,219 @@ fn wheel_allocations_do_not_scale() {
                 tiles[2] <= tiles[0] + 4,
                 "выделения растут с плитками: Wheel {children:?} {sc:?} {tiles:?}"
             );
+            // Слой popup и его `Ui` (`Arc<UiStack>`), больше ничего (§14.9).
+            assert!(
+                tiles[0] <= 2,
+                "выделений панели колеса за кадр больше двух: Wheel {children:?} {sc:?} {tiles:?}"
+            );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Панели вне видимой области (аудит A3)
+
+/// Кадр с `n` панелями `show_in` в столбец: первая видна, остальные ниже
+/// экрана (как в прокрученной `ScrollArea`). Время всех вызовов панелей за
+/// кадр.
+fn run_clipped(wheel: bool, n: usize) -> Stats {
+    let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+    let names = labels(8);
+    let mut states: Vec<RadialState> = (0..n).map(|_| RadialState::default()).collect();
+    let mut st = Stats::default();
+    for f in 0..(WARMUP + FRAMES) {
+        let input = rig.input_at(Some(f as f64 / 60.0), vec![Event::PointerMoved(AWAY)]);
+        let mut total = (Duration::ZERO, 0u64);
+        let _ = rig.ctx().run_ui(input, |ui| {
+            let r = if wheel {
+                wheel_model(&names, 3, true)
+            } else {
+                build(Radial::new(), &names, 0.5, true)
+            };
+            for (i, s) in states.iter_mut().enumerate() {
+                let rect = Rect::from_min_size(
+                    egui::pos2(20.0, 20.0 + 700.0 * i as f32),
+                    vec2(480.0, 480.0),
+                );
+                let ((), dt, a) = measure(|| {
+                    let _ = if wheel {
+                        Wheel::new(("clip", i))
+                            .size(Size::Fixed(D))
+                            .show_in(ui, rect, &r, s)
+                    } else {
+                        Orbit::new(("clip", i))
+                            .size(Size::Fixed(D))
+                            .show_in(ui, rect, &r, s)
+                    };
+                });
+                total.0 += dt;
+                total.1 += a;
+            }
+        });
+        if f >= WARMUP {
+            st.push(total.0, total.1);
+        }
+    }
+    st
+}
+
+/// 50 панелей `show_in`, из них 49 за краем видимой области: цена кадра —
+/// не 50 видимых. Печатает отношение к одной видимой.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn clipped_panels_budget() {
+    header("50 панелей show_in, 49 вне видимой области (вызовы панелей за кадр)");
+    for wheel in [false, true] {
+        let one = run_clipped(wheel, 1);
+        let fifty = run_clipped(wheel, 50);
+        let name = if wheel { "Wheel" } else { "Orbit" };
+        one.row(&format!("{name}: 1 видимая"));
+        fifty.row(&format!("{name}: 1 видимая + 49 вне"));
+        let ratio = fifty.p50() / one.p50();
+        println!("{name}: отношение p50 50 / 1 = {ratio:.1}");
+        if !cfg!(debug_assertions) {
+            // До правки A3 — 54×: невидимая панель рисовала всё. Остаток —
+            // движок, клавиатура и регистрация хаба (фокус Tab, AccessKit).
+            assert!(
+                ratio <= 20.0,
+                "{name}: 50 панелей стоят {ratio:.1}× одной видимой"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Слои egui от разных `Id` HUD (аудит A1, замер C1)
+
+/// Кадр egui целиком (`run_ui` + `tessellate`) с одним HUD после того, как
+/// показаны `n` HUD с разными `Id` (по 10 за кадр; egui 0.37 их слоёв не
+/// освобождает). Печатает p50 и число слоёв окна.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn hud_layers_frame_cost() {
+    header("Кадр egui целиком с одним HUD после n разных Id HUD (C1)");
+    let names = labels(8);
+    for n in [0usize, 1000, 10_000] {
+        let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+        let r = build(Radial::new(), &names, 0.5, true);
+        let mut t = 0.0;
+        for f in 0..n / 10 {
+            t += 1.0 / 60.0;
+            let input = rig.input_at(Some(t), vec![]);
+            let _ = rig.ctx().run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                for k in 0..10 {
+                    let id = egui::Id::unique(("session", f * 10 + k));
+                    let _ = Orbit::new("hud").size(Size::Fixed(240.0)).show_hud(
+                        &ctx,
+                        id,
+                        &r,
+                        &mut RadialState::default(),
+                    );
+                }
+            });
+        }
+        let mut st = Stats::default();
+        let mut state = RadialState::default();
+        for f in 0..(WARMUP + FRAMES) {
+            t += 1.0 / 60.0;
+            let input = rig.input_at(Some(t), vec![Event::PointerMoved(AWAY)]);
+            let (_, dt, a) = measure(|| {
+                let out = rig.ctx().run_ui(input, |ui| {
+                    let ctx = ui.ctx().clone();
+                    let _ = Orbit::new("hud").size(Size::Fixed(240.0)).show_hud(
+                        &ctx,
+                        egui::Id::unique("постоянный"),
+                        &r,
+                        &mut state,
+                    );
+                });
+                let ppp = out.pixels_per_point;
+                rig.ctx().tessellate(out.shapes, ppp)
+            });
+            if f >= WARMUP {
+                st.push(dt, a);
+            }
+        }
+        let layers = rig.ctx().memory(|m| m.layer_ids().len());
+        st.row(&format!("после {n} Id: слоёв {layers}"));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Несколько колёс с подложкой (аудит A2, замер C2)
+
+/// Вызов панели на колесо (p50): `many = false` — одно HUD-колесо с
+/// подложкой; `true` — три HUD-колеса двух масштабов и четвёртое, которое
+/// едет (якорь сдвигается каждый кадр, как при тяге или скольжении HUD).
+fn run_wheels(many: bool) -> Stats {
+    let rig = Rig::new([1400.0, 900.0]).dt(1.0 / 60.0).warmed_up();
+    let names = labels(8);
+    let r = wheel_model(&names, 5, true);
+    let n = if many { 4 } else { 1 };
+    let mut states: Vec<RadialState> = (0..n).map(|_| RadialState::default()).collect();
+    for s in &mut states {
+        s.set_open(Some(egui_radial::RadialId::new(("n", 5))));
+    }
+    let mut st = Stats::default();
+    for f in 0..(WARMUP + FRAMES) {
+        let input = rig.input_at(
+            Some(f as f64 / 60.0),
+            vec![Event::PointerMoved(Pos2::new(5.0, 5.0))],
+        );
+        let mut total = Duration::ZERO;
+        let _ = rig.ctx().run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            for (i, s) in states.iter_mut().enumerate() {
+                let (at, d) = match i {
+                    0 => (Pos2::new(300.0, 300.0), 480.0),
+                    1 => (Pos2::new(900.0, 300.0), 360.0),
+                    2 => (Pos2::new(300.0, 700.0), 360.0),
+                    _ => {
+                        let ff = f as f32;
+                        (
+                            Pos2::new(
+                                900.0 + 120.0 * (ff * 0.03).sin(),
+                                650.0 + 60.0 * (ff * 0.05).cos(),
+                            ),
+                            480.0,
+                        )
+                    }
+                };
+                let ((), dt, _) = measure(|| {
+                    let _ = Wheel::new(("hudw", i))
+                        .size(Size::Fixed(d))
+                        .children(ChildrenStyle::Tiles)
+                        .anchor(at)
+                        .show_hud(&ctx, egui::Id::unique(("hudw", i)), &r, s);
+                });
+                total += dt;
+            }
+        });
+        if f >= WARMUP {
+            st.push(total / n as u32, 0);
+        }
+    }
+    st
+}
+
+/// Три HUD-колеса с подложкой и четвёртое в движении: вызов панели на
+/// колесо не дороже одного колеса больше чем в 1,2 раза (подложка —
+/// из памяти потока со сдвигом, A2).
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn several_plated_wheels_budget() {
+    header("HUD-колёса с подложкой: вызов панели на колесо (C2)");
+    let one = run_wheels(false);
+    let many = run_wheels(true);
+    one.row("1 колесо");
+    many.row("3 колеса + 1 едет (на колесо)");
+    let ratio = many.p50() / one.p50();
+    println!("отношение p50 на колесо: {ratio:.2}");
+    if !cfg!(debug_assertions) {
+        assert!(
+            ratio <= 1.2,
+            "колесо среди четырёх дороже одного в {ratio:.2} раза"
+        );
     }
 }

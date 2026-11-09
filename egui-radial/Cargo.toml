@@ -13,6 +13,9 @@ publish.workspace      = true
 egui.workspace = true
 egui-mods-core = { path = "../egui-mods-core" }
 smallvec.workspace = true
+# Разовое предупреждение отладочной сборки (слоёв egui в окне слишком много,
+# `place::layer`); уже есть в дереве через `egui`.
+log            = "0.4"
 serde          = { version = "1.0.229", features = ["derive"], optional = true }
 
 [dev-dependencies]

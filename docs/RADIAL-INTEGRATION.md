@@ -263,18 +263,29 @@ Esc остаётся миру — открытый список права на 
 ### 4.1 Экземпляры по сессиям
 
 Идентичность экземпляра — `Id`, который вы передаёте в `show_hud`, **плюс**
-`RadialState` у вас. Вклюйте номер сессии в оба.
+`RadialState` у вас. `Id` — это и слой egui (`LayerId::new(order, hud_id)`), а
+egui 0.37 слоёв не освобождает: каждый новый `hud_id` остаётся в памяти окна
+навсегда и удорожает каждый следующий проход (без окна, release: кадр с одним
+HUD — 95 мкс после 0 других `Id`, 134 мкс после 1 000, 1,7 мс после 10 000;
+`RADIAL-PERF.md` §15). Поэтому `Id` — по **месту**, а не по сессии:
 
-- `hud_id = Id::new(("autobattle", session))` (или `Id::unique(..)`, если id
-  хранится в структуре сессии); у второй панели — свой префикс.
+- `hud_id = Id::unique("autobattle")` — один на место, где панель может быть
+  видна (две панели одновременно — два места, у второй свой ключ; панели в
+  нескольких одновременно открытых вкладках — ключ вкладки-места, который
+  переиспользуется, а не растущий номер сессии).
+- `RadialState` — поле структуры сессии. Место переключилось на другую
+  сессию: передавайте её `RadialState` и один раз
+  `Orbit::forget(ctx, hud_id)` — следующий показ как первый (анимации, фокус,
+  незавершённое нажатие прежней сессии не переходят).
 - Соль `Orbit::new(..)` в `show_hud` в `Id` не участвует (там важен `hud_id`),
   но два экземпляра на одном `Id` в одном проходе — паника в debug.
-- `RadialState` — поле структуры сессии. Смена сессии = другой `hud_id` и
-  другой `RadialState`; панели не делят анимацию, фокус и положение.
 - Вкладка скрыта: просто не вызывайте `show_hud`. `RadialState` остаётся;
   панель вернётся на то же место (память экземпляра после долгого скрытия
   убирается сама — возврат как первый показ). Сессия закрыта насовсем:
   `Orbit::forget(ctx, hud_id)`.
+- Если `Id` всё же растут (новый на сессию), отладочная сборка один раз на
+  окно пишет `log::warn!`, когда слоёв egui в окне больше 256. Десяток-другой
+  сессий за жизнь приложения — несущественно; тысячи — заметно.
 
 ### 4.2 Панель автобоя
 
@@ -330,7 +341,8 @@ let out = Orbit::new("autobattle")
     .movable(true)
     .host(Host::Rect(radar_rect))
     .pinning(Pinning::snap())
-    .show_hud(ctx, egui::Id::new(("autobattle", s.id)), &radial, &mut s.autobattle);
+    // Постоянный `Id` места (§4.1); смену сессии в месте закрывает `forget`.
+    .show_hud(ctx, egui::Id::unique("autobattle"), &radial, &mut s.autobattle);
 
 for e in out.events {
     match e {
@@ -366,7 +378,7 @@ for e in out.events {
 ### 4.3 Вторая панель
 
 Тот же шаблон с другим префиксом: `Orbit::new("quick")`,
-`Id::new(("quick", session.id))`, свой `RadialState`, `Selection::Momentary`,
+`Id::unique("quick")` (постоянный, §4.1), свой `RadialState`, `Selection::Momentary`,
 свои узлы. Порядок: панели рисуются в порядке первого показа; если вторую нужно
 поднять по клику — `out.bring_to_front(ctx)` (отрисовка и попадание меняются
 согласованно). Две панели не делят ни фокус, ни сочетания (если включены
@@ -656,8 +668,8 @@ if let Some(k) = wanted {
 ```rust
 use egui_radial::{Focus, HexField, Host, Node, Radial, RadialState, Selection};
 
-# fn f(ctx: &egui::Context, radar: egui::Rect, session: u64, state: &mut RadialState) {
-let hud_id = egui::Id::new(("tiles", session));
+# fn f(ctx: &egui::Context, radar: egui::Rect, state: &mut RadialState) {
+let hud_id = egui::Id::unique("tiles"); // постоянный `Id` места (§4.1)
 let radial: Radial<'_, u8> = Radial::new()
     .node(Node::new("Scan", 1).id("scan"))
     .node(Node::toggle("Auto", true).id("auto"));
@@ -736,8 +748,8 @@ let out = Fan::new("quick")
 ```rust
 use egui_radial::{Fan, Host, Node, Pinning, Radial, RadialEvent, RadialState};
 
-# fn f(ctx: &egui::Context, radar: egui::Rect, session: u64, state: &mut RadialState) {
-let hud_id = egui::Id::new(("fan", session));
+# fn f(ctx: &egui::Context, radar: egui::Rect, state: &mut RadialState) {
+let hud_id = egui::Id::unique("fan"); // постоянный `Id` места (§4.1)
 let radial: Radial<'_, u8> = Radial::new().node(Node::new("Scan", 1).id("scan"));
 
 let out = Fan::new("fan")
@@ -952,7 +964,7 @@ popup, мир под HUD его не получает; `pointer_over` над н�
 | `Focus::Tab` у HUD | Хаб в фокусе → мир не получает WASD, стрелки уходят в навигацию egui | `Focus::Off` (умолчание `show_hud`); фокус — `Manual` + `request_focus(true)` |
 | Ждать, что открытый список `Tiny` или чипы закроются Esc без фокуса панели | Esc уходит миру (игре), список остаётся | Так задумано (A4); меню-подобный Esc — сами: `state.set_open(None)` |
 | Читать ввод мира до вызова панелей | `is_pointer_over_egui()` ещё прошлого кадра — мир реагирует на клик по узлу | Мир — после UI: сначала панели, затем ввод мира по `out.pointer_over` |
-| Каждый кадр новый `Id` панели (`Id::new(frame)`, случайный на сессию) | Записи egui `Areas` по `Id` не освобождаются и копятся (записей `animate_*` панель не создаёт) | Стабильные `Id`: ключ сессии или вкладки, не счётчик кадров |
+| Новый `Id` панели каждый кадр или на каждую сессию (`Id::new(frame)`, номер сессии) | Записи слоёв egui (`Areas`) не освобождаются: копятся и удорожают каждый проход (1,7 мс на кадр после 10 000 `Id`); отладочная сборка предупреждает после 256 слоёв | Постоянный `Id` места; `Orbit::forget(ctx, hud_id)` при смене сессии в месте (§4.1) |
 | Подписи без `.id(..)` при serde и живых данных | «Загрузки (3)» → «Загрузки (4)» теряет выбор, раскрытие, анимацию; смена языка — сохранённый выбор | `.id("stable_key")` у каждого узла |
 | Повторный `.id` у двух узлов | Паника в debug | Уникальный ключ в пределах панели |
 | Два экземпляра на одном `Id` | Паника в debug, общее состояние | Включать сессию или вкладку в `Id` / `hud_id` |

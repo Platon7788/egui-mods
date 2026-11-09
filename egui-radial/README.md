@@ -87,6 +87,15 @@ Draws and registers the nodes in `rect` of the same `Ui`, but does **not**
 allocate or move the cursor. Use it over your own content in the same layer
 (a radar inside a dock panel).
 
+`show` and `show_in` panels lying entirely outside their `Ui`'s clip rect (a
+scrolled `ScrollArea`) draw nothing: the engine, shortcuts, keyboard focus
+(the hub stays a Tab stop) and the AccessKit tree work as for a visible panel,
+only painting is skipped, and without AccessKit only the hub is registered.
+Live values and the selection comet that changed while hidden are shown at
+their final value when the panel scrolls back in, like on a first show. 50
+`show_in` panels with 49 scrolled out cost ~11x one visible panel (`Orbit`;
+`Wheel` ~14x) instead of ~54x.
+
 ```rust
 use egui_radial::{Node, Orbit, Radial, RadialState, Size};
 
@@ -103,14 +112,29 @@ let out = Orbit::new("overlay")
 
 Lives in its own layer, allocates no space, moves with the pointer when
 `movable(true)`, and lets clicks, drags and the wheel pass through its empty
-space. The `Id` you pass is the instance and layer id: include the session or
-tab in it.
+space. The `Id` you pass is the instance id **and** the egui layer id
+(`LayerId::new(order, hud_id)`, so a layer transform can be set before the first
+show). egui 0.37 never frees a layer once used: every distinct `hud_id` keeps an
+`Areas` entry for the life of the context and makes every later pass a little
+slower (measured headless: one HUD frame 95 us after 0 other ids, 134 us after
+1 000, 1.7 ms after 10 000). So give each **slot** where a HUD can be visible a
+constant id (one per simultaneously visible panel, e.g. per dock tab slot), keep
+the per-session `RadialState` yourself, and call `Orbit::forget(ctx, hud_id)`
+when the slot switches to another session (the next show is a fresh first
+show). A debug build logs one `log::warn!` per viewport once it holds more than
+256 egui layers. The same applies to `show_popup` (its layer id is the instance
+id).
 
 ```rust
 use egui_radial::{Focus, Host, Node, Orbit, Pinning, Radial, RadialState, Selection};
 
-# fn f(ctx: &egui::Context, radar: egui::Rect, session: u64, state: &mut RadialState) {
-let hud_id = egui::Id::new(("autobattle", session));
+# fn f(ctx: &egui::Context, radar: egui::Rect, session_changed: bool, state: &mut RadialState) {
+// One constant id per HUD slot, not per session.
+let hud_id = egui::Id::unique("autobattle");
+if session_changed {
+    // `state` is now the new session's; drop the old session's instance memory.
+    Orbit::forget(ctx, hud_id);
+}
 let radial: Radial<'_, u8> = Radial::new()
     .node(Node::toggle("Auto", true).id("auto"))
     .node(Node::gauge("Target", 0.4).id("target"));
@@ -781,7 +805,9 @@ panel that comes back after collection behaves exactly like its first show:
 `RadialState` (selection, open node, page, placement) is intact, no events are
 emitted, an interrupted press or hold is simply forgotten. Call
 `Orbit::forget(ctx, out.instance)` (for a HUD: its `hud_id`) to drop it at once
-when the app knows a session or tab is closed.
+when the app knows a session or tab is closed. Instances shown in a viewport that
+egui has since closed (its parent stopped showing it) are collected by the next
+show in any other viewport, one closed viewport per pass.
 
 ```rust
 # fn f(ui: &mut egui::Ui, radial: &egui_radial::Radial<'_, u32>, state: &mut egui_radial::RadialState, closed: bool) {
@@ -1140,8 +1166,13 @@ checks for panics, non-finite shapes and growth of live memory.
 - **egui's own per-id bookkeeping is not collected.** The panel's instance
   memory is (see [State](#state)), and the panel creates no egui animation
   records at all, but egui keeps the `Areas` entry of every HUD/popup/list
-  layer forever, with no API to drop it. A fresh `hud_id` per session therefore
-  still leaks a small fixed amount inside egui; give panels stable ids.
+  layer forever, with no API to drop it, and every pass sorts and scans all of
+  them. A fresh `hud_id` per session therefore leaks inside egui and slows
+  every later frame (1.7 ms per frame after 10 000 ids, headless); give each
+  HUD slot a constant id and `forget` it on a session change (see
+  [`show_hud`](#show_hud---a-permanent-panel-above-the-world)). The layer id is
+  derived from the instance id on purpose (public contract, transforms can be
+  set before the first show), so the crate does not pool layer ids.
 - **Rendering a custom `Arrangement`** is not exposed (see
   [Arrangement extension](#arrangement-extension)).
 - `Wheel` (see [its section](#wheel-view-wheel)):
@@ -1229,7 +1260,7 @@ checks for panics, non-finite shapes and growth of live memory.
   - **Corner punch in the HUD** (stage-3 step F1: corners of rectangles pass
     input to the world) concerns the honeycombs too.
 - **Inherited from stages 1-2**, in one place: egui never frees `Areas` entries
-  by `Id` (use stable ids); `is_pointer_over_egui` lags a frame (read
+  by `Id` (constant id per HUD slot, `forget` on a session change); `is_pointer_over_egui` lags a frame (read
   `RadialOutput::pointer_over` after the panel); `Scene` reads the wheel before
   the panel; the caption-galley cache of cells under the lens; touch has not
   been tested; the CPU of the window on an idle machine has not been
@@ -1265,6 +1296,8 @@ and `cargo test --release -p egui-radial --lib engine_frame_budget -- --ignored 
 | Whole egui frame with an open `Tiny` list of 32 children (p50) | ≤ 1 ms | 46.5 µs |
 | Panel allocations with the list open, 8 vs 32 rows | 0 per row | 2 vs 2 |
 | `ctx.data` entries after 10 000 distinct ids in a row | bounded | ≤ 300 (TTL 16 passes) |
+| 50 `show_in` panels, 49 outside the clip rect, vs one visible (p50) | far below 50× | 10.6× (`Orbit`), 14× (`Wheel`); 54× before |
+| Whole egui frame with one HUD after 0 / 1 000 / 10 000 distinct `hud_id`s (p50) | — | 95 µs / 134 µs / 1.7 ms (egui keeps every layer; use a constant id per slot) |
 
 ¹ The remaining one is egui's `Ui::new_child` (`Arc<UiStack>` of the panel's
 child `Ui` carrying the AccessKit role). Progress, gauge and hold arcs are
@@ -1322,13 +1355,16 @@ Details, the profile and the stress table are in section 14 of `docs/RADIAL-PERF
 | Engine frame `Engine::run`, `Wheel` 8 / 64 nodes: tiles, callouts (p50 / p99) | ≤ 0.3 ms | 4.0 / 6.1, 5.3 / 10.1 µs; 3.9 / 5.6, 5.4 / 10.7 µs |
 | Whole egui frame, `Wheel` (8 sectors, 10 children on one node): rest / hover / tiles / gesture running (p50) | ≤ 1 ms | 38 / 37 / 54 / 48 µs (callouts 39 / 39 / 51 / 46); p99 of the worst of 8 scenarios 86 µs |
 | Panel call, tiles: rest / hover / tiles / gesture (p50) | - | 29 / 28 / 39 / 33 µs |
-| Panel allocations per frame, 1 / 4 / 7 children | 0 per tile | 3 / 3 / 3 (measured 09.11.2026, the same before the audit fixes; earlier recorded as 2 / 2 / 2; 20 / 26 / 32 before the caption fix) |
+| Panel allocations per frame, 1 / 4 / 7 children | 0 per tile | 2 / 2 / 2 (the popup layer `Ui` and the panel's child `Ui`; the "3" measured earlier was the benchmark reading an environment variable inside the timed call; 20 / 26 / 32 before the caption fix) |
+| Panel call per wheel, three plated HUD wheels of two scales plus one moving (p50), vs one wheel | ≤ 1.2× | 0.99–1.01× (1.42× before the plate memo became centre-independent) |
 | Frames requested after any `Wheel` trigger (50-row idle table, popup / HUD / `show_in`, animation on and off) | 0 | 0 |
 | Live memory, stress with 9 panels incl. a `Wheel` popup, 10⁶ frames (release) | bounded | ok, 170 s; gesture running in 7.0 % of frames, a release pick in 0.06 %; re-run after the review and acceptance fixes (both seeds, 10⁶ frames each): ok, 314.8 s in parallel, after fixing a NaN mesh from a vanishingly small arc |
 
-The real window (`RADIAL_DEMO_PERF`), CPU of an idle window and a 10-minute soak
-were **not** measured for the wheel; the idle claim is proven by the headless
-table only. The default (debug) stress run uses `RADIAL_STRESS_FRAMES=5000`.
+The real window was measured with `scripts/radial-acceptance/perf.ps1` on a
+busy host (section 14.7 of `docs/RADIAL-PERF.md`); a 10-minute `wheelsoak` with
+memory sampled every 60 s shows a plateau (private bytes -0.22 MB over the
+second half, section 15.3). CPU of an idle window on a free machine is still to
+be re-measured. The default (debug) stress run uses `RADIAL_STRESS_FRAMES=5000`.
 
 ## Demo
 

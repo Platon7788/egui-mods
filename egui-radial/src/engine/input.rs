@@ -249,6 +249,11 @@ pub(crate) struct InputOptions {
     /// регистрируются с пустым прямоугольником попадания — клик в угол
     /// прямоугольника уходит миру. Закреплённое нажатие не трогается.
     pub(crate) puncture: bool,
+    /// Встроенная панель целиком вне обрезки, без AccessKit, без нажатия и
+    /// фокуса (аудит A3): регистрируется только хаб — остановка Tab. Указатель
+    /// до обрезанных виджетов не достаёт (egui пересекает их прямоугольник с
+    /// обрезкой), дерева AccessKit нет — остальные цели ничего бы не дали.
+    pub(crate) culled: bool,
 }
 
 /// Итог ввода кадра.
@@ -474,6 +479,22 @@ pub(crate) fn register(
     // остановка Tab: без фокусируемости его нет вовсе; указатель его не
     // видит (ниже), клик мышью достаётся клетке или миру.
     let decor = engine.decor();
+    if opts.culled {
+        // Только остановка Tab (фокус клавиатуры доходит и до панели за
+        // краем прокрутки); хаб без фокусируемости — ничего.
+        if opts.hub_focusable {
+            target(
+                ui,
+                engine,
+                mem,
+                opts,
+                &mut pass,
+                (TargetKey::Hub, decor.hub, !shown.hub),
+                describe,
+            );
+        }
+        return pass.out;
+    }
     if decor.kind != HubKind::FocusOnly || opts.hub_focusable {
         // Невидимый хаб — якорь фокуса клавиатуры (A10): чувство
         // `focusable_noninteractive` (без клика и тяги — попадание egui его
@@ -983,6 +1004,7 @@ mod tests {
             pass,
             list_layer: None,
             puncture: false,
+            culled: false,
         };
         // Без рисования: позы у цели, снимок «нарисованного» — после.
         engine.present(&Timing::settled(), square, false);

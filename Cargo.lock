@@ -1083,6 +1083,7 @@ dependencies = [
  "egui-mods-core",
  "egui-test-rig",
  "egui-theme-kit",
+ "log",
  "serde",
  "serde_json",
  "smallvec",

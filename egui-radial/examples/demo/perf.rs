@@ -87,9 +87,9 @@ pub struct Perf {
     frame_t0: Option<Instant>,
     panel_acc: Duration,
     last_start: Option<Instant>,
-    frame_us: Vec<f64>,
-    panel_us: Vec<f64>,
-    interval_ms: Vec<f64>,
+    frame_us: Hist,
+    panel_us: Hist,
+    interval_ms: Hist,
     /// Центр хаба и радиус кольца орбиты прошлого кадра.
     pub hub: Option<(Pos2, f32)>,
     /// Середина дуги веера, градусы экрана (225 — правый нижний угол, 45 —
@@ -132,9 +132,9 @@ impl Perf {
             frame_t0: None,
             panel_acc: Duration::ZERO,
             last_start: None,
-            frame_us: Vec::with_capacity(4096),
-            panel_us: Vec::with_capacity(4096),
-            interval_ms: Vec::with_capacity(4096),
+            frame_us: Hist::new(),
+            panel_us: Hist::new(),
+            interval_ms: Hist::new(),
             hub: None,
             fan_deg: 225.0,
             done: false,
@@ -538,17 +538,8 @@ impl Perf {
     }
 
     fn report(&self) -> String {
-        let pct = |v: &[f64], p: f64| {
-            let mut s = v.to_vec();
-            s.sort_by(f64::total_cmp);
-            s.get(((s.len().max(1) - 1) as f64 * p).round() as usize)
-                .copied()
-                .unwrap_or(0.0)
-        };
-        let spikes = |v: &[f64]| {
-            let m = pct(v, 0.5);
-            v.iter().filter(|&&x| x >= 2.0 * m).count()
-        };
+        let pct = |h: &Hist, p: f64| h.pct(p);
+        let spikes = |h: &Hist| h.spikes();
         let (f, p, i) = (&self.frame_us, &self.panel_us, &self.interval_ms);
         format!(
             "{:?}{}: кадров {} | кадр мкс p50 {:.0} p95 {:.0} p99 {:.0} (≥2×: {}) | панели мкс p50 {:.0} p95 {:.0} p99 {:.0} | интервал мс p50 {:.2} p99 {:.2} (≥2×: {})\n",
@@ -570,5 +561,110 @@ impl Perf {
             pct(i, 0.99),
             spikes(i),
         )
+    }
+}
+
+/// Поток замеров фиксированной памяти: логарифмическая гистограмма (шаг 1 %,
+/// от `MIN` до `MIN·1,01^BINS` ≈ 10⁻³…10⁶). Раньше три `Vec<f64>` росли на
+/// значение за кадр, и долгий прогон (`wheelsoak` 10 мин — 70 тыс. кадров,
+/// ≈ 3 МБ с удвоением ёмкости) показывал в приватных байтах рост буферов
+/// демо, а не крейта. Перцентили — с точностью шага (1 %).
+struct Hist {
+    bins: Box<[u64; Hist::BINS]>,
+    n: u64,
+}
+
+impl Hist {
+    const BINS: usize = 2200;
+    const MIN: f64 = 1e-3;
+    const STEP: f64 = 1.01;
+
+    fn new() -> Self {
+        Self {
+            bins: Box::new([0; Self::BINS]),
+            n: 0,
+        }
+    }
+
+    fn bin(x: f64) -> usize {
+        if x.is_nan() || x <= Self::MIN {
+            return 0;
+        }
+        ((x / Self::MIN).ln() / Self::STEP.ln()) as usize
+    }
+
+    /// Середина корзины `i` (геометрическая).
+    fn value(i: usize) -> f64 {
+        Self::MIN * Self::STEP.powf(i as f64 + 0.5)
+    }
+
+    fn push(&mut self, x: f64) {
+        self.bins[Self::bin(x).min(Self::BINS - 1)] += 1;
+        self.n += 1;
+    }
+
+    fn clear(&mut self) {
+        self.bins.fill(0);
+        self.n = 0;
+    }
+
+    fn len(&self) -> u64 {
+        self.n
+    }
+
+    /// Перцентиль `p` (`0..=1`), как у отсортированного ряда: ранг
+    /// `round((n − 1)·p)`.
+    fn pct(&self, p: f64) -> f64 {
+        if self.n == 0 {
+            return 0.0;
+        }
+        let rank = ((self.n - 1) as f64 * p).round() as u64;
+        let mut acc = 0;
+        for (i, &c) in self.bins.iter().enumerate() {
+            acc += c;
+            if acc > rank {
+                return Self::value(i);
+            }
+        }
+        Self::value(Self::BINS - 1)
+    }
+
+    /// Замеров не меньше двух медиан (с точностью шага).
+    fn spikes(&self) -> u64 {
+        let m = self.pct(0.5);
+        let from = Self::bin(2.0 * m);
+        self.bins[from.min(Self::BINS - 1)..].iter().sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Hist;
+
+    /// Перцентили потока — в пределах шага гистограммы от точных.
+    #[test]
+    fn hist_percentiles_match_sorted_series() {
+        let mut h = Hist::new();
+        let mut v: Vec<f64> = (0..100_000)
+            .map(|i| 40.0 + 900.0 * ((i * 7919) % 1000) as f64 / 1000.0)
+            .collect();
+        for &x in &v {
+            h.push(x);
+        }
+        v.sort_by(f64::total_cmp);
+        for p in [0.5, 0.95, 0.99] {
+            let exact = v[((v.len() - 1) as f64 * p).round() as usize];
+            let got = h.pct(p);
+            assert!((got / exact - 1.0).abs() < 0.011, "p {p}: {got} / {exact}");
+        }
+        assert_eq!(h.len(), 100_000);
+        let exact_spikes = v.iter().filter(|&&x| x >= 2.0 * h.pct(0.5)).count() as u64;
+        assert!(
+            h.spikes().abs_diff(exact_spikes) <= 1000,
+            "{} / {exact_spikes}",
+            h.spikes()
+        );
+        h.clear();
+        assert_eq!((h.len(), h.pct(0.5)), (0, 0.0));
     }
 }

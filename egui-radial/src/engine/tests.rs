@@ -1656,6 +1656,7 @@ fn free_slot_click_on_disabled_panel_is_swallowed() {
             pass: 0,
             list_layer: None,
             puncture: false,
+            culled: false,
         };
         let square = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 480.0));
         let mut io = Vec::new();
@@ -2282,6 +2283,7 @@ mod poly {
             pass,
             list_layer: None,
             puncture,
+            culled: false,
         };
         e.present(
             &timing.unwrap_or_else(Timing::settled),
@@ -2923,6 +2925,7 @@ mod poly {
             pass,
             list_layer: None,
             puncture,
+            culled: false,
         };
         e.present(&Timing::settled(), square(&style), false);
         let io = {

@@ -388,6 +388,10 @@ pub(crate) struct Place {
     /// так, чтобы подложка и плитки легли в квадрат (`arrange::wheel::fit_k`);
     /// у HUD и popup — `false` (их квадрат прижимается к рамке целиком).
     pub(crate) fit_drawn: bool,
+    /// Встроенное размещение: панель целиком вне обрезки своего `Ui` фигур не
+    /// отдаёт (аудит A3; ввод, клавиатура и AccessKit — как у видимой). У
+    /// HUD и popup — `false`.
+    pub(crate) cull: bool,
 }
 
 impl Place {
@@ -411,6 +415,7 @@ impl Place {
             quadrant: None,
             opening: false,
             fit_drawn: true,
+            cull: true,
         }
     }
 
@@ -429,6 +434,7 @@ impl Place {
             list_bounds: content,
             focus,
             fit_drawn: false,
+            cull: false,
             ..Self::inline(core, square, content)
         }
     }
@@ -600,6 +606,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
         kin: &KeyInput,
         backdrop: Option<Rect>,
         pan: Option<Rect>,
+        culled: bool,
     ) -> (input::Interactions, bool) {
         let ctx = self.ctx;
         let hub_focusable = keys::hub_focusable(ctx, kin);
@@ -615,6 +622,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
             pass: ctx.cumulative_pass_nr(),
             list_layer: lui.as_ref().map(|u| u.layer_id()),
             puncture: self.place.puncture,
+            culled,
         };
         let describer = a11y::Describer {
             radial: self.radial,
@@ -689,6 +697,10 @@ fn first_match_cell<A>(
     let c = (s.shape.bounds().center() - origin) / k;
     (c.x.is_finite() && c.y.is_finite() && k > 0.0).then_some((id, c))
 }
+
+/// Запас вокруг квадрата встроенной панели при отсечении невидимой (pt при
+/// масштабе 1): свечение кометы (14), контур фокуса, растушёвка.
+const CULL_MARGIN: f32 = 24.0;
 
 /// Сдвиг поля сот короче этого (pt при 480) — покой: строка состояния без
 /// столкновения возвращается вниз (B3).
@@ -1085,6 +1097,12 @@ pub(crate) fn panel<A: Clone>(
             .max_rect(square)
             .accessibility_role(place.role.role()),
     );
+    // Встроенная панель целиком за краем обрезки своего `Ui` (прокрученная
+    // `ScrollArea`, аудит A3). Нарисованное встроенной панели лежит в
+    // квадрате и области `show_in` (чипы и выноски прижаты к ним), запас —
+    // свечение кометы и контуры.
+    let culled_view =
+        place.cull && !pui.is_rect_visible(square.union(place.area).expand(CULL_MARGIN));
     // Вход рисования без итогов ввода (наведение, фокус, удержание, лупа):
     // им же доли анимаций и позы считаются до регистрации (A1).
     let pin_base = PaintInput {
@@ -1155,7 +1173,25 @@ pub(crate) fn panel<A: Clone>(
         // клавиатура режима «щелчком» не действует.
         let hub_focus =
             matches!(gstep, Some(GestureStep::Release(_))) && ctx.memory(|m| m.has_focus(kin.hub));
-        (io, focused) = p.pointer(&mut pui, lui.as_mut(), &mut inst, &kin, backdrop, pan_rect);
+        // Встроенная панель за краем обрезки без AccessKit, нажатия, удержания,
+        // жеста и фокуса: регистрируется только хаб (A3).
+        let light = culled_view
+            && lui.is_none()
+            && inst.input.pressed_target().is_none()
+            && !inst.input.panning()
+            && inst.controls.hold_progress().is_none()
+            && inst.wheel.gesture.is_none()
+            && !ctx.memory(|m| m.has_focus(kin.hub))
+            && !ctx.has_accesskit_node(pui.unique_id());
+        (io, focused) = p.pointer(
+            &mut pui,
+            lui.as_mut(),
+            &mut inst,
+            &kin,
+            backdrop,
+            pan_rect,
+            light,
+        );
         if hub_focus && !ctx.memory(|m| m.has_focus(kin.hub)) {
             ctx.memory_mut(|m| m.request_focus(kin.hub));
             focused = true;
@@ -1351,14 +1387,20 @@ pub(crate) fn panel<A: Clone>(
         ..pin_base
     };
     inst.paint.put_texts(&texts);
-    extra.expand = paint::paint(
-        &pui,
-        list_painter.as_ref(),
-        &mut inst.engine,
-        &mut inst.paint,
-        radial,
-        &pin,
-    );
+    // За краем обрезки не рисовать (A3); список `Tiny` — в своём слое, с ним
+    // рисуется всё.
+    extra.expand = if culled_view && list_painter.is_none() {
+        inst.paint.skip(&ctx, &mut inst.engine, &pin)
+    } else {
+        paint::paint(
+            &pui,
+            list_painter.as_ref(),
+            &mut inst.engine,
+            &mut inst.paint,
+            radial,
+            &pin,
+        )
+    };
     if let Some(l) = inst.engine.list().filter(|_| list_painter.is_some()) {
         list::raise(&ctx, instance, l.card);
     }

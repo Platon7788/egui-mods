@@ -1186,3 +1186,182 @@ fn touch_tap_selects_node_like_click() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Панель вне видимой области (аудит A3)
+
+/// Панель с детьми у узла 0 (чипы раскрываются).
+fn with_kids() -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    r.push(
+        Node::new("Пункт 0", 0)
+            .id("p0")
+            .child(Child::new("Дитя А", 10))
+            .child(Child::new("Дитя Б", 11)),
+    );
+    for i in 1..6 {
+        r.push(Node::new(format!("Пункт {i}"), i).progress(0.1 * i as f32));
+    }
+    r
+}
+
+/// Кадр прокрутки: панель `show` ниже 1200 pt пустого места; `off` —
+/// смещение прокрутки (0 — панель за краем, 1200 — видна).
+fn scrolled(
+    rig: &Rig,
+    off: f32,
+    events: Vec<Event>,
+    radial: &Radial<'_, u32>,
+    state: &mut RadialState,
+) -> (FrameOutput, RadialOutput<u32>) {
+    let mut out = None;
+    let frame = rig.frame(events, |ui| {
+        egui::ScrollArea::vertical()
+            .vertical_scroll_offset(off)
+            .show(ui, |ui| {
+                ui.add_space(1200.0);
+                out = Some(
+                    Orbit::new("far")
+                        .size(Size::Fixed(480.0))
+                        .show(ui, radial, state),
+                );
+                ui.add_space(600.0);
+            });
+    });
+    (frame, out.expect("панель показана"))
+}
+
+/// Кадр просила сама панель (а не `ScrollArea` с заданным смещением — та
+/// просит кадр каждый проход).
+fn panel_asked_repaint(rig: &Rig) -> bool {
+    rig.ctx()
+        .repaint_causes()
+        .iter()
+        .any(|c| c.file.contains("egui-radial"))
+}
+
+/// Видимые фигуры (не `Noop`, не прозрачные — у прозрачных egui
+/// `visual_bounding_rect` пуст), целиком вне своей обрезки.
+fn shapes_outside_clip(out: &FrameOutput) -> usize {
+    out.flat_clipped()
+        .iter()
+        .filter(|(clip, s)| {
+            let b = s.visual_bounding_rect();
+            !matches!(s, Shape::Noop) && b.is_positive() && !clip.intersects(b)
+        })
+        .count()
+}
+
+/// Панель за краем прокрутки ничего не рисует (раньше — все фигуры кадра,
+/// обрезанные тесселятором), а виджеты и вывод — как у видимой.
+#[test]
+fn scrolled_out_panel_paints_nothing_but_keeps_widgets() {
+    let a11y = Rig::new([600.0, 600.0]).warmed_up().with_accesskit();
+    let radial = with_kids();
+    let mut st = RadialState::default();
+    let mut last = None;
+    for _ in 0..5 {
+        last = Some(scrolled(&a11y, 0.0, vec![], &radial, &mut st));
+    }
+    let (frame, out) = last.expect("кадр");
+    assert_eq!(shapes_outside_clip(&frame), 0, "фигуры вне обрезки");
+    assert!(
+        frame.texts().iter().all(|t| !t.starts_with("Пункт")),
+        "{:?}",
+        frame.texts()
+    );
+    assert_eq!(out.class, egui_radial::Class::Full);
+    // Дерево AccessKit — со всеми узлами панели.
+    let update = frame.accesskit_update().expect("AccessKit");
+    for i in 0..6 {
+        let label = format!("Пункт {i}");
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(label.as_str())),
+            "узел «{label}» в дереве"
+        );
+    }
+    // Без AccessKit (регистрируется только хаб) — тоже ничего и простой.
+    let plain = Rig::new([600.0, 600.0]).warmed_up();
+    let mut st = RadialState::default();
+    let mut last = None;
+    for _ in 0..5 {
+        last = Some(scrolled(&plain, 0.0, vec![], &radial, &mut st).0);
+    }
+    let frame = last.expect("кадр");
+    assert_eq!(shapes_outside_clip(&frame), 0, "фигуры вне обрезки");
+    assert!(
+        !panel_asked_repaint(&plain),
+        "простой: {:?}",
+        plain.ctx().repaint_causes()
+    );
+}
+
+/// Фокус с клавиатуры доходит до панели за краем: Tab ставит фокус на хаб,
+/// стрелка ведёт по узлам, Enter раскрывает — как у видимой.
+#[test]
+fn scrolled_out_panel_takes_keyboard_focus() {
+    let rig = rig();
+    let radial = with_kids();
+    let mut st = RadialState::default();
+    for _ in 0..3 {
+        let _ = scrolled(&rig, 0.0, vec![], &radial, &mut st);
+    }
+    let (_, out) = scrolled(&rig, 0.0, ev::key(egui::Key::Tab, M), &radial, &mut st);
+    let (_, out2) = scrolled(&rig, 0.0, vec![], &radial, &mut st);
+    assert!(out.focused || out2.focused, "фокус на панели за краем");
+    let _ = scrolled(
+        &rig,
+        0.0,
+        ev::key(egui::Key::ArrowRight, M),
+        &radial,
+        &mut st,
+    );
+    let _ = scrolled(&rig, 0.0, ev::key(egui::Key::Enter, M), &radial, &mut st);
+    let _ = scrolled(&rig, 0.0, vec![], &radial, &mut st);
+    assert!(
+        st.open.is_some() || st.selected.is_some(),
+        "клавиши исполнены: {st:?}"
+    );
+}
+
+/// Изменения и анимации, прошедшие за краем, при возврате в видимую область
+/// дают тот же кадр, что у панели, видимой всё время.
+#[test]
+fn scrolled_back_panel_matches_always_visible() {
+    let radial = with_kids();
+    let run = |hidden: bool| {
+        let rig = rig();
+        let mut st = RadialState::default();
+        let off = if hidden { 0.0 } else { 1200.0 };
+        for _ in 0..5 {
+            let _ = scrolled(&rig, off, vec![], &radial, &mut st);
+        }
+        // Пока панель (возможно) за краем: раскрыть узел и выбрать, прогнать
+        // анимацию раскрытия — кадры просит и скрытая панель.
+        st.set_open(Some(RadialId::new("p0")));
+        st.select(RadialId::new("p0"));
+        let mut asked = false;
+        for _ in 0..90 {
+            let _ = scrolled(&rig, off, vec![], &radial, &mut st);
+            asked |= panel_asked_repaint(&rig);
+        }
+        assert!(asked, "анимация раскрытия просит кадры (скрыта: {hidden})");
+        // Обе — в видимой области.
+        let mut last = None;
+        for _ in 0..60 {
+            last = Some(scrolled(&rig, 1200.0, vec![], &radial, &mut st).0);
+        }
+        let f = last.expect("кадр");
+        assert!(!panel_asked_repaint(&rig), "покой (скрыта: {hidden})");
+        (f.texts(), f.flat().len(), st)
+    };
+    let (texts_h, n_h, st_h) = run(true);
+    let (texts_v, n_v, st_v) = run(false);
+    assert_eq!(st_h, st_v);
+    assert_eq!(texts_h, texts_v, "тексты после возврата");
+    assert_eq!(n_h, n_v, "фигуры после возврата");
+    assert!(texts_h.iter().any(|t| t == "Дитя А"), "{texts_h:?}");
+}

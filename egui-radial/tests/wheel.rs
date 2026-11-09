@@ -2719,3 +2719,46 @@ fn hot_sector_follows_model_changes() {
         );
     }
 }
+
+/// Атлас глифов (C5): колесо по размеру области (`Size::Fit`) проходит 1000
+/// шагов размера с анимациями (открытие узла с плитками, наведение, бейдж
+/// растёт); после прогрева (один проход всего диапазона) атлас растёт меньше
+/// чем на 1 % — кегли приведены к полупунктам (`paint::text::font_size`).
+#[test]
+fn wheel_resize_does_not_grow_glyph_atlas() {
+    let rig = Rig::new(SCREEN).warmed_up();
+    let mut st = RadialState::default();
+    let fill = |rig: &Rig| rig.ctx().fonts(|f| f.font_atlas_fill_ratio());
+    let side = |i: usize| {
+        // Пила 160..620 с некратным шагом: размеры не повторяются точно.
+        let t = (i as f32 * 0.6180339).fract();
+        160.0 + 460.0 * t
+    };
+    let step = |i: usize, st: &mut RadialState| {
+        let s = side(i);
+        let rect = Rect::from_center_size(pos2(500.0, 320.0), vec2(s, s));
+        let r = model_with(Some((i % 50) as f32 / 50.0), 1 + i % 7, false);
+        let ptr = rect.center() + u(axis(i % 8)) * 0.3 * s;
+        let _ = rig.frame(vec![Event::PointerMoved(ptr)], |ui| {
+            let _ = Wheel::new("atlas")
+                .style(style())
+                .size(Size::default())
+                .children(if i.is_multiple_of(2) {
+                    ChildrenStyle::Tiles
+                } else {
+                    ChildrenStyle::Callouts
+                })
+                .show_in(ui, rect, &r, st);
+        });
+    };
+    for i in 0..400 {
+        step(i, &mut st);
+    }
+    let warm = fill(&rig);
+    for i in 400..1400 {
+        step(i, &mut st);
+    }
+    let after = fill(&rig);
+    eprintln!("атлас: после прогрева {warm:.4}, после 1000 шагов {after:.4}");
+    assert!(after - warm < 0.01, "атлас вырос: {warm:.4} → {after:.4}");
+}

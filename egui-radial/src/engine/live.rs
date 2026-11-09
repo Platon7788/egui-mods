@@ -234,6 +234,11 @@ impl LiveMemory {
     /// Вычистить записи узлов, которых в модели больше нет. Дёшево в покое:
     /// проход по модели — только когда записей заметно больше узлов и детей
     /// (у чипов свои записи).
+    /// Забыть увиденное (следующая встреча — как первая); ёмкость остаётся.
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+
     pub(crate) fn prune<A>(&mut self, radial: &Radial<'_, A>) {
         if self.entries.len() <= 2 * radial.total_len() + 16 {
             return;

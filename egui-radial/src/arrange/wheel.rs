@@ -193,13 +193,13 @@ impl WheelDims {
     #[must_use]
     pub(crate) fn side_plate(&self) -> f32 {
         let key = self.k.to_bits();
-        if let Some((k, v)) = SIDE_MEMO.with(std::cell::Cell::get)
-            && k == key
-        {
+        if let Some(v) = SIDE_MEMO.with(|m| memo_get(m, key)) {
             return v;
         }
+        #[cfg(test)]
+        MISSES.with(|m| m.set([m.get()[0], m.get()[1] + 1, m.get()[2]]));
         let v = self.side_plate_uncached();
-        SIDE_MEMO.with(|m| m.set(Some((key, v))));
+        SIDE_MEMO.with(|m| memo_put(m, key, v));
         v
     }
 
@@ -210,14 +210,16 @@ impl WheelDims {
     }
 
     /// Сторона квадрата, в который целиком ложится нарисованное колесо с
-    /// плитками: с подложкой (`plate`) — [`Self::side_plate`], без неё —
-    /// вынос плиток (у клина 4+ детей они лежат и над соседним сектором), не
-    /// меньше квадрата вида с полем (при всех `k` плитки в него помещаются —
-    /// тест `show_in_plate_and_tiles_stay_inside_rect`).
+    /// плитками: с подложкой (`plate`) — сторона прижима [`Self::side_plate`]
+    /// (но мимо её памяти: подбор [`fit_k`] перебирает много масштабов и
+    /// вытеснял бы из неё стороны показанных колёс), без неё — вынос плиток
+    /// (у клина 4+ детей они лежат и над соседним сектором), не меньше
+    /// квадрата вида с полем (при всех `k` плитки в него помещаются — тест
+    /// `show_in_plate_and_tiles_stay_inside_rect`).
     #[must_use]
     pub(crate) fn side_drawn(&self, plate: bool) -> f32 {
         if plate {
-            self.side_plate()
+            self.side_plate_uncached()
         } else {
             2.0 * self.reach(0.0)
         }
@@ -275,11 +277,11 @@ pub(crate) fn fit_k(d: f32, k0: f32, plate: bool) -> f32 {
         return k0;
     }
     let key = (d.to_bits(), k0.to_bits(), plate);
-    if let Some((kk, v)) = FIT_MEMO.with(std::cell::Cell::get)
-        && kk == key
-    {
+    if let Some(v) = FIT_MEMO.with(|m| memo_get(m, key)) {
         return v;
     }
+    #[cfg(test)]
+    MISSES.with(|m| m.set([m.get()[0], m.get()[1], m.get()[2] + 1]));
     let side = |k: f32| WheelDims::new(k).side_drawn(plate);
     let mut k = k0.min(1.0);
     // Сторона почти линейна по `k` (`a·k + b`, `b` — подложка и зазоры):
@@ -311,7 +313,7 @@ pub(crate) fn fit_k(d: f32, k0: f32, plate: bool) -> f32 {
         }
         k = lo;
     }
-    FIT_MEMO.with(|m| m.set(Some((key, k))));
+    FIT_MEMO.with(|m| memo_put(m, key, k));
     k
 }
 
@@ -1146,19 +1148,32 @@ pub(crate) fn wheel_plate(
 ) {
     let c = pos2(finite_or(c.x, 0.0), finite_or(c.y, 0.0));
     // Раскладка зовёт подложку каждый кадр (и не раз за кадр); огибающая,
-    // проверка контура и частей — десятки микросекунд. Результат зависит
-    // только от масштаба, центра, числа мест и плиток — последние результаты
-    // потока запоминаются (память фиксированная, без выделений).
+    // проверка контура и частей — десятки микросекунд. Форма зависит только
+    // от масштаба, числа мест и плиток, а центр — лишь сдвиг: в памяти потока
+    // (фиксированной, без выделений) лежит подложка с центром в нуле, при
+    // попадании она сдвигается в `c` (тяга и скольжение HUD, прокрутка,
+    // несколько колёс и масштабов на экране не пересчитывают её).
     let key = PlateKey {
         k: d.k.to_bits(),
-        c: [c.x.to_bits(), c.y.to_bits()],
         count: count.min(WHEEL_SLOTS),
         tiles: tiles.map(|(k, n)| (k, n.min(TILES_MAX))),
     };
-    let hit = PLATE_MEMO.with(|m| m.borrow().iter().flatten().find(|e| e.key == key).copied());
+    let shift = c.to_vec2();
+    let emit = |e: &PlateMemo, outline: &mut Option<Plate>, part: &mut dyn FnMut(Poly)| {
+        *outline = e.outline.map(|o| o.translated(shift));
+        e.parts[..e.n]
+            .iter()
+            .for_each(|q| part(q.translated(shift)));
+    };
+    let hit = PLATE_MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        let i = m.iter().position(|e| e.is_some_and(|e| e.key == key))?;
+        // Последний использованный — первым (вытесняется самый старый).
+        m[..=i].rotate_right(1);
+        m[0]
+    });
     if let Some(e) = hit {
-        *outline = e.outline;
-        e.parts[..e.n].iter().for_each(|&q| part(q));
+        emit(&e, outline, part);
         return;
     }
     let mut e = PlateMemo {
@@ -1168,30 +1183,34 @@ pub(crate) fn wheel_plate(
         n: 0,
     };
     let mut over = false;
-    wheel_plate_uncached(d, c, count, tiles, outline, &mut |q| {
+    let mut local = None;
+    wheel_plate_uncached(d, Pos2::ZERO, count, tiles, &mut local, &mut |q| {
         if e.n < MEMO_PARTS {
             e.parts[e.n] = q;
             e.n += 1;
         } else {
             over = true;
         }
-        part(q);
     });
-    e.outline = *outline;
-    if !over {
-        PLATE_MEMO.with(|m| {
-            let mut m = m.borrow_mut();
-            m.rotate_right(1);
-            m[0] = Some(e);
-        });
+    e.outline = local;
+    if over {
+        // Частей больше памяти (не бывает при `WHEEL_SLOTS` и `TILES_MAX`) —
+        // пересчёт прямо в `c`, без памяти.
+        wheel_plate_uncached(d, c, count, tiles, outline, part);
+        return;
     }
+    emit(&e, outline, part);
+    PLATE_MEMO.with(|m| {
+        let mut m = m.borrow_mut();
+        m.rotate_right(1);
+        m[0] = Some(e);
+    });
 }
 
 /// Ключ запомненной подложки.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct PlateKey {
     k: u32,
-    c: [u32; 2],
     count: usize,
     tiles: Option<(usize, usize)>,
 }
@@ -1199,7 +1218,7 @@ struct PlateKey {
 /// Частей у запомненной подложки не больше (больше — без памяти).
 const MEMO_PARTS: usize = 16;
 
-/// Запомненная подложка: контур и части на экране.
+/// Запомненная подложка: контур и части с центром колеса в нуле.
 #[derive(Clone, Copy)]
 struct PlateMemo {
     key: PlateKey,
@@ -1208,17 +1227,46 @@ struct PlateMemo {
     n: usize,
 }
 
-/// Последних подложек потока (без ступени и со ступенью, у двух колёс на
-/// экране — по паре).
-const PLATE_MEMO_LEN: usize = 4;
+/// Последних подложек потока: без ступени и со ступенью у нескольких колёс
+/// разного масштаба (popup и HUD, колёса на панелях), с запасом на раскрытие.
+const PLATE_MEMO_LEN: usize = 8;
+
+/// Записей в памяти стороны прижима и `fit_k` (несколько колёс разного
+/// масштаба или размера на экране).
+const SMALL_MEMO_LEN: usize = 4;
+
+/// Маленькая память «ключ → значение» потока без выделений: последний
+/// записанный — первым.
+type SmallMemo<K> = std::cell::Cell<[Option<(K, f32)>; SMALL_MEMO_LEN]>;
+
+fn memo_get<K: Copy + PartialEq>(m: &SmallMemo<K>, key: K) -> Option<f32> {
+    m.get()
+        .iter()
+        .flatten()
+        .find(|(k, _)| *k == key)
+        .map(|e| e.1)
+}
+
+fn memo_put<K: Copy>(m: &SmallMemo<K>, key: K, v: f32) {
+    let mut a = m.get();
+    a.rotate_right(1);
+    a[0] = Some((key, v));
+    m.set(a);
+}
 
 thread_local! {
     static PLATE_MEMO: std::cell::RefCell<[Option<PlateMemo>; PLATE_MEMO_LEN]> =
         const { std::cell::RefCell::new([None; PLATE_MEMO_LEN]) };
     /// Сторона прижима с подложкой по масштабу (`WheelDims::side_plate`).
-    static SIDE_MEMO: std::cell::Cell<Option<(u32, f32)>> = const { std::cell::Cell::new(None) };
+    static SIDE_MEMO: SmallMemo<u32> = const { std::cell::Cell::new([None; SMALL_MEMO_LEN]) };
     /// Масштаб встроенного колеса по стороне квадрата (`fit_k`).
-    static FIT_MEMO: std::cell::Cell<Option<(FitKey, f32)>> = const { std::cell::Cell::new(None) };
+    static FIT_MEMO: SmallMemo<FitKey> = const { std::cell::Cell::new([None; SMALL_MEMO_LEN]) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Промахи памяти потока (тесты): подложка, сторона прижима, `fit_k`.
+    pub(crate) static MISSES: std::cell::Cell<[u32; 3]> = const { std::cell::Cell::new([0; 3]) };
 }
 
 /// [`wheel_plate`] без памяти.
@@ -1230,6 +1278,8 @@ fn wheel_plate_uncached(
     outline: &mut Option<Plate>,
     part: &mut dyn FnMut(Poly),
 ) {
+    #[cfg(test)]
+    MISSES.with(|m| m.set([m.get()[0] + 1, m.get()[1], m.get()[2]]));
     *outline = None;
     let ring = plate_ring(d, count, tiles);
     if ring.n < 3 {
