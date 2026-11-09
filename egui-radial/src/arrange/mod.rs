@@ -97,11 +97,17 @@ pub fn scaled_style(style: &RadialStyle, diameter: f32) -> RadialStyle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Dir {
+    /// Стрелка влево.
     Left,
+    /// Стрелка вправо.
     Right,
+    /// Стрелка вверх.
     Up,
+    /// Стрелка вниз.
     Down,
+    /// `Home` — к первому месту (ребёнку).
     Home,
+    /// `End` — к последнему месту (ребёнку).
     End,
 }
 
@@ -153,7 +159,9 @@ impl<'s> ChipNav<'s> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct LabelAnchor {
+    /// Точка привязки подписи.
     pub pos: Pos2,
+    /// Выравнивание текста относительно `pos`.
     pub align: Align2,
 }
 
@@ -162,8 +170,12 @@ pub struct LabelAnchor {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ChipAnchor {
+    /// Центр дуги чипов.
     pub center: Pos2,
+    /// Радиус дуги чипов, pt.
     pub radius: f32,
+    /// Угол середины веера чипов, градусы (соглашение `geom`: 0° — вправо,
+    /// 90° — вниз).
     pub angle: f32,
 }
 
@@ -175,7 +187,9 @@ pub struct Slot {
     pub shape: Shape,
     /// Направление от центра панели, градусы (комета, подпись).
     pub angle: f32,
+    /// Где подпись места.
     pub label: LabelAnchor,
+    /// Где чипы раскрытого места.
     pub chip: ChipAnchor,
     /// Позиция в порядке обхода (перестановка `0..n`).
     pub order: usize,
@@ -261,7 +275,9 @@ pub enum HubKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct Decor {
+    /// Форма хаба (попадание и рисование).
     pub hub: Shape,
+    /// Что делает хаб.
     pub kind: HubKind,
     /// Место названия и подсказки внутри вида (веер — пустая часть подложки,
     /// R-F8; колесо — центр); `None` — строка состояния, как у орбиты.
@@ -294,8 +310,11 @@ impl Decor {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Quadrant {
+    /// Вершина у левого верхнего угла (веер раскрыт вправо вниз).
     TopLeft,
+    /// Вершина у правого верхнего угла (веер раскрыт влево вниз).
     TopRight,
+    /// Вершина у левого нижнего угла (веер раскрыт вправо вверх).
     BottomLeft,
     /// Умолчание (`Corner::Auto` без подсказки — правый нижний угол, R-F4).
     #[default]
@@ -379,7 +398,9 @@ pub enum ChildrenStyle {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Backdrop {
+    /// Контур подложки (`None` — подложки нет).
     pub outline: Option<geom::Plate>,
+    /// Выпуклые части, точно покрывающие контур (попадание и регистрация).
     pub parts: Vec<geom::Poly>,
 }
 
@@ -415,9 +436,13 @@ pub enum ChildMode {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct ChildDeco {
+    /// Контур ленты ряда детей (`None` — ленты нет).
     pub plate: Option<geom::Plate>,
+    /// Выпуклые части ленты (поглощают ввод без действия).
     pub plate_parts: SmallVec<[geom::Poly; 8]>,
+    /// Линия-указатель: три вершины ломаной и ребёнок, к которому она ведёт.
     pub leader: Option<([Pos2; 3], usize)>,
+    /// Как разложены дети.
     pub mode: ChildMode,
 }
 
@@ -436,11 +461,16 @@ impl ChildDeco {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ChildKind {
+    /// Действие (и контейнер-ребёнок). Умолчание.
     #[default]
     Action,
+    /// Переключатель.
     Toggle,
+    /// Шаг «−/+».
     Stepper,
+    /// Индикатор доли.
     Gauge,
+    /// Чип «ещё…» следующей страницы детей (R-C4).
     More,
 }
 
@@ -448,12 +478,19 @@ pub enum ChildKind {
 /// последний), ширина по содержимому и вид ребёнка `j`, стиль и рамка прижима.
 #[non_exhaustive]
 pub struct ChildIn<'s> {
+    /// Место-родитель.
     pub slot: &'s Slot,
+    /// Индекс места-родителя в раскладке.
     pub slot_index: usize,
+    /// Число детей (с «ещё…» — он последний).
     pub count: usize,
+    /// Ширина ребёнка `j` по содержимому, pt.
     pub width: &'s dyn Fn(usize) -> f32,
+    /// Вид ребёнка `j`.
     pub kind: &'s dyn Fn(usize) -> ChildKind,
+    /// Стиль (уже под диаметр).
     pub style: &'s RadialStyle,
+    /// Рамка прижима детей.
     pub bounds: Rect,
 }
 
@@ -463,10 +500,14 @@ pub struct ChildIn<'s> {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub enum Fold {
+    /// Вылет из центра. Умолчание.
     #[default]
     Fly,
+    /// Поворот вершин вокруг `pivot` на `deg·(1 − q)`.
     Rotate {
+        /// Центр поворота.
         pivot: Pos2,
+        /// Угол сложенного положения, градусы.
         deg: f32,
     },
 }
