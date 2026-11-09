@@ -718,7 +718,6 @@ fn params(st: &RadialStyle) -> Params<'_> {
         chip_width: None,
         scale: 1.0,
         quadrant: crate::arrange::Quadrant::default(),
-        children: crate::arrange::ChildrenStyle::default(),
         plate: true,
         wheel: crate::arrange::wheel::WheelGeom::default(),
         count: 0,
@@ -2959,7 +2958,7 @@ mod poly {
 
 mod wheel {
     use super::*;
-    use crate::arrange::{ChildMode, ChildrenStyle, WheelArrangement};
+    use crate::arrange::{ChildMode, WheelArrangement};
     use crate::engine::WheelMemory;
     use crate::geom::Shape;
     use crate::present::center_of;
@@ -3120,48 +3119,32 @@ mod wheel {
         assert_eq!(st.open, Some(nid(1).value()), "не читается и не пишется");
     }
 
-    /// Дети — цели `Chip` у обоих видов; «ещё…» — `ChipMore`; выноски — с
-    /// указателем.
+    /// Плитки — цели `Chip`, «ещё…» — `ChipMore`; указателя у плиток нет.
     #[test]
-    fn tiles_and_callouts_targets() {
+    fn tiles_targets() {
         let style = style480();
         let arr = WheelArrangement;
-        for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
-            let p = Params {
-                children,
-                ..params(&style)
-            };
-            let r = model(10);
-            let mut e = Engine::default();
-            let mut st = RadialState::default();
-            let open = FrameInput::new(8, "").with_open_override(Some(nid(1)));
-            run_fin(&mut e, &arr, &p, &r, &mut st, &open, &[]);
-            // 10 детей: 6 и «ещё…».
-            assert_eq!(e.frame().chips.len(), 7, "{children:?}");
-            assert_eq!(e.chip_shapes().len(), 7);
-            let keys: Vec<_> = e.frame().chips.iter().map(|c| c.key()).collect();
-            assert_eq!(keys[0], TargetKey::Chip(RadialId::new(("k", 0usize))));
-            assert_eq!(keys[6], TargetKey::ChipMore);
-            match children {
-                ChildrenStyle::Tiles => {
-                    assert_eq!(e.child_deco().mode, ChildMode::Tiles);
-                    assert!(e.child_deco().leader.is_none());
-                }
-                ChildrenStyle::Callouts => {
-                    assert_eq!(e.child_deco().mode, ChildMode::Callouts);
-                    let (lead, j) = e.child_deco().leader.expect("указатель");
-                    assert!(j < 7);
-                    assert!(lead.iter().all(|q| q.x.is_finite() && q.y.is_finite()));
-                }
-            }
-            // Каждая плитка/выноска — цель по своей форме.
-            let square = Rect::from_center_size(p.center, Vec2::splat(p.diameter));
-            e.present(&crate::present::Timing::settled(), square, false);
-            e.seal(2);
-            for (j, k) in keys.iter().enumerate() {
-                let c = center_of(e.chip_shapes()[j]);
-                assert_eq!(e.resolve_seen(3, c, c), Some(*k), "{children:?} {j}");
-            }
+        let p = params(&style);
+        let r = model(10);
+        let mut e = Engine::default();
+        let mut st = RadialState::default();
+        let open = FrameInput::new(8, "").with_open_override(Some(nid(1)));
+        run_fin(&mut e, &arr, &p, &r, &mut st, &open, &[]);
+        // 10 детей: 6 и «ещё…».
+        assert_eq!(e.frame().chips.len(), 7);
+        assert_eq!(e.chip_shapes().len(), 7);
+        let keys: Vec<_> = e.frame().chips.iter().map(|c| c.key()).collect();
+        assert_eq!(keys[0], TargetKey::Chip(RadialId::new(("k", 0usize))));
+        assert_eq!(keys[6], TargetKey::ChipMore);
+        assert_eq!(e.child_deco().mode, ChildMode::Tiles);
+        assert!(e.child_deco().leader.is_none());
+        // Каждая плитка — цель по своей форме.
+        let square = Rect::from_center_size(p.center, Vec2::splat(p.diameter));
+        e.present(&crate::present::Timing::settled(), square, false);
+        e.seal(2);
+        for (j, k) in keys.iter().enumerate() {
+            let c = center_of(e.chip_shapes()[j]);
+            assert_eq!(e.resolve_seen(3, c, c), Some(*k), "{j}");
         }
     }
 
@@ -3189,7 +3172,7 @@ mod wheel {
 
     /// Бенч кадра движка колеса (этап 4, Task 19): `Engine::run` с
     /// `WheelArrangement` на 8 и 64 узлах (страницы по восемь), у узла 5 —
-    /// 10 детей (семь плиток или выноски), горячий сектор обходит все восемь
+    /// 10 детей (семь плиток), горячий сектор обходит все восемь
     /// каждые 3 кадра через `wheel_hot` (как жест), фильтр меняется каждые 3
     /// кадра. Бюджет — p50 ≤ 300 мкс в release. Запуск:
     /// `cargo test --release -p egui-radial --lib wheel_engine_frame_budget -- --ignored --nocapture`.
@@ -3199,61 +3182,56 @@ mod wheel {
         const QUERIES: [&str; 6] = ["", "у", "уз", "узе", "узел 1", "узел 12"];
         let style = style480();
         let arr = WheelArrangement;
-        println!("| дети | узлов | p50 мкс | p95 мкс | p99 мкс |");
-        for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
-            let p = Params {
-                children,
-                ..params(&style)
-            };
-            for n in [8usize, 64] {
-                let labels: Vec<String> = (0..n).map(|i| format!("Узел {i}")).collect();
-                let mut r = Radial::new();
-                for (i, l) in labels.iter().enumerate() {
-                    let mut node = Node::new(l.as_str(), Act::N(i)).id(("n", i));
-                    if i % 8 == 5 || i % 8 == 2 {
-                        let kids = if i % 8 == 5 { 10 } else { 3 };
-                        for j in 0..kids {
-                            node = node.child(Child::new("Пункт", Act::Child).id(("c", i, j)));
-                        }
-                    }
-                    r.push(node);
-                }
-                let mut state = RadialState::default();
-                let mut engine = Engine::default();
-                let mut mem = WheelMemory::default();
-                let mut ev = Vec::new();
-                let mut us = Vec::new();
-                for f in 0..3000 {
-                    let k = (f / 3) % 8;
-                    let ang = (-90.0 + 45.0 * k as f32 + 8.0 * ((f % 3) as f32 - 1.0)).to_radians();
-                    let rad = 95.0 + 70.0 * ((f / 24) % 2) as f32;
-                    let ptr = p.center + Vec2::angled(ang) * rad;
-                    let fin = FrameInput::new(8, QUERIES[(f / 3) % QUERIES.len()]);
-                    let t0 = std::time::Instant::now();
-                    let hot = engine.wheel_hot(&r, &p, &mut mem, Some(ptr), None, true);
-                    let fin = fin.with_open_override(hot);
-                    let _ = engine.run(&arr, &p, &r, &mut state, &fin, &[], &mut ev);
-                    let dt = t0.elapsed().as_secs_f64() * 1e6;
-                    ev.clear();
-                    if f >= 300 {
-                        us.push(dt);
+        println!("| узлов | p50 мкс | p95 мкс | p99 мкс |");
+        let p = params(&style);
+        for n in [8usize, 64] {
+            let labels: Vec<String> = (0..n).map(|i| format!("Узел {i}")).collect();
+            let mut r = Radial::new();
+            for (i, l) in labels.iter().enumerate() {
+                let mut node = Node::new(l.as_str(), Act::N(i)).id(("n", i));
+                if i % 8 == 5 || i % 8 == 2 {
+                    let kids = if i % 8 == 5 { 10 } else { 3 };
+                    for j in 0..kids {
+                        node = node.child(Child::new("Пункт", Act::Child).id(("c", i, j)));
                     }
                 }
-                us.sort_by(f64::total_cmp);
-                let pct = |q: f64| us[((us.len() - 1) as f64 * q).round() as usize];
-                println!(
-                    "| {children:?} | {n:>5} | {:>7.1} | {:>7.1} | {:>7.1} |",
-                    pct(0.5),
-                    pct(0.95),
-                    pct(0.99)
+                r.push(node);
+            }
+            let mut state = RadialState::default();
+            let mut engine = Engine::default();
+            let mut mem = WheelMemory::default();
+            let mut ev = Vec::new();
+            let mut us = Vec::new();
+            for f in 0..3000 {
+                let k = (f / 3) % 8;
+                let ang = (-90.0 + 45.0 * k as f32 + 8.0 * ((f % 3) as f32 - 1.0)).to_radians();
+                let rad = 95.0 + 70.0 * ((f / 24) % 2) as f32;
+                let ptr = p.center + Vec2::angled(ang) * rad;
+                let fin = FrameInput::new(8, QUERIES[(f / 3) % QUERIES.len()]);
+                let t0 = std::time::Instant::now();
+                let hot = engine.wheel_hot(&r, &p, &mut mem, Some(ptr), None, true);
+                let fin = fin.with_open_override(hot);
+                let _ = engine.run(&arr, &p, &r, &mut state, &fin, &[], &mut ev);
+                let dt = t0.elapsed().as_secs_f64() * 1e6;
+                ev.clear();
+                if f >= 300 {
+                    us.push(dt);
+                }
+            }
+            us.sort_by(f64::total_cmp);
+            let pct = |q: f64| us[((us.len() - 1) as f64 * q).round() as usize];
+            println!(
+                "| {n:>5} | {:>7.1} | {:>7.1} | {:>7.1} |",
+                pct(0.5),
+                pct(0.95),
+                pct(0.99)
+            );
+            if !cfg!(debug_assertions) {
+                assert!(
+                    pct(0.5) <= 300.0,
+                    "кадр движка колеса {n}: {} мкс",
+                    pct(0.5)
                 );
-                if !cfg!(debug_assertions) {
-                    assert!(
-                        pct(0.5) <= 300.0,
-                        "кадр движка колеса {children:?} {n}: {} мкс",
-                        pct(0.5)
-                    );
-                }
             }
         }
     }

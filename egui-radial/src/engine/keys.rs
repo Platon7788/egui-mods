@@ -588,7 +588,6 @@ mod tests {
                 lens: false,
                 parallax: false,
                 corner: crate::fan::Corner::Auto,
-                children: crate::arrange::ChildrenStyle::default(),
                 plate: true,
                 wheel: crate::arrange::wheel::WheelGeom::default(),
             }
@@ -853,7 +852,6 @@ mod wheel_tests {
     use egui::{Button, Key, Modifiers, Pos2, Rect, Ui, Vec2, Visuals};
     use egui_test_rig::{ModifierSync, Rig, ev};
 
-    use crate::arrange::ChildrenStyle;
     use crate::model::{Child, Node, Radial};
     use crate::place::Size;
     use crate::view::{Core, View, ViewKind, ViewOpts};
@@ -863,7 +861,6 @@ mod wheel_tests {
 
     struct WheelView<'a> {
         core: Core<'a>,
-        children: ChildrenStyle,
     }
 
     impl<'a> View<'a> for WheelView<'a> {
@@ -879,7 +876,6 @@ mod wheel_tests {
                 lens: false,
                 parallax: false,
                 corner: crate::fan::Corner::Auto,
-                children: self.children,
                 plate: true,
                 wheel: crate::arrange::wheel::WheelGeom::default(),
             }
@@ -908,16 +904,14 @@ mod wheel_tests {
         rig: Rig,
         state: RefCell<RadialState>,
         kids: usize,
-        children: ChildrenStyle,
         events: RefCell<Vec<RadialEvent<u32>>>,
         focused: RefCell<bool>,
     }
 
     impl Scene {
-        fn new(rig: Rig, kids: usize, children: ChildrenStyle) -> Self {
+        fn new(rig: Rig, kids: usize) -> Self {
             Self {
                 kids,
-                children,
                 rig: rig.sync_modifiers(ModifierSync::FromKeys).warmed_up(),
                 state: RefCell::default(),
                 events: RefCell::default(),
@@ -933,10 +927,7 @@ mod wheel_tests {
             let mut core = Core::new("wheelkeys", 8);
             core.style = Some(RadialStyle::from_visuals(&Visuals::dark()));
             core.size = Size::Fixed(600.0);
-            let v = WheelView {
-                core,
-                children: self.children,
-            };
+            let v = WheelView { core };
             let square = Rect::from_center_size(C, Vec2::splat(600.0));
             let out = crate::place::inline::show_in(
                 &v,
@@ -998,7 +989,7 @@ mod wheel_tests {
             ArrowDown as D, ArrowLeft as L, ArrowRight as R, ArrowUp as U, Escape as Esc,
             Home as H, Num3, Num9,
         };
-        let s = Scene::new(Rig::new([600.0, 600.0]), 3, ChildrenStyle::Tiles);
+        let s = Scene::new(Rig::new([600.0, 600.0]), 3);
         s.tab_to_hub();
         // `3` — действие узла 2; места 9 нет — ничего.
         s.key(Num3);
@@ -1044,7 +1035,7 @@ mod wheel_tests {
     #[test]
     fn wheel_more_tile_pages_kids() {
         use Key::{ArrowRight as R, ArrowUp as U, Home as H};
-        let s = Scene::new(Rig::new([600.0, 600.0]), 10, ChildrenStyle::Tiles);
+        let s = Scene::new(Rig::new([600.0, 600.0]), 10);
         s.tab_to_hub();
         s.key(H);
         s.key(R);
@@ -1065,11 +1056,7 @@ mod wheel_tests {
     /// `RadialState::open` и без `Opened`).
     #[test]
     fn wheel_hover_opens_kids_in_frame() {
-        let s = Scene::new(
-            Rig::new([600.0, 600.0]).with_accesskit(),
-            3,
-            ChildrenStyle::Tiles,
-        );
+        let s = Scene::new(Rig::new([600.0, 600.0]).with_accesskit(), 3);
         let has = |out: &egui_test_rig::FrameOutput, l: &str| {
             out.accesskit_update()
                 .is_some_and(|u| u.nodes.iter().any(|(_, n)| n.label() == Some(l)))
@@ -1095,44 +1082,42 @@ mod wheel_tests {
 
     /// AccessKit: дети — кнопки, родитель — сектор; «ещё…» — кнопка.
     #[test]
-    fn tiles_and_callouts_a11y() {
-        for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
-            let s = Scene::new(Rig::new([600.0, 600.0]).with_accesskit(), 10, children);
-            s.tab_to_hub();
-            s.key(Key::Home);
-            s.key(Key::ArrowRight);
-            let out = s.frame(vec![]);
-            let update = out.accesskit_update().expect("AccessKit включён");
-            let nodes: HashMap<accesskit::NodeId, &accesskit::Node> =
-                update.nodes.iter().map(|(id, n)| (*id, n)).collect();
-            let by_label = |l: &str| {
+    fn tiles_a11y() {
+        let s = Scene::new(Rig::new([600.0, 600.0]).with_accesskit(), 10);
+        s.tab_to_hub();
+        s.key(Key::Home);
+        s.key(Key::ArrowRight);
+        let out = s.frame(vec![]);
+        let update = out.accesskit_update().expect("AccessKit включён");
+        let nodes: HashMap<accesskit::NodeId, &accesskit::Node> =
+            update.nodes.iter().map(|(id, n)| (*id, n)).collect();
+        let by_label = |l: &str| {
+            nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some(l))
+                .map(|(id, n)| (*id, *n))
+                .unwrap_or_else(|| panic!("нет узла «{l}»"))
+        };
+        let (sector, _) = by_label("Набор");
+        for l in ["Дитя 0", "Дитя 5"] {
+            let (id, n) = by_label(l);
+            assert_eq!(n.role(), Role::Button, "{l}");
+            let parent_of = |c: accesskit::NodeId| {
                 nodes
                     .iter()
-                    .find(|(_, n)| n.label() == Some(l))
-                    .map(|(id, n)| (*id, *n))
-                    .unwrap_or_else(|| panic!("{children:?}: нет узла «{l}»"))
+                    .find(|(_, p)| p.children().contains(&c))
+                    .map(|(pid, p)| (*pid, p.role()))
             };
-            let (sector, _) = by_label("Набор");
-            for l in ["Дитя 0", "Дитя 5"] {
-                let (id, n) = by_label(l);
-                assert_eq!(n.role(), Role::Button, "{l}");
-                let parent_of = |c: accesskit::NodeId| {
-                    nodes
-                        .iter()
-                        .find(|(_, p)| p.children().contains(&c))
-                        .map(|(pid, p)| (*pid, p.role()))
-                };
-                // Дети — вложенная группа под сектором.
-                let (group, role) = parent_of(id).expect("родитель ребёнка");
-                assert_eq!(role, Role::Group, "{children:?}: {l}");
-                assert_eq!(
-                    parent_of(group).map(|(p, _)| p),
-                    Some(sector),
-                    "{children:?}: родитель группы {l} — сектор"
-                );
-            }
-            let (_, more) = by_label("Ещё (стр. 1 из 2)");
-            assert_eq!(more.role(), Role::Button);
+            // Дети — вложенная группа под сектором.
+            let (group, role) = parent_of(id).expect("родитель ребёнка");
+            assert_eq!(role, Role::Group, "{l}");
+            assert_eq!(
+                parent_of(group).map(|(p, _)| p),
+                Some(sector),
+                "родитель группы {l} — сектор"
+            );
         }
+        let (_, more) = by_label("Ещё (стр. 1 из 2)");
+        assert_eq!(more.role(), Role::Button);
     }
 }

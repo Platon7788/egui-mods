@@ -111,8 +111,7 @@ pub(crate) enum ViewKind {
     HexField,
     /// Веер из угла (спека §9.3) с выбором детей (`Fan::children`).
     Fan(FanChildren),
-    /// Колесо (спека §9.4): восемь секторов, дети горячего сектора — плитки
-    /// или выноски (`ViewOpts::children`).
+    /// Колесо (спека §9.4): восемь секторов, дети горячего сектора — плитки.
     Wheel,
 }
 
@@ -140,8 +139,6 @@ pub(crate) struct ViewOpts {
     pub(crate) parallax: bool,
     /// Угол веера (`Fan::corner`; остальные виды — `Auto`, не читают).
     pub(crate) corner: crate::fan::Corner,
-    /// Дети колеса (`Wheel::children`; остальные виды — умолчание, не читают).
-    pub(crate) children: crate::arrange::ChildrenStyle,
     /// Подложка колеса (`Wheel::plate`; остальные виды — `true`, не читают).
     pub(crate) plate: bool,
     /// Пропорции колеса (`Wheel::hub_radius`, `Wheel::tile_depth`;
@@ -662,7 +659,6 @@ mod tests {
             chip_width: None,
             scale: 1.0,
             quadrant: crate::arrange::Quadrant::default(),
-            children: crate::arrange::ChildrenStyle::default(),
             plate: true,
             wheel: crate::arrange::wheel::WheelGeom::default(),
             count: 0,

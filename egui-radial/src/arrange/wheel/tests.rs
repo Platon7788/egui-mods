@@ -1,5 +1,5 @@
 //! Тесты геометрии колеса (Task 14 плана этапов 3–4): сетка секторов,
-//! плитки, выноски, выбор под указателем (оракул — независимая запись правил
+//! плитки, выбор под указателем (оракул — независимая запись правил
 //! через многоугольники), прижим, вырожденные входы.
 
 use super::*;
@@ -246,83 +246,11 @@ fn tiles_keep_gap_to_sectors() {
     }
 }
 
-#[test]
-fn callouts_side_and_room() {
-    let d = d1();
-    let big = Rect::from_center_size(Pos2::ZERO, Vec2::splat(1000.0));
-    for k in 0..8 {
-        for n in [1, 3, 6, 7] {
-            let c = callouts(k, n, &d, Pos2::ZERO, big);
-            assert_eq!(c.rows, n);
-            assert!(big.contains_rect(c.rect), "k={k} n={n}: {:?}", c.rect);
-            let cos = u(sector_deg(k)).x;
-            if cos > 0.2 {
-                assert_eq!(c.side, 1.0, "k={k}");
-            }
-            if cos < -0.2 {
-                assert_eq!(c.side, -1.0, "k={k}");
-            }
-            for j in 0..n {
-                let lead = c.leader(j);
-                assert_eq!(lead.len(), 3);
-                // Все три точки и сами отрезки — снаружи внешнего
-                // восьмиугольника.
-                for w in lead.windows(2) {
-                    for t in 0..=40 {
-                        let p = w[0].lerp(w[1], t as f32 / 40.0);
-                        assert!(
-                            geom::oct_r(p.to_vec2()) >= d.r1 - 1e-3,
-                            "k={k} n={n} j={j}: указатель в колесе {p:?}"
-                        );
-                    }
-                }
-                let r = c.row_rect(j);
-                assert!(c.rect.contains_rect(r));
-                // Конец — на ближнем к колесу краю выноски.
-                let near = if c.side > 0.0 { r.left() } else { r.right() };
-                assert!((lead[2].x - near).abs() < 1e-3);
-                assert!((c.row_shape(j).bounds().size() - r.size()).length() < 1e-3);
-            }
-            // Выноски не пересекаются друг с другом.
-            for j in 1..n {
-                assert!(c.row_rect(j).min.y >= c.row_rect(j - 1).max.y + CALL_GAP - 1e-3);
-            }
-        }
-    }
-    // Верхний сектор (косинус 0): там, где больше места.
-    let right = Rect::from_min_max(pos2(-200.0, -300.0), pos2(400.0, 300.0));
-    let left = Rect::from_min_max(pos2(-400.0, -300.0), pos2(200.0, 300.0));
-    assert_eq!(callouts(0, 3, &d, Pos2::ZERO, right).side, 1.0);
-    assert_eq!(callouts(0, 3, &d, Pos2::ZERO, left).side, -1.0);
-    // Места справа меньше `CALL_MIN_ROOM` — слева.
-    let narrow = Rect::from_min_max(
-        pos2(-400.0, -300.0),
-        pos2(d.r1 + d.call_offset + 50.0, 300.0),
-    );
-    let c = callouts(4, 3, &d, Pos2::ZERO, narrow);
-    assert_eq!(c.side, -1.0, "{c:?}");
-    // Боковой сектор не меняет сторону (указатель пересёк бы колесо), плашка
-    // сужается до места.
-    let c = callouts(2, 3, &d, Pos2::ZERO, narrow);
-    assert_eq!(c.side, 1.0);
-    assert!((c.rect.width() - 50.0).abs() < 1e-3, "{:?}", c.rect);
-}
-
-fn kids_for(s: usize, bounds: Rect, d: &WheelDims, seed: u32) -> Option<KidsGeom> {
+fn kids_for(s: usize, seed: u32) -> Option<usize> {
     match (s as u32 * 7 + seed) % 4 {
         0 => None,
-        1 => Some(KidsGeom::Tiles {
-            k: s,
-            n: 1 + (s + seed as usize) % 7,
-        }),
-        2 => Some(KidsGeom::Tiles { k: s, n: 3 }),
-        _ => Some(KidsGeom::Callouts(callouts(
-            s,
-            1 + (s + seed as usize) % 7,
-            d,
-            Pos2::ZERO,
-            bounds,
-        ))),
+        2 => Some(3),
+        _ => Some(1 + (s + seed as usize) % 7),
     }
 }
 
@@ -332,7 +260,7 @@ fn reference(
     v: Vec2,
     hot: Option<usize>,
     filled: usize,
-    kids: &dyn Fn(usize) -> Option<KidsGeom>,
+    kids: &dyn Fn(usize) -> Option<usize>,
     d: &WheelDims,
     gesture: bool,
 ) -> Pick {
@@ -347,51 +275,18 @@ fn reference(
     let ang = angle_of(v);
     let far = !within(d.kid_r);
     let child = |s: usize| -> Option<usize> {
-        match kids(s)? {
-            KidsGeom::Tiles { k, n } => {
-                if gesture {
-                    if !far {
-                        return None;
-                    }
-                    (0..n).find(|&j| {
-                        let (b0, b1, _) = tile_wedge(k, j, n, d);
-                        let a = angle_diff(ang, 0.5 * (b0 + b1));
-                        a.abs() <= 0.5 * (b1 - b0)
-                    })
-                } else {
-                    (0..n).find(|&j| tile_hit(k, j, n, d).contains(p))
-                }
+        let n = kids(s)?;
+        if gesture {
+            if !far {
+                return None;
             }
-            KidsGeom::Callouts(c) => {
-                let rows = c.rows;
-                if !gesture {
-                    return (0..rows)
-                        .find(|&j| c.row_rect(j).expand2(vec2(0.0, 0.5 * CALL_GAP)).contains(p));
-                }
-                if !far || rows == 0 {
-                    return None;
-                }
-                let col = c.rect;
-                let beyond = c.side * v.x >= c.side * col.center().x - 0.5 * col.width();
-                let near =
-                    v.y >= col.top() - 0.5 * d.call_h && v.y <= col.bottom() + 0.5 * d.call_h;
-                if beyond && near {
-                    return (0..rows).min_by(|&a, &b| {
-                        let da = (v.y - c.row_rect(a).center().y).abs();
-                        let db = (v.y - c.row_rect(b).center().y).abs();
-                        da.total_cmp(&db)
-                    });
-                }
-                let off = angle_diff(ang, sector_deg(c.sector));
-                if off.abs() > 45.0 {
-                    return None;
-                }
-                (0..rows).find(|&j| {
-                    let lo = -45.0 + 90.0 * j as f32 / rows as f32;
-                    let hi = -45.0 + 90.0 * (j + 1) as f32 / rows as f32;
-                    off >= lo && (off < hi || j + 1 == rows)
-                })
-            }
+            (0..n).find(|&j| {
+                let (b0, b1, _) = tile_wedge(s, j, n, d);
+                let a = angle_diff(ang, 0.5 * (b0 + b1));
+                a.abs() <= 0.5 * (b1 - b0)
+            })
+        } else {
+            (0..n).find(|&j| tile_hit(s, j, n, d).contains(p))
         }
     };
     if let Some(h) = hot
@@ -443,14 +338,13 @@ fn reference(
 #[test]
 fn wheel_pick_matches_reference_impl() {
     let mut rng = Lcg(0x5EED_1234);
-    let bounds = Rect::from_center_size(Pos2::ZERO, Vec2::splat(700.0));
     let (mut mismatches, mut with_child, mut with_sector) = (0, 0, 0);
     let total = 100_000;
     for i in 0..total {
         let k = if i % 3 == 0 { 0.8 } else { 1.0 };
         let d = WheelDims::new(k);
         let seed = rng.below(1000) as u32;
-        let kids = |s: usize| kids_for(s, bounds, &d, seed);
+        let kids = |s: usize| kids_for(s, seed);
         let v = vec2(rng.range(-320.0, 320.0), rng.range(-320.0, 320.0));
         let hot = match rng.below(11) {
             10 => None,
@@ -512,7 +406,7 @@ fn hysteresis_keeps_hot_until_r1_plus_90() {
         Pick::default()
     );
     // Дети держат горячий дальше гистерезиса: плитка на `K0..K1` под указателем.
-    let tiles = |s: usize| (s == 2).then_some(KidsGeom::Tiles { k: 2, n: 3 });
+    let tiles = |s: usize| (s == 2).then_some(3);
     let p = wheel_pick(vec2(160.0, 0.0), Some(2), 8, &tiles, &d, false);
     assert_eq!((p.sector, p.child), (Some(2), Some(1)));
     // «Смах» за ободом: угол выбирает ребёнка без верхнего предела радиуса.
@@ -525,11 +419,8 @@ fn hysteresis_keeps_hot_until_r1_plus_90() {
 #[test]
 fn wheel_clamped_to_tiny_host() {
     let d = d1();
-    for style in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
-        let side = match style {
-            ChildrenStyle::Tiles => d.side(),
-            ChildrenStyle::Callouts => d.side_callouts(),
-        };
+    for plate in [false, true] {
+        let side = if plate { d.side_plate() } else { d.side() };
         // Рамка вмещает колесо: оно в рамке для любого центра.
         let host = Rect::from_min_size(pos2(10.0, 20.0), Vec2::splat(side + 100.0));
         for c in [
@@ -538,10 +429,10 @@ fn wheel_clamped_to_tiny_host() {
             host.center(),
             pos2(1e9, -1e9),
         ] {
-            let q = wheel_clamp(c, &d, style, false, host);
+            let q = wheel_clamp(c, &d, plate, host);
             assert!(
                 host.contains_rect(Rect::from_center_size(q, Vec2::splat(side))),
-                "{style:?} {c:?} -> {q:?}"
+                "plate={plate} {c:?} -> {q:?}"
             );
         }
         // Меньше колеса, пусто, не число: центр рамки, конечно.
@@ -552,12 +443,12 @@ fn wheel_clamped_to_tiny_host() {
             Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(100.0, f32::INFINITY)),
         ] {
             for c in [pos2(0.0, 0.0), pos2(f32::NAN, 3.0), pos2(199.0, 199.0)] {
-                let q = wheel_clamp(c, &d, style, false, h);
+                let q = wheel_clamp(c, &d, plate, h);
                 assert!(q.x.is_finite() && q.y.is_finite(), "{h:?} {c:?} -> {q:?}");
             }
         }
         let h = Rect::from_min_size(Pos2::ZERO, Vec2::splat(200.0));
-        assert_eq!(wheel_clamp(pos2(0.0, 0.0), &d, style, false, h), h.center());
+        assert_eq!(wheel_clamp(pos2(0.0, 0.0), &d, plate, h), h.center());
     }
     // Степень вырождения размеров: формы остаются конечными.
     for k in [0.0, 1e-9, f32::NAN, -1.0, f32::INFINITY] {
@@ -576,21 +467,13 @@ fn wheel_clamped_to_tiny_host() {
                 );
             }
         }
-        let c = callouts(
-            1,
-            4,
-            &s,
-            Pos2::ZERO,
-            Rect::from_center_size(Pos2::ZERO, Vec2::splat(300.0)),
-        );
-        assert!(c.rect.is_finite(), "{k}: {c:?}");
     }
 }
 
 #[test]
 fn garbage_pick_is_none() {
     let d = d1();
-    let tiles = |s: usize| Some(KidsGeom::Tiles { k: s, n: 3 });
+    let tiles = |_: usize| Some(3);
     let none = Pick::default();
     for g in [false, true] {
         assert_eq!(
@@ -913,9 +796,8 @@ fn plate_garbage_is_none() {
     assert!(o.is_some());
 }
 
-/// Раскладка: `backdrop` — подложка без ступени, дети `Tiles` — контур со
-/// ступенью в `ChildDeco::plate`; `plate = false` — подложки нет нигде; у
-/// выносок ступени нет.
+/// Раскладка: `backdrop` — подложка без ступени, дети-плитки — контур со
+/// ступенью в `ChildDeco::plate`; `plate = false` — подложки нет нигде.
 #[test]
 fn arrangement_backdrop_and_tiles_plate() {
     use crate::arrange::{Arrangement, Backdrop, ChildDeco, ChildIn, Params};
@@ -956,13 +838,6 @@ fn arrangement_backdrop_and_tiles_plate() {
     let mut deco = ChildDeco::default();
     arr.children(&cin, &off, &mut out, &mut deco);
     assert!(deco.plate.is_none() && deco.plate_parts.is_empty());
-    let call = Params {
-        children: ChildrenStyle::Callouts,
-        ..p
-    };
-    let mut deco = ChildDeco::default();
-    arr.children(&cin, &call, &mut out, &mut deco);
-    assert!(deco.plate.is_none());
 }
 
 /// Масштаб встроенного колеса (`fit_k`): нарисованное (подложка со
@@ -1056,8 +931,8 @@ fn geom_sanitized_and_footprint_fixed() {
     assert_eq!(d, WheelDims::new(1.0));
     assert_eq!((d.hub_a, d.r0, d.r1, d.k1), (54.0, 58.0, 132.0, 178.0));
     assert_eq!(
-        (d.switch_r, d.hyst_r, d.gesture_min, d.side_callouts()),
-        (146.0, 222.0, 50.0, 456.0)
+        (d.switch_r, d.hyst_r, d.gesture_min, d.side()),
+        (146.0, 222.0, 50.0, 364.0)
     );
     assert_eq!(
         WheelGeom::new(f32::NAN, f32::INFINITY),

@@ -3,9 +3,8 @@
 //!
 //! Восемь секторов-четырёхугольников по `45°` вокруг восьмигранного центра,
 //! позиция `0` — сверху, дальше по часовой. Дети сектора под указателем
-//! (или в roving-фокусе) — плитки над ним ([`ChildrenStyle::Tiles`],
-//! умолчание) или выноски сбоку ([`ChildrenStyle::Callouts`]). Рисование —
-//! `crate::paint::wheel`.
+//! (или в roving-фокусе) — плитки над ним (других видов детей у колеса
+//! нет). Рисование — `crate::paint::wheel`.
 //!
 //! # Открытие командой приложения и жест
 //!
@@ -56,7 +55,6 @@ use std::time::Duration;
 
 use egui::{Align2, AsIdSalt, Context, Id, KeyboardShortcut, Order, Pos2, Vec2};
 
-pub use crate::arrange::ChildrenStyle;
 use crate::model::{Focus, Hub, Labels, Selection};
 use crate::place::Size;
 use crate::place::pin::{Host, Pinning, Placement};
@@ -87,7 +85,6 @@ use crate::view::{Core, View, ViewKind, ViewOpts, core_builders, placements};
 #[must_use]
 pub struct Wheel<'a> {
     pub(crate) core: Core<'a>,
-    children: ChildrenStyle,
     plate: bool,
     /// Пропорции как их дало приложение (приводятся в [`View::opts`]: границы
     /// центра зависят от глубины плиток, порядок билдеров не важен).
@@ -102,19 +99,10 @@ impl<'a> Wheel<'a> {
     pub fn new(id: impl AsIdSalt) -> Self {
         Self {
             core: Core::new(id, 8),
-            children: ChildrenStyle::default(),
             plate: true,
             hub_radius: crate::arrange::wheel::WHEEL_HUB_R,
             tile_depth: crate::arrange::wheel::WHEEL_TILE,
         }
-    }
-
-    /// Дети раскрытого сектора (по умолчанию [`ChildrenStyle::Tiles`]).
-    /// Постоянная настройка, без автоматики: место детей у жеста не должно
-    /// меняться по ходу взаимодействия.
-    pub fn children(mut self, children: ChildrenStyle) -> Self {
-        self.children = children;
-        self
     }
 
     /// Подложка под секторами (по умолчанию **включена**, утверждённый вид
@@ -157,10 +145,8 @@ impl<'a> Wheel<'a> {
     /// зажимается после плиток). `NaN` и `±∞` — умолчание.
     ///
     /// Вместе с внешней хордой секторов идут порог «смаха» к детям, смена
-    /// сектора и гистерезис указателя (на прежних расстояниях от неё), начало
-    /// выносок ([`ChildrenStyle::Callouts`] плиток не рисует, но сектора и
-    /// столбец выносок — те же) и подложка. Подписи сокращаются по новой
-    /// форме, как прежде.
+    /// сектора и гистерезис указателя (на прежних расстояниях от неё) и
+    /// подложка. Подписи сокращаются по новой форме, как прежде.
     pub fn tile_depth(mut self, depth: f32) -> Self {
         self.tile_depth = depth;
         self
@@ -180,7 +166,6 @@ impl<'a> View<'a> for Wheel<'a> {
             lens: false,
             parallax: false,
             corner: crate::fan::Corner::Auto,
-            children: self.children,
             plate: self.plate,
             wheel: crate::arrange::wheel::WheelGeom::new(self.hub_radius, self.tile_depth),
         }
@@ -222,9 +207,9 @@ mod tests {
         assert_eq!(w.core.capacity, 8);
         let o = w.opts();
         assert_eq!(o.kind, ViewKind::Wheel);
-        assert_eq!(o.children, ChildrenStyle::Tiles);
-        let w = w.children(ChildrenStyle::Callouts).capacity(6);
-        assert_eq!(w.opts().children, ChildrenStyle::Callouts);
+        assert!(o.plate);
+        let w = w.plate(false).capacity(6);
+        assert!(!w.opts().plate);
         assert_eq!(w.core.capacity, 6);
     }
 }

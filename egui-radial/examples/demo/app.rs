@@ -14,9 +14,9 @@ use egui::{
     Ui, Vec2, pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Anchors, ChildrenStyle, Class, Corner, Fan, FanChildren, Focus, FocusLoss, HexField,
-    HexOrbit, Host, Labels, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId, RadialOutput,
-    RadialState, RadialStyle, Selection, Size, Wheel,
+    Anchor, Anchors, Class, Corner, Fan, FanChildren, Focus, FocusLoss, HexField, HexOrbit, Host,
+    Labels, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId, RadialOutput, RadialState,
+    RadialStyle, Selection, Size, Wheel,
 };
 
 use crate::model::{Act, Camera, Mode, Model};
@@ -314,11 +314,9 @@ pub struct App {
     fan_class: Class,
     /// Фокус клавиатуры вееру в первом кадре (`RADIAL_DEMO_FAN_FOCUS=1`).
     fan_focus: bool,
-    /// Колесо: состояние, дети (`RADIAL_DEMO_WHEEL=tiles|callouts`), открыто ли и
-    /// где (`RADIAL_DEMO_WHEEL_AT=x,y` — открыть сразу в этой точке окна),
+    /// Колесо: состояние, открыто ли и где (`RADIAL_DEMO_WHEEL_AT=x,y` — открыть сразу в этой точке окна),
     /// больше детей (`RADIAL_DEMO_WHEEL_MANY=1`), класс.
     wheel_state: RadialState,
-    wheel_children: ChildrenStyle,
     wheel_open: bool,
     wheel_at: Pos2,
     /// Детей у профайлера колеса (3..=10; 7 — наибольшее без «ещё…»).
@@ -631,10 +629,6 @@ impl App {
             fan_class: Class::Full,
             fan_focus: flag("RADIAL_DEMO_FAN_FOCUS"),
             wheel_state: RadialState::default(),
-            wheel_children: match env("RADIAL_DEMO_WHEEL").as_deref() {
-                Some("callouts") => ChildrenStyle::Callouts,
-                _ => ChildrenStyle::Tiles,
-            },
             wheel_open: pair("RADIAL_DEMO_WHEEL_AT").is_some(),
             wheel_at: pair("RADIAL_DEMO_WHEEL_AT").map_or(pos2(500.0, 360.0), |v| pos2(v.x, v.y)),
             wheel_kids: kids("RADIAL_DEMO_WHEEL_KIDS_N")
@@ -1664,21 +1658,6 @@ impl App {
                             .on_hover_text("Узлов больше ёмкости — страницы колеса");
                         ui.end_row();
 
-                        ui.label("Дети колеса");
-                        ui.horizontal(|ui| {
-                            ui.radio_value(
-                                &mut self.wheel_children,
-                                ChildrenStyle::Tiles,
-                                "Плитки",
-                            );
-                            ui.radio_value(
-                                &mut self.wheel_children,
-                                ChildrenStyle::Callouts,
-                                "Выноски",
-                            );
-                        });
-                        ui.end_row();
-
                         ui.label("Детей у колеса");
                         ui.add(egui::Slider::new(&mut self.wheel_kids, 3..=10))
                             .on_hover_text("Детей «Профайлера»; 7 — наибольшее число плиток; больше — 6 + «ещё…»");
@@ -2254,9 +2233,8 @@ impl App {
             ));
         });
         ui.label(format!(
-            "Последнее действие: {action} · класс: {:?} · дети: {:?} · звук: {} · масштаб: {:.2}",
+            "Последнее действие: {action} · класс: {:?} · звук: {} · масштаб: {:.2}",
             self.wheel_class,
-            self.wheel_children,
             if self.model.sound {
                 "вкл"
             } else {
@@ -2338,7 +2316,6 @@ impl App {
                 min: 160.0,
                 max: self.size_pt,
             })
-            .children(self.wheel_children)
             .plate(self.wheel_plate)
             .on_focus_loss(self.wheel_focus_loss)
             .hub_radius(self.wheel_hub)
@@ -2388,7 +2365,6 @@ impl App {
                 min: 160.0,
                 max: self.size_pt,
             })
-            .children(self.wheel_children)
             .plate(self.wheel_plate)
             .hub_radius(self.wheel_hub)
             .tile_depth(self.wheel_tile)
@@ -2716,7 +2692,6 @@ impl App {
         let view = extras!(Wheel::new("wheel-hud"), self)
             .style(self.style())
             .size(Size::Fixed(self.size_pt))
-            .children(self.wheel_children)
             .plate(self.wheel_plate)
             .hub_radius(self.wheel_hub)
             .tile_depth(self.wheel_tile)

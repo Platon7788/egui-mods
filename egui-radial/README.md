@@ -657,12 +657,13 @@ HUD, pinning, hub drag and popup (see the variable list below).
 ## Wheel view: `Wheel`
 
 A fourth view over the same engine, model, state, output, size classes, focus,
-AccessKit and the four placements. It has **the same core builders as `Orbit`**
-and these of its own:
+AccessKit and the four placements. The children of a sector are always
+**tiles**: quadrilaterals over the sector, in a band outside the wheel (there
+is no other children style). It has **the same core builders as `Orbit`** and
+these of its own:
 
 | Builder | Values | Default |
 |---|---|---|
-| `Wheel::children(ChildrenStyle)` | `Tiles` (quadrilaterals over the sector, in a band outside the wheel), `Callouts` (a column of bevelled plates at the side with a straight pointer line) | `Tiles` |
 | `Wheel::plate(bool)` | the underlay under the sectors (approved v7 look): a 6 pt offset around the centre and the filled sectors with the "even margin" bevel, plus a step over the open tiles; `false` - no underlay | on |
 | `Wheel::hub_radius(f32)` | size of the centre: the apothem of the centre octagon, pt at scale 1; clamped to `40..=R1 - 52` (up to 80 with the default tiles) | 54 |
 | `Wheel::tile_depth(f32)` | radial depth of the child tiles, pt at scale 1; clamped to `30..=82` | 42 |
@@ -679,7 +680,7 @@ Everything follows the chords: the hit areas and the drawn shapes, the
 centre's name card, badge and progress, the underlay, the AccessKit bounds,
 the collapsed HUD footprint, the gesture threshold (8 pt inside the sectors'
 inner chord), the child threshold, sector switch and hysteresis (at their old
-distances from the sectors' outer chord) and the callout column. Captions are
+distances from the sectors' outer chord). Captions are
 fitted to the new shapes as before. The values scale with the wheel like the
 rest of its geometry. `Fan` has no such builders: its v7 cells and hub are an
 approved design, only `Size` changes it.
@@ -689,10 +690,9 @@ of the world. Its tone is the fan's (`bg` moved 0.45 toward `node_bg`, opacity
 `0.78 * fill_opacity`, a 1 px `line` outline inside), so the `radial` theme
 bridge covers it with no new field. The underlay follows the filled positions:
 an empty position (fewer than 8 nodes) keeps only the 6 pt offset of the centre
-and still passes input to the world. With `Tiles` the step over the open tiles is
-the same 6 pt from every tile (tiles over a neighbour sector make extra steps);
-over an empty position the step joins the centre with a straight wedge.
-`Callouts` keep the plain octagon. A press on the underlay is absorbed: it is
+and still passes input to the world. The step over the open tiles is the same
+6 pt from every tile (tiles over a neighbour sector make extra steps); over an
+empty position the step joins the centre with a straight wedge. A press on the underlay is absorbed: it is
 not a command, not a popup's "click outside", and in a HUD the world does not
 get it (beyond the underlay's edge it does); `RadialOutput::pointer_over` is
 true over it. Hit testing of sectors and tiles is unchanged. The fill and the
@@ -702,18 +702,18 @@ smallest flight extent of the sector poses, spring overshoot included) and fades
 with the opening, so it never sticks out of the flying sectors by more than its
 margin. A popup or HUD clamps the wheel so the underlay with its step stays inside
 the window or `Host` frame (at scale 1 the clamp square is 387 pt instead of the
-364 pt view square). In `show` / `show_in` a wheel with `Tiles` is scaled down so
+364 pt view square). In `show` / `show_in` the wheel is scaled down so
 that the underlay with its step (or, with `plate(false)`, the tiles) fits the
 placement square: scale 1 needs a 387 pt square, a smaller square gives a
 slightly smaller wheel than `square / 364` would.
 
-The setting is permanent, with no automatic switching: for a gesture the place
-of the children must not change in the middle of an interaction. Captions use
+For a gesture the place of the children never changes in the middle of an
+interaction: they are always tiles over their sector. Captions use
 `Labels` (`Auto` by default). `Wheel::new(id)` has capacity 8 (clamped to 8;
 with pages position 7 is "More").
 
 ```rust
-use egui_radial::{ChildrenStyle, Node, Radial, RadialState, Wheel};
+use egui_radial::{Node, Radial, RadialState, Wheel};
 
 # fn f(ctx: &egui::Context, at: egui::Pos2, open: bool, state: &mut RadialState) {
 let radial: Radial<'_, u8> = Radial::new()
@@ -723,9 +723,7 @@ let radial: Radial<'_, u8> = Radial::new()
 // "Open by an application command" is `show_popup`: `at` is the centre of the
 // wheel (the square is clamped to the window), the frame in which `open`
 // turns true is the moment of opening.
-let out = Wheel::new("tools")
-    .children(ChildrenStyle::Tiles)
-    .show_popup(ctx, at, open, &radial, state);
+let out = Wheel::new("tools").show_popup(ctx, at, open, &radial, state);
 # let _ = out;
 # }
 ```
@@ -750,7 +748,7 @@ let out = Wheel::new("tools")
   from a press on its own sector.
 
 ```rust
-use egui_radial::{ChildrenStyle, Node, Radial, RadialEvent, RadialState, Wheel};
+use egui_radial::{Node, Radial, RadialEvent, RadialState, Wheel};
 
 # fn f(ctx: &egui::Context, world: &egui::Response, open: &mut bool, at: &mut egui::Pos2, state: &mut RadialState) {
 // The application owns the flag and the point. A press on the world opens the wheel at the
@@ -764,9 +762,7 @@ let radial: Radial<'_, u8> = Radial::new()
     .node(Node::new("Select", 1).id("select"))
     .node(Node::new("Brush", 2).id("brush"));
 
-let out = Wheel::new("tools")
-    .children(ChildrenStyle::Callouts)
-    .show_popup(ctx, *at, *open, &radial, state);
+let out = Wheel::new("tools").show_popup(ctx, *at, *open, &radial, state);
 
 for event in &out.events {
     match event {
@@ -805,12 +801,10 @@ abbreviation of at least three letters, otherwise only the icon. A toggle
 sector shows its mark left of the caption (under the icon without a caption),
 and a gauge sector shows its value ("42 %", or "-" without a value) as a line
 under the caption, else in place of the caption, else in place of the icon;
-nothing overlaps. Callouts are
-rectangular plates with a small 3 px cut. No arcs and no circles; states are a
+nothing overlaps. No arcs and no circles; states are a
 colour change inside the shape plus a 1 px inner outline; progress runs along
 the perimeter. The square of the wheel is 364 pt at scale 1 (with the tile
-band; callouts reserve room for a column on each side) and shrinks with the
-area; the class follows the common threshold, so the wheel becomes `Hub` (a
+band) and shrinks with the area; the class follows the common threshold, so the wheel becomes `Hub` (a
 lone centre) only below `480 * k < 160` (k < 1/3).
 
 **Hot sector.** The children of the sector under the pointer (or in the roving
@@ -1395,8 +1389,8 @@ checks for panics, non-finite shapes and growth of live memory.
 - `Wheel` (see [its section](#wheel-view-wheel)):
   - **Mock-up comparison.** The release demo was compared with the v7 mock-up
     (claude.ai artifact `5tC1qqCmZRMZBBnn2hRrBe`; the table is in the spec,
-    section 9.5), including the underlay in dark and light themes, tiles and
-    callouts, popup and HUD, at 1 / 1.25 / 1.5 pixels per point
+    section 9.5), including the underlay in dark and light themes, tiles,
+    popup and HUD, at 1 / 1.25 / 1.5 pixels per point
     (`RADIAL_DEMO_PPP`); the v5 mock-up was not compared. The underlay tone
     follows the fan (rule R-F13), so on a dark theme it is a little lighter than
     the world, while the mock-up's is about the world's own tone.
@@ -1407,7 +1401,7 @@ checks for panics, non-finite shapes and growth of live memory.
     Windows 125 / 150 % scaling was not tried). The fan
     and wheel underlays snap the same axis-aligned edges as their outline, so
     the fill and the line do not drift apart. A tile with no room for a badge
-    draws no badge (callouts do). A child without a glyph shows its first
+    draws no badge. A child without a glyph shows its first
     letter in a tile. The underlay is translucent (opacity 0.78), so busy
     content under a popup still shows through it faintly; `plate(false)` brings
     back transparent gaps.
@@ -1416,9 +1410,6 @@ checks for panics, non-finite shapes and growth of live memory.
     frame) for the wheel gesture (popup and HUD) and taps on `Wheel`, `Fan`,
     `Orbit`, popup and HUD; a real device and long touch were not tried.
   - **The world click after a still release** (R-W9) is the application's job.
-  - **`Callouts` reserve room.** The square of a `Callouts` wheel is clamped
-    with a reserve of `2 * (R1 + 12 + 84)` pt on the long axis, so in a small
-    window the wheel sits further from the edge than a `Tiles` wheel.
 - Fan items from the stage-3 list below remain open.
 - Honeycomb views (see [their section](#honeycomb-views-hexorbit-and-hexfield)):
   a hovered placeholder costs one
@@ -1570,8 +1561,8 @@ Details, the profile and the stress table are in section 14 of `docs/RADIAL-PERF
 
 | What | Budget | Measured |
 |---|---|---|
-| Engine frame `Engine::run`, `Wheel` 8 / 64 nodes: tiles, callouts (p50 / p99) | ≤ 0.3 ms | 4.0 / 6.1, 5.3 / 10.1 µs; 3.9 / 5.6, 5.4 / 10.7 µs |
-| Whole egui frame, `Wheel` (8 sectors, 10 children on one node): rest / hover / tiles / gesture running (p50) | ≤ 1 ms | 38 / 37 / 54 / 48 µs (callouts 39 / 39 / 51 / 46); p99 of the worst of 8 scenarios 86 µs |
+| Engine frame `Engine::run`, `Wheel` 8 / 64 nodes (p50 / p99) | ≤ 0.3 ms | 4.0 / 6.1, 5.3 / 10.1 µs |
+| Whole egui frame, `Wheel` (8 sectors, 10 children on one node): rest / hover / tiles / gesture running (p50) | ≤ 1 ms | 38 / 37 / 54 / 48 µs; p99 of the worst scenario 86 µs (measured before the second children style was removed) |
 | Panel call, tiles: rest / hover / tiles / gesture (p50) | - | 29 / 28 / 39 / 33 µs |
 | Panel allocations per frame, 1 / 4 / 7 children | 0 per tile | 2 / 2 / 2 (the popup layer `Ui` and the panel's child `Ui`; the "3" measured earlier was the benchmark reading an environment variable inside the timed call; 20 / 26 / 32 before the caption fix) |
 | Panel call per wheel, three plated HUD wheels of two scales plus one moving (p50), vs one wheel | ≤ 1.2× | 0.99–1.01× (1.42× before the plate memo became centre-independent) |
@@ -1637,7 +1628,7 @@ underlay, trace and measurement output) is the header of
 | `RADIAL_DEMO_TAB=fan`, `RADIAL_DEMO_CORNER=tl\|tr\|bl\|br\|auto`, `RADIAL_DEMO_FAN_KIDS=row\|plates\|auto` | fan tab, its corner, children mode |
 | `RADIAL_DEMO_FAN_MANY`, `RADIAL_DEMO_FAN_HUD`, `RADIAL_DEMO_FAN_PIN`, `RADIAL_DEMO_FAN_MOVE`, `RADIAL_DEMO_FAN_AT` | many children / the fan as the autobattle HUD / pinning / hub drag / hub position |
 | `RADIAL_DEMO_POPUP_FAN`, `RADIAL_DEMO_POPUP_AT` | the popup palette as a fan, and its point |
-| `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL=tiles\|callouts`, `RADIAL_DEMO_WHEEL_AT=x,y`, `RADIAL_DEMO_WHEEL_MANY=1`, `RADIAL_DEMO_WHEEL_HUD=1` | wheel tab, children style, open at once at a window point, 7 children on the profiler node, a HUD wheel over the radar of the `hud` tab |
+| `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL_AT=x,y`, `RADIAL_DEMO_WHEEL_MANY=1`, `RADIAL_DEMO_WHEEL_HUD=1` | wheel tab, open at once at a window point, 7 children on the profiler node, a HUD wheel over the radar of the `hud` tab |
 | `RADIAL_DEMO_PPP=<0.5..4>` | fractional pixels-per-point (e.g. `1.25`, `1.5`) to check 1 px outlines and fan-underlay seams |
 | `RADIAL_DEMO_PERF=idle\|hud\|hover\|anim\|filter\|soak\|hexhover\|hexpan\|hexsoak\|fanhover\|fansoak\|fanhud\|wheelhover\|wheelsoak\|wheelhud`, `RADIAL_DEMO_PERF_NOPANEL` | measurement scenarios (`scripts/radial-acceptance/perf.ps1`); the second variable runs them without the panel (baseline) |
 

@@ -11,9 +11,8 @@
 //!   клетка (R-C3: мёртвых зазоров нет);
 //! - центр — правильный восьмиугольник апофемы [`WHEEL_HUB_R`];
 //! - плитки детей — четырёхугольники клина `W` с центром на угле сектора в
-//!   полосе `K0..K1` (R-W4), делятся на `n` равных плиток;
-//! - выноски (R-W5) — прямоугольные плашки со срезом `c` (малый, как у
-//!   плашек веера) столбцом сбоку колеса с прямым указателем из трёх точек.
+//!   полосе `K0..K1` (R-W4), делятся на `n` равных плиток (других видов
+//!   детей у колеса нет).
 //!
 //! Мера радиуса — апофема `oct_r(v) = max_k (v·u_k)` ([`geom::oct_r`]): все
 //! пороги ([`wheel_pick`]) заданы в ней.
@@ -28,8 +27,8 @@ use egui_mods_core::sanitize::{clamp_or, finite_or, non_negative_or};
 
 use super::fan::{RING, Ring, cross, facet_quad, ray_chord};
 use super::{
-    Arrangement, Backdrop, ChildDeco, ChildIn, ChildMode, ChildrenStyle, ChipAnchor, Decor, Dir,
-    HubKind, LabelAnchor, Nav, NavHint, Params, Slot,
+    Arrangement, Backdrop, ChildDeco, ChildIn, ChildMode, ChipAnchor, Decor, Dir, HubKind,
+    LabelAnchor, Nav, NavHint, Params, Slot,
 };
 use crate::geom::{self, Plate, Poly, Shape};
 
@@ -69,29 +68,12 @@ pub(crate) const TILE_WEDGE_MIN: f32 = 41.8;
 pub(crate) const TILE_WEDGE_MAX: f32 = 86.8;
 /// Плиток на странице вместе с «ещё…» (больше — 6 + «ещё…»).
 pub(crate) const TILES_MAX: usize = 7;
-/// Выноска: ширина, высота, зазор, срез (малый `c`, не масштабируется),
-/// отступ от колеса, наименьшее место сбоку.
-pub(crate) const CALL_W: f32 = 116.0;
-pub(crate) const CALL_H: f32 = 24.0;
-pub(crate) const CALL_GAP: f32 = 6.0;
-pub(crate) const CALL_CUT: f32 = 3.0;
-pub(crate) const CALL_OFFSET: f32 = 12.0;
-pub(crate) const CALL_MIN_ROOM: f32 = 84.0;
-/// Радиальный указатель выноски: от `R1 + 1` до `R1 + 6` (px).
-const LEAD_FROM: f32 = 1.0;
-const LEAD_TO: f32 = 6.0;
 /// Пороги выбора (W3): смена сектора, гистерезис (порог детей — середина
 /// зазора между сектором и плитками, `WheelDims::kid_r`).
 pub(crate) const WHEEL_SWITCH_R: f32 = WHEEL_R1 + 14.0;
 pub(crate) const WHEEL_HYST_R: f32 = WHEEL_R1 + 90.0;
 /// Порог смещения жеста (W1).
 pub(crate) const WHEEL_GESTURE_MIN: f32 = WHEEL_R0 - 8.0;
-/// Колесо в `Callouts` без полосы плиток: за `R1` — отступ выноски и её
-/// наименьшая ширина (R-W3, уточнение приёмки Task 16: у края окна столбец
-/// иначе сужался бы до пустоты и выходил за рамку).
-const CALL_EXTENT: f32 = WHEEL_R1 + CALL_OFFSET + CALL_MIN_ROOM;
-/// Допуск «почти горизонтально» у столбца выносок (косинус сектора).
-const SIDE_COS: f32 = 0.2;
 /// Малость для знаков и делителей.
 const EPS: f32 = 1e-4;
 
@@ -110,7 +92,7 @@ pub(crate) const WHEEL_HUB_MIN: f32 = 40.0;
 /// над подписью» (значок 20 и строка подписи) с полями.
 pub(crate) const WHEEL_SECTOR_MIN: f32 = 48.0;
 /// Наименьшая глубина плиток, pt при `k = 1`: строка подписи ребёнка с
-/// полями (выше выноски, 24).
+/// полями.
 pub(crate) const WHEEL_TILE_MIN: f32 = 30.0;
 /// Наибольшая глубина плиток, pt при `k = 1`: при ней центр — наименьший, а
 /// сектор — наименьшей глубины.
@@ -177,8 +159,8 @@ impl WheelGeom {
 // Размеры
 // ---------------------------------------------------------------------------
 
-/// Размеры колеса при масштабе `k` (всё в pt, уже умножено на `k`; зазор,
-/// зазор выносок и срез выносок — не масштабируются).
+/// Размеры колеса при масштабе `k` (всё в pt, уже умножено на `k`; зазор —
+/// не масштабируется).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct WheelDims {
     /// Масштаб `0 < k ≤ 1`.
@@ -193,12 +175,6 @@ pub(crate) struct WheelDims {
     pub(crate) k_mid: f32,
     pub(crate) tile_gap: f32,
     pub(crate) tile_min_w: f32,
-    pub(crate) call_w: f32,
-    pub(crate) call_h: f32,
-    pub(crate) call_gap: f32,
-    pub(crate) call_cut: f32,
-    pub(crate) call_offset: f32,
-    pub(crate) call_min_room: f32,
     pub(crate) kid_r: f32,
     pub(crate) switch_r: f32,
     pub(crate) hyst_r: f32,
@@ -221,8 +197,8 @@ impl WheelDims {
 
     /// Размеры при масштабе `k` и пропорциях `g` (мусорный `k` → 1; не больше
     /// 1, не меньше `0,01` — формы остаются невырожденными, класс уже `Hub`).
-    /// Пороги идут за своими хордами: смена сектора, гистерезис, порог детей
-    /// и столбец выносок — от `R1`, порог жеста — от `R0`.
+    /// Пороги идут за своими хордами: смена сектора, гистерезис и порог
+    /// детей — от `R1`, порог жеста — от `R0`.
     #[must_use]
     pub(crate) fn of(k: f32, g: WheelGeom) -> Self {
         let k = finite_or(k, 1.0).clamp(0.01, 1.0);
@@ -245,12 +221,6 @@ impl WheelDims {
             k_mid: 0.5 * (r1 * k + gap + WHEEL_K1 * k),
             tile_gap: gap,
             tile_min_w: TILE_MIN_W * k,
-            call_w: CALL_W * k,
-            call_h: CALL_H * k,
-            call_gap: CALL_GAP,
-            call_cut: CALL_CUT,
-            call_offset: CALL_OFFSET * k,
-            call_min_room: CALL_MIN_ROOM * k,
             kid_r: r1 * k + 0.5 * gap,
             switch_r: (r1 + (WHEEL_SWITCH_R - WHEEL_R1)) * k,
             hyst_r: (r1 + (WHEEL_HYST_R - WHEEL_R1)) * k,
@@ -265,12 +235,6 @@ impl WheelDims {
     #[must_use]
     pub(crate) fn side(&self) -> f32 {
         2.0 * (self.k1 + self.margin)
-    }
-
-    /// Сторона квадрата колеса без полосы плиток — у `Callouts` (R-W3).
-    #[must_use]
-    pub(crate) fn side_callouts(&self) -> f32 {
-        2.0 * (self.geom.r1() + (CALL_EXTENT - WHEEL_R1)) * self.k
     }
 
     /// Сторона квадрата прижима `Tiles` с подложкой: наибольший вынос
@@ -523,167 +487,6 @@ pub(crate) fn tile_hit(k: usize, j: usize, n: usize, d: &WheelDims) -> Poly {
 pub(crate) fn tile_drawn(k: usize, j: usize, n: usize, d: &WheelDims) -> Poly {
     let (b0, b1, f) = tile_wedge(k, j, n, d);
     quad(facet_quad(b0, b1, f, d.k0, d.k1, d.tile_gap)).unwrap_or_else(dot)
-}
-
-// ---------------------------------------------------------------------------
-// Выноски
-// ---------------------------------------------------------------------------
-
-/// Столбец выносок `n` детей сектора (R-W5): координаты — те же, что у
-/// `center`, переданного в [`callouts`].
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Callouts {
-    /// `+1` — столбец справа от колеса, `−1` — слева.
-    pub(crate) side: f32,
-    /// Прямоугольник всего столбца.
-    pub(crate) rect: Rect,
-    pub(crate) rows: usize,
-    /// Сектор-родитель.
-    pub(crate) sector: usize,
-    /// Начало указателя — точка оси сектора на `R1 + 1`.
-    pub(crate) leader_from: Pos2,
-    center: Pos2,
-    dir: Vec2,
-    row_h: f32,
-    row_gap: f32,
-    cut: f32,
-    lead_to: f32,
-}
-
-impl Callouts {
-    /// Прямоугольник выноски `j` (без среза).
-    #[must_use]
-    pub(crate) fn row_rect(&self, j: usize) -> Rect {
-        let top = self.rect.top() + j as f32 * (self.row_h + self.row_gap);
-        Rect::from_min_size(
-            pos2(self.rect.left(), top),
-            vec2(self.rect.width(), self.row_h),
-        )
-    }
-
-    /// Нарисованная выноска `j`: прямоугольник со срезом `c`.
-    #[must_use]
-    pub(crate) fn row_shape(&self, j: usize) -> Poly {
-        let r = self.row_rect(j);
-        geom::chamfer_corners(
-            &[
-                r.left_top(),
-                r.right_top(),
-                r.right_bottom(),
-                r.left_bottom(),
-            ],
-            self.cut,
-        )
-        .unwrap_or_else(dot)
-    }
-
-    /// Прямой указатель к выноске `j`: радиальный отрезок `R1 + 1 .. R1 + 6`
-    /// по оси сектора и прямая к ближнему краю выноски на её середине.
-    #[must_use]
-    pub(crate) fn leader(&self, j: usize) -> [Pos2; 3] {
-        let r = self.row_rect(j);
-        let x = if self.side > 0.0 { r.left() } else { r.right() };
-        [
-            self.leader_from,
-            self.center + self.dir * self.lead_to,
-            pos2(x, r.center().y),
-        ]
-    }
-}
-
-/// Столбец выносок для `n` детей сектора `k` у колеса с центром `center` в
-/// рамке `bounds` (R-W5). Сторона — по косинусу оси сектора (`> 0,2` —
-/// справа, `< −0,2` — слева, иначе где больше места; меньше `CALL_MIN_ROOM` —
-/// другая сторона, если указатель при этом не пересечёт колесо). Столбец
-/// сдвигается по вертикали так, чтобы прямая от оси сектора до каждой
-/// выноски шла по внешнюю сторону стороны восьмиугольника сектора (колесо не
-/// пересекает), затем прижимается к рамке.
-#[must_use]
-pub(crate) fn callouts(k: usize, n: usize, d: &WheelDims, center: Pos2, bounds: Rect) -> Callouts {
-    let center = pos2(finite_or(center.x, 0.0), finite_or(center.y, 0.0));
-    let dir = u(sector_deg(k));
-    let rows = n;
-    let h = d.call_h;
-    let total = if rows == 0 {
-        0.0
-    } else {
-        rows as f32 * h + (rows - 1) as f32 * d.call_gap
-    };
-    let reach = d.r1 + d.call_offset;
-    let lo = pos2(
-        finite_or(bounds.min.x, 0.0).min(finite_or(bounds.max.x, 0.0)),
-        finite_or(bounds.min.y, 0.0).min(finite_or(bounds.max.y, 0.0)),
-    );
-    let hi = pos2(
-        finite_or(bounds.min.x, 0.0).max(finite_or(bounds.max.x, 0.0)),
-        finite_or(bounds.min.y, 0.0).max(finite_or(bounds.max.y, 0.0)),
-    );
-    let room = |s: f32| {
-        if s > 0.0 {
-            hi.x - (center.x + reach)
-        } else {
-            (center.x - reach) - lo.x
-        }
-    };
-    let mut side = if dir.x > SIDE_COS {
-        1.0
-    } else if dir.x < -SIDE_COS {
-        -1.0
-    } else if room(1.0) >= room(-1.0) {
-        1.0
-    } else {
-        -1.0
-    };
-    // «Другая сторона» — только там, где указатель не пересечёт колесо
-    // (столбец у вертикальных секторов).
-    if room(side) < d.call_min_room && dir.x.abs() <= SIDE_COS && room(-side) > room(side) {
-        side = -side;
-    }
-    let w = d.call_w.min(room(side).max(0.0));
-    let x_near = center.x + side * reach;
-    let (x0, x1) = if side > 0.0 {
-        (x_near, x_near + w)
-    } else {
-        (x_near - w, x_near)
-    };
-    // Вертикаль: по оси сектора, затем условие «снаружи стороны сектора».
-    let lead_to = d.r1 + LEAD_TO;
-    let p1 = dir * lead_to;
-    let mut top = p1.y - 0.5 * total;
-    if rows > 0 {
-        let xn = side * reach;
-        let first = 0.5 * h;
-        let last = total - 0.5 * h;
-        if dir.y < -EPS {
-            // Нижняя выноска не ниже `ymax` (в локальных координатах).
-            let ymax = (xn * dir.x - lead_to) / -dir.y;
-            top = top.min(ymax - last);
-        } else if dir.y > EPS {
-            let ymin = (lead_to - xn * dir.x) / dir.y;
-            top = top.max(ymin - first);
-        }
-    }
-    // Прижим к рамке (рамка важнее: столбец не должен выходить).
-    let (ylo, yhi) = (lo.y - center.y, hi.y - center.y - total);
-    top = if ylo > yhi {
-        0.5 * (ylo + yhi)
-    } else {
-        top.clamp(ylo, yhi)
-    };
-    let rect = Rect::from_min_max(pos2(x0, center.y + top), pos2(x1, center.y + top + total));
-    Callouts {
-        side,
-        rect,
-        rows,
-        sector: k % WHEEL_SLOTS,
-        leader_from: center + dir * (d.r1 + LEAD_FROM),
-        center,
-        dir,
-        row_h: h,
-        row_gap: d.call_gap,
-        cut: d.call_cut,
-        lead_to,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1429,16 +1232,6 @@ fn wheel_plate_uncached(
 // Выбор под указателем
 // ---------------------------------------------------------------------------
 
-/// Геометрия детей сектора для [`wheel_pick`] (координаты — локальные, центр
-/// колеса в нуле).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum KidsGeom {
-    /// `n` плиток над сектором `k`.
-    Tiles { k: usize, n: usize },
-    /// Столбец выносок, посчитанный для центра в нуле.
-    Callouts(Callouts),
-}
-
 /// Что под указателем: горячий сектор (с гистерезисом) и ребёнок.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Pick {
@@ -1456,86 +1249,56 @@ fn angle_diff(a: f32, b: f32) -> f32 {
     (a - b + 180.0).rem_euclid(360.0) - 180.0
 }
 
-/// Ребёнок сектора `s` под точкой `v` (радиус `r`, угол `ang`).
-fn kid_at(kg: KidsGeom, v: Vec2, r: f32, ang: f32, gesture: bool, d: &WheelDims) -> Option<usize> {
-    match kg {
-        KidsGeom::Tiles { k, n } => {
-            if n == 0 {
-                return None;
-            }
-            let w = tiles_wedge(n, d);
-            let off = angle_diff(ang, sector_deg(k));
-            if off.abs() > 0.5 * w {
-                return None;
-            }
-            let step = w / n as f32;
-            let j = (((off + 0.5 * w) / step).floor().max(0.0) as usize).min(n - 1);
-            if gesture {
-                // «Смах»: без верхнего предела радиуса.
-                return (r >= d.kid_r).then_some(j);
-            }
-            // Только по форме: хорды `K0`, `K1` по лицу плитки.
-            let (_, _, f) = tile_wedge(k, j, n, d);
-            let x = v.dot(u(f));
-            (x >= d.k0 && x <= d.k1).then_some(j)
-        }
-        KidsGeom::Callouts(c) => {
-            if c.rows == 0 {
-                return None;
-            }
-            let pitch = c.row_h + c.row_gap;
-            let by_y = |y: f32| {
-                let j = ((y - c.rect.top() + 0.5 * c.row_gap) / pitch).floor();
-                (j >= 0.0 && j < c.rows as f32).then_some(j as usize)
-            };
-            let in_x = v.x >= c.rect.left() && v.x <= c.rect.right();
-            if !gesture {
-                return if in_x { by_y(v.y) } else { None };
-            }
-            if r < d.kid_r {
-                return None;
-            }
-            // «Смах»: у столбца — по высоте строки (в пределах столбца и
-            // полстроки сверху и снизу), иначе — по углу от сектора.
-            let beyond = c.side * v.x
-                >= c.side * (c.rect.left() + c.rect.right()) * 0.5 - 0.5 * c.rect.width();
-            let near =
-                v.y >= c.rect.top() - 0.5 * c.row_h && v.y <= c.rect.bottom() + 0.5 * c.row_h;
-            if beyond && near {
-                let j = by_y(v.y.clamp(c.rect.top(), c.rect.bottom() - EPS));
-                return j.or(Some(0));
-            }
-            let off = angle_diff(ang, sector_deg(c.sector));
-            if off.abs() > 45.0 {
-                return None;
-            }
-            let j =
-                (((off + 45.0) / 90.0 * c.rows as f32).floor().max(0.0) as usize).min(c.rows - 1);
-            Some(j)
-        }
+/// Плитка из `n` над сектором `k` под точкой `v` (радиус `r`, угол `ang`;
+/// координаты — локальные, центр колеса в нуле).
+fn kid_at(
+    k: usize,
+    n: usize,
+    v: Vec2,
+    r: f32,
+    ang: f32,
+    gesture: bool,
+    d: &WheelDims,
+) -> Option<usize> {
+    if n == 0 {
+        return None;
     }
+    let w = tiles_wedge(n, d);
+    let off = angle_diff(ang, sector_deg(k));
+    if off.abs() > 0.5 * w {
+        return None;
+    }
+    let step = w / n as f32;
+    let j = (((off + 0.5 * w) / step).floor().max(0.0) as usize).min(n - 1);
+    if gesture {
+        // «Смах»: без верхнего предела радиуса.
+        return (r >= d.kid_r).then_some(j);
+    }
+    // Только по форме: хорды `K0`, `K1` по лицу плитки.
+    let (_, _, f) = tile_wedge(k, j, n, d);
+    let x = v.dot(u(f));
+    (x >= d.k0 && x <= d.k1).then_some(j)
 }
 
 /// Выбор под указателем `v` (от центра, в pt масштаба `d`), правила R-W6–R-W8:
 ///
-/// 1. Дети горячего сектора под точкой (без `gesture` — по формам плиток и
-///    выносок; с `gesture` — «смах»: при `oct_r ≥ KID_R` ребёнка выбирает
-///    угол без верхнего предела радиуса, выноски — по высоте строки, ближе к
-///    столбцу, иначе по углу от сектора); с `gesture` угол за клином плиток
-///    горячего — соседний сектор с детьми.
+/// 1. Плитки горячего сектора под точкой (без `gesture` — по формам плиток;
+///    с `gesture` — «смах»: при `oct_r ≥ KID_R` плитку выбирает угол без
+///    верхнего предела радиуса); с `gesture` угол за клином плиток горячего —
+///    соседний сектор с детьми.
 /// 2. Иначе при `R0 ≤ oct_r ≤ SWITCH_R` — сектор по углу (смена сектора;
 ///    пустая позиция — ничего).
 /// 3. Иначе горячий держится, пока `oct_r < HYST_R`; дальше — ничего.
 ///
-/// `filled` — число занятых позиций (`0..=8`), `kids(s)` — дети сектора `s`
-/// (`None` — без детей). Мусорная точка, `filled = 0`, `hot` вне занятых —
+/// `filled` — число занятых позиций (`0..=8`), `kids(s)` — число плиток над
+/// сектором `s` (`None` — без детей). Мусорная точка, `filled = 0`, `hot` вне занятых —
 /// `Pick::default()`.
 #[must_use]
 pub(crate) fn wheel_pick(
     v: Vec2,
     hot: Option<usize>,
     filled: usize,
-    kids: &dyn Fn(usize) -> Option<KidsGeom>,
+    kids: &dyn Fn(usize) -> Option<usize>,
     d: &WheelDims,
     gesture: bool,
 ) -> Pick {
@@ -1549,7 +1312,7 @@ pub(crate) fn wheel_pick(
     let sec = sector_of_angle(ang);
     let try_kids = |s: usize| {
         kids(s)
-            .and_then(|kg| kid_at(kg, v, r, ang, gesture, d))
+            .and_then(|n| kid_at(s, n, v, r, ang, gesture, d))
             .map(|j| Pick {
                 sector: Some(s),
                 child: Some(j),
@@ -1590,23 +1353,13 @@ pub(crate) fn wheel_pick(
 // Прижим
 // ---------------------------------------------------------------------------
 
-/// Центр колеса, прижатый так, чтобы квадрат колеса (с полосой плиток у
-/// `Tiles` — с подложкой над ней при `plate`, без неё у `Callouts` — R-W3)
-/// лежал в `host`; не помещается по оси
-/// — центр рамки по этой оси. Мусор не паникует и не даёт не конечных чисел.
+/// Центр колеса, прижатый так, чтобы квадрат колеса (с полосой плиток, с
+/// подложкой над ней при `plate` — R-W3) лежал в `host`; не помещается по
+/// оси — центр рамки по этой оси. Мусор не паникует и не даёт не конечных
+/// чисел.
 #[must_use]
-pub(crate) fn wheel_clamp(
-    center: Pos2,
-    d: &WheelDims,
-    style: ChildrenStyle,
-    plate: bool,
-    host: Rect,
-) -> Pos2 {
-    let side = match style {
-        ChildrenStyle::Tiles if plate => d.side_plate(),
-        ChildrenStyle::Tiles => d.side(),
-        ChildrenStyle::Callouts => d.side_callouts(),
-    };
+pub(crate) fn wheel_clamp(center: Pos2, d: &WheelDims, plate: bool, host: Rect) -> Pos2 {
+    let side = if plate { d.side_plate() } else { d.side() };
     geom::clamp_chip(center, Vec2::splat(non_negative_or(side, 0.0)), host, 0.0)
 }
 
@@ -1637,8 +1390,8 @@ fn hub_card(c: Pos2, d: &WheelDims) -> Rect {
 }
 
 /// Колесо (спека §9.4, R-W1–R-W8): до восьми мест по `45°` от верха по
-/// часовой, хаб — восьмиугольник в центре, дети — плитки или выноски по
-/// `Params::children`, раскрытие — «горячим» сектором ([`wheel_pick`]), а не
+/// часовой, хаб — восьмиугольник в центре, дети — плитки над сектором,
+/// раскрытие — «горячим» сектором ([`wheel_pick`]), а не
 /// `RadialState::open`.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct WheelArrangement;
@@ -1745,8 +1498,7 @@ impl Arrangement for WheelArrangement {
         );
     }
 
-    /// Дети горячего сектора: плитки над ним (хиты клина `K0..K1`) или
-    /// столбец выносок с прямым указателем (R-W4, R-W5).
+    /// Дети горячего сектора: плитки над ним (хиты клина `K0..K1`, R-W4).
     fn children(
         &self,
         c: &ChildIn<'_>,
@@ -1759,31 +1511,15 @@ impl Arrangement for WheelArrangement {
         let ctr = center_of(p);
         let k = c.slot_index % WHEEL_SLOTS;
         let n = c.count;
-        match p.children {
-            ChildrenStyle::Tiles => {
-                out.extend((0..n).map(|j| Shape::Poly(at(tile_hit(k, j, n, &d), ctr))));
-                deco.mode = ChildMode::Tiles;
-                if p.plate && p.count > 0 {
-                    // Полный контур со ступенью под плитками — рисуется вместо
-                    // `Backdrop::outline`, части поглощают между плитками.
-                    let parts = &mut deco.plate_parts;
-                    wheel_plate(&d, ctr, p.count, Some((k, n)), &mut deco.plate, &mut |q| {
-                        parts.push(q)
-                    });
-                }
-            }
-            ChildrenStyle::Callouts => {
-                let co = callouts(k, n, &d, ctr, c.bounds);
-                out.extend((0..n).map(|j| Shape::Poly(co.row_shape(j))));
-                // Указатель — к строке, ближайшей к оси сектора по высоте.
-                let li = (0..n).min_by(|&a, &b| {
-                    let da = (co.row_rect(a).center().y - co.leader_from.y).abs();
-                    let db = (co.row_rect(b).center().y - co.leader_from.y).abs();
-                    da.total_cmp(&db)
-                });
-                deco.leader = li.map(|j| (co.leader(j), j));
-                deco.mode = ChildMode::Callouts;
-            }
+        out.extend((0..n).map(|j| Shape::Poly(at(tile_hit(k, j, n, &d), ctr))));
+        deco.mode = ChildMode::Tiles;
+        if p.plate && p.count > 0 {
+            // Полный контур со ступенью под плитками — рисуется вместо
+            // `Backdrop::outline`, части поглощают между плитками.
+            let parts = &mut deco.plate_parts;
+            wheel_plate(&d, ctr, p.count, Some((k, n)), &mut deco.plate, &mut |q| {
+                parts.push(q)
+            });
         }
     }
 

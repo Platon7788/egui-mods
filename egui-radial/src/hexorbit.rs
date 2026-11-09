@@ -80,7 +80,6 @@ impl<'a> View<'a> for HexOrbit<'a> {
             lens: false,
             parallax: false,
             corner: crate::fan::Corner::Auto,
-            children: crate::arrange::ChildrenStyle::default(),
             plate: true,
             wheel: crate::arrange::wheel::WheelGeom::default(),
         }

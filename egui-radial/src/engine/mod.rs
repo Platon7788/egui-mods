@@ -415,10 +415,6 @@ impl Engine {
                     Some(Target::Slot(i)) => Some(i),
                     _ => None,
                 });
-            let local = Rect::from_min_max(
-                params.chip_bounds.min - c.to_vec2(),
-                params.chip_bounds.max - c.to_vec2(),
-            );
             let kids = |s: usize| {
                 let item = frame.items.get(s)?;
                 if !matches!(item.kind, ItemKind::Node { .. }) {
@@ -447,12 +443,7 @@ impl Engine {
                 } else {
                     total
                 };
-                Some(match params.children {
-                    arrange::ChildrenStyle::Tiles => wheel::KidsGeom::Tiles { k: s, n: total },
-                    arrange::ChildrenStyle::Callouts => {
-                        wheel::KidsGeom::Callouts(wheel::callouts(s, total, &d, Pos2::ZERO, local))
-                    }
-                })
+                Some(total)
             };
             let pick = wheel::wheel_pick(p - c, hot_slot, frame.items.len(), &kids, &d, gesture);
             mem.pick = pick;

@@ -48,8 +48,8 @@
 //! (`profiler`, `overview`, …), `RADIAL_DEMO_FAN_CAPACITY=<3..7>`,
 //! `RADIAL_DEMO_FAN_W` / `RADIAL_DEMO_FAN_H` (окно сцены, по умолчанию 480 × 480),
 //! `RADIAL_DEMO_FAN_FOCUS=1` (фокус клавиатуры вееру в первом кадре). Колесо:
-//! `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL=tiles|callouts` (дети),
-//! `RADIAL_DEMO_WHEEL_AT=x,y` (открыть сразу в этой точке окна),
+//! `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL_AT=x,y` (открыть сразу в этой
+//! точке окна),
 //! `RADIAL_DEMO_WHEEL_MANY=1` (7 детей у профайлера), `RADIAL_DEMO_WHEEL_HUD=1`
 //! (HUD-колесо над радаром вкладки `hud` вместо автобоя),
 //! `RADIAL_DEMO_WHEEL_KIDS_N=<3..10>` (детей профайлера колеса; больше 7 —

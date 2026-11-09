@@ -5,7 +5,7 @@
 use egui::{Visuals, pos2};
 
 use super::*;
-use crate::arrange::{ChildrenStyle, Quadrant, scaled_style};
+use crate::arrange::{Quadrant, scaled_style};
 use crate::geom::Class;
 use crate::style::RadialStyle;
 
@@ -46,7 +46,6 @@ fn params(
         chip_width: None,
         scale: k,
         quadrant: q,
-        children: ChildrenStyle::default(),
         plate: true,
         wheel: crate::arrange::wheel::WheelGeom::default(),
         count: n,

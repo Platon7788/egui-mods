@@ -375,22 +375,6 @@ impl Quadrant {
     }
 }
 
-/// Дети раскрытого сектора колеса ([`crate::Wheel::children`], R-W5):
-/// выбор постоянный (без автоматики) — место детей у жеста не должно
-/// прыгать, это мышечная память.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[non_exhaustive]
-pub enum ChildrenStyle {
-    /// Плитки — четырёхугольники над сектором в полосе за колесом (клин
-    /// растёт с числом детей). Умолчание.
-    #[default]
-    Tiles,
-    /// Выноски — столбец скошенных плашек сбоку колеса с полными
-    /// подписями и прямой линией-указателем.
-    Callouts,
-}
-
 /// Подложка вида (R-C2): контур для рисования и оракулов и выпуклые части,
 /// точно его покрывающие (попадание и регистрация — по частям). Пусто — у
 /// видов без подложки (`Orbit`, соты; подложка орбиты — свой круг
@@ -426,8 +410,6 @@ pub enum ChildMode {
     Plates,
     /// Плитки над сектором (колесо, R-W4).
     Tiles,
-    /// Выноски сбоку колеса (R-W5).
-    Callouts,
 }
 
 /// Декор детей раскрытого узла: лента ряда (контур и выпуклые части —
@@ -568,8 +550,6 @@ pub struct Params<'s> {
     pub scale: f32,
     /// Разрешённая ориентация веера (остальные виды не читают).
     pub quadrant: Quadrant,
-    /// Вид детей колеса (остальные виды не читают).
-    pub(crate) children: ChildrenStyle,
     /// Подложка колеса (`Wheel::plate`; остальные виды не читают).
     pub(crate) plate: bool,
     /// Пропорции колеса (`Wheel::hub_radius`, `Wheel::tile_depth`;
@@ -615,7 +595,6 @@ impl<'s> Params<'s> {
             chip_width: None,
             scale: d / BASE_DIAMETER,
             quadrant: Quadrant::default(),
-            children: ChildrenStyle::default(),
             plate: true,
             wheel: wheel::WheelGeom::default(),
             count: 0,
@@ -666,7 +645,7 @@ pub trait Arrangement {
     }
 
     /// Куда ведёт стрелка `dir` от ребёнка `j` из `count` у раскрытого места
-    /// (чипы, плитки, выноски). По умолчанию — по кругу: ←/↑ назад, →/↓
+    /// (чипы, плитки, плашки). По умолчанию — по кругу: ←/↑ назад, →/↓
     /// вперёд, Home/End — края. Ответы: [`Nav::Chip`] — на другого ребёнка,
     /// [`Nav::OutOfChips`] — к месту-родителю, [`Nav::None`] — остаться.
     fn chip_neighbor(&self, j: usize, count: usize, dir: Dir) -> Nav {
@@ -1328,7 +1307,6 @@ mod tests {
             chip_width: None,
             scale: d / BASE_DIAMETER,
             quadrant: Quadrant::default(),
-            children: ChildrenStyle::default(),
             plate: true,
             wheel: crate::arrange::wheel::WheelGeom::default(),
             count: 0,

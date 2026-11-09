@@ -149,8 +149,7 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
         fan_square(core, v.opts().corner, kind, ctx, anchor, d, content)
     } else if kind == ViewKind::Wheel {
         // Колесо (R-W3): центр — в точке открытия, квадрат с полосой плиток
-        // и подложкой над ней (у выносок — без неё) прижат к окну целиком.
-        let children = v.opts().children;
+        // и подложкой над ней прижат к окну целиком.
         let host = super::pin::sanitize_rect(content, Rect::ZERO);
         let at = if anchor.is_finite() {
             anchor
@@ -161,7 +160,7 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
             super::view_scale(d, arrangement(kind).base_side()).k,
             v.opts().wheel,
         );
-        let c = crate::arrange::wheel::wheel_clamp(at, &wd, children, v.opts().plate, host);
+        let c = crate::arrange::wheel::wheel_clamp(at, &wd, v.opts().plate, host);
         // Квадрат размещения — диаметр `d` (от него вид берёт свой масштаб),
         // прижат центр.
         (Rect::from_center_size(c, Vec2::splat(d)), None)

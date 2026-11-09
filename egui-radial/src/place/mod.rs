@@ -133,21 +133,11 @@ pub(crate) fn view_scale(d: f32, base: f32) -> ViewScale {
 }
 
 /// Сторона квадрата прижима колеса при диаметре `d` и пропорциях `g`
-/// (R-W3): с полосой плиток у `Tiles` (с подложкой над ней при `plate`), без
-/// неё у `Callouts` (выноски уходят от края сами).
+/// (R-W3): с полосой плиток (с подложкой над ней при `plate`).
 #[must_use]
-pub(crate) fn wheel_side(
-    children: arrange::ChildrenStyle,
-    plate: bool,
-    g: arrange::wheel::WheelGeom,
-    d: f32,
-) -> f32 {
+pub(crate) fn wheel_side(plate: bool, g: arrange::wheel::WheelGeom, d: f32) -> f32 {
     let wd = arrange::wheel::WheelDims::of(view_scale(d, arrange::wheel::WHEEL_BASE).k, g);
-    match children {
-        arrange::ChildrenStyle::Callouts => wd.side_callouts(),
-        _ if plate => wd.side_plate(),
-        _ => wd.side(),
-    }
+    if plate { wd.side_plate() } else { wd.side() }
 }
 
 /// Квадрат диаметра `d` в области `area` по `align`. Не конечная сторона
@@ -259,7 +249,6 @@ pub(crate) fn probe_params<'s>(
         chip_width: None,
         scale: k,
         quadrant,
-        children: arrange::ChildrenStyle::default(),
         plate: true,
         wheel: arrange::wheel::WheelGeom::default(),
         count,
@@ -817,13 +806,9 @@ pub(crate) fn panel<A: Clone>(
     // габарита — квадрат вида ужимается к центру квадрата размещения.
     let arr = arrangement(opts.kind);
     let vs = view_scale(place.square.width(), arr.base_side());
-    // Колесо с плитками во встроенном размещении: подложка (оффсет
-    // не масштабируется) и плитки над соседним сектором — в квадрате.
-    let vs = if place.fit_drawn
-        && opts.kind == ViewKind::Wheel
-        && opts.children == arrange::ChildrenStyle::Tiles
-        && vs.own_base
-    {
+    // Колесо во встроенном размещении: подложка (оффсет не масштабируется)
+    // и плитки над соседним сектором — в квадрате.
+    let vs = if place.fit_drawn && opts.kind == ViewKind::Wheel && vs.own_base {
         let k = arrange::wheel::fit_k(place.square.width(), vs.k, opts.plate, opts.wheel);
         ViewScale {
             k,
@@ -986,7 +971,6 @@ pub(crate) fn panel<A: Clone>(
         chip_width,
         scale: vs.k,
         quadrant,
-        children: opts.children,
         plate: opts.plate,
         wheel: opts.wheel,
         count: 0,
@@ -1146,7 +1130,7 @@ pub(crate) fn panel<A: Clone>(
     }
     // Приведение к составу (и автопереход фильтра) — без команд; кадр о
     // нём решает `wake` в конце по эффективным состояниям.
-    // Дети веера и выноски колеса — во всей области, а не в квадрате вида.
+    // Дети веера и плитки колеса — во всей области, а не в квадрате вида.
     inst.engine
         .set_kids_clamp((fan || wheel).then_some(chip_bounds));
     let _ = inst
@@ -1204,7 +1188,7 @@ pub(crate) fn panel<A: Clone>(
     );
     // Встроенная панель целиком за краем обрезки своего `Ui` (прокрученная
     // `ScrollArea`, аудит A3). Нарисованное встроенной панели лежит в
-    // квадрате и области `show_in` (чипы и выноски прижаты к ним), запас —
+    // квадрате и области `show_in` (чипы и плашки прижаты к ним), запас —
     // свечение кометы и контуры.
     let culled_view =
         place.cull && !pui.is_rect_visible(square.union(place.area).expand(CULL_MARGIN));

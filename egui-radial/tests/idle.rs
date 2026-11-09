@@ -39,8 +39,8 @@ use egui::{
     Event, Id, Key, KeyboardShortcut, Modifiers, PointerButton, Pos2, Rect, Sense, Ui, pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Badge, Child, ChildrenStyle, Corner, Fan, FanChildren, Hub, Node, Orbit, Pinning,
-    Placement, Radial, RadialEvent, RadialId, RadialState, Selection, Size, Wheel,
+    Anchor, Badge, Child, Corner, Fan, FanChildren, Hub, Node, Orbit, Pinning, Placement, Radial,
+    RadialEvent, RadialId, RadialState, Selection, Size, Wheel,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -2754,7 +2754,6 @@ struct WScene {
     /// Приложение открывает popup нажатием правой кнопки на мире.
     open_on_press: Cell<bool>,
     at: Cell<Option<Pos2>>,
-    children: Cell<ChildrenStyle>,
     size: Cell<f32>,
     count: Cell<u32>,
     progress: Cell<f32>,
@@ -2774,7 +2773,6 @@ impl WScene {
             open: Cell::new(mode != WMode::Popup),
             open_on_press: Cell::new(false),
             at: Cell::new(None),
-            children: Cell::new(ChildrenStyle::Tiles),
             size: Cell::new(480.0),
             count: Cell::new(2),
             progress: Cell::new(0.25),
@@ -2834,7 +2832,6 @@ impl WScene {
         let r = self.radial();
         let w = Wheel::new("idle-wheel")
             .size(Size::Fixed(self.size.get()))
-            .children(self.children.get())
             .shortcuts(true)
             .animate(self.animate);
         let st = &mut self.state.borrow_mut();
@@ -3101,20 +3098,6 @@ fn wheel_rows() -> Vec<WRow> {
             |s| s.open.get(),
         ),
         wrow(
-            "popup_kids_style_callouts",
-            Popup,
-            A_KIDS3,
-            |s| {
-                s.open.set(true);
-                s.to(w_sector(2));
-            },
-            |s| {
-                s.children.set(ChildrenStyle::Callouts);
-                s.to(w_sector(2) + vec2(1.0, 0.0));
-            },
-            |s| s.children.get() == ChildrenStyle::Callouts,
-        ),
-        wrow(
             "popup_resize",
             Popup,
             A_NONE,
@@ -3284,20 +3267,6 @@ fn wheel_rows() -> Vec<WRow> {
             |s| s.acted(1),
         ),
         wrow(
-            "gesture_style_change",
-            Popup,
-            A_KIDS3,
-            |s| {
-                s.press(WC);
-                s.swipe(WC, w_sector(2), 4);
-            },
-            |s| {
-                s.children.set(ChildrenStyle::Callouts);
-                let _ = s.frame(vec![]);
-            },
-            |s| s.children.get() == ChildrenStyle::Callouts,
-        ),
-        wrow(
             "gesture_resize",
             Popup,
             A_NONE,
@@ -3388,17 +3357,6 @@ fn wheel_rows() -> Vec<WRow> {
             w_nothing,
             |s| s.click(W_WORLD),
             |s| s.world_clicked.get(),
-        ),
-        wrow(
-            "hud_style_callouts",
-            Hud,
-            A_KIDS3,
-            |s| s.to(w_sector(2)),
-            |s| {
-                s.children.set(ChildrenStyle::Callouts);
-                s.to(w_sector(2) + vec2(1.0, 0.0));
-            },
-            |s| s.children.get() == ChildrenStyle::Callouts,
         ),
         wrow(
             "hud_resize",

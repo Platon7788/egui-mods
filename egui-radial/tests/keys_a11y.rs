@@ -1102,17 +1102,15 @@ struct WScene {
     rig: Rig,
     state: RefCell<RadialState>,
     kids: usize,
-    children: egui_radial::ChildrenStyle,
     events: RefCell<Vec<RadialEvent<u32>>>,
     focused: Cell<bool>,
     hold: Cell<bool>,
 }
 
 impl WScene {
-    fn new(rig: Rig, kids: usize, children: egui_radial::ChildrenStyle) -> Self {
+    fn new(rig: Rig, kids: usize) -> Self {
         Self {
             kids,
-            children,
             rig: rig.sync_modifiers(ModifierSync::FromKeys).warmed_up(),
             state: RefCell::default(),
             events: RefCell::default(),
@@ -1129,7 +1127,6 @@ impl WScene {
         let out = egui_radial::Wheel::new("wheelkeys")
             .style(style())
             .size(Size::Fixed(600.0))
-            .children(self.children)
             .show_in(
                 ui,
                 Rect::from_center_size(C, Vec2::splat(600.0)),
@@ -1182,11 +1179,7 @@ fn wheel_keys_digits_arrows_into_kids() {
         ArrowDown as D, ArrowLeft as L, ArrowRight as R, ArrowUp as U, Escape as Esc, Home as H,
         Num3, Num9,
     };
-    let s = WScene::new(
-        Rig::new([600.0, 600.0]),
-        3,
-        egui_radial::ChildrenStyle::Tiles,
-    );
+    let s = WScene::new(Rig::new([600.0, 600.0]), 3);
     s.tab_to_hub();
     // `3` — действие узла 2; места 9 нет — ничего.
     s.key(Num3);
@@ -1223,11 +1216,7 @@ fn wheel_keys_digits_arrows_into_kids() {
 #[test]
 fn wheel_more_tile_pages_kids() {
     use Key::{ArrowRight as R, ArrowUp as U, Home as H};
-    let s = WScene::new(
-        Rig::new([600.0, 600.0]),
-        10,
-        egui_radial::ChildrenStyle::Tiles,
-    );
+    let s = WScene::new(Rig::new([600.0, 600.0]), 10);
     s.tab_to_hub();
     s.key(H);
     s.key(R);
@@ -1245,47 +1234,42 @@ fn wheel_more_tile_pages_kids() {
 /// AccessKit: дети — кнопки во вложенной группе под сектором; «ещё…» —
 /// кнопка «Ещё (стр. 1 из 2)».
 #[test]
-fn wheel_tiles_and_callouts_a11y() {
-    for children in [
-        egui_radial::ChildrenStyle::Tiles,
-        egui_radial::ChildrenStyle::Callouts,
-    ] {
-        let s = WScene::new(Rig::new([600.0, 600.0]).with_accesskit(), 10, children);
-        s.tab_to_hub();
-        s.key(Key::Home);
-        s.key(Key::ArrowRight);
-        let out = s.frame(vec![]);
-        let update = out.accesskit_update().expect("AccessKit включён");
-        let nodes: HashMap<NodeId, &accesskit::Node> =
-            update.nodes.iter().map(|(id, n)| (*id, n)).collect();
-        let by_label = |l: &str| {
+fn wheel_tiles_a11y() {
+    let s = WScene::new(Rig::new([600.0, 600.0]).with_accesskit(), 10);
+    s.tab_to_hub();
+    s.key(Key::Home);
+    s.key(Key::ArrowRight);
+    let out = s.frame(vec![]);
+    let update = out.accesskit_update().expect("AccessKit включён");
+    let nodes: HashMap<NodeId, &accesskit::Node> =
+        update.nodes.iter().map(|(id, n)| (*id, n)).collect();
+    let by_label = |l: &str| {
+        nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(l))
+            .map(|(id, n)| (*id, *n))
+            .unwrap_or_else(|| panic!("нет узла «{l}»"))
+    };
+    let (sector, _) = by_label("Набор");
+    for l in ["Дитя 0", "Дитя 5"] {
+        let (id, n) = by_label(l);
+        assert_eq!(n.role(), Role::Button, "{l}");
+        let parent_of = |c: NodeId| {
             nodes
                 .iter()
-                .find(|(_, n)| n.label() == Some(l))
-                .map(|(id, n)| (*id, *n))
-                .unwrap_or_else(|| panic!("{children:?}: нет узла «{l}»"))
+                .find(|(_, p)| p.children().contains(&c))
+                .map(|(pid, p)| (*pid, p.role()))
         };
-        let (sector, _) = by_label("Набор");
-        for l in ["Дитя 0", "Дитя 5"] {
-            let (id, n) = by_label(l);
-            assert_eq!(n.role(), Role::Button, "{l}");
-            let parent_of = |c: NodeId| {
-                nodes
-                    .iter()
-                    .find(|(_, p)| p.children().contains(&c))
-                    .map(|(pid, p)| (*pid, p.role()))
-            };
-            let (group, role) = parent_of(id).expect("родитель ребёнка");
-            assert_eq!(role, Role::Group, "{children:?}: {l}");
-            assert_eq!(
-                parent_of(group).map(|(p, _)| p),
-                Some(sector),
-                "{children:?}: родитель группы {l} — сектор"
-            );
-        }
-        let (_, more) = by_label("Ещё (стр. 1 из 2)");
-        assert_eq!(more.role(), Role::Button);
+        let (group, role) = parent_of(id).expect("родитель ребёнка");
+        assert_eq!(role, Role::Group, "{l}");
+        assert_eq!(
+            parent_of(group).map(|(p, _)| p),
+            Some(sector),
+            "родитель группы {l} — сектор"
+        );
     }
+    let (_, more) = by_label("Ещё (стр. 1 из 2)");
+    assert_eq!(more.role(), Role::Button);
 }
 
 /// Esc у popup-колеса: первый — из детей, второй — `Closed`.
@@ -1342,11 +1326,7 @@ fn wheel_popup_escape_out_of_kids_then_closed() {
 /// ставит фокус, действие мгновенно не шлёт (как и сочетания клавиш).
 #[test]
 fn wheel_digit_does_not_bypass_hold_to_confirm() {
-    let s = WScene::new(
-        Rig::new([600.0, 600.0]),
-        0,
-        egui_radial::ChildrenStyle::Tiles,
-    );
+    let s = WScene::new(Rig::new([600.0, 600.0]), 0);
     s.hold.set(true);
     s.tab_to_hub();
     s.key(Key::Num5);

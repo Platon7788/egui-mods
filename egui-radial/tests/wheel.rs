@@ -1,6 +1,6 @@
 //! Колесо (этап 4, спека §9.4, утверждённый вид v7): сектора-четырёхугольники
 //! по `45°` от верха по часовой, центр-восьмиугольник с названием цели, дети —
-//! плитки или выноски, жест «нажал — смахнул — отпустил».
+//! плитки, жест «нажал — смахнул — отпустил».
 //!
 //! Сцена: экран 1000 × 640, мир — холст `CLICK | DRAG` во весь экран, колесо —
 //! `show_popup` с центром в `C` (квадрат 364 при `k = 1`, апофемы секторов
@@ -15,8 +15,8 @@ use egui::{
     Vec2, Visuals, pos2, vec2,
 };
 use egui_radial::{
-    Badge, Child, ChildrenStyle, Class, FocusLoss, Labels, Node, Radial, RadialEvent, RadialState,
-    RadialStyle, Size, Wheel,
+    Badge, Child, Class, FocusLoss, Labels, Node, Radial, RadialEvent, RadialState, RadialStyle,
+    Size, Wheel,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -141,7 +141,6 @@ enum Mode {
 struct Cfg {
     mode: Mode,
     at: Pos2,
-    children: ChildrenStyle,
     labels: Labels,
     size: Size,
     nodes: u32,
@@ -178,7 +177,6 @@ impl Default for Cfg {
         Self {
             mode: Mode::Popup,
             at: C,
-            children: ChildrenStyle::Tiles,
             labels: Labels::Auto,
             size: Size::Fixed(480.0),
             nodes: 8,
@@ -320,7 +318,6 @@ impl Scene {
             .style(style())
             .size(cfg.size)
             .labels(cfg.labels)
-            .children(cfg.children)
             .filter(&filter)
             .on_focus_loss(cfg.focus_loss)
             .plate(cfg.plate)
@@ -522,81 +519,47 @@ fn wheel_hover_shows_tiles_and_center_names_child() {
     assert_eq!(actions(&evs), [101], "{evs:?}");
 }
 
-/// W4: у каждого угла окна колесо и плитки целиком в окне; выноски — сбоку,
-/// тоже в окне.
+/// W4: у каждого угла окна колесо и плитки целиком в окне.
 #[test]
 fn wheel_tiles_inside_frame_after_clamp() {
     let screen = Rect::from_min_size(Pos2::ZERO, SCREEN);
-    for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
-        for at in [
-            pos2(4.0, 4.0),
-            pos2(996.0, 4.0),
-            pos2(4.0, 636.0),
-            pos2(996.0, 636.0),
-        ] {
-            for k in [2usize, 5] {
-                let s = Scene::new(Cfg {
-                    at,
-                    children,
-                    ..Cfg::default()
-                });
-                s.open.set(true);
-                s.settle();
-                let used = s.seen.borrow().used.expect("кадр");
-                // Квадрат вида: у плиток — вся полоса, у выносок — колесо без
-                // полосы плиток (R-W3: 2·(R1 + 12 + 84)).
-                let c = used.center();
-                let own = match children {
-                    ChildrenStyle::Tiles => used,
-                    _ => Rect::from_center_size(c, Vec2::splat(2.0 * (R1 + 12.0 + 84.0))),
-                };
-                assert!(screen.contains_rect(own), "{children:?} {at:?}: {used:?}");
-                let out = s.hover(sector_at(c, k));
-                for m in meshes(&out) {
-                    for v in &m.vertices {
-                        assert!(
-                            screen.expand(0.01).contains(v.pos),
-                            "{children:?} {at:?} сектор {k}: вершина {:?}",
-                            v.pos
-                        );
-                    }
-                }
-                for t in out.text_hits() {
-                    let r = t.galley.rect.translate(t.pos.to_vec2());
+    for at in [
+        pos2(4.0, 4.0),
+        pos2(996.0, 4.0),
+        pos2(4.0, 636.0),
+        pos2(996.0, 636.0),
+    ] {
+        for k in [2usize, 5] {
+            let s = Scene::new(Cfg {
+                at,
+                ..Cfg::default()
+            });
+            s.open.set(true);
+            s.settle();
+            let used = s.seen.borrow().used.expect("кадр");
+            // Квадрат вида — вся полоса плиток.
+            let c = used.center();
+            assert!(screen.contains_rect(used), "{at:?}: {used:?}");
+            let out = s.hover(sector_at(c, k));
+            for m in meshes(&out) {
+                for v in &m.vertices {
                     assert!(
-                        screen.expand(0.5).contains_rect(r),
-                        "{children:?} {at:?} {k}: текст {:?} {r:?}",
-                        t.text
+                        screen.expand(0.01).contains(v.pos),
+                        "{at:?} сектор {k}: вершина {:?}",
+                        v.pos
                     );
                 }
             }
+            for t in out.text_hits() {
+                let r = t.galley.rect.translate(t.pos.to_vec2());
+                assert!(
+                    screen.expand(0.5).contains_rect(r),
+                    "{at:?} {k}: текст {:?} {r:?}",
+                    t.text
+                );
+            }
         }
     }
-}
-
-/// Выноски: плашки сбоку с полными подписями, клик — событие ребёнка.
-#[test]
-fn wheel_callouts_style() {
-    let s = Scene::new(Cfg {
-        children: ChildrenStyle::Callouts,
-        ..Cfg::default()
-    });
-    s.open.set(true);
-    s.settle();
-    let out = s.hover(sector_at(C, 2));
-    for j in 0..3 {
-        assert!(
-            out.has_text(&format!("Дитя {j}")),
-            "полная подпись {j}: {:?}",
-            out.texts()
-        );
-    }
-    // Сектор 2 смотрит вправо — столбец справа от колеса.
-    let r = text_rects(&out, "Дитя 0")[0];
-    assert!(r.left() > C.x + R1, "{r:?}");
-    s.take();
-    let evs = s.click(r.center());
-    assert_eq!(actions(&evs), [100], "{evs:?}");
 }
 
 /// Состояния плоские, формы прямые: ни одного круга, заливки секторов только
@@ -1688,11 +1651,6 @@ fn dump_scenes() {
     let Ok(dir) = std::env::var("RADIAL_DUMP") else {
         return;
     };
-    let call = |at| Cfg {
-        children: ChildrenStyle::Callouts,
-        at,
-        ..Cfg::default()
-    };
     let scenes: Vec<DumpScene> = vec![
         ("rest", Cfg::default(), vec![], None),
         (
@@ -1713,8 +1671,6 @@ fn dump_scenes() {
             vec![sector_at(C, 2), tile_at(C, 2, 1, 3)],
             None,
         ),
-        ("callouts_right", call(C), vec![sector_at(C, 2)], None),
-        ("callouts_left", call(C), vec![sector_at(C, 5)], None),
         (
             "corner",
             Cfg {
@@ -1807,52 +1763,49 @@ fn open_and_pointer_in_same_frame_opens_tiles() {
 }
 
 /// Review Focus 3: окно меньше колеса — колесо сжимается (или центрируется),
-/// ни одна вершина, ни один текст (плитки, выноски, центр) не выходит из
+/// ни одна вершина, ни один текст (плитки, центр) не выходит из
 /// окна, чисел не конечных нет.
 #[test]
 fn wheel_in_tiny_host_stays_inside_without_nan() {
     for screen in [vec2(300.0, 260.0), vec2(200.0, 150.0), vec2(120.0, 90.0)] {
         let frame = Rect::from_min_size(Pos2::ZERO, screen).expand(0.5);
-        for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
-            for at in [Pos2::ZERO, screen.to_pos2() * 0.5, screen.to_pos2()] {
-                let s = Scene::new(Cfg {
-                    screen,
-                    at,
-                    children,
-                    kids5: 3,
-                    size: Size::default(),
-                    ..Cfg::default()
-                });
-                s.open.set(true);
-                s.settle();
-                let used = s.seen.borrow().used.expect("кадр");
-                assert!(used.is_finite(), "{screen:?} {children:?}: {used:?}");
-                let c = used.center();
-                for k in 0..8 {
-                    for scale in [1.0_f32, 0.75, 0.5, 0.3] {
-                        let p = c + u(axis(k)) * (0.5 * (R0 + R1)) * scale;
-                        let out = s.hover(p);
-                        for m in meshes(&out) {
-                            for v in &m.vertices {
-                                assert!(
-                                    v.pos.x.is_finite() && v.pos.y.is_finite(),
-                                    "{screen:?} {children:?} {at:?}: не число"
-                                );
-                                assert!(
-                                    frame.contains(v.pos),
-                                    "{screen:?} {children:?} {at:?} сектор {k}: вершина {:?}",
-                                    v.pos
-                                );
-                            }
-                        }
-                        for t in out.text_hits() {
-                            let r = t.galley.rect.translate(t.pos.to_vec2());
+        for at in [Pos2::ZERO, screen.to_pos2() * 0.5, screen.to_pos2()] {
+            let s = Scene::new(Cfg {
+                screen,
+                at,
+                kids5: 3,
+                size: Size::default(),
+                ..Cfg::default()
+            });
+            s.open.set(true);
+            s.settle();
+            let used = s.seen.borrow().used.expect("кадр");
+            assert!(used.is_finite(), "{screen:?}: {used:?}");
+            let c = used.center();
+            for k in 0..8 {
+                for scale in [1.0_f32, 0.75, 0.5, 0.3] {
+                    let p = c + u(axis(k)) * (0.5 * (R0 + R1)) * scale;
+                    let out = s.hover(p);
+                    for m in meshes(&out) {
+                        for v in &m.vertices {
                             assert!(
-                                frame.contains_rect(r),
-                                "{screen:?} {children:?} {at:?} сектор {k}: текст {:?} {r:?}",
-                                t.text
+                                v.pos.x.is_finite() && v.pos.y.is_finite(),
+                                "{screen:?} {at:?}: не число"
+                            );
+                            assert!(
+                                frame.contains(v.pos),
+                                "{screen:?} {at:?} сектор {k}: вершина {:?}",
+                                v.pos
                             );
                         }
+                    }
+                    for t in out.text_hits() {
+                        let r = t.galley.rect.translate(t.pos.to_vec2());
+                        assert!(
+                            frame.contains_rect(r),
+                            "{screen:?} {at:?} сектор {k}: текст {:?} {r:?}",
+                            t.text
+                        );
                     }
                 }
             }
@@ -1916,7 +1869,7 @@ fn assert_straight(out: &FrameOutput, case: &str) {
     }
 }
 
-/// Колесо только прямыми: плитки и выноски детей с прогрессом, бейджами,
+/// Колесо только прямыми: плитки детей с прогрессом, бейджами,
 /// переключателем и шагом, сектор с прогрессом; в `Tiny` — список строк.
 #[test]
 fn wheel_draws_no_circles_or_arcs() {
@@ -1948,35 +1901,34 @@ fn wheel_draws_no_circles_or_arcs() {
         }
         r
     };
-    for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
-        // 480 — полный вид; 145 (`k ≈ 0,4`) — `Tiny`, дети списком.
-        for side in [480.0, 145.0] {
-            let rig = Rig::new(SCREEN).warmed_up();
-            let state = RefCell::new(RadialState::default());
-            let r = model();
-            let rect = Rect::from_center_size(C, Vec2::splat(side));
-            let draw = |ui: &mut Ui| {
-                Wheel::new("w")
-                    .style(style())
-                    .children(children)
-                    .animate(false)
-                    .show_in(ui, rect, &r, &mut state.borrow_mut());
-            };
-            rig.frame(vec![], draw);
-            let k = (side / 364.0).min(1.0);
-            let s2 = C + u(axis(2)) * (0.5 * (R0 + R1) * k);
-            let mut last = None;
-            for p in [C + vec2(0.0, 30.0), s2, s2] {
-                let out = rig.frame(vec![Event::PointerMoved(p)], draw);
-                let case = format!("{children:?} {side} {p:?}");
-                assert_straight(&out, &case);
-                last = Some(out);
-            }
-            let out = last.expect("кадр");
-            if side < 200.0 {
-                // `Tiny`: дети горячего сектора — списком.
-                assert!(out.has_text("Загрузка"), "{children:?}: {:?}", out.texts());
-            }
+    // 480 — полный вид; 145 (`k ≈ 0,4`) — `Tiny`, дети списком.
+    for side in [480.0, 145.0] {
+        let rig = Rig::new(SCREEN).warmed_up();
+        let state = RefCell::new(RadialState::default());
+        let r = model();
+        let rect = Rect::from_center_size(C, Vec2::splat(side));
+        let draw = |ui: &mut Ui| {
+            Wheel::new("w").style(style()).animate(false).show_in(
+                ui,
+                rect,
+                &r,
+                &mut state.borrow_mut(),
+            );
+        };
+        rig.frame(vec![], draw);
+        let k = (side / 364.0).min(1.0);
+        let s2 = C + u(axis(2)) * (0.5 * (R0 + R1) * k);
+        let mut last = None;
+        for p in [C + vec2(0.0, 30.0), s2, s2] {
+            let out = rig.frame(vec![Event::PointerMoved(p)], draw);
+            let case = format!("{side} {p:?}");
+            assert_straight(&out, &case);
+            last = Some(out);
+        }
+        let out = last.expect("кадр");
+        if side < 200.0 {
+            // `Tiny`: дети горячего сектора — списком.
+            assert!(out.has_text("Загрузка"), "{:?}", out.texts());
         }
     }
 }
@@ -2792,11 +2744,6 @@ fn wheel_resize_does_not_grow_glyph_atlas() {
             let _ = Wheel::new("atlas")
                 .style(style())
                 .size(Size::default())
-                .children(if i.is_multiple_of(2) {
-                    ChildrenStyle::Tiles
-                } else {
-                    ChildrenStyle::Callouts
-                })
                 .show_in(ui, rect, &r, st);
         });
     };

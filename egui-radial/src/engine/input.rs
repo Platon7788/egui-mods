@@ -993,7 +993,6 @@ mod tests {
             chip_width: None,
             scale: 1.0,
             quadrant: crate::arrange::Quadrant::default(),
-            children: crate::arrange::ChildrenStyle::default(),
             plate: true,
             wheel: crate::arrange::wheel::WheelGeom::default(),
             count: 0,

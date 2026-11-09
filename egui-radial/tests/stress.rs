@@ -26,8 +26,7 @@
 //! брать хаб веера и тянуть его; прогон обязан показать веер с рядом детей,
 //! с плашками и тягу хаба (событие `Moved`) хотя бы в 0,5 % кадров каждого.
 //! Девятая панель (этап 4) — `Wheel::show_popup` со случайными открытием,
-//! точкой (в том числе NaN, ∞, за экраном), стилем детей (`Tiles`/`Callouts`),
-//! размером и ёмкостью; генератор ввода ведёт жесты колеса: нажатие правой
+//! точкой (в том числе NaN, ∞, за экраном), размером и ёмкостью; генератор ввода ведёт жесты колеса: нажатие правой
 //! кнопкой с открытием, несколько кадров смаха по кругу, затем отпускание,
 //! Esc, потеря фокуса, уход указателя или ничего (кнопка остаётся зажатой);
 //! кадры сценария идут без случайного ввода (иначе почти каждый жест
@@ -62,9 +61,9 @@ use egui::{
     pos2, vec2,
 };
 use egui_radial::{
-    Anchor, Badge, Child, ChildrenStyle, Class, Corner, Fan, FanChildren, Focus, Glyph, HexField,
-    HexOrbit, Host, Hub, Labels, Node, Orbit, Pinning, Placement, Radial, RadialEvent, RadialState,
-    Selection, Size, Wheel,
+    Anchor, Badge, Child, Class, Corner, Fan, FanChildren, Focus, Glyph, HexField, HexOrbit, Host,
+    Hub, Labels, Node, Orbit, Pinning, Placement, Radial, RadialEvent, RadialState, Selection,
+    Size, Wheel,
 };
 use egui_test_rig::{Rig, ev};
 
@@ -639,7 +638,6 @@ struct App {
     wheel_state: RefCell<RadialState>,
     wheel_open: Cell<bool>,
     wheel_at: Cell<Pos2>,
-    wheel_children: Cell<ChildrenStyle>,
     wheel_sane: Cell<Option<(f32, usize)>>,
     /// Правая кнопка зажата сценарием жеста в этом кадре.
     wheel_btn: Cell<bool>,
@@ -683,7 +681,6 @@ impl App {
             wheel_state: RefCell::default(),
             wheel_open: Cell::new(false),
             wheel_at: Cell::new(pos2(500.0, 300.0)),
-            wheel_children: Cell::new(ChildrenStyle::Tiles),
             wheel_sane: Cell::new(Some((480.0, 8))),
             wheel_btn: Cell::new(false),
             wheel_gesture_frames: Cell::new(0),
@@ -874,8 +871,6 @@ impl App {
                 2 => pos2(r.f32_in(-50.0, 1100.0), r.f32_in(-50.0, 800.0)),
                 _ => pos2(r.f32_in(250.0, 750.0), r.f32_in(200.0, 450.0)),
             });
-            self.wheel_children
-                .set(r.pick(&[ChildrenStyle::Tiles, ChildrenStyle::Callouts]));
             self.wheel_sane.set(r.chance(0.8).then(|| {
                 (
                     r.pick(&[480.0, 364.0, 300.0, 240.0]),
@@ -887,7 +882,7 @@ impl App {
             garbage_state(&mut self.wheel_state.borrow_mut(), r);
         }
         if r.chance(0.05) {
-            // Раскрыть у колеса сектор с детьми (плитки или выноски) или закрыть.
+            // Раскрыть у колеса сектор с детьми (плитки) или закрыть.
             let specs = self.specs.borrow();
             let open = specs
                 .iter()
@@ -1103,10 +1098,7 @@ impl App {
             wcfg.filter = "";
             wcfg.enabled = true;
         }
-        let mut view = common!(
-            Wheel::new("stress-wheel").children(self.wheel_children.get()),
-            &wcfg
-        );
+        let mut view = common!(Wheel::new("stress-wheel"), &wcfg);
         if let Some((side, cap)) = self.wheel_sane.get() {
             view = view.size(Size::Fixed(side)).capacity(cap);
         }

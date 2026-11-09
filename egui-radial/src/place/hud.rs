@@ -236,7 +236,7 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
     let hub_fd = hub_footprint(kind, v.opts().wheel, &scaled, d);
     // Занятое раскрытой панелью: у колеса — его квадрат (R-W3), иначе `d`.
     let open_d = if kind == ViewKind::Wheel {
-        super::wheel_side(v.opts().children, v.opts().plate, v.opts().wheel, d)
+        super::wheel_side(v.opts().plate, v.opts().wheel, d)
     } else {
         d
     };

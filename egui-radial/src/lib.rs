@@ -7,7 +7,7 @@
 //! Состояние: этапы 1–4 готовы — виды [`Orbit`], соты [`HexOrbit`] и
 //! [`HexField`] (лупа, параллакс, тяга, слоты), веер [`Fan`] и колесо
 //! [`Wheel`] (жест «нажал — смахнул — отпустил», режим «щелчком», дети
-//! плитками или выносками) с общим движком и четырьмя размещениями;
+//! плитками) с общим движком и четырьмя размещениями;
 //! раскладки опубликованы расширением [`arrange`] (рисовать свою пока
 //! нельзя). Колесо и веер приняты в реальном окне (без сверки с макетом;
 //! открытое — `docs/NEXT.md`).
@@ -59,7 +59,7 @@ pub use place::pin::{Anchor, Anchors, Host, Pinning, Placement};
 pub use place::registry::{Stats, stats};
 pub use state::RadialState;
 pub use style::RadialStyle;
-pub use wheel::{ChildrenStyle, Wheel};
+pub use wheel::Wheel;
 
 // Примеры README и docs/RADIAL-INTEGRATION.md проверяются компиляцией
 // (`cargo test --doc`); в обычную сборку и в документацию не попадают.

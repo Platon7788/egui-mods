@@ -27,7 +27,7 @@
 //!   тяга хаба в HUD): вызов панели и кадр egui целиком;
 //!   `fan_allocations_do_not_scale` — выделения не растут с ячейками и детьми.
 //! - **колесо** (этап 4) — `wheel_frame_budget`: `Wheel` с восемью секторами
-//!   (покой, наведение по секторам, семь плиток, выноски, жест в ходу с
+//!   (покой, наведение по секторам, семь плиток, жест в ходу с
 //!   зажатой кнопкой): вызов панели и кадр egui целиком;
 //!   `wheel_allocations_do_not_scale` — выделения не растут с плитками (1/4/7).
 //!   `RADIAL_BENCH_NO_PLATE=1` — колесо без подложки (сравнение «с / без»
@@ -43,8 +43,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Event, Modifiers, Pos2, Rect, Sense, Ui, vec2};
 use egui_radial::{
-    Badge, Child, ChildrenStyle, Fan, FanChildren, Glyph, HexField, HexOrbit, Host, Hub, Labels,
-    Node, Orbit, Radial, RadialBuffer, RadialState, RadialStyle, Size, Wheel,
+    Badge, Child, Fan, FanChildren, Glyph, HexField, HexOrbit, Host, Hub, Labels, Node, Orbit,
+    Radial, RadialBuffer, RadialState, RadialStyle, Size, Wheel,
 };
 use egui_test_rig::{Rig, ev};
 
@@ -490,7 +490,7 @@ fn steady_allocations_do_not_scale_with_nodes() {
     for sc in [WheelSc::Rest, WheelSc::Tiles, WheelSc::Gesture] {
         let tiles: Vec<u64> = [1usize, 4, 7]
             .iter()
-            .map(|&k| run_wheel(sc, ChildrenStyle::Tiles, k, false).allocs_median())
+            .map(|&k| run_wheel(sc, k, false).allocs_median())
             .collect();
         println!("выделений Wheel {sc:?}: плиток 1 / 4 / 7 — {tiles:?}");
         assert!(
@@ -1310,7 +1310,7 @@ impl WheelSc {
         match self {
             Self::Rest => "покой (хост рисует)",
             Self::Hover => "наведение по секторам",
-            Self::Tiles => "плитки / выноски раскрыты",
+            Self::Tiles => "плитки раскрыты",
             Self::Gesture => "жест в ходу",
         }
     }
@@ -1361,7 +1361,7 @@ fn wheel_ptr(sc: WheelSc, f: usize) -> Pos2 {
 
 /// Прогнать сценарий колеса: `kids` детей узла 5. `whole = false` — вызов
 /// панели (время и выделения), `true` — кадр egui целиком.
-fn run_wheel(sc: WheelSc, children: ChildrenStyle, kids: usize, whole: bool) -> Stats {
+fn run_wheel(sc: WheelSc, kids: usize, whole: bool) -> Stats {
     let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
     let names = labels(8);
     let mut state = RadialState::default();
@@ -1390,7 +1390,6 @@ fn run_wheel(sc: WheelSc, children: ChildrenStyle, kids: usize, whole: bool) -> 
             let show = |ui: &mut Ui, state: &mut RadialState| {
                 let _ = Wheel::new("wheel-bench")
                     .size(Size::Fixed(D))
-                    .children(children)
                     .plate(plate)
                     .show_popup(ui.ctx(), C, true, &r, state);
             };
@@ -1437,46 +1436,42 @@ fn wheel_frame_budget() {
         ("Колесо: кадр egui целиком (run_ui + tessellate)", true),
     ] {
         header(title);
-        for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
-            for sc in WHEEL_SCS {
-                let s = run_wheel(sc, children, 10, whole);
-                s.row(&format!("Wheel {children:?}: {}", sc.name()));
-                if whole && !cfg!(debug_assertions) {
-                    assert!(
-                        s.p50() <= 1000.0 && s.p95() <= 1000.0 && s.p99() <= 1000.0,
-                        "Wheel {children:?} {sc:?}: p50/p95/p99 {:.0}/{:.0}/{:.0} мкс",
-                        s.p50(),
-                        s.p95(),
-                        s.p99()
-                    );
-                }
+        for sc in WHEEL_SCS {
+            let s = run_wheel(sc, 10, whole);
+            s.row(&format!("Wheel: {}", sc.name()));
+            if whole && !cfg!(debug_assertions) {
+                assert!(
+                    s.p50() <= 1000.0 && s.p95() <= 1000.0 && s.p99() <= 1000.0,
+                    "Wheel {sc:?}: p50/p95/p99 {:.0}/{:.0}/{:.0} мкс",
+                    s.p50(),
+                    s.p95(),
+                    s.p99()
+                );
             }
         }
     }
 }
 
 /// Выделения панели колеса не растут с числом детей узла 5 (1 → 4 → 7) ни в
-/// одном сценарии, ни у плиток, ни у выносок.
+/// одном сценарии.
 #[test]
 #[ignore = "бенч: release, -- --ignored --nocapture"]
 fn wheel_allocations_do_not_scale() {
-    for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
-        for sc in WHEEL_SCS {
-            let tiles: Vec<u64> = [1usize, 4, 7]
-                .iter()
-                .map(|&k| run_wheel(sc, children, k, false).allocs_median())
-                .collect();
-            println!("выделений за кадр, Wheel {children:?} {sc:?}: детей 1/4/7 — {tiles:?}");
-            assert!(
-                tiles[2] <= tiles[0] + 4,
-                "выделения растут с плитками: Wheel {children:?} {sc:?} {tiles:?}"
-            );
-            // Слой popup и его `Ui` (`Arc<UiStack>`), больше ничего (§14.9).
-            assert!(
-                tiles[0] <= 2,
-                "выделений панели колеса за кадр больше двух: Wheel {children:?} {sc:?} {tiles:?}"
-            );
-        }
+    for sc in WHEEL_SCS {
+        let tiles: Vec<u64> = [1usize, 4, 7]
+            .iter()
+            .map(|&k| run_wheel(sc, k, false).allocs_median())
+            .collect();
+        println!("выделений за кадр, Wheel {sc:?}: детей 1/4/7 — {tiles:?}");
+        assert!(
+            tiles[2] <= tiles[0] + 4,
+            "выделения растут с плитками: Wheel {sc:?} {tiles:?}"
+        );
+        // Слой popup и его `Ui` (`Arc<UiStack>`), больше ничего (§14.9).
+        assert!(
+            tiles[0] <= 2,
+            "выделений панели колеса за кадр больше двух: Wheel {sc:?} {tiles:?}"
+        );
     }
 }
 
@@ -1653,7 +1648,6 @@ fn run_wheels(many: bool) -> Stats {
                 let ((), dt, _) = measure(|| {
                     let _ = Wheel::new(("hudw", i))
                         .size(Size::Fixed(d))
-                        .children(ChildrenStyle::Tiles)
                         .anchor(at)
                         .show_hud(&ctx, egui::Id::unique(("hudw", i)), &r, s);
                 });

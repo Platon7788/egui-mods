@@ -219,7 +219,7 @@ mod tests {
     #[cfg(feature = "serde")]
     #[test]
     fn serde_roundtrip_style_and_settings() {
-        use crate::arrange::{ChildrenStyle, FanChildren};
+        use crate::arrange::FanChildren;
         use crate::fan::Corner;
         use crate::model::{Focus, Labels, RadialId, Selection};
         fn rt<T>(v: &T)
@@ -241,9 +241,6 @@ mod tests {
         }
         for f in [FanChildren::Auto, FanChildren::Plates, FanChildren::Row] {
             rt(&f);
-        }
-        for c in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
-            rt(&c);
         }
         for l in [Labels::Auto, Labels::Always, Labels::None] {
             rt(&l);
