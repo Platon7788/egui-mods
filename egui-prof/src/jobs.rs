@@ -761,6 +761,13 @@ mod tests {
         );
         let got = wait(&mut jobs, Kind::Locks);
         assert_eq!(got.len(), 1);
+        // Рабочий поток сначала публикует результат, затем будит вьюпорт:
+        // результат уже виден, а пробуждение может ещё не дойти — ждём его.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !woken.lock().unwrap().contains(&child) {
+            assert!(Instant::now() < deadline, "вьюпорт не разбужен");
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let woken = woken.lock().unwrap();
         assert!(woken.contains(&child), "{woken:?}");
         assert!(
