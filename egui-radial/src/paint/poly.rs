@@ -693,12 +693,14 @@ mod tests {
             pos2(70.1, 50.9),
             pos2(10.3, 50.9),
         ];
-        for ppp in [1.0_f32, 1.25, 1.5, 2.0, 2.5] {
+        // Ширина контура 1 pt в целых физических пикселях — явной таблицей (не
+        // той же формулой, что в коде): при 1,5 — 1 px (0,67 pt, тоньше 1 pt),
+        // при 2,5 — 2 px; при 1 и 2 — ровно 1 pt.
+        for (ppp, n_px) in [(1.0_f32, 1_usize), (1.25, 1), (1.5, 1), (2.0, 2), (2.5, 2)] {
             let px = 1.0 / ppp;
             let mut m = Mesh::default();
             outline_inside(&mut m, &rect, 1.0, Color32::GREEN, px);
             assert_eq!(m.vertices.len(), 16);
-            let n_px = ((1.0 * ppp + 0.499).floor().max(1.0)) as usize;
             // Левое ребро: вершина 0 каждого кольца; верхнее: тоже.
             let ring = |axis: usize| -> Vec<(f32, f32)> {
                 (0..4)

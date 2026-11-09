@@ -206,14 +206,34 @@ impl WheelDims {
     /// [`Self::side_plate`] без памяти (зовётся каждый кадр прижима popup и
     /// HUD; перебор плиток — десятки микросекунд).
     fn side_plate_uncached(&self) -> f32 {
-        let mut reach = self.k1 + self.pad.max(self.margin);
+        2.0 * self.reach(self.pad)
+    }
+
+    /// Сторона квадрата, в который целиком ложится нарисованное колесо с
+    /// плитками: с подложкой (`plate`) — [`Self::side_plate`], без неё —
+    /// вынос плиток (у клина 4+ детей они лежат и над соседним сектором), не
+    /// меньше квадрата вида с полем (при всех `k` плитки в него помещаются —
+    /// тест `show_in_plate_and_tiles_stay_inside_rect`).
+    #[must_use]
+    pub(crate) fn side_drawn(&self, plate: bool) -> f32 {
+        if plate {
+            self.side_plate()
+        } else {
+            2.0 * self.reach(0.0)
+        }
+    }
+
+    /// Наибольший вынос по осям от центра колеса оффсета плиток на `pad`
+    /// (с фаской углов, как у контура подложки), не меньше `K1` с полем.
+    fn reach(&self, pad: f32) -> f32 {
+        let mut reach = self.k1 + pad.max(self.margin);
         // Осевой (0) и диагональный (1) сектор; остальные — повороты на 90°.
         for k in 0..2 {
             for n in 1..=TILES_MAX {
                 for j in 0..n {
                     let (b0, b1, f) = tile_wedge(k, j, n, self);
                     let q = facet_quad(b0, b1, f, self.k0, self.k1, self.tile_gap);
-                    let o = offset_convex(&q, self.pad);
+                    let o = offset_convex(&q, pad);
                     // Углы оффсета — с фаской «ровный отступ» (как у
                     // огибающей, катет не длиннее 0,4 ребра).
                     let pts = o.pts();
@@ -227,7 +247,7 @@ impl WheelDims {
                         let leg = if h > BEVEL_MAX_HALF_DEG.to_radians() || h <= 1e-4 {
                             0.0
                         } else {
-                            ((self.pad / h.sin() - self.pad) / h.cos()).min(0.4 * la.min(lb))
+                            ((pad / h.sin() - pad) / h.cos()).min(0.4 * la.min(lb))
                         };
                         for w in [v + ua * leg, v + ub * leg] {
                             reach = reach.max(w.x.abs()).max(w.y.abs());
@@ -236,9 +256,70 @@ impl WheelDims {
                 }
             }
         }
-        2.0 * reach
+        reach
     }
 }
+
+/// Масштаб колеса со стороной квадрата размещения `d` во встроенном
+/// размещении (`show`, `show_in`): наибольший `k ≤ k0`, при
+/// котором нарисованное колесо с плитками ([`WheelDims::side_drawn`]) лежит
+/// в квадрате `d`. Подложка не масштабируется (оффсет `p = 6`), поэтому
+/// масштаб по одному квадрату вида (`WHEEL_BASE·k`) выносил её ступень за
+/// квадрат, и она поглощала ввод соседних виджетов. Мусор и `d ≤ 0` — `k0`
+/// (его чистит `view_scale`); результат не меньше `0,01` (как `wheel_k`) и
+/// запоминается по `(d, k0, plate)`; `k0 ≤ 0,01` — как есть.
+#[must_use]
+pub(crate) fn fit_k(d: f32, k0: f32, plate: bool) -> f32 {
+    // Масштаб уже у нижнего предела — класс `Hub`, подложки нет.
+    if !(d.is_finite() && d > 0.0 && k0.is_finite() && k0 > FIT_K_MIN) {
+        return k0;
+    }
+    let key = (d.to_bits(), k0.to_bits(), plate);
+    if let Some((kk, v)) = FIT_MEMO.with(std::cell::Cell::get)
+        && kk == key
+    {
+        return v;
+    }
+    let side = |k: f32| WheelDims::new(k).side_drawn(plate);
+    let mut k = k0.min(1.0);
+    // Сторона почти линейна по `k` (`a·k + b`, `b` — подложка и зазоры):
+    // `k ← k·d/side(k)` сходится за несколько шагов (множитель `b/side`).
+    for _ in 0..8 {
+        let s = side(k);
+        if s <= d {
+            break;
+        }
+        k = (k * d / s).clamp(FIT_K_MIN, k0);
+    }
+    // Не сошлось (остаток сходимости или квадрат меньше подложки при любом
+    // `k`) — делением отрезка `[FIT_K_MIN, k]`: нижний конец помещается.
+    if side(k) > d {
+        let (mut lo, mut hi) = (FIT_K_MIN, k);
+        if side(lo) > d {
+            hi = lo;
+        }
+        for _ in 0..24 {
+            if hi - lo <= 1e-5 {
+                break;
+            }
+            let mid = 0.5 * (lo + hi);
+            if side(mid) <= d {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        k = lo;
+    }
+    FIT_MEMO.with(|m| m.set(Some((key, k))));
+    k
+}
+
+/// Ключ памяти `fit_k`: биты стороны и `k0`, подложка.
+type FitKey = (u32, u32, bool);
+
+/// Нижний предел масштаба встроенного колеса (как у `paint::wheel::wheel_k`).
+const FIT_K_MIN: f32 = 0.01;
 
 // ---------------------------------------------------------------------------
 // Секторы
@@ -1136,6 +1217,8 @@ thread_local! {
         const { std::cell::RefCell::new([None; PLATE_MEMO_LEN]) };
     /// Сторона прижима с подложкой по масштабу (`WheelDims::side_plate`).
     static SIDE_MEMO: std::cell::Cell<Option<(u32, f32)>> = const { std::cell::Cell::new(None) };
+    /// Масштаб встроенного колеса по стороне квадрата (`fit_k`).
+    static FIT_MEMO: std::cell::Cell<Option<(FitKey, f32)>> = const { std::cell::Cell::new(None) };
 }
 
 /// [`wheel_plate`] без памяти.

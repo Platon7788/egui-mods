@@ -384,6 +384,10 @@ pub(crate) struct Place {
     /// Кадр открытия popup: если в нём зажата кнопка указателя, у колеса
     /// начинается жест (R-W7). У остальных размещений — `false`.
     pub(crate) opening: bool,
+    /// Встроенное размещение (`show`, `show_in`): колесо с плитками ужимается
+    /// так, чтобы подложка и плитки легли в квадрат (`arrange::wheel::fit_k`);
+    /// у HUD и popup — `false` (их квадрат прижимается к рамке целиком).
+    pub(crate) fit_drawn: bool,
 }
 
 impl Place {
@@ -406,6 +410,7 @@ impl Place {
             puncture: false,
             quadrant: None,
             opening: false,
+            fit_drawn: true,
         }
     }
 
@@ -423,6 +428,7 @@ impl Place {
             chip_bounds: content,
             list_bounds: content,
             focus,
+            fit_drawn: false,
             ..Self::inline(core, square, content)
         }
     }
@@ -713,6 +719,23 @@ pub(crate) fn panel<A: Clone>(
     // габарита — квадрат вида ужимается к центру квадрата размещения.
     let arr = arrangement(opts.kind);
     let vs = view_scale(place.square.width(), arr.base_side());
+    // Колесо с плитками во встроенном размещении: подложка (оффсет
+    // не масштабируется) и плитки над соседним сектором — в квадрате.
+    let vs = if place.fit_drawn
+        && opts.kind == ViewKind::Wheel
+        && opts.children == arrange::ChildrenStyle::Tiles
+        && vs.own_base
+    {
+        let k = arrange::wheel::fit_k(place.square.width(), vs.k, opts.plate);
+        ViewScale {
+            k,
+            side: k * arrange::wheel::WHEEL_BASE,
+            diameter: k * arrange::BASE_DIAMETER,
+            own_base: true,
+        }
+    } else {
+        vs
+    };
     // Веер (R-F4): квадрат — в углу области вида по ориентации, дети — во
     // всей области (и в границах чипов размещения).
     let fan = matches!(opts.kind, ViewKind::Fan(_));
@@ -918,7 +941,20 @@ pub(crate) fn panel<A: Clone>(
     // кадра. Раскрытие кадра — им, а не `RadialState::open`.
     if wheel && place.interactive {
         let (at, pressed) = ctx.input(|i| (i.pointer.hover_pos(), i.pointer.any_pressed()));
-        let moved = at != inst.wheel.ptr || pressed;
+        // Состав или видимость сменились под неподвижным указателем (дети
+        // подгрузились у сектора под ним): горячий, выбранный указателем,
+        // пересчитывается, как при движении, — иначе плитки появлялись бы
+        // только после сдвига мыши. Горячий клавиатуры не трогается. Раскладка
+        // выбора — прошлого кадра (мест могло стать больше), поэтому выбор
+        // повторяется ещё одним кадром по свежей раскладке (один кадр сверх).
+        let sig = gesture::view_sig(radial, state.page);
+        let remodel = sig != inst.wheel.sig && inst.wheel.by_pointer;
+        inst.wheel.sig = sig;
+        let repick = std::mem::replace(&mut inst.wheel.repick, remodel);
+        if remodel {
+            ctx.request_repaint();
+        }
+        let moved = at != inst.wheel.ptr || pressed || remodel || repick;
         // Пока у движка нет кадра (первый кадр открытия, пустая модель), выбирать
         // не из чего: движение не «съедается», иначе указатель, вставший на
         // сектор вместе с открытием, не открыл бы его детей, пока не двинется.

@@ -964,3 +964,45 @@ fn arrangement_backdrop_and_tiles_plate() {
     arr.children(&cin, &call, &mut out, &mut deco);
     assert!(deco.plate.is_none());
 }
+
+/// Масштаб встроенного колеса (`fit_k`): нарисованное (подложка со
+/// ступенью или плитки) ложится в квадрат `d`, масштаб — наибольший такой
+/// (на 0,3 % больше уже не помещается), не больше `k0`, не убывает с `d`;
+/// мусор — `k0`, без не конечных чисел.
+#[test]
+fn fit_k_fits_drawn_wheel_into_square() {
+    for plate in [true, false] {
+        let mut prev = 0.0_f32;
+        let mut d = 20.0_f32;
+        while d < 600.0 {
+            let k0 = (d / WHEEL_BASE).min(1.0);
+            let k = fit_k(d, k0, plate);
+            assert!(k.is_finite() && k > 0.0 && k <= k0, "d {d}: k {k}, k0 {k0}");
+            let side = WheelDims::new(k).side_drawn(plate);
+            if k > FIT_K_MIN {
+                assert!(side <= d + 1e-3, "плита {plate}, d {d}: сторона {side}");
+            }
+            // Ниже `k = 1/3` колесо — кнопка-хаб (класс `Hub`), подложки нет.
+            if k < k0 && k > 1.0 / 3.0 {
+                let more = WheelDims::new(k * 1.003).side_drawn(plate);
+                assert!(more > d, "плита {plate}, d {d}: k {k} не наибольший");
+            }
+            assert!(
+                k <= 1.0 / 3.0 || k >= prev - 1e-6,
+                "плита {plate}, d {d}: k {k} < {prev}"
+            );
+            prev = k;
+            d += 1.7;
+        }
+        // Квадрат 480 вмещает колесо с подложкой целиком — масштаб 1.
+        assert_eq!(fit_k(480.0, 1.0, plate), 1.0);
+    }
+    for junk in [f32::NAN, f32::INFINITY, -5.0, 0.0] {
+        assert_eq!(fit_k(junk, 0.7, true), 0.7, "{junk}");
+    }
+    assert!(fit_k(1.0, 0.002, true).is_finite());
+    assert!(
+        fit_k(300.0, f32::NAN, true).is_nan(),
+        "мусорный k0 — как есть"
+    );
+}

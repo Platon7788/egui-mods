@@ -75,9 +75,6 @@ const HUB_LINE_MIX: f32 = 0.25;
 const MESH_SECTORS: usize = 0;
 const MESH_HUB: usize = 1;
 const MESH_PLATE: usize = 2;
-/// Подложка при открытии растёт от этой доли (макет v7: `.wplate .fanbg`
-/// `scale(.55)` → 1 с перелётом) вместе с проявлением.
-const PLATE_SCALE0: f32 = 0.55;
 
 /// Память рисования колеса: путь тесселятора (прогресс) и пул мешей.
 #[derive(Clone, Debug, Default)]
@@ -123,20 +120,82 @@ pub(super) fn paint_wheel<A>(
     let feather = 1.0 / sc.painter.pixels_per_point().max(0.1);
     let wd = WheelDims::new(wheel_k(sc.inp.square.width()));
     if !hub_class && t.expand > 0.0 {
-        let grow = PLATE_SCALE0
-            + (1.0 - PLATE_SCALE0) * crate::anim::spring_overshoot_with(t.expand, t.spring);
+        let center = sc.inp.square.center();
         super::fan::paint_plate(
             sc,
             engine,
             (&mut wp.meshes, MESH_PLATE),
             feather,
             t,
-            Some((sc.inp.square.center(), grow)),
+            Some((center, plate_grow(sc, center, t.expand))),
         );
         paint_sectors(ctx, sc, lm, wp, &wd, feather, lt);
         super::fan::paint_leader(sc, engine);
     }
     paint_hub(ctx, sc, engine, lm, wp, &wd, feather, lt, t);
+}
+
+/// Масштаб подложки вокруг центра колеса `center` в кадре раскрытия и
+/// закрытия: наименьшая по секторам доля выноса (дальняя вершина позы
+/// вылета, с перелётом пружины, к дальней вершине в покое; ещё не показанный
+/// сектор — `0`). Подложка идёт за самым отстающим сектором и нигде не
+/// выступает за вылетевшие формы дальше своего отступа; ведущие сектора
+/// (ступенька 22 мс) в начале раскрытия идут без подложки, она догоняет.
+/// Прежде она росла от 0,55 по общей доле раскрытия (макет v7 `.wplate`
+/// `scale(.55)`) и в первых кадрах была заметно больше секторов, которые
+/// стартуют из центра с масштабом 0,2; доля самого дальнего сектора давала
+/// подложку шире отстающих (снимки окна, 09.11.2026). В покое и при полном
+/// раскрытии `expand = 1` — ровно `1` (смена страницы, когда сектора новой
+/// страницы вылетают заново, подложку не «качает»).
+fn plate_grow<A>(sc: &Scene<'_, '_, '_, '_, A>, center: Pos2, expand: f32) -> f32 {
+    if expand >= 1.0 {
+        return 1.0;
+    }
+    let far = |s: Shape| match s {
+        Shape::Poly(p) => p
+            .points()
+            .iter()
+            .map(|&v| (v - center).length())
+            .fold(0.0_f32, f32::max),
+        other => {
+            let b = other.bounds();
+            [
+                b.left_top(),
+                b.right_top(),
+                b.left_bottom(),
+                b.right_bottom(),
+            ]
+            .iter()
+            .map(|&v| (v - center).length())
+            .fold(0.0_f32, f32::max)
+        }
+    };
+    let mut g = f32::INFINITY;
+    let mut settled = true;
+    for (i, (slot, item)) in sc.slots.iter().zip(&sc.frame.items).enumerate() {
+        if matches!(item.kind, ItemKind::Free { .. }) {
+            continue;
+        }
+        let rest = far(slot.shape);
+        if !(rest > 0.0 && rest.is_finite()) {
+            continue;
+        }
+        let r = match sc.poses.get(i) {
+            Some(p) if p.shown() => {
+                settled &= p.p >= 1.0;
+                far(p.shape) / rest
+            }
+            _ => {
+                settled = false;
+                0.0
+            }
+        };
+        g = g.min(r);
+    }
+    if settled || !g.is_finite() {
+        return 1.0;
+    }
+    g.max(0.0)
 }
 
 /// Цвета сектора (B1).

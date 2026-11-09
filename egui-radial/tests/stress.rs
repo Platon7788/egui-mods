@@ -1519,3 +1519,690 @@ fn random_events_all_placements_no_panic_finite_bounded() {
 fn random_events_million_frames() {
     run(0x5EED_0002, 1_000_000);
 }
+
+// ---------------------------------------------------------------------------
+// Враждебная тема, подписи, масштаб и возврат к покою (аудит надёжности,
+// 09.11.2026)
+//
+// Каждый из пяти видов в каждом из четырёх размещений (у `show_in` —
+// прямоугольник обычный, нулевой, отрицательный, NaN, 1e9, 3 × 3) под
+// случайным вводом, с враждебной темой (`RadialStyle`: числа — из `HOSTILE`,
+// цвета — прозрачные и случайные), экзотическими подписями (пусто, пробелы,
+// переводы строк, RTL, эмодзи с ZWJ, комбинируемые знаки, NUL, RLO, до 420
+// знаков), составом 0/1/2/5/8/13/40 узлов с детьми, удержанием и
+// выключенными узлами, сменой состава посреди раскрытия и жеста, масштабом
+// `ppp` 0,25…4. Проверки кадра — как у главного прогона (конечные фигуры,
+// AccessKit, `used_rect`). Каждые `RECOVER_EVERY` кадров — возврат к покою:
+// кнопки и клавиши отпущены, указатель ушёл, popup закрыт приложением; панель
+// обязана за ≤ 10 с перестать просить кадры (`repaint_delay == MAX`: ни
+// жеста, ни удержания, ни анимации, которые не кончаются) и не слать событий,
+// кроме `Closed`/`HoldCancelled`/`Collapsed` первых кадров. Затем popup
+// открывается заново без кнопки и обязан закрыться нажатием в углу окна или
+// Esc — «не закрываемого» popup нет.
+
+const EXOTIC: [&str; 12] = [
+    "",
+    " ",
+    "\n\n",
+    "\t\t",
+    "مرحبا بالعالم",
+    "שלום עולם",
+    "👍🏽🚀🔥👨\u{200D}👩\u{200D}👧",
+    "e\u{301}\u{301}\u{301}\u{301}",
+    "a\u{0}b",
+    "\u{202E}gnol",
+    "Ж",
+    "W",
+];
+
+/// Кадров между возвратами к покою.
+const RECOVER_EVERY: usize = 240;
+
+fn exotic_label(r: &Rng) -> String {
+    if r.chance(0.08) {
+        "Подпись".repeat(1 + r.below(60))
+    } else {
+        r.pick(&EXOTIC).to_owned()
+    }
+}
+
+fn hostile_style(r: &Rng) -> egui_radial::RadialStyle {
+    let mut s = egui_radial::RadialStyle::from_visuals(&egui::Visuals::dark());
+    for f in [
+        &mut s.node_size,
+        &mut s.ring_radius,
+        &mut s.hex_size,
+        &mut s.hub_size,
+        &mut s.chip_w,
+        &mut s.chip_h,
+        &mut s.chip_radius,
+        &mut s.chip_spread_deg,
+        &mut s.icon_size,
+        &mut s.anim_secs,
+        &mut s.stagger_ms,
+        &mut s.anim_speed,
+        &mut s.fill_opacity,
+        &mut s.track_opacity,
+    ] {
+        if r.chance(0.35) {
+            *f = r.pick(&HOSTILE);
+        }
+    }
+    for c in [
+        &mut s.fg,
+        &mut s.node_bg,
+        &mut s.line,
+        &mut s.bg,
+        &mut s.focus_ring,
+        &mut s.accent,
+    ] {
+        if r.chance(0.2) {
+            *c = if r.chance(0.5) {
+                egui::Color32::TRANSPARENT
+            } else {
+                let v = r.next().to_le_bytes();
+                egui::Color32::from_rgba_premultiplied(v[0], v[1], v[2], v[3])
+            };
+        }
+    }
+    s
+}
+
+fn exotic_model(r: &Rng) -> Radial<'static, u32> {
+    let n = r.pick(&[0usize, 1, 2, 5, 8, 8, 13, 40]);
+    let mut rad = Radial::new();
+    for i in 0..n as u32 {
+        let mut node = match r.below(5) {
+            0 => Node::toggle(exotic_label(r), r.chance(0.5)),
+            1 => Node::stepper(exotic_label(r), r.pick(&HOSTILE), 0.0..=1.0, 0.1),
+            2 => Node::gauge(exotic_label(r), r.pick(&HOSTILE)),
+            _ => Node::new(exotic_label(r), i),
+        };
+        // Явные id — без повторов (повтор — документированная ошибка
+        // приложения); без id — авто-id по подписи (повторы подписей).
+        if r.chance(0.5) {
+            node = node.id(("adv", i));
+        }
+        if r.chance(0.15) {
+            node = node.hold_to_confirm(Duration::from_millis(r.pick(&[0, 1, 300, 5000])));
+        }
+        if r.chance(0.2) {
+            node = node.badge(Badge::count(r.below(100_000) as u32));
+        }
+        if r.chance(0.2) {
+            node = node.progress(r.pick(&HOSTILE));
+        }
+        node = node.enabled(r.chance(0.85)).visible(r.chance(0.95));
+        let kids = if r.chance(0.4) {
+            r.pick(&[1usize, 3, 7, 10])
+        } else {
+            0
+        };
+        for j in 0..kids as u32 {
+            let ch = Child::new(exotic_label(r), 1000 + 10 * i + j)
+                .enabled(r.chance(0.85))
+                .visible(r.chance(0.95));
+            node = node.child(ch);
+        }
+        rad.push(node);
+    }
+    rad
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    Show,
+    In(Rect),
+    Hud,
+    Popup,
+}
+
+const IN_RECTS: [Rect; 6] = [
+    Rect::from_min_max(pos2(100.0, 80.0), pos2(500.0, 480.0)),
+    Rect::from_min_max(pos2(200.0, 200.0), pos2(200.0, 200.0)),
+    Rect::from_min_max(pos2(400.0, 400.0), pos2(100.0, 100.0)),
+    Rect::from_min_max(pos2(f32::NAN, 0.0), pos2(300.0, f32::NAN)),
+    Rect::from_min_max(pos2(-1e9, -1e9), pos2(1e9, 1e9)),
+    Rect::from_min_max(pos2(50.0, 50.0), pos2(53.0, 53.0)),
+];
+
+/// Настройки кадра враждебного прогона.
+struct Adv<'s> {
+    view: usize,
+    place: Place,
+    style: &'s egui_radial::RadialStyle,
+    animate: bool,
+    at: Pos2,
+}
+
+/// Один вид в одном размещении.
+fn adv_show(
+    ui: &mut Ui,
+    a: &Adv<'_>,
+    radial: &Radial<'static, u32>,
+    st: &mut RadialState,
+    open: bool,
+) -> egui_radial::RadialOutput<u32> {
+    let ctx = ui.ctx().clone();
+    macro_rules! go {
+        ($v:expr) => {{
+            let v = $v
+                .style(a.style.clone())
+                .animate(a.animate)
+                .size(Size::default());
+            match a.place {
+                Place::Show => v.show(ui, radial, st),
+                Place::In(rect) => v.show_in(ui, rect, radial, st),
+                Place::Hud => v.show_hud(&ctx, Id::unique("adv-hud"), radial, st),
+                Place::Popup => v.show_popup(&ctx, a.at, open, radial, st),
+            }
+        }};
+    }
+    match a.view {
+        0 => go!(Orbit::new("adv")),
+        1 => go!(HexOrbit::new("adv")),
+        2 => go!(HexField::new("adv").pan(true).slots(true)),
+        3 => go!(Fan::new("adv")),
+        _ => go!(Wheel::new("adv")),
+    }
+}
+
+fn check_frame(out: &egui_test_rig::FrameOutput, what: &str) {
+    for (clip, s) in out.flat_clipped() {
+        if let Err(bad) = shape_ok(&s) {
+            panic!("{what}: не конечная фигура (клип {clip:?}): {bad}");
+        }
+    }
+    if let Some(update) = out.accesskit_update() {
+        for (_, n) in &update.nodes {
+            // `GenericContainer` — узлы самого egui (у `Scene` в первом кадре
+            // границы `Rect::NOTHING` и без панели); панель такой роли не ставит.
+            if n.role() == accesskit::Role::GenericContainer {
+                continue;
+            }
+            if let Some(b) = n.bounds() {
+                assert!(
+                    [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()),
+                    "{what}: границы AccessKit {b:?} у {:?} {:?}",
+                    n.role(),
+                    n.label()
+                );
+            }
+        }
+    }
+}
+
+fn adversarial_run(seed: u64, frames: usize) {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let r = Rng::new(seed);
+    let pos = Cell::new(pos2(300.0, 300.0));
+    let down = Cell::new([false; 2]);
+    let mut frame = 0;
+    while frame < frames {
+        for view in 0..5 {
+            for pi in 0..4 {
+                let place = match pi {
+                    0 => Place::Show,
+                    1 => Place::In(r.pick(&IN_RECTS)),
+                    2 => Place::Hud,
+                    _ => Place::Popup,
+                };
+                let what0 = format!("вид {view}, {place:?}");
+                let rig = Rig::new(r.pick(&SIZES)).with_accesskit().warmed_up();
+                let ppp = r.pick(&[1.0_f32, 1.0, 1.25, 1.5, 2.0, 0.25, 4.0]);
+                rig.ctx().set_pixels_per_point(ppp);
+                let mut st = RadialState::default();
+                let mut style = hostile_style(&r);
+                let mut radial = exotic_model(&r);
+                let mut animate = r.chance(0.7);
+                let mut open = true;
+                let at = r.pick(&[
+                    pos2(400.0, 300.0),
+                    pos2(f32::NAN, 1.0),
+                    pos2(-1e9, 1e9),
+                    pos2(0.0, 0.0),
+                ]);
+                let mut ak: Vec<NodeId> = Vec::new();
+                for i in 0..RECOVER_EVERY {
+                    if r.chance(0.02) {
+                        style = hostile_style(&r);
+                    }
+                    if r.chance(0.02) {
+                        // Состав меняется посреди раскрытия, жеста и удержания.
+                        radial = exotic_model(&r);
+                    }
+                    if r.chance(0.01) {
+                        animate = !animate;
+                    }
+                    if r.chance(0.01) {
+                        garbage_state(&mut st, &r);
+                    }
+                    if r.chance(0.02) {
+                        open = !open;
+                    }
+                    let evs = events(&r, &pos, &down, &ak);
+                    let what = format!("{what0}, кадр {i}");
+                    let a = Adv {
+                        view,
+                        place,
+                        style: &style,
+                        animate,
+                        at,
+                    };
+                    let out = rig.frame(evs, |ui| {
+                        let o = adv_show(ui, &a, &radial, &mut st, open);
+                        assert!(
+                            rect_ok(o.used_rect) || o.used_rect == Rect::NOTHING,
+                            "{what}: used_rect {:?}",
+                            o.used_rect
+                        );
+                        if o.events.contains(&RadialEvent::Closed) {
+                            open = false;
+                        }
+                    });
+                    check_frame(&out, &what);
+                    ak.clear();
+                    if let Some(u) = out.accesskit_update() {
+                        ak.extend(u.nodes.iter().map(|(id, _)| *id).take(64));
+                    }
+                    frame += 1;
+                }
+                let a = Adv {
+                    view,
+                    place,
+                    style: &style,
+                    animate,
+                    at,
+                };
+                adv_recover(
+                    &rig,
+                    &pos,
+                    &down,
+                    &what0,
+                    matches!(place, Place::Popup),
+                    |ui, open| adv_show(ui, &a, &radial, &mut st, open),
+                );
+            }
+        }
+    }
+}
+
+/// Возврат к покою и проверка, что popup закрывается (см. заголовок блока).
+fn adv_recover(
+    rig: &Rig,
+    pos: &Cell<Pos2>,
+    down: &Cell<[bool; 2]>,
+    what: &str,
+    popup: bool,
+    mut show: impl FnMut(&mut Ui, bool) -> egui_radial::RadialOutput<u32>,
+) {
+    let mut evs = Vec::new();
+    for (b, button) in [PointerButton::Primary, PointerButton::Secondary]
+        .into_iter()
+        .enumerate()
+    {
+        if down.get()[b] {
+            evs.push(ev::pointer_button(
+                pos.get(),
+                button,
+                false,
+                Modifiers::NONE,
+            ));
+        }
+    }
+    down.set([false; 2]);
+    for k in KEYS {
+        evs.push(ev::key_event(k, false, Modifiers::NONE));
+    }
+    evs.push(Event::WindowFocused(true));
+    evs.push(Event::PointerGone);
+    rig.set_focused(true);
+    let mut quiet = false;
+    for i in 0..600 {
+        let mut stray = Vec::new();
+        let out = rig.frame(std::mem::take(&mut evs), |ui| {
+            let o = show(ui, false);
+            stray.extend(o.events.into_iter().filter(|e| {
+                !matches!(
+                    e,
+                    RadialEvent::Closed
+                        | RadialEvent::HoldCancelled { .. }
+                        | RadialEvent::Collapsed(_)
+                )
+            }));
+        });
+        assert!(
+            i < 3 || stray.is_empty(),
+            "{what}: события в покое (кадр {i}): {stray:?}"
+        );
+        if i >= 3 && out.repaint_delay() == Duration::MAX {
+            quiet = true;
+            break;
+        }
+    }
+    assert!(quiet, "{what}: панель не затихла за 10 с без ввода");
+    // Popup открывается заново (без кнопки — режим «щелчком») и обязан
+    // закрыться нажатием в углу окна или Esc.
+    if !popup {
+        return;
+    }
+    let corner = pos2(1.0, 1.0);
+    for i in 0..12 {
+        let evs = match i {
+            4 => ev::click(corner, Modifiers::NONE),
+            8 => ev::key(Key::Escape, Modifiers::NONE),
+            _ => Vec::new(),
+        };
+        let mut closed = false;
+        rig.frame(evs, |ui| {
+            let o = show(ui, true);
+            closed = o.events.contains(&RadialEvent::Closed);
+        });
+        if closed {
+            return;
+        }
+    }
+    panic!("{what}: popup не закрылся ни нажатием вне, ни Esc");
+}
+
+#[test]
+fn adversarial_style_labels_ppp_recover() {
+    let frames = std::env::var("RADIAL_ADV_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(40 * RECOVER_EVERY);
+    adversarial_run(0xAD7E_0001, frames);
+}
+
+/// Один `Id` у разных видов: приложение меняет вид панели на том же месте
+/// (та же соль, тот же `hud_id`) каждые несколько кадров — память экземпляра
+/// прошлого вида (раскрытие, страницы, сдвиг поля, жест колеса, ориентация
+/// веера) не должна ронять, давать не конечные фигуры или не затихать.
+#[test]
+fn id_reuse_across_views_no_panic_and_quiet() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let r = Rng::new(0x1D_2E05);
+    let style = egui_radial::RadialStyle::from_visuals(&egui::Visuals::dark());
+    let pos = Cell::new(pos2(400.0, 300.0));
+    let down = Cell::new([false; 2]);
+    for pi in 0..4 {
+        let rig = Rig::new(SIZES[0]).with_accesskit().warmed_up();
+        let mut st = RadialState::default();
+        let radial = {
+            let mut m = Radial::new();
+            for i in 0..9u32 {
+                let mut n = Node::new(format!("Узел {i}"), i).id(("reuse", i));
+                if i % 3 == 0 {
+                    for j in 0..4 {
+                        n = n.child(Child::new(format!("Дитя {j}"), 100 + j).id(("rk", i, j)));
+                    }
+                }
+                m.push(n);
+            }
+            m
+        };
+        let place = match pi {
+            0 => Place::Show,
+            1 => Place::In(IN_RECTS[0]),
+            2 => Place::Hud,
+            _ => Place::Popup,
+        };
+        let mut view = 0;
+        let mut ak = Vec::new();
+        for i in 0..1500 {
+            if i % 7 == 0 {
+                view = r.below(5);
+            }
+            let a = Adv {
+                view,
+                place,
+                style: &style,
+                animate: true,
+                at: pos2(400.0, 300.0),
+            };
+            let evs = events(&r, &pos, &down, &ak);
+            let out = rig.frame(evs, |ui| {
+                adv_show(ui, &a, &radial, &mut st, true);
+            });
+            check_frame(&out, &format!("{place:?}, кадр {i}, вид {view}"));
+            ak.clear();
+            if let Some(u) = out.accesskit_update() {
+                ak.extend(u.nodes.iter().map(|(id, _)| *id).take(64));
+            }
+        }
+        let a = Adv {
+            view,
+            place,
+            style: &style,
+            animate: true,
+            at: pos2(400.0, 300.0),
+        };
+        adv_recover(
+            &rig,
+            &pos,
+            &down,
+            &format!("смена вида, {place:?}"),
+            matches!(place, Place::Popup),
+            |ui, open| adv_show(ui, &a, &radial, &mut st, open),
+        );
+    }
+}
+
+/// Поток клавиш: сотни нажатий стрелок, Home/End, Tab, Enter, Space и Esc
+/// (с повтором) в одном кадре у каждого вида с фокусом — без паники, кадр
+/// конечен, после потока панель затихает, а popup закрывается.
+#[test]
+fn key_repeat_flood_all_views() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let r = Rng::new(0xF100D);
+    let style = egui_radial::RadialStyle::from_visuals(&egui::Visuals::dark());
+    for view in 0..5 {
+        for place in [Place::Show, Place::Popup] {
+            let rig = Rig::new(SIZES[0]).with_accesskit().warmed_up();
+            let mut st = RadialState::default();
+            let radial = exotic_model(&r);
+            let a = Adv {
+                view,
+                place,
+                style: &style,
+                animate: true,
+                at: pos2(400.0, 300.0),
+            };
+            // Фокус: Tab до хаба (встроенные), popup берёт его сам.
+            for _ in 0..3 {
+                rig.frame(ev::key(Key::Tab, Modifiers::NONE), |ui| {
+                    adv_show(ui, &a, &radial, &mut st, true);
+                });
+            }
+            for i in 0..20 {
+                let mut evs = Vec::new();
+                for _ in 0..300 {
+                    let k = r.pick(&KEYS);
+                    // Esc закрыл бы popup в первом же кадре — реже.
+                    if k == Key::Escape && r.chance(0.95) {
+                        continue;
+                    }
+                    evs.push(Event::Key {
+                        key: k,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: r.chance(0.8),
+                        modifiers: Modifiers::NONE,
+                    });
+                }
+                let out = rig.frame(evs, |ui| {
+                    adv_show(ui, &a, &radial, &mut st, true);
+                });
+                check_frame(&out, &format!("вид {view}, {place:?}, поток {i}"));
+            }
+            let pos = Cell::new(pos2(400.0, 300.0));
+            let down = Cell::new([false; 2]);
+            adv_recover(
+                &rig,
+                &pos,
+                &down,
+                &format!("поток клавиш, вид {view}, {place:?}"),
+                matches!(place, Place::Popup),
+                |ui, open| adv_show(ui, &a, &radial, &mut st, open),
+            );
+        }
+    }
+}
+
+/// Быстрые открытие и закрытие popup: `open` переключается каждый кадр
+/// (и с зажатой правой кнопкой — жест колеса начинается в кадре открытия),
+/// затем остаётся закрытым — панель затихает, событий действий нет; затем
+/// открывается при указателе, уже стоящем над местом, и закрывается.
+#[test]
+fn popup_rapid_toggle_then_quiet() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let style = egui_radial::RadialStyle::from_visuals(&egui::Visuals::dark());
+    let r = Rng::new(0x7066);
+    for view in 0..5 {
+        for held in [false, true] {
+            let rig = Rig::new(SIZES[0]).with_accesskit().warmed_up();
+            let mut st = RadialState::default();
+            let radial = exotic_model(&r);
+            let a = Adv {
+                view,
+                place: Place::Popup,
+                style: &style,
+                animate: true,
+                at: pos2(500.0, 350.0),
+            };
+            let p = pos2(560.0, 300.0);
+            rig.frame(vec![Event::PointerMoved(p)], |_| {});
+            for i in 0..40 {
+                let open = i % 2 == 0;
+                let evs = if held && open {
+                    vec![ev::pointer_button(
+                        p,
+                        PointerButton::Secondary,
+                        true,
+                        Modifiers::NONE,
+                    )]
+                } else if held {
+                    vec![ev::pointer_button(
+                        p,
+                        PointerButton::Secondary,
+                        false,
+                        Modifiers::NONE,
+                    )]
+                } else {
+                    Vec::new()
+                };
+                let mut acts = 0;
+                let out = rig.frame(evs, |ui| {
+                    let o = adv_show(ui, &a, &radial, &mut st, open);
+                    acts += o
+                        .events
+                        .iter()
+                        .filter(|e| matches!(e, RadialEvent::Action(_)))
+                        .count();
+                });
+                check_frame(&out, &format!("вид {view}, удержание {held}, кадр {i}"));
+                assert_eq!(acts, 0, "вид {view}, кадр {i}: действие без выбора");
+            }
+            let pos = Cell::new(p);
+            let down = Cell::new([false; 2]);
+            adv_recover(
+                &rig,
+                &pos,
+                &down,
+                &format!("быстрое переключение, вид {view}, удержание {held}"),
+                true,
+                |ui, open| adv_show(ui, &a, &radial, &mut st, open),
+            );
+        }
+    }
+}
+
+/// Панель внутри `egui::Scene` (зум 0,05…20, тяга и колесо сцены) и
+/// внутри `ScrollArea` со сдвигом: кадр конечен, ввод не роняет, панель
+/// затихает.
+#[test]
+fn nested_in_scene_and_scroll_area() {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let style = egui_radial::RadialStyle::from_visuals(&egui::Visuals::dark());
+    let r = Rng::new(0x5CE7E);
+    for view in 0..5 {
+        for scene in [true, false] {
+            let rig = Rig::new(SIZES[0]).with_accesskit().warmed_up();
+            let mut st = RadialState::default();
+            let radial = exotic_model(&r);
+            let mut scene_rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+            let pos = Cell::new(pos2(400.0, 300.0));
+            let down = Cell::new([false; 2]);
+            let mut ak = Vec::new();
+            let mut frame_fn = |rig: &Rig, evs: Vec<Event>, zoom: Option<f32>| {
+                if let Some(z) = zoom {
+                    scene_rect = Rect::from_center_size(pos2(400.0, 300.0), vec2(800.0, 600.0) / z);
+                }
+                rig.frame(evs, |ui| {
+                    let a = Adv {
+                        view,
+                        place: Place::Show,
+                        style: &style,
+                        animate: true,
+                        at: Pos2::ZERO,
+                    };
+                    if scene {
+                        egui::Scene::new().zoom_range(0.01..=50.0).show(
+                            ui,
+                            &mut scene_rect,
+                            |ui| {
+                                adv_show(ui, &a, &radial, &mut st, true);
+                            },
+                        );
+                    } else {
+                        egui::ScrollArea::both()
+                            .id_salt("adv-scroll")
+                            .scroll_offset(vec2(37.0, 123.0))
+                            .show(ui, |ui| {
+                                ui.add_space(300.0);
+                                adv_show(ui, &a, &radial, &mut st, true);
+                                ui.add_space(900.0);
+                            });
+                    }
+                })
+            };
+            for i in 0..600 {
+                let zoom = (i % 100 == 0).then(|| r.pick(&[0.05_f32, 0.5, 1.0, 3.0, 20.0]));
+                let evs = events(&r, &pos, &down, &ak);
+                let out = frame_fn(&rig, evs, zoom);
+                check_frame(&out, &format!("вид {view}, сцена {scene}, кадр {i}"));
+                ak.clear();
+                if let Some(u) = out.accesskit_update() {
+                    ak.extend(u.nodes.iter().map(|(id, _)| *id).take(64));
+                }
+            }
+            let mut evs = vec![
+                ev::pointer_button(pos.get(), PointerButton::Primary, false, Modifiers::NONE),
+                ev::pointer_button(pos.get(), PointerButton::Secondary, false, Modifiers::NONE),
+                Event::PointerGone,
+            ];
+            for k in KEYS {
+                evs.push(ev::key_event(k, false, Modifiers::NONE));
+            }
+            let mut quiet = false;
+            for _ in 0..600 {
+                let out = frame_fn(&rig, std::mem::take(&mut evs), None);
+                if out.repaint_delay() == Duration::MAX {
+                    quiet = true;
+                    break;
+                }
+            }
+            assert!(quiet, "вид {view}, сцена {scene}: не затихла");
+        }
+    }
+}

@@ -2495,3 +2495,227 @@ fn tri_has(t: &[Pos2; 3], p: Pos2) -> bool {
     let s = c(t[0], t[1], t[2]).signum();
     (0..3).all(|i| s * c(t[i], t[(i + 1) % 3], p) >= -1e-4)
 }
+
+/// Колесо, у каждого узла `kids[i]` детей (`kids[i] = 0` — без детей).
+fn model_kids(kids: [usize; 8]) -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    for (i, &n) in kids.iter().enumerate() {
+        let i = i as u32;
+        let mut node = Node::new(format!("Узел {i}"), i).id(("w", i));
+        for j in 0..n as u32 {
+            node = node.child(Child::new(format!("Ребёнок {j}"), 100 * i + j).id(("k", i, j)));
+        }
+        r.push(node);
+    }
+    r
+}
+
+/// `show_in`/`show`: всё нарисованное колесом — подложка со
+/// ступенью под плитками и сами плитки — лежит в прямоугольнике размещения
+/// при любой его стороне, у осевого (0) и диагонального (1) сектора с 1–7
+/// детьми, с подложкой и без. Раньше масштаб брался по квадрату без
+/// подложки: ступень выходила за квадрат до `6 + 11·k` pt, и поглощала
+/// ввод соседних виджетов. Попадание — та же проверка: нажатие за
+/// прямоугольником остаётся у мира.
+#[test]
+fn show_in_plate_and_tiles_stay_inside_rect() {
+    for plate in [true, false] {
+        for side in [140.0_f32, 200.0, 300.0, 364.0, 375.0, 386.0, 480.0] {
+            for k in 0..2 {
+                for n in 1..=7 {
+                    let mut kids = [0; 8];
+                    kids[k] = n;
+                    let r = model_kids(kids);
+                    let rig = Rig::new(SCREEN).warmed_up();
+                    let rect = Rect::from_center_size(C, Vec2::splat(side));
+                    let mut st = RadialState::default();
+                    let mut draw = |ui: &mut Ui| {
+                        Wheel::new("w-in")
+                            .style(style())
+                            .size(Size::default())
+                            .plate(plate)
+                            .animate(false)
+                            .show_in(ui, rect, &r, &mut st)
+                    };
+                    let mut used = Rect::NOTHING;
+                    let mut class = Class::Full;
+                    let mut rest = 0;
+                    for _ in 0..3 {
+                        let o = rig.frame(vec![], |ui| {
+                            let o = draw(ui);
+                            used = o.used_rect;
+                            class = o.class;
+                        });
+                        rest = meshes(&o).iter().map(|m| m.vertices.len()).sum::<usize>();
+                    }
+                    let est = (side / 390.0).min(1.0);
+                    let p = used.center() + u(axis(k)) * (0.5 * (R0 + R1)) * est;
+                    rig.frame(vec![Event::PointerMoved(p)], |ui| {
+                        draw(ui);
+                    });
+                    let out = rig.frame(vec![], |ui| {
+                        draw(ui);
+                    });
+                    let shown = meshes(&out).iter().map(|m| m.vertices.len()).sum::<usize>();
+                    assert!(
+                        matches!(class, Class::Hub | Class::Tiny) || shown > rest,
+                        "подложка {plate}, сторона {side}, сектор {k}: плитки не показаны ({class:?}, {used:?}, {shown} / {rest})"
+                    );
+                    let frame = rect.expand(0.5);
+                    for m in meshes(&out) {
+                        for v in &m.vertices {
+                            assert!(
+                                frame.contains(v.pos),
+                                "подложка {plate}, сторона {side}, сектор {k}, детей {n}: \
+                                 вершина {:?} вне {rect:?}",
+                                v.pos
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Дальняя точка на лучах осей секторов (`axis(k)` от `c`), покрытая
+/// видимым треугольником мешей кадра (без текста): пересечение луча с
+/// рёбрами треугольников, все три вершины которых видимы.
+fn axis_reach(out: &FrameOutput, c: Pos2) -> [f32; 8] {
+    let mut r = [0.0_f32; 8];
+    let cross = |a: Vec2, b: Vec2| a.x * b.y - a.y * b.x;
+    for m in meshes(out) {
+        for t in m.indices.chunks(3) {
+            let v = [0, 1, 2].map(|i| m.vertices[t[i] as usize]);
+            if v.iter().any(|x| x.color.a() == 0) {
+                continue;
+            }
+            for (k, rk) in r.iter_mut().enumerate() {
+                let d = u(axis(k));
+                for i in 0..3 {
+                    let (a, b) = (v[i].pos - c, v[(i + 1) % 3].pos - c);
+                    let e = b - a;
+                    let den = cross(d, e);
+                    if den.abs() < 1e-9 {
+                        continue;
+                    }
+                    // Луч `s·d` и ребро `a + w·e`: `s·d = a + w·e`.
+                    let s = cross(a, e) / den;
+                    let w = cross(a, d) / den;
+                    if s >= 0.0 && (0.0..=1.0).contains(&w) {
+                        *rk = rk.max(s);
+                    }
+                }
+            }
+        }
+    }
+    r
+}
+
+/// Раскрытие колеса: подложка идёт за самым отстающим сектором и на каждом
+/// кадре пружины (открытие и закрытие popup; HUD и `show_in`) ни на одной
+/// оси сектора не выходит за нарисованные формы дальше своего отступа
+/// (`p = 6`, растёт с перелётом секторов до ≈ 10 %). Раньше подложка росла
+/// от 0,55 по общей доле раскрытия и в первом кадре была ≈ 90 pt при
+/// секторах ≈ 58 pt. В покое — та же подложка, что без анимации.
+#[test]
+fn plate_follows_sectors_while_opening() {
+    for mode in [Mode::Popup, Mode::Hud, Mode::In] {
+        let name = match mode {
+            Mode::Popup => "popup",
+            Mode::Hud => "HUD",
+            Mode::In => "show_in",
+        };
+        let mk = |plate| {
+            Scene::new(Cfg {
+                mode,
+                plate,
+                animate: true,
+                ..Cfg::default()
+            })
+        };
+        let (with, without) = (mk(true), mk(false));
+        let mut moving = 0;
+        for step in 0..120 {
+            // Popup: открыть на кадре 0, закрыть на кадре 60; HUD и
+            // `show_in` раскрыты всегда.
+            let open = mode != Mode::Popup || step < 60;
+            for s in [&with, &without] {
+                s.open.set(open);
+            }
+            let a = axis_reach(&with.frame(vec![]), C);
+            let b = axis_reach(&without.frame(vec![]), C);
+            if b.iter().any(|&r| r > 0.0 && (r - R1).abs() > 1.0) {
+                moving += 1;
+            }
+            for k in 0..8 {
+                let allow = b[k] + 6.5 * (b[k] / R1).max(1.0);
+                assert!(
+                    a[k] <= allow.max(R0),
+                    "{name}: кадр {step}, ось {k}: подложка {} при формах {}",
+                    a[k],
+                    b[k]
+                );
+            }
+            if step == if mode == Mode::Popup { 59 } else { 119 } {
+                // Покой: подложка на `R1 + 6` по оси.
+                for (k, r) in a.iter().enumerate() {
+                    assert!((r - (R1 + 6.0)).abs() < 1.0, "{name}: ось {k}: {r}");
+                }
+            }
+        }
+        if mode == Mode::Popup {
+            assert!(moving > 10, "{name}: кадров анимации {moving}");
+        }
+    }
+}
+
+/// Состав меняется под открытыми плитками (оракул — свежее колесо с тем же
+/// составом и тем же указателем): у горячего сектора 5 детей не стало, затем
+/// пропал и сам сектор (узлов 4), затем дети вернулись — плитки и надписи
+/// кадра совпадают со свежим экземпляром, «горячий» сектор не залипает на
+/// пропавшем месте. Прежде горячий пересчитывался только при движении
+/// указателя: подгруженные под неподвижной мышью дети не показывались.
+#[test]
+fn hot_sector_follows_model_changes() {
+    let p = sector_at(C, 5);
+    let texts = |s: &Scene| {
+        let out = s.hover(p);
+        let mut t = out.texts();
+        t.sort();
+        t
+    };
+    let s = Scene::new(Cfg::default());
+    s.open.set(true);
+    s.settle();
+    let tiles = texts(&s);
+    assert!(
+        tiles.iter().filter(|t| t.as_str() == "Р").count() == 7,
+        "плитки сектора 5: {tiles:?}"
+    );
+    for (kids5, nodes) in [(0, 8), (7, 8), (0, 8), (7, 4), (7, 8), (3, 8)] {
+        {
+            let mut c = s.cfg.borrow_mut();
+            c.kids5 = kids5;
+            c.nodes = nodes;
+        }
+        let got = texts(&s);
+        let fresh = Scene::new(Cfg {
+            kids5,
+            nodes,
+            ..Cfg::default()
+        });
+        fresh.open.set(true);
+        fresh.settle();
+        let want = texts(&fresh);
+        assert_eq!(got, want, "детей {kids5}, узлов {nodes}");
+        // Пересчёт просит ровно один кадр сверх: дальше — покой.
+        s.frame(vec![]);
+        let out = s.frame(vec![]);
+        assert_eq!(
+            out.repaint_delay(),
+            std::time::Duration::MAX,
+            "покой после смены состава: детей {kids5}, узлов {nodes}"
+        );
+    }
+}

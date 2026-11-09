@@ -32,8 +32,7 @@ cargo build --release -p egui-radial --example radial-demo
 
 `shot.ps1` parameters: `-Exe` (default `target\release\examples\radial-demo.exe`,
 relative to the repository root), `-Env` (`NAME=value;NAME=value`, the demo's
-variables are listed in the header of `egui-radial/examples/demo/main.rs` and
-in the demo's "Что где смотреть" panel; `RADIAL_DEMO_PPP=1.25` or `1.5` runs the
+variables are listed in the header of `egui-radial/examples/demo/main.rs`; `RADIAL_DEMO_PPP=1.25` or `1.5` runs the
 demo at a fractional pixels-per-point to check 1 px outlines and seams), `-Actions`, `-W` / `-Height` (client
 area, default 1280 x 820), `-Boot` (ms to wait after start, default 2500).
 
@@ -82,7 +81,9 @@ also run with `RADIAL_DEMO_PERF_NOPANEL=1` unless `-NoBase`), `-Repeats`,
 - Every pointer move checks that the target point is over the demo window
   (`WindowFromPoint`); otherwise input stops with an error instead of clicking
   some other window.
-- Every key action checks that the demo window has the foreground focus.
+- Every key press (`k`, `kd`) and the `a` action check that the demo window has
+  the foreground focus; a key release (`ku`) does not, so a key pressed by the
+  script is always released.
 - The demo window is made topmost while the script runs.
 - On exit (also on error) all buttons pressed by the script are released and
   the demo process is killed.

@@ -228,3 +228,24 @@ pub(crate) fn model_sig<A>(radial: &crate::model::Radial<'_, A>, page: usize) ->
     }
     h
 }
+
+/// [`model_sig`] вместе с видимостью и доступностью узлов и детей: смена
+/// под неподвижным указателем (дети подгрузились или скрылись) пересчитывает
+/// горячий сектор колеса. Жест по ней не отменяется — только по
+/// [`model_sig`].
+#[must_use]
+pub(crate) fn view_sig<A>(radial: &crate::model::Radial<'_, A>, page: usize) -> u64 {
+    let mut h = model_sig(radial, page);
+    let mut mix = |v: u64| {
+        h = (h ^ v).wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for n in radial.nodes_slice() {
+        let d = n.data();
+        mix(u64::from(d.is_visible()) | u64::from(d.is_enabled()) << 1);
+        for c in n.children() {
+            let d = c.data();
+            mix(u64::from(d.is_visible()) | u64::from(d.is_enabled()) << 1);
+        }
+    }
+    h
+}

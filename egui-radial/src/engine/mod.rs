@@ -73,6 +73,13 @@ pub(crate) struct WheelMemory {
     roving: Option<TargetKey>,
     /// Указатель прошлого кадра: «двигался» — позиция сменилась.
     pub(crate) ptr: Option<Pos2>,
+    /// Подпись состава и видимости модели прошлого кадра (`gesture::view_sig`).
+    pub(crate) sig: u64,
+    /// Горячий выбран указателем (а не клавиатурой): при смене состава под
+    /// неподвижным указателем горячий пересчитывается по нему.
+    pub(crate) by_pointer: bool,
+    /// Повторить выбор под указателем в следующем кадре (состав сменился).
+    pub(crate) repick: bool,
 }
 
 /// Движок экземпляра панели. Живёт между кадрами (в `Memory` по `Id`
@@ -390,6 +397,7 @@ impl Engine {
             if let Some(id) = sector.filter(|&id| frame.resolve_key(TargetKey::Node(id)).is_some())
             {
                 mem.hot = Some(id);
+                mem.by_pointer = false;
             }
         }
         if let Some(p) = pointer {
@@ -410,22 +418,24 @@ impl Engine {
             );
             let kids = |s: usize| {
                 let item = frame.items.get(s)?;
-                let ItemKind::Node { index } = item.kind else {
-                    return None;
-                };
-                if !item.flags.has_children {
+                if !matches!(item.kind, ItemKind::Node { .. }) {
                     return None;
                 }
                 // Кадр движка — прошлый, а `radial` приложение могло уже
-                // изменить (узлов стало меньше): индекс не обязан существовать.
+                // изменить (узлов стало меньше, у узла появились или пропали
+                // дети): дети — по id из текущей модели, а не по флагам и
+                // индексу прошлого кадра.
                 let total = radial
-                    .nodes_slice()
-                    .get(index)?
+                    .find(item.id?)?
+                    .node()
                     .children()
                     .iter()
                     .filter(|c| c.data().is_visible())
                     .count()
                     .min(wheel::TILES_MAX);
+                if total == 0 {
+                    return None;
+                }
                 // У раскрытого сектора дети — те, что на странице сейчас
                 // (последняя страница короче первой); у нового горячего
                 // страница сбрасывается, и детей столько же, сколько на первой.
@@ -443,6 +453,7 @@ impl Engine {
             };
             let pick = wheel::wheel_pick(p - c, hot_slot, frame.items.len(), &kids, &d, gesture);
             mem.pick = pick;
+            mem.by_pointer = true;
             mem.hot = pick
                 .sector
                 .and_then(|s| frame.items.get(s))

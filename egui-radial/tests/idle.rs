@@ -3505,6 +3505,68 @@ fn wheel_rows() -> Vec<WRow> {
             |s| s.click(WC + w_u(w_axis(4)) * (W_R1 + 3.0)),
             |s| !s.world_clicked.get() && s.events.borrow().is_empty(),
         ),
+        // Дети подгрузились у сектора под неподвижным указателем: горячий
+        // пересчитывается (один кадр сверх), плитки открываются, затем покой.
+        wrow(
+            "popup_kids_load_under_still_pointer",
+            Popup,
+            A_KIDS3,
+            |s| {
+                s.kids5.set(0);
+                s.open.set(true);
+                s.to(w_sector(5));
+            },
+            |s| {
+                s.kids5.set(3);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.kids5.get() == 3,
+        ),
+        wrow(
+            "hud_kids_load_under_still_pointer",
+            Hud,
+            A_KIDS3,
+            |s| {
+                s.kids5.set(0);
+                s.to(w_sector(5));
+            },
+            |s| {
+                s.kids5.set(3);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.kids5.get() == 3,
+        ),
+        // Потеря и возврат фокуса окна в режиме «щелчком» (popup остаётся).
+        wrow(
+            "popup_focus_lost_click_mode",
+            Popup,
+            A_NONE,
+            |s| {
+                s.open.set(true);
+                s.to(w_sector(4));
+            },
+            |s| {
+                s.rig.set_focused(false);
+                let _ = s.frame(vec![]);
+                s.rig.set_focused(true);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.open.get(),
+        ),
+        // Закрыть и тут же открыть заново (команда приложения два кадра подряд).
+        wrow(
+            "popup_close_reopen_next_frame",
+            Popup,
+            A_WHEEL_OPEN,
+            |s| s.open.set(true),
+            |s| {
+                s.open.set(false);
+                let _ = s.frame(vec![]);
+                s.open.set(true);
+                let _ = s.frame(vec![]);
+            },
+            |s| s.open.get(),
+        ),
         WRow {
             name: "in_still_pointer_over_centre",
             mode: In,

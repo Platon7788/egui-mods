@@ -453,10 +453,12 @@ Known limits). More than 6 children are paged (a
 `Plates` mode (see Known limits).
 
 **Keyboard.** Arrows walk the arc (the direction follows the fan); an arrow
-pointing outward goes into the children of the opened cell, inward goes back.
-Inside a row the arrows follow the row and the radius (inward goes back to the
-parent cell); inside a column of plates they follow the column, and across it
-go back to the parent; there is no choice of a child by angle. Home / End are
+pointing outward goes into the children of the opened cell (from a cell an
+inward arrow does nothing). Inside a row the arrows follow the row and the
+radius (inward goes back to the parent cell); inside a column of plates they
+follow the column, the arrow toward the parent cell goes back to it and the
+arrow away from it steps along the column; on a focused stepper Left / Right
+change its value; there is no choice of a child by angle. Home / End are
 the ends.
 
 **Sizes.** The square is 304 pt at scale 1 (`FAN_BASE` = 303.96) and
@@ -489,10 +491,16 @@ over an empty position the step joins the centre with a straight wedge.
 not a command, not a popup's "click outside", and in a HUD the world does not
 get it (beyond the underlay's edge it does); `RadialOutput::pointer_over` is
 true over it. Hit testing of sectors and tiles is unchanged. The fill and the
-outline share the pixel-grid snapping of axis-aligned edges; the underlay
-grows from 0.55 with the opening spring and fades with it. A popup or HUD clamps
-the wheel so the underlay with its step stays inside the window or `Host` frame
-(at scale 1 the clamp square is 387 pt instead of the 364 pt view square).
+outline share the pixel-grid snapping of axis-aligned edges. While the wheel
+opens or closes the underlay follows the slowest sector (it is scaled by the
+smallest flight extent of the sector poses, spring overshoot included) and fades
+with the opening, so it never sticks out of the flying sectors by more than its
+margin. A popup or HUD clamps the wheel so the underlay with its step stays inside
+the window or `Host` frame (at scale 1 the clamp square is 387 pt instead of the
+364 pt view square). In `show` / `show_in` a wheel with `Tiles` is scaled down so
+that the underlay with its step (or, with `plate(false)`, the tiles) fits the
+placement square: scale 1 needs a 387 pt square, a smaller square gives a
+slightly smaller wheel than `square / 364` would.
 
 The setting is permanent, with no automatic switching: for a gesture the place
 of the children must not change in the middle of an interaction. Captions use
@@ -608,7 +616,9 @@ than the square centres the wheel on that axis).
 goes into the children and on to the next child, down goes back, Enter and
 Space pick, Esc leaves the children and then closes a popup (the arrows
 inside the children go +-1 around the tiles; there is no choice of a child by
-angle on the keyboard). Digits work only while the panel has the focus.
+angle on the keyboard). Home / End go to the first / last sector (inside the
+children - the first / last child); on a focused stepper sector left / right
+change its value. Digits work only while the panel has the focus.
 
 **The swipe gesture.** When the application opens the wheel by a *press* and
 the button is still down in the opening frame (`show_popup` with `open` rising
@@ -1312,7 +1322,7 @@ Details, the profile and the stress table are in section 14 of `docs/RADIAL-PERF
 | Engine frame `Engine::run`, `Wheel` 8 / 64 nodes: tiles, callouts (p50 / p99) | ≤ 0.3 ms | 4.0 / 6.1, 5.3 / 10.1 µs; 3.9 / 5.6, 5.4 / 10.7 µs |
 | Whole egui frame, `Wheel` (8 sectors, 10 children on one node): rest / hover / tiles / gesture running (p50) | ≤ 1 ms | 38 / 37 / 54 / 48 µs (callouts 39 / 39 / 51 / 46); p99 of the worst of 8 scenarios 86 µs |
 | Panel call, tiles: rest / hover / tiles / gesture (p50) | - | 29 / 28 / 39 / 33 µs |
-| Panel allocations per frame, 1 / 4 / 7 children | 0 per tile | 2 / 2 / 2 (was 20 / 26 / 32 before the caption fix) |
+| Panel allocations per frame, 1 / 4 / 7 children | 0 per tile | 3 / 3 / 3 (measured 09.11.2026, the same before the audit fixes; earlier recorded as 2 / 2 / 2; 20 / 26 / 32 before the caption fix) |
 | Frames requested after any `Wheel` trigger (50-row idle table, popup / HUD / `show_in`, animation on and off) | 0 | 0 |
 | Live memory, stress with 9 panels incl. a `Wheel` popup, 10⁶ frames (release) | bounded | ok, 170 s; gesture running in 7.0 % of frames, a release pick in 0.06 %; re-run after the review and acceptance fixes (both seeds, 10⁶ frames each): ok, 314.8 s in parallel, after fixing a NaN mesh from a vanishingly small arc |
 
@@ -1332,7 +1342,10 @@ the tab's canvas, the gesture and the click mode), two HUDs over a radar (U8), a
 dock panel with all size classes (U7), and panels in a host tab with movable
 pinned positions. The demo requests no frames of its own
 (the frame counter stands still while idle). Environment variables for
-reproducible screenshots:
+reproducible screenshots: the table lists the main ones; the full list (also
+the fan and wheel showcase, capacities, children counts, focus-loss policy,
+underlay, trace and measurement output) is the header of
+`examples/demo/main.rs`.
 
 | Variable | Meaning |
 |----------|---------|
@@ -1354,13 +1367,13 @@ reproducible screenshots:
 | `RADIAL_DEMO_SLOTS=1`, `RADIAL_DEMO_PAN=1`, `RADIAL_DEMO_LENS=0`, `RADIAL_DEMO_PARALLAX=0` | honeycomb tabs: free slots / field drag on, lens / parallax off |
 | `RADIAL_DEMO_HEX_CAPACITY=<1..12>`, `RADIAL_DEMO_FIELD_CAPACITY=<1..37>`, `RADIAL_DEMO_HEX_PAN=x,y` | honeycomb capacity, initial field offset (pt at 480) |
 | `RADIAL_DEMO_HEX_OPEN`, `RADIAL_DEMO_HEX_SELECT`, `RADIAL_DEMO_FIELD_OPEN`, `RADIAL_DEMO_FIELD_SELECT` | open / select a node in `HexOrbit` / `HexField` |
-| `RADIAL_DEMO_HUD_HEX=1`, `RADIAL_DEMO_DOCK_VIEW=hexorbit\|hexfield` | the autobattle HUD / the dock panel as honeycomb |
-| `RADIAL_DEMO_TAB=fan`, `RADIAL_DEMO_CORNER=tl\|tr\|bl\|br\|auto`, `RADIAL_DEMO_FAN_KIDS=row\|plates` | fan tab, its corner, children mode |
+| `RADIAL_DEMO_HUD_HEX=1`, `RADIAL_DEMO_DOCK_VIEW=hexorbit\|hexfield\|fan\|wheel` | the autobattle HUD as honeycomb / the view of the dock panel |
+| `RADIAL_DEMO_TAB=fan`, `RADIAL_DEMO_CORNER=tl\|tr\|bl\|br\|auto`, `RADIAL_DEMO_FAN_KIDS=row\|plates\|auto` | fan tab, its corner, children mode |
 | `RADIAL_DEMO_FAN_MANY`, `RADIAL_DEMO_FAN_HUD`, `RADIAL_DEMO_FAN_PIN`, `RADIAL_DEMO_FAN_MOVE`, `RADIAL_DEMO_FAN_AT` | many children / the fan as the autobattle HUD / pinning / hub drag / hub position |
 | `RADIAL_DEMO_POPUP_FAN`, `RADIAL_DEMO_POPUP_AT` | the popup palette as a fan, and its point |
 | `RADIAL_DEMO_TAB=wheel`, `RADIAL_DEMO_WHEEL=tiles\|callouts`, `RADIAL_DEMO_WHEEL_AT=x,y`, `RADIAL_DEMO_WHEEL_MANY=1`, `RADIAL_DEMO_WHEEL_HUD=1` | wheel tab, children style, open at once at a window point, 7 children on the profiler node, a HUD wheel over the radar of the `hud` tab |
 | `RADIAL_DEMO_PPP=<0.5..4>` | fractional pixels-per-point (e.g. `1.25`, `1.5`) to check 1 px outlines and fan-underlay seams |
-| `RADIAL_DEMO_PERF=fanhover\|fansoak\|fanhud`, `RADIAL_DEMO_PERF_NOPANEL` | fan measurement scenarios; the second variable runs them without the panel (baseline) |
+| `RADIAL_DEMO_PERF=idle\|hud\|hover\|anim\|filter\|soak\|hexhover\|hexpan\|hexsoak\|fanhover\|fansoak\|fanhud\|wheelhover\|wheelsoak\|wheelhud`, `RADIAL_DEMO_PERF_NOPANEL` | measurement scenarios (`scripts/radial-acceptance/perf.ps1`); the second variable runs them without the panel (baseline) |
 
 The README snippets are compile-checked as doc-tests of the crate
 (`cargo test -p egui-radial --all-features --doc`).
