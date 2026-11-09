@@ -109,6 +109,19 @@ pub(crate) enum ViewKind {
     Wheel,
 }
 
+impl ViewKind {
+    /// Имя публичного билдера вида (сообщения об ошибках приложения).
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Orbit => "Orbit",
+            Self::HexOrbit => "HexOrbit",
+            Self::HexField => "HexField",
+            Self::Fan(_) => "Fan",
+            Self::Wheel => "Wheel",
+        }
+    }
+}
+
 /// Возможности вида, нужные общему кадру панели.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ViewOpts {

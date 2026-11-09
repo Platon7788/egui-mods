@@ -159,7 +159,9 @@ pub(crate) fn begin_on_press(
 pub(crate) fn step(g: &mut Gesture, ctx: &Context, layer: LayerId) -> GestureStep {
     let (down, focused, hover, latest) = ctx.input(|i| {
         (
-            i.pointer.button_down(g.button) || i.pointer.any_down(),
+            // Только своя кнопка: зажатая вторая не держит жест (отпускание
+            // кнопки жеста — выбор, даже если другая ещё зажата).
+            i.pointer.button_down(g.button),
             i.focused,
             i.pointer.hover_pos(),
             i.pointer.latest_pos(),

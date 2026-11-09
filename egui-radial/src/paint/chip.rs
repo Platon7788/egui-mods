@@ -116,6 +116,8 @@ const METER_H: f32 = 4.0;
 const PCT_WIDEST: &str = "100 %";
 /// Сторона отметки переключателя, pt.
 const CHECK: f32 = 12.0;
+/// Скругление отметки переключателя строки, pt (кроме веера и колеса).
+const CHECK_R: f32 = 3.0;
 /// Ползунок прокрутки поверх строк у правого края подложки: толщина и отступ
 /// от края, pt; непрозрачность тона `fg_dim` в покое и под указателем.
 const SCROLL_W: f32 = 3.0;
@@ -140,7 +142,6 @@ fn needs_icon_col<A>(d: &NodeData<'_, A>) -> bool {
 /// `line`, фон `bg`), внутри плоские строки без рамок и разделителей
 /// (видимые; проявляются ступенькой без вылета). При переполнении —
 /// затухание у края со скрытыми строками и тонкий ползунок у правого края.
-#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
 pub(super) fn paint_list<A>(
     ctx: &egui::Context,
     sc: &Scene<'_, '_, '_, '_, A>,
@@ -159,9 +160,13 @@ pub(super) fn paint_list<A>(
     if a <= 0.0 {
         return;
     }
+    // Веер и колесо — только прямые: подложка, строки, отметки и шкалы без
+    // скруглений.
+    let straight = super::straight(sc.inp.view);
+    let rad = |r: f32| if straight { 0.0 } else { r };
     lp.rect(
         l.card,
-        LIST_RADIUS,
+        rad(LIST_RADIUS),
         mul(st.bg, st.fill_opacity * a),
         Stroke::new(1.0, mul(st.line, a)),
         StrokeKind::Inside,
@@ -248,7 +253,7 @@ pub(super) fn paint_list<A>(
         let thumb = Rect::from_min_max(egui::pos2(x1 - SCROLL_W, y0), egui::pos2(x1, y0 + len));
         let hot = ptr.is_some_and(|q| l.card.contains(q));
         let alpha = if hot { SCROLL_ALPHA_HOT } else { SCROLL_ALPHA };
-        lp.rect_filled(thumb, SCROLL_W * 0.5, mul(st.fg_dim, alpha * a));
+        lp.rect_filled(thumb, rad(SCROLL_W * 0.5), mul(st.fg_dim, alpha * a));
     }
 }
 
@@ -315,10 +320,9 @@ fn list_row<A>(
     let a = row.p * if f.dimmed { DIM } else { 1.0 };
     let hot = cs.hot && f.enabled;
     let focused = cs.focused;
-    let shape = Shape::Pill {
-        rect,
-        r: LIST_ROW_R,
-    };
+    let straight = super::straight(sc.inp.view);
+    let row_r = if straight { 0.0 } else { LIST_ROW_R };
+    let shape = Shape::Pill { rect, r: row_r };
     let fill = if hot {
         Some(st.node_bg_hover)
     } else if focused || f.selected {
@@ -327,7 +331,7 @@ fn list_row<A>(
         None
     };
     if let Some(c) = fill {
-        painter.rect_filled(rect, LIST_ROW_R, mul(c, st.fill_opacity * a));
+        painter.rect_filled(rect, row_r, mul(c, st.fill_opacity * a));
     }
     if let Some(h) = cs.hold
         && h > 0.0
@@ -337,7 +341,7 @@ fn list_row<A>(
         let clip = Rect::from_min_size(rect.min, egui::vec2(w, rect.height()));
         painter
             .with_clip_rect(clip.intersect(painter.clip_rect()))
-            .rect_filled(rect, LIST_ROW_R, mul(st.fg, HOLD_TONE * a));
+            .rect_filled(rect, row_r, mul(st.fg, HOLD_TONE * a));
     }
     if focused {
         focus_outline(painter, shape, mul(st.focus_ring, a));
@@ -359,7 +363,10 @@ fn list_row<A>(
     let inf = f32::INFINITY;
     let right_c = Align2::RIGHT_CENTER;
     match kind {
-        Some(&NodeKind::Toggle { on }) => check_box(painter, col_c, on, st, a, f.enabled),
+        Some(&NodeKind::Toggle { on }) => {
+            let r = if straight { 0.0 } else { CHECK_R };
+            check_box(painter, col_c, (on, r), st, a, f.enabled);
+        }
         Some(&NodeKind::Stepper { value, step, .. }) => {
             // «−» в колонке значка (левая половина строки), «+» у правого
             // края; половина под указателем светлее.
@@ -403,7 +410,16 @@ fn list_row<A>(
     }
     if let Some(b) = data.and_then(|d| d.badge()) {
         let bump = live::bump_scale(cs.live.bump, super::BUMP_AMP);
-        let r = badge_inline(tc, painter, egui::pos2(right, cy), b, st, bump, a);
+        let r = if straight {
+            // Бейдж веера и колеса — прямоугольник (точка — квадрат).
+            let size = super::fan::badge_size(tc, painter, b, 1.0);
+            let slot = Align2::RIGHT_CENTER.anchor_size(egui::pos2(right, cy), size);
+            let shown = Rect::from_center_size(slot.center(), size * bump);
+            super::fan::rect_badge(tc, painter, st, shown, b, 1.0, a);
+            slot
+        } else {
+            badge_inline(tc, painter, egui::pos2(right, cy), b, st, bump, a)
+        };
         right = r.left() - ROW_GAP_X;
     }
     if let Some(v) = ring {
@@ -427,7 +443,7 @@ fn list_row<A>(
                 egui::pos2(x0, cy - METER_H * 0.5),
                 egui::pos2(right, cy + METER_H * 0.5),
             );
-            let r = METER_H * 0.5;
+            let r = if straight { 0.0 } else { METER_H * 0.5 };
             painter.rect_filled(track, r, mul(st.line, a));
             let mut done = track;
             done.max.x = x0 + METER_W * v.clamp(0.0, 1.0);
@@ -463,12 +479,20 @@ fn list_row<A>(
 }
 
 /// Отметка переключателя в колонке значка: включён — квадратик цветом
-/// акцента с галочкой, выключен — пустой квадратик тоном `fg_dim`.
-fn check_box(painter: &Painter, c: Pos2, on: bool, st: &RadialStyle, a: f32, enabled: bool) {
+/// акцента с галочкой, выключен — пустой квадратик тоном `fg_dim`;
+/// скругление `rad` (у веера и колеса — 0).
+fn check_box(
+    painter: &Painter,
+    c: Pos2,
+    (on, rad): (bool, f32),
+    st: &RadialStyle,
+    a: f32,
+    enabled: bool,
+) {
     let r = Rect::from_center_size(c, Vec2::splat(CHECK));
     let a = if enabled { a } else { a * 0.5 };
     if on {
-        painter.rect_filled(r, 3.0, mul(st.accent, a));
+        painter.rect_filled(r, rad, mul(st.accent, a));
         let s = Stroke::new(1.5, mul(super::ink(st.accent), a));
         let (p0, p1, p2) = (
             c + egui::vec2(-3.2, 0.1),
@@ -479,7 +503,7 @@ fn check_box(painter: &Painter, c: Pos2, on: bool, st: &RadialStyle, a: f32, ena
         painter.line_segment([p1, p2], s);
     } else {
         let s = Stroke::new(1.0, mul(st.fg_dim, a));
-        painter.rect_stroke(r, 3.0, s, StrokeKind::Inside);
+        painter.rect_stroke(r, rad, s, StrokeKind::Inside);
     }
 }
 
@@ -812,7 +836,6 @@ fn chamfer_place(rect: Rect, cut: Vec2, u: f32, parts: &Parts, size_pt: f32) -> 
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
 /// Части содержимого ребёнка `d` при масштабе панели `k` и позы `scale`
 /// (кегль `size_pt`, высота чипа `h`).
 fn chamfer_parts<A>(
@@ -909,6 +932,8 @@ struct BodyInk {
     focus: Option<Color32>,
     /// Прогресс (или удержание): доля, дорожка и заполнение.
     progress: Option<(f32, Color32, Color32)>,
+    /// Концы прогресса скруглены (соты); у веера и колеса — прямые.
+    round_caps: bool,
 }
 
 /// Тело скошенного чипа одним мешем пула (B4: без выделений): заливка и
@@ -949,7 +974,8 @@ fn chamfer_body(painter: &Painter, arcs: &RefCell<ArcMeshes>, rect: Rect, cut: V
         }
     }
     if let Some((v, track, fill)) = ink.progress {
-        chamfer_progress(path, mesh, feather, (rect, cut), v, track, fill);
+        let colors = (track, fill);
+        chamfer_progress(path, mesh, feather, (rect, cut), v, colors, ink.round_caps);
     }
     super::hex::flush_mesh(painter, meshes, i);
 }
@@ -957,15 +983,16 @@ fn chamfer_body(painter: &Painter, arcs: &RefCell<ArcMeshes>, rect: Rect, cut: V
 /// Прогресс `v` по периметру скошенной пилюли (общий контур выпуклого
 /// многоугольника `geom::arc_points`): дорожка — замкнутый контур, заполнение
 /// — от середины верхней стороны по часовой, концы скруглены (у непрозрачного
-/// цвета); 100 % — замкнутый контур без шва.
+/// цвета и `round`; у веера и колеса — прямые, без кругов); 100 % —
+/// замкнутый контур без шва.
 fn chamfer_progress(
     path: &mut Path,
     mesh: &mut Mesh,
     feather: f32,
     (rect, cut): (Rect, Vec2),
     v: f32,
-    track: Color32,
-    fill: Color32,
+    (track, fill): (Color32, Color32),
+    round: bool,
 ) {
     use super::hex::{PROGRESS_INSET, PROGRESS_W};
     let (rp, cp) = geom::chamfer_inset(rect, cut, PROGRESS_INSET);
@@ -1009,7 +1036,7 @@ fn chamfer_progress(
     path.clear();
     path.add_open_points(&buf[..k]);
     path.stroke_open(feather, &stroke(fill), mesh);
-    if fill.a() == 255 {
+    if round && fill.a() == 255 {
         for p in [buf[0], buf[k - 1]] {
             path.clear();
             path.add_circle(p, 0.5 * PROGRESS_W);
@@ -1080,6 +1107,7 @@ fn chamfer_chip<A>(
             border: mul(ink.border, a),
             focus: ink.focus.map(|c| mul(c, bg_a)),
             progress,
+            round_caps: !super::straight(sc.inp.view),
         },
     );
     let size_pt = (chip_font(sc.k) * pose.scale * 2.0).round() * 0.5;
@@ -1453,5 +1481,39 @@ fn kid_quad<A>(
         if let Some((r, _)) = kid_badge_box(p, cs.hub, ic, ich, label, size, k) {
             super::fan::rect_badge(tc, sc.painter, st, r, b, k, a);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Вершин меша прогресса скошенного чипа (доля 0,4, без дорожки).
+    fn progress_vertices(round: bool, fill: Color32) -> usize {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(80.0, 26.0));
+        let cut = Vec2::splat(7.8);
+        let (mut path, mut mesh) = (Path::default(), Mesh::default());
+        let colors = (Color32::TRANSPARENT, fill);
+        chamfer_progress(&mut path, &mut mesh, 1.0, (rect, cut), 0.4, colors, round);
+        mesh.vertices.len()
+    }
+
+    /// Концы прогресса: у сот (`round`) непрозрачное заполнение получает
+    /// круглые концы, у веера и колеса — нет (полоса та же, что у
+    /// полупрозрачного заполнения без концов): только прямые линии.
+    #[test]
+    fn chamfer_progress_caps_square_for_straight_views() {
+        let opaque = Color32::from_rgb(200, 10, 10);
+        let translucent = opaque.gamma_multiply(0.5);
+        assert!(progress_vertices(false, opaque) > 0, "полоса нарисована");
+        assert_eq!(
+            progress_vertices(false, opaque),
+            progress_vertices(false, translucent),
+            "веер и колесо: без кругов на концах"
+        );
+        assert!(
+            progress_vertices(true, opaque) > progress_vertices(true, translucent),
+            "соты: концы скруглены"
+        );
     }
 }

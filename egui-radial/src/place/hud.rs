@@ -58,6 +58,12 @@ pub(super) struct HudMemory {
     pub(super) orient: Option<Quadrant>,
     /// Мест в прошлом кадре (подложка призраков веера).
     cells: usize,
+    /// Призраки по ориентации ([`Quadrant::index`]) на время тяги: форма
+    /// считается один раз (огибающая сот собирала бы клетки в `Vec` каждый
+    /// кадр тяги), сбрасывается с концом тяги и при смене ключа.
+    ghosts: [Option<Ghost>; 4],
+    /// Ключ кэша призраков: диаметр, свёрнута, число мест.
+    ghost_key: Option<(f32, bool, usize)>,
 }
 
 impl HudMemory {
@@ -356,24 +362,39 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         ..Place::layer(core, square, host, PanelRole::Toolbar, focus)
     };
     let mut ui = layer::layer_ui(ctx, layer, host);
+    let mut magnet: Option<(Ghost, Pos2)> = None;
     if drag.active
         && let Pinning::Snap {
             margin, anchors, ..
         } = pinning
     {
         // Призраки — под панелью, только во время тяги; форма — от раскладки
-        // вида (A9), у веера — в ориентации своего якоря (R-F6).
-        let mut ghosts: [Option<Ghost>; 4] = [None; 4];
+        // вида (A9), у веера — в ориентации своего якоря (R-F6). Кэш — в
+        // памяти HUD на время тяги. Призрак магнита — над панелью: под
+        // раскрытым веером или колесом его не было видно.
+        let cells = hm.cells;
+        let key = (d, collapsed, cells);
+        if hm.ghost_key != Some(key) {
+            hm.ghosts = [None; 4];
+            hm.ghost_key = Some(key);
+        }
         for &a in anchors.list() {
             let (p, q) = occ.anchor(a, margin, hm.orient);
-            let ghost = *ghosts[q.index()].get_or_insert_with(|| {
-                let probe = super::probe_params(&scaled, d, vs.k, q, collapsed, hm.cells);
+            let ghost = *hm.ghosts[q.index()].get_or_insert_with(|| {
+                let probe = super::probe_params(&scaled, d, vs.k, q, collapsed, cells);
                 Ghost::new(kind, &probe, collapsed)
             });
-            ghost.paint(ui.painter(), occ.center(p, q), drag.magnet == Some(a));
+            if drag.magnet == Some(a) {
+                magnet = Some((ghost, occ.center(p, q)));
+            } else {
+                ghost.paint(ui.painter(), occ.center(p, q), false);
+            }
         }
     }
     let (mut out, extra) = panel(core, v.opts(), &mut ui, instance, &place, radial, state);
+    if let Some((ghost, c)) = magnet {
+        ghost.paint(ui.painter(), c, true);
+    }
     drop(ui);
     hm.cells = extra.cells;
 
@@ -433,10 +454,6 @@ fn hub_footprint(kind: ViewKind, style: &RadialStyle, d: f32) -> f32 {
 /// состояние пишется сразу. Захват — относительно точки (у веера — хаба):
 /// при смене ориентации хаб остаётся под указателем, центр квадрата
 /// пересчитывается от него (R-F5).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "вход тяги — плоские данные кадра"
-)]
 fn drag(
     movable: bool,
     ctx: &Context,
@@ -602,21 +619,31 @@ impl Ghost {
             },
             other => Outline::Circle(other.bounds().size().max_elem() * 0.5),
         };
-        let outer = (!collapsed).then(|| {
-            if fan {
-                // Веер — контур его подложки (огранённый, прямые рёбра).
-                let mut b = arrange::Backdrop::default();
-                arr.backdrop(p, &mut b);
-                return b.outline.map_or(Outline::Circle(0.0), Outline::Poly);
-            }
+        let outer = if collapsed {
+            None
+        } else if fan {
+            // Веер — контур его подложки (огранённый, прямые рёбра).
+            let mut b = arrange::Backdrop::default();
+            arr.backdrop(p, &mut b);
+            b.outline.map(Outline::Poly)
+        } else if kind == ViewKind::Wheel {
+            // Колесо — внешний восьмиугольник секторов (апофема `R1·k`):
+            // только прямые рёбра, как у самого колеса.
+            let wd = arrange::wheel::WheelDims::new(p.scale);
+            let oct = crate::geom::octagon(Pos2::ZERO, wd.r1, 22.5);
+            Plate::new(oct.points()).map(Outline::Poly)
+        } else {
             // Места с позициями (соты) — огибающая «гранью вверх» около всех
             // нарисованных клеток; кольцо — внешний круг мест.
             let mut cells = Vec::new();
             if arr.positions(p) > 0 {
                 arr.placeholders(&[], usize::MAX, p, &mut cells);
             }
-            envelope(&cells).unwrap_or(Outline::Circle(style.ring_radius + style.node_size * 0.5))
-        });
+            Some(
+                envelope(&cells)
+                    .unwrap_or(Outline::Circle(style.ring_radius + style.node_size * 0.5)),
+            )
+        };
         let line = if fan {
             style.line.lerp_to_gamma(style.fg_dim, FAN_GHOST_MIX)
         } else {

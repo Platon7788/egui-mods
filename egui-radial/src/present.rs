@@ -55,6 +55,9 @@ pub(crate) const MAX_EXITS: usize = 64;
 const FIELD_STAGGER_K: f32 = 14.0 / 40.0;
 /// Колесо — восемь секторов, ступенька короче (макет v3: 22 мс против 40, спека §5.2).
 const WHEEL_STAGGER_K: f32 = 22.0 / 40.0;
+/// Колесо — длительность сектора: 0,45 с при 0,55 с у узлов (макет v3, спека
+/// §5.2, `WHEEL_SECS_K`).
+const WHEEL_SECS_K: f32 = 0.45 / 0.55;
 /// Начальный масштаб вылетающего узла / чипа.
 pub(crate) const NODE_SCALE0: f32 = 0.2;
 pub(crate) const CHIP_SCALE0: f32 = 0.4;
@@ -185,9 +188,17 @@ pub(crate) fn timing(
             ViewKind::Wheel => WHEEL_STAGGER_K,
             _ => 1.0,
         };
-    let node_span = a + stagger * 0.001 * n.saturating_sub(1) as f32;
+    // Колесо: сектор короче узла (`WHEEL_SECS_K`), кольца нет — раскрытие
+    // не ждёт его 0,9 с.
+    let wheel = inp.view == ViewKind::Wheel;
+    let node_a = if wheel { a * WHEEL_SECS_K } else { a };
+    let node_span = node_a + stagger * 0.001 * n.saturating_sub(1) as f32;
     let ring_secs = a * RING_K;
-    let total = node_span.max(ring_secs);
+    let total = if wheel {
+        node_span
+    } else {
+        node_span.max(ring_secs)
+    };
     let target = inp.expand.unwrap_or(!frame.collapsed);
     // Цель сменила команда указателя этого прохода — шаг этого же прохода
     // уже в новую сторону (`anim::Flip`); без анимации — сразу цель.
@@ -250,9 +261,9 @@ pub(crate) fn timing(
         expand,
         ring: easing::cubic_out((tt / ring_secs).clamp(0.0, 1.0)),
         nodes: (tt / node_span).clamp(0.0, 1.0),
-        per: a / node_span,
+        per: node_a / node_span,
         page,
-        spring: anim::spring_strength(a),
+        spring: anim::spring_strength(node_a),
         chips,
         chip_per: chip_secs / open_span,
         chip_spring: anim::spring_strength(chip_secs),
@@ -589,7 +600,6 @@ impl ChipFx {
     /// вернувшиеся ключи получают её здесь), `from` — центр вылета, `list`
     /// — чипы — строки списка `Tiny`. Уходящие с их позами — в `exits`
     /// (старые первыми: новые рисуются выше).
-    #[expect(clippy::too_many_arguments, reason = "плоские данные кадра")]
     pub(crate) fn update(
         &mut self,
         t: &Timing,
@@ -735,7 +745,6 @@ pub(crate) struct Seen {
 impl Seen {
     /// Начать снимок прохода `pass` (буферы переиспользуются): `backdrop` —
     /// части показанной подложки вида, `kid_plate` — части ленты ряда детей.
-    #[expect(clippy::too_many_arguments, reason = "плоские данные снимка")]
     pub(crate) fn begin(
         &mut self,
         pass: u64,

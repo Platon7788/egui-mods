@@ -103,6 +103,14 @@ fn disabled_bg(st: &RadialStyle, c: Color32, on: bool, view: ViewKind) -> (Color
         (false, _) => (c, NODE_DISABLED_BG),
     }
 }
+
+/// Вид рисуется только прямыми линиями (веер и колесо): ни кругов, ни дуг,
+/// ни скруглённых прямоугольников — и у общих частей (список `Tiny`,
+/// скошенные чипы), которые у остальных видов скруглены.
+pub(super) const fn straight(view: ViewKind) -> bool {
+    matches!(view, ViewKind::Fan(_) | ViewKind::Wheel)
+}
+
 /// Трек — тонкое кольцо снаружи кольца узлов, pt при 480.
 const TRACK_GAP: f32 = 18.0;
 /// Подложка выступает за узлы на столько, pt при 480.

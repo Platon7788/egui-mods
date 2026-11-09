@@ -395,7 +395,6 @@ fn label_of<'d, A>(item: &Item, data: Option<&'d NodeData<'_, A>>) -> &'d str {
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "кадр рисования — плоские данные")]
 /// Ячейки: тела одним мешем (заливка, контур или фокус 1 px внутри,
 /// прогресс по периметру), затем лица — значок, подпись, бейдж.
 fn paint_cells<A>(
@@ -692,7 +691,6 @@ pub(super) fn paint_leader<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine) {
 /// Хаб-восьмиугольник: заливка, контур (фокус) 1 px внутри, «+», повёрнутый
 /// в «×» раскрытием; свёрнутый со значком `Hub` — значок; прогресс по
 /// периметру и бейдж `Hub`.
-#[expect(clippy::too_many_arguments, reason = "кадр рисования — плоские данные")]
 fn paint_hub<A>(
     ctx: &egui::Context,
     sc: &Scene<'_, '_, '_, '_, A>,

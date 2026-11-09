@@ -159,3 +159,42 @@ fn hold_duration_ignores_speed() {
         rig.frame(ev::release(fire, M), &mut f);
     }
 }
+
+/// Колесо (спека §5.2): сектора — 0,45 с вместо 0,55 с у узлов, ступенька
+/// 22 мс; кольца у колеса нет, и раскрытие не ждёт его 0,9 с. Восемь
+/// секторов: `0,45 + 7·0,022 ≈ 0,604` с — около 36 кадров по 1/60 с.
+#[test]
+fn wheel_expand_takes_sector_time() {
+    use egui_radial::Wheel;
+    let rig = Rig::new([600.0, 600.0]).dt(DT).warmed_up();
+    let mut st = RadialState::default();
+    st.collapsed = true;
+    let state = RefCell::new(st);
+    let r = {
+        let mut r = Radial::new();
+        for i in 0..8u32 {
+            r.push(Node::new(format!("С{i}"), i));
+        }
+        r
+    };
+    let mut f = |ui: &mut Ui| {
+        let _ = Wheel::new("w")
+            .style(RadialStyle::from_visuals(&Visuals::dark()))
+            .size(Size::Fixed(480.0))
+            .show_in(ui, square(), &r, &mut state.borrow_mut());
+    };
+    let out = rig.settle(2, &mut f);
+    assert_eq!(out.repaint_delay(), Duration::MAX, "свёрнутое в покое");
+    rig.frame(ev::click(C, M), &mut f);
+    assert!(!state.borrow().collapsed, "раскрыто");
+    let mut busy = 0;
+    while rig.frame(vec![], &mut f).repaint_delay() != Duration::MAX {
+        busy += 1;
+        assert!(busy < 2000, "анимация не кончается");
+    }
+    let want = (0.45 + 7.0 * 0.022) * 60.0;
+    assert!(
+        (busy as f32 - want).abs() <= 4.0,
+        "раскрытие колеса: {busy} кадров, ждали ≈ {want:.0}"
+    );
+}

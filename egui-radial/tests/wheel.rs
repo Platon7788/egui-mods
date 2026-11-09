@@ -1551,3 +1551,171 @@ fn gesture_on_second_kids_page_targets_by_page_count() {
     let evs = s.take();
     assert_eq!(actions(&evs), [506], "{evs:?}");
 }
+
+/// Кадр без кругов, кривых и скруглённых прямоугольников (только прямые;
+/// круглые концы прогресса в меше ловит модульный тест `paint::chip`).
+fn assert_straight(out: &FrameOutput, case: &str) {
+    for s in out.flat() {
+        match s {
+            Shape::Circle(_)
+            | Shape::Ellipse(_)
+            | Shape::QuadraticBezier(_)
+            | Shape::CubicBezier(_) => panic!("{case}: кривая или круг: {s:?}"),
+            Shape::Rect(r) => assert_eq!(
+                r.corner_radius,
+                egui::CornerRadius::ZERO,
+                "{case}: скруглённый прямоугольник {r:?}"
+            ),
+            _ => {}
+        }
+    }
+}
+
+/// Колесо только прямыми: плитки и выноски детей с прогрессом, бейджами,
+/// переключателем и шагом, сектор с прогрессом; в `Tiny` — список строк.
+#[test]
+fn wheel_draws_no_circles_or_arcs() {
+    let model = || {
+        let mut r = Radial::new();
+        for i in 0..6u32 {
+            let mut node = Node::new(format!("Узел {i}"), i).id(("w", i));
+            if i == 1 {
+                node = node.progress(0.3).badge(Badge::Dot);
+            }
+            if i == 2 {
+                node = node
+                    .child(
+                        Child::new("Загрузка", 20)
+                            .progress(0.6)
+                            .badge(Badge::Count(5))
+                            .id(("k", 0u32)),
+                    )
+                    .child(Child::toggle("Флажок", true).id(("k", 1u32)))
+                    .child(Child::stepper("Шаг", 2.0, 0.0..=10.0, 1.0).id(("k", 2u32)))
+                    .child(
+                        Child::gauge("Доля", 0.4)
+                            .badge(Badge::Warning)
+                            .id(("k", 3u32)),
+                    )
+                    .child(Child::new("Точка", 24).badge(Badge::Dot).id(("k", 4u32)));
+            }
+            r.push(node);
+        }
+        r
+    };
+    for children in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
+        // 480 — полный вид; 145 (`k ≈ 0,4`) — `Tiny`, дети списком.
+        for side in [480.0, 145.0] {
+            let rig = Rig::new(SCREEN).warmed_up();
+            let state = RefCell::new(RadialState::default());
+            let r = model();
+            let rect = Rect::from_center_size(C, Vec2::splat(side));
+            let draw = |ui: &mut Ui| {
+                Wheel::new("w")
+                    .style(style())
+                    .children(children)
+                    .animate(false)
+                    .show_in(ui, rect, &r, &mut state.borrow_mut());
+            };
+            rig.frame(vec![], draw);
+            let k = (side / 364.0).min(1.0);
+            let s2 = C + u(axis(2)) * (0.5 * (R0 + R1) * k);
+            let mut last = None;
+            for p in [C + vec2(0.0, 30.0), s2, s2] {
+                let out = rig.frame(vec![Event::PointerMoved(p)], draw);
+                let case = format!("{children:?} {side} {p:?}");
+                assert_straight(&out, &case);
+                last = Some(out);
+            }
+            let out = last.expect("кадр");
+            if side < 200.0 {
+                // `Tiny`: дети горячего сектора — списком.
+                assert!(out.has_text("Загрузка"), "{children:?}: {:?}", out.texts());
+            }
+        }
+    }
+}
+
+/// Отпускание кнопки жеста при зажатой второй кнопке — выбор: жест ждёт
+/// только свою кнопку (`any_down` держал его до отпускания обеих).
+#[test]
+fn gesture_releases_on_own_button_while_other_held() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    s.swipe(C, sector_at(C, 4), 3);
+    let p = sector_at(C, 4);
+    // Посреди жеста зажата и левая кнопка.
+    s.frame(button(p, PointerButton::Primary, true));
+    s.mv(p);
+    s.take();
+    s.frame(button(p, RIGHT, false));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(
+        actions(&evs),
+        [4],
+        "выбор при отпускании своей кнопки: {evs:?}"
+    );
+    s.frame(button(p, PointerButton::Primary, false));
+    s.frame(vec![]);
+    assert!(
+        actions(&s.take()).is_empty(),
+        "второй кнопкой — не второй выбор"
+    );
+}
+
+/// AccessKit у колеса (R-W6): раскрытие — горячий сектор, а не
+/// `RadialState::open`. `Expand` на секторе с детьми делает его горячим (дети
+/// в дереве), `Collapse` снимает горячий (детей нет); `RadialState::open` не
+/// меняется.
+#[test]
+fn wheel_accesskit_expand_collapse_sets_hot_sector() {
+    use egui::accesskit::{self, Action, NodeId};
+    let rig = Rig::new(SCREEN).with_accesskit().warmed_up();
+    let state = RefCell::new(RadialState::default());
+    let r = model(None);
+    let draw = |ui: &mut Ui| {
+        let rect = Rect::from_center_size(C, Vec2::splat(480.0));
+        Wheel::new("w").style(style()).animate(false).show_in(
+            ui,
+            rect,
+            &r,
+            &mut state.borrow_mut(),
+        );
+    };
+    let node = |out: &FrameOutput, label: &str| -> Option<(NodeId, accesskit::Node)> {
+        let update = out.accesskit_update().expect("AccessKit включён");
+        update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .cloned()
+    };
+    let ak = |target: NodeId, action: Action| {
+        Event::AccessKitActionRequest(accesskit::ActionRequest {
+            action,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: target,
+            data: None,
+        })
+    };
+    rig.frame(vec![Event::PointerMoved(AWAY)], draw);
+    let out = rig.frame(vec![], draw);
+    let (id, n) = node(&out, "Узел 2").expect("сектор 2");
+    assert!(n.supports_action(Action::Expand), "Expand объявлен");
+    assert!(node(&out, "Дитя 0").is_none(), "дети закрыты");
+    rig.frame(vec![ak(id, Action::Expand)], draw);
+    rig.frame(vec![], draw);
+    let out = rig.frame(vec![], draw);
+    assert!(
+        node(&out, "Дитя 0").is_some(),
+        "Expand: дети горячего сектора"
+    );
+    let (id, n) = node(&out, "Узел 2").expect("сектор 2");
+    assert!(n.supports_action(Action::Collapse), "Collapse объявлен");
+    assert_eq!(state.borrow().open, None, "не `RadialState::open`");
+    rig.frame(vec![ak(id, Action::Collapse)], draw);
+    rig.frame(vec![], draw);
+    let out = rig.frame(vec![], draw);
+    assert!(node(&out, "Дитя 0").is_none(), "Collapse: горячего нет");
+}

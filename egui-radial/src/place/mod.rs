@@ -507,6 +507,42 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
             )
     }
 
+    /// `Expand`/`Collapse` AccessKit у колеса (R-W6): раскрытое — горячий
+    /// сектор, а не `RadialState::open`, поэтому команды запросов с
+    /// индекса `from` исполняются здесь: `Expand` сектора с детьми делает
+    /// его горячим, `Collapse` снимает горячий (дети — кадром ниже).
+    fn wheel_expand(&self, inst: &mut Instance, cmds: &mut Vec<Command>, from: usize) {
+        let frame = inst.engine.frame();
+        let mut changed = false;
+        let mut i = from;
+        while i < cmds.len() {
+            match cmds[i] {
+                Command::Expand(key) => {
+                    let ok = match frame.resolve_key(key) {
+                        Some(t @ Target::Slot(_)) => frame
+                            .target_data(self.radial, t)
+                            .filter(|(_, r)| r.flags.enabled && r.flags.has_children)
+                            .map(|(_, r)| r.id),
+                        _ => None,
+                    };
+                    if let Some(id) = ok.filter(|&id| inst.wheel.hot != Some(id)) {
+                        inst.wheel.hot = Some(id);
+                        changed = true;
+                    }
+                    cmds.remove(i);
+                }
+                Command::CloseChips => {
+                    changed |= inst.wheel.hot.take().is_some();
+                    cmds.remove(i);
+                }
+                _ => i += 1,
+            }
+        }
+        if changed {
+            self.ctx.request_repaint();
+        }
+    }
+
     /// Клавиатура и AccessKit до регистрации (команды к свежему кадру):
     /// сочетания, запросы AccessKit, запрос/отказ фокуса, клавиши панели.
     /// Возвращает «второй Esc».
@@ -514,6 +550,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
         let ctx = self.ctx;
         keys::shortcuts(ctx, self.radial, &mut inst.keys, kin, cmds);
         if kin.enabled {
+            let n0 = cmds.len();
             a11y::poll(
                 ctx,
                 &inst.engine,
@@ -523,6 +560,9 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
                 &mut inst.keys,
                 cmds,
             );
+            if self.fin.open_override.is_some() {
+                self.wheel_expand(inst, cmds, n0);
+            }
         }
         keys::request(ctx, kin);
         keys::before(
@@ -703,7 +743,8 @@ pub(crate) fn panel<A: Clone>(
     if cfg!(debug_assertions) && twin {
         panic!(
             "egui-radial: два экземпляра панели на один Id {instance:?} в одном проходе — \
-             задайте разные Orbit::new(..)"
+             задайте разные соли {}::new(..)",
+            opts.kind.name()
         );
     }
     inst.pass = Some(pass_nr);
@@ -721,6 +762,14 @@ pub(crate) fn panel<A: Clone>(
     // сторона квадрата).
     let d = vs.diameter;
     let class = geom::class_with_min(d, core.size.min(), inst.class);
+    // Веер ниже `FAN_K_MIN` (R-F3) ужимается равномерно, а не по макету:
+    // класс не выше `Tiny` (дети списком). Колесо своей границы `Hub` при
+    // `k < 0,6` не получает: приёмка в окне рисует его и мельче (кегль с
+    // полом `k = 0,6`), `Hub` — по общему порогу `480·k < 160`.
+    let class = match class {
+        Class::Full | Class::Compact if fan && vs.k < arrange::FAN_K_MIN => Class::Tiny,
+        c => c,
+    };
     inst.class = Some(class);
     let base = core
         .style
@@ -1332,7 +1381,6 @@ struct FieldPan<'p, 'r, A> {
 }
 
 impl<A> FieldPan<'_, '_, A> {
-    #[expect(clippy::too_many_arguments, reason = "вход кадра — плоские данные")]
     fn run(
         &mut self,
         ctx: &Context,

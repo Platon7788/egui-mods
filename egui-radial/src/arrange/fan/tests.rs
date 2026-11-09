@@ -1093,3 +1093,71 @@ fn fan_card_matches_brute_force() {
     }
     assert!(found > 40, "карточка почти не находилась: {found}");
 }
+
+/// Стрелки в детях (R-F9): ряд — то же правило, что у ячеек, по ряду
+/// (вдоль ряда ±1, радиально внутрь — к ячейке-родителю, наружу — некуда);
+/// плашки — по столбцу (↑/↓ вдоль, к ячейке поперёк — к родителю).
+#[test]
+fn fan_chip_arrows_leave_children_inward() {
+    let st = style();
+    let dirs = [Dir::Left, Dir::Right, Dir::Up, Dir::Down];
+    let vec_of = |d: Dir| match d {
+        Dir::Left => vec2(-1.0, 0.0),
+        Dir::Right => vec2(1.0, 0.0),
+        Dir::Up => vec2(0.0, -1.0),
+        _ => vec2(0.0, 1.0),
+    };
+    for q in QS {
+        let p = params(&st, C, 1.0, q, 4, big());
+        let s = slots(&ROW, &p);
+        for (arr, mode) in [(ROW, ChildMode::Row), (PLATES, ChildMode::Plates)] {
+            let n = 4;
+            let (shapes, deco) = kids(&arr, &p, 1, n, &short, &action);
+            assert_eq!(deco.mode, mode, "{q:?}");
+            let nav = ChipNav::new(&shapes, Some(&s[1]), deco.mode);
+            let hub = s[1].chip.center;
+            for (j, sh) in shapes.iter().enumerate() {
+                let c = sh.bounds().center();
+                let mut out = 0;
+                for d in dirs {
+                    let got = arr.chip_neighbor_in(&nav, j, d);
+                    let v = vec_of(d);
+                    match mode {
+                        ChildMode::Row => {
+                            let r = (c - hub).normalized();
+                            if v.dot(r) < -0.75 {
+                                assert_eq!(got, Nav::OutOfChips, "{q:?} ряд {j} {d:?}");
+                            }
+                        }
+                        _ => {
+                            let to_parent = s[1].label.pos - c;
+                            if v.y == 0.0 && v.dot(to_parent) > 0.0 {
+                                assert_eq!(got, Nav::OutOfChips, "{q:?} плашки {j} {d:?}");
+                            }
+                        }
+                    }
+                    match got {
+                        Nav::OutOfChips => out += 1,
+                        Nav::Chip(k) => assert!(k < n),
+                        Nav::None => {}
+                        other => panic!("{q:?} {j} {d:?}: {other:?}"),
+                    }
+                }
+                // Наружу — не больше одной стрелки (у ряда на диагонали 45°
+                // радиальная не преобладает ни у одной — тогда вдоль ряда).
+                let want = if mode == ChildMode::Plates {
+                    1..=1
+                } else {
+                    0..=1
+                };
+                assert!(
+                    want.contains(&out),
+                    "{q:?} {mode:?} {j}: {out} стрелок наружу"
+                );
+            }
+            // Home/End — края.
+            assert_eq!(arr.chip_neighbor_in(&nav, 2, Dir::Home), Nav::Chip(0));
+            assert_eq!(arr.chip_neighbor_in(&nav, 0, Dir::End), Nav::Chip(n - 1));
+        }
+    }
+}

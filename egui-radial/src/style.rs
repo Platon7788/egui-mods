@@ -13,6 +13,9 @@ use egui_mods_core::sanitize::{clamp_or, positive_or};
 /// не ломают приложения.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+// Старый сохранённый стиль без новых полей читается: недостающие — из
+// `from_visuals(&Visuals::default())` (как `RadialState`).
+#[cfg_attr(feature = "serde", serde(default = "RadialStyle::serde_default"))]
 #[non_exhaustive]
 pub struct RadialStyle {
     /// Размер узла (диаметр круга; не меньше 28 — минимальная цель).
@@ -113,6 +116,13 @@ pub fn track_tone(line: Color32, bg: Color32) -> Color32 {
 }
 
 impl RadialStyle {
+    /// Умолчание недостающих полей при чтении (`serde`): стиль из
+    /// `Visuals::default()`.
+    #[cfg(feature = "serde")]
+    fn serde_default() -> Self {
+        Self::from_visuals(&Visuals::default())
+    }
+
     /// Стиль по умолчанию (спека §5.2, «Орбита»), цвета берутся из `Visuals`.
     #[must_use]
     pub fn from_visuals(v: &Visuals) -> Self {
@@ -197,6 +207,66 @@ impl RadialStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Формат сохранения (фича `serde`): стиль и перечисления настроек
+    /// проходят JSON туда и обратно; старый стиль без поля читается с
+    /// умолчанием этого поля.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn serde_roundtrip_style_and_settings() {
+        use crate::arrange::{ChildrenStyle, FanChildren};
+        use crate::fan::Corner;
+        use crate::model::{Focus, Labels, RadialId, Selection};
+        fn rt<T>(v: &T)
+        where
+            T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+        {
+            let json = serde_json::to_string(v).unwrap();
+            let back: T = serde_json::from_str(&json).unwrap();
+            assert_eq!(&back, v, "{json}");
+        }
+        for c in [
+            Corner::Auto,
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ] {
+            rt(&c);
+        }
+        for f in [FanChildren::Auto, FanChildren::Plates, FanChildren::Row] {
+            rt(&f);
+        }
+        for c in [ChildrenStyle::Tiles, ChildrenStyle::Callouts] {
+            rt(&c);
+        }
+        for l in [Labels::Auto, Labels::Always, Labels::None] {
+            rt(&l);
+        }
+        for s in [Selection::Persistent, Selection::Momentary, Selection::None] {
+            rt(&s);
+        }
+        for f in [Focus::Tab, Focus::Off] {
+            rt(&f);
+        }
+        rt(&RadialId::new(("w", 3u32)));
+
+        let mut st = RadialStyle::from_visuals(&Visuals::light());
+        st.node_size = 40.0;
+        st.focus_ring = Color32::from_rgb(1, 2, 3);
+        rt(&st);
+        // Старый стиль без поля `focus_ring` (и с лишним полем) читается:
+        // недостающее — умолчание, остальное — как было.
+        let mut v = serde_json::to_value(&st).unwrap();
+        let obj = v.as_object_mut().unwrap();
+        obj.remove("focus_ring");
+        obj.insert("legacy".into(), serde_json::json!(1));
+        let old: RadialStyle = serde_json::from_value(v).unwrap();
+        assert_eq!(old.node_size, 40.0);
+        assert_eq!(old.focus_ring, RadialStyle::serde_default().focus_ring);
+        let empty: RadialStyle = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, RadialStyle::serde_default());
+    }
 
     fn hostile(v: f32) -> RadialStyle {
         let mut s = RadialStyle::from_visuals(&Visuals::dark());

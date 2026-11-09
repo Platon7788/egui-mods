@@ -322,6 +322,26 @@ fn same_instance_id_twice_panics_in_debug() {
     });
 }
 
+/// Сообщение о двойнике называет вид панели, а не всегда `Orbit`.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "Wheel::new")]
+fn twin_panic_names_the_view() {
+    let rig = rig();
+    let mut state = RadialState::default();
+    let r = radial();
+    rig.frame(vec![], |ui| {
+        for _ in 0..2 {
+            let _ = egui_radial::Wheel::new("twin").style(style()).show_in(
+                ui,
+                square(),
+                &r,
+                &mut state,
+            );
+        }
+    });
+}
+
 #[test]
 fn fit_square_follows_available_and_class_hub_below_min() {
     let rig = Rig::new([1000.0, 1000.0]).warmed_up();

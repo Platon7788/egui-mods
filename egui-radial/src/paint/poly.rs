@@ -286,7 +286,6 @@ pub(crate) const PROGRESS_W: f32 = 2.0;
 /// Прогресс `t` (`0..=1`) по периметру формы `poly` (средняя линия — на
 /// [`PROGRESS_INSET`] внутри): от середины ребра `start` по часовой стрелке,
 /// концы прямые; 100 % — замкнутый контур без шва.
-#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
 pub(crate) fn perimeter_progress(
     path: &mut Path,
     mesh: &mut Mesh,

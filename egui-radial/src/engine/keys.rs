@@ -42,7 +42,7 @@
 use egui::{Context, EventFilter, Id, Key, KeyboardShortcut, Modifiers, Vec2};
 use egui_mods_core::shortcut;
 
-use crate::arrange::{Arrangement, Dir, HubKind, Nav, NavHint};
+use crate::arrange::{Arrangement, ChipNav, Dir, HubKind, Nav, NavHint};
 use crate::model::{Focus, Radial, RadialId};
 
 use super::Engine;
@@ -522,7 +522,7 @@ fn step(
             Nav::IntoChips => roving,
             Nav::OutOfChips | Nav::Chip(_) | Nav::None => roving,
         },
-        Some(Target::Chip(j)) => match arr.chip_neighbor(j, frame.chips.len(), dir) {
+        Some(Target::Chip(j)) => match chip_step(arr, engine, j, dir) {
             Nav::Chip(k) => Target::Chip(k).key(frame).or(roving),
             // К месту-родителю раскрытых детей.
             Nav::OutOfChips => frame
@@ -533,6 +533,22 @@ fn step(
             _ => roving,
         },
     }
+}
+
+/// Стрелка `dir` от ребёнка `j` раскрытого места: геометрия детей кадра
+/// (формы раскладки, место-родитель, режим) — раскладке
+/// ([`Arrangement::chip_neighbor_in`]). Форм столько же, сколько детей
+/// кадра; иначе (не сошлось) — без геометрии.
+fn chip_step(arr: &dyn Arrangement, engine: &Engine, j: usize, dir: Dir) -> Nav {
+    let frame = engine.frame();
+    let count = frame.chips.len();
+    let shapes = engine.chip_shapes();
+    if shapes.len() != count {
+        return arr.chip_neighbor(j, count, dir);
+    }
+    let parent = frame.open_slot.and_then(|i| engine.slots().get(i));
+    let nav = ChipNav::new(shapes, parent, engine.child_deco().mode);
+    arr.chip_neighbor_in(&nav, j, dir)
 }
 
 /// Клавиатура поля сот через настоящий кадр панели (`place::inline::show_in`)

@@ -46,7 +46,7 @@ pub(crate) mod wheel;
 pub use crate::geom::{Plate, Poly, Shape};
 pub use fan::FanChildren;
 pub(crate) use fan::{
-    FanFrame, badge_box, cell_badge, cell_drawn, fan_arrangement, fan_fit, fan_frame,
+    FAN_K_MIN, FanFrame, badge_box, cell_badge, cell_drawn, fan_arrangement, fan_fit, fan_frame,
 };
 pub(crate) use hex::{
     FieldFx, HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HexFieldArrangement, HexOrbitArrangement,
@@ -119,6 +119,33 @@ pub enum Nav {
     Chip(usize),
     /// Некуда.
     None,
+}
+
+/// Геометрия детей для стрелок ([`Arrangement::chip_neighbor_in`]): формы
+/// детей раскрытого места кадра (по порядку детей), само место и то, как
+/// показаны дети.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct ChipNav<'s> {
+    /// Формы детей (в покое), индекс — номер ребёнка.
+    pub chips: &'s [Shape],
+    /// Место-родитель (`None` — неизвестно: стрелки без геометрии).
+    pub parent: Option<&'s Slot>,
+    /// Как разложены дети.
+    pub mode: ChildMode,
+}
+
+impl<'s> ChipNav<'s> {
+    /// Вход стрелок в детях: формы `chips`, место-родитель `parent`, режим
+    /// `mode`.
+    #[must_use]
+    pub fn new(chips: &'s [Shape], parent: Option<&'s Slot>, mode: ChildMode) -> Self {
+        Self {
+            chips,
+            parent,
+            mode,
+        }
+    }
 }
 
 /// Якорь подписи: точка и выравнивание текста относительно неё (подпись
@@ -605,6 +632,15 @@ pub trait Arrangement {
             Dir::Home => 0,
             Dir::End => count - 1,
         })
+    }
+
+    /// Стрелка `dir` от ребёнка `j` с геометрией кадра ([`ChipNav`]): так
+    /// раскладка может решать по положению детей (веер, R-F9: ряд — по
+    /// проекциям на ряд и радиус, плашки — по столбцу; внутрь —
+    /// [`Nav::OutOfChips`]). Движок зовёт этот метод; по умолчанию —
+    /// [`Self::chip_neighbor`] без геометрии.
+    fn chip_neighbor_in(&self, nav: &ChipNav<'_>, j: usize, dir: Dir) -> Nav {
+        self.chip_neighbor(j, nav.chips.len(), dir)
     }
 
     /// Обрезка мест (R12): места видны и ловят ввод только внутри этого

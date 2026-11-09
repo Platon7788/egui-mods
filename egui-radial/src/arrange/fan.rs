@@ -31,8 +31,8 @@ use egui::{Align2, Pos2, Rect, Vec2, pos2, vec2};
 use egui_mods_core::sanitize::finite_or;
 
 use super::{
-    Arrangement, Backdrop, ChildDeco, ChildIn, ChildKind, ChildMode, ChipAnchor, Decor, Dir, Fold,
-    HubKind, LabelAnchor, Nav, NavHint, Params, Slot,
+    Arrangement, Backdrop, ChildDeco, ChildIn, ChildKind, ChildMode, ChipAnchor, ChipNav, Decor,
+    Dir, Fold, HubKind, LabelAnchor, Nav, NavHint, Params, Slot,
 };
 use crate::geom::{self, Facing, Plate, Poly, Shape};
 
@@ -1483,6 +1483,81 @@ impl Arrangement for FanArrangement {
         } else {
             (i + n - 1) % n
         })
+    }
+
+    /// Стрелки в детях (R-F9). Ряд — правило ячеек по ряду: проекция на
+    /// касательную (рост индекса) больше радиальной — `±1` по кругу,
+    /// радиальная внутрь (к хабу) — к ячейке-родителю ([`Nav::OutOfChips`]),
+    /// наружу — некуда. Плашки — по столбцу: вдоль оси столбца `±1`, поперёк
+    /// к ячейке-родителю — наружу из детей, поперёк от неё — по столбцу
+    /// (→ вперёд, ← назад). Home/End — края. Без места-родителя и в других
+    /// режимах — по умолчанию.
+    fn chip_neighbor_in(&self, nav: &ChipNav<'_>, j: usize, dir: Dir) -> Nav {
+        let n = nav.chips.len();
+        let Some(parent) = nav.parent.filter(|_| n > 0) else {
+            return self.chip_neighbor(j, n, dir);
+        };
+        let j = j.min(n - 1);
+        let a = match dir {
+            Dir::Home => return Nav::Chip(0),
+            Dir::End => return Nav::Chip(n - 1),
+            Dir::Right => vec2(1.0, 0.0),
+            Dir::Left => vec2(-1.0, 0.0),
+            Dir::Down => vec2(0.0, 1.0),
+            Dir::Up => vec2(0.0, -1.0),
+        };
+        let at = |k: usize| nav.chips[k].bounds().center();
+        let c = at(j);
+        // Направление роста индекса у ребёнка `j`.
+        let grow = if j + 1 < n {
+            at(j + 1) - c
+        } else if j > 0 {
+            c - at(j - 1)
+        } else {
+            Vec2::ZERO
+        };
+        let step = |forward: bool| {
+            Nav::Chip(if forward {
+                (j + 1) % n
+            } else {
+                (j + n - 1) % n
+            })
+        };
+        match nav.mode {
+            ChildMode::Row => {
+                let r = (c - parent.chip.center).normalized();
+                let mut t = vec2(-r.y, r.x);
+                if t.dot(grow) < 0.0 {
+                    t = -t;
+                }
+                let (pt, pr) = (finite_or(a.dot(t), 1.0), finite_or(a.dot(r), 0.0));
+                if pr.abs() > pt.abs() + 1e-3 {
+                    return if pr < 0.0 { Nav::OutOfChips } else { Nav::None };
+                }
+                step(if pt.abs() < 0.3 {
+                    matches!(dir, Dir::Right | Dir::Down)
+                } else {
+                    pt > 0.0
+                })
+            }
+            ChildMode::Plates => {
+                let axis = if grow.length_sq() > 0.0 {
+                    grow.normalized()
+                } else {
+                    vec2(0.0, 1.0)
+                };
+                let along = finite_or(a.dot(axis), 0.0);
+                if along.abs() > 0.5 {
+                    return step(along > 0.0);
+                }
+                if a.dot(parent.label.pos - c) > 0.0 {
+                    Nav::OutOfChips
+                } else {
+                    step(matches!(dir, Dir::Right | Dir::Down))
+                }
+            }
+            _ => self.chip_neighbor(j, n, dir),
+        }
     }
 
     fn base_side(&self) -> f32 {

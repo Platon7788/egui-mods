@@ -1315,3 +1315,175 @@ fn fan_hud_hub_placement_follows_host() {
         cell0(&rig, &mut f, &events, (want, -1.0, -1.0));
     }
 }
+
+/// Меши, целиком из цветов призрака (обычный или «горячий») и прозрачной
+/// растушёвки: контуры призраков полосой в меш.
+fn ghost_meshes(out: &FrameOutput) -> Vec<Vec<Pos2>> {
+    let cold = LINE.gamma_multiply(0.35);
+    let ours = |c: Color32| c == cold || c == HOT;
+    out.flat()
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Mesh(m)
+                if m.vertices.iter().any(|v| ours(v.color))
+                    && m.vertices
+                        .iter()
+                        .all(|v| v.color == Color32::TRANSPARENT || ours(v.color)) =>
+            {
+                Some(m.vertices.iter().map(|v| v.pos).collect())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Колесо в HUD (A9, только прямые): призрак — восьмиугольник хаба и
+/// внешний восьмиугольник `R1·k` вокруг центра якоря, без кругов; все
+/// вершины призраков — в рамке и в занятом квадрате своего якоря.
+#[test]
+fn wheel_hud_ghost_is_octagons_inside_host() {
+    use egui_radial::Wheel;
+    for host in [Host::Screen, Host::Rect(tab_a())] {
+        let rig = rig();
+        let host_rect = pin::host_rect(host, screen());
+        let st = RefCell::new(RadialState::default());
+        let used = Cell::new(Rect::NOTHING);
+        let start = host_rect.center();
+        let mut f = |ui: &mut Ui| {
+            let ctx = ui.ctx().clone();
+            let out = Wheel::new("w")
+                .style(style())
+                .size(Size::Fixed(D))
+                .anchor(start)
+                .host(host)
+                .movable(true)
+                .pinning(Pinning::snap())
+                .animate(false)
+                .show_hud(
+                    &ctx,
+                    Id::unique("wheel-ghost"),
+                    &radial(),
+                    &mut st.borrow_mut(),
+                );
+            used.set(out.used_rect);
+        };
+        rig.settle(3, &mut f);
+        let fd = used.get().size().max_elem();
+        let c0 = used.get().center();
+        rig.frame(ev::press(c0, M), &mut f);
+        let _ = mv(&rig, c0 + vec2(-40.0, -30.0), &mut f);
+        let out = mv(&rig, c0 + vec2(-41.0, -30.0), &mut f);
+        rig.frame(ev::release(c0 + vec2(-41.0, -30.0), M), &mut f);
+        let cold = LINE.gamma_multiply(0.35);
+        assert!(
+            !out.flat().iter().any(|s| matches!(s,
+                Shape::Circle(c) if c.stroke.color == cold || c.stroke.color == HOT)),
+            "{host:?}: призрак колеса — без кругов"
+        );
+        let g = ghost_meshes(&out);
+        assert_eq!(g.len(), 9, "{host:?}: призрак у каждого якоря");
+        // Масштаб колеса: квадрат 364·k.
+        let k = fd / 364.0;
+        let r1 = 132.0 * k;
+        for &a in Anchor::ALL.iter() {
+            let w = pin::anchor_point(a, host_rect, fd, MARGIN);
+            let mid = |m: &Vec<Pos2>| {
+                (m.iter().fold(Vec2::ZERO, |s, p| s + p.to_vec2()) / m.len() as f32).to_pos2()
+            };
+            let mesh = g
+                .iter()
+                .find(|m| mid(m).distance(w) < 0.5)
+                .unwrap_or_else(|| panic!("{host:?}: нет призрака у {a:?}"));
+            let far = mesh.iter().map(|p| p.distance(w)).fold(0.0, f32::max);
+            // Внешний контур — восьмиугольник апофемы R1·k: вершины на
+            // радиусе R1·k / cos 22,5°.
+            let want = r1 / 22.5_f32.to_radians().cos();
+            assert!((far - want).abs() < 0.6, "{host:?} {a:?}: {far} ≠ {want}");
+            for p in mesh {
+                assert!(
+                    host_rect.expand(0.01).contains(*p),
+                    "{host:?} {a:?}: {p:?} вне рамки"
+                );
+                let sq = Rect::from_center_size(w, Vec2::splat(fd)).expand(0.01);
+                assert!(sq.contains(*p), "{host:?} {a:?}: {p:?} вне занятого");
+            }
+        }
+    }
+}
+
+/// Якорь далеко за рамкой (±1e4) — панель прижата к рамке целиком у всех
+/// видов, числа конечны, призраки тяги — в рамке.
+#[test]
+fn far_anchor_is_clamped_into_host() {
+    use egui_radial::{Fan, HexOrbit, Wheel};
+    let host_rect = tab_a();
+    for at in [
+        pos2(1e4, 1e4),
+        pos2(-1e4, 300.0),
+        pos2(400.0, -1e4),
+        pos2(-1e4, -1e4),
+    ] {
+        for view in 0..4 {
+            let rig = rig();
+            let st = RefCell::new(RadialState::default());
+            let used = Cell::new(Rect::NOTHING);
+            let mut f = |ui: &mut Ui| {
+                let ctx = ui.ctx().clone();
+                let id = Id::unique("far");
+                let host = Host::Rect(host_rect);
+                let st = &mut st.borrow_mut();
+                let r = radial();
+                let out = match view {
+                    0 => Orbit::new("o")
+                        .style(style())
+                        .size(Size::Fixed(D))
+                        .anchor(at)
+                        .host(host)
+                        .movable(true)
+                        .pinning(Pinning::snap())
+                        .show_hud(&ctx, id, &r, st),
+                    1 => HexOrbit::new("h")
+                        .style(style())
+                        .size(Size::Fixed(D))
+                        .anchor(at)
+                        .host(host)
+                        .movable(true)
+                        .pinning(Pinning::snap())
+                        .show_hud(&ctx, id, &r, st),
+                    2 => Fan::new("f")
+                        .style(style())
+                        .size(Size::Fixed(D))
+                        .anchor(at)
+                        .host(host)
+                        .movable(true)
+                        .pinning(Pinning::snap())
+                        .show_hud(&ctx, id, &r, st),
+                    _ => Wheel::new("w")
+                        .style(style())
+                        .size(Size::Fixed(D))
+                        .anchor(at)
+                        .host(host)
+                        .movable(true)
+                        .pinning(Pinning::snap())
+                        .show_hud(&ctx, id, &r, st),
+                };
+                used.set(out.used_rect);
+            };
+            let out = rig.settle(3, &mut f);
+            let u = used.get();
+            assert!(u.is_finite() && u.is_positive(), "{view} {at:?}: {u:?}");
+            assert!(
+                host_rect.expand(0.01).contains_rect(u),
+                "{view} {at:?}: {u:?}"
+            );
+            for s in out.flat() {
+                if let Shape::Mesh(m) = s {
+                    assert!(
+                        m.vertices.iter().all(|v| v.pos.is_finite()),
+                        "{view} {at:?}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -263,7 +263,6 @@ fn place(painter: &Painter, pos: Pos2, align: Align2, g: Arc<Galley>, color: Col
 /// Однострочный текст `s` с якорем `align` в `pos`, обрезанный многоточием по
 /// `max_w`. Галлея — из кэша [`TextCache`] (цвет-заглушка: смена цвета не
 /// плодит галлей). Размер шрифта — в полупунктах ([`font_size`]).
-#[expect(clippy::too_many_arguments, reason = "плоские параметры текста")]
 pub(super) fn text(
     tc: &TextCell,
     painter: &Painter,
@@ -284,7 +283,6 @@ pub(super) fn text(
 }
 
 /// Как [`text`], текст — из форматирования (числа без `String` на кадр).
-#[expect(clippy::too_many_arguments, reason = "плоские параметры текста")]
 pub(super) fn text_fmt(
     tc: &TextCell,
     painter: &Painter,
@@ -444,7 +442,6 @@ pub(super) fn icon_galley(
 /// квадрате узла (виджет узла её поглощает без действия, как угол квадрата);
 /// за квадрат выходит только полоса до ~1 pt сверху и длинное число справа —
 /// там ввод проходит насквозь (тест `badge_is_absorbed_without_action`).
-#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
 pub(super) fn badge(
     tc: &TextCell,
     painter: &Painter,
@@ -461,7 +458,6 @@ pub(super) fn badge(
 
 /// Бейдж с центром `at` и кольцом-вырезом 2·`k` цвета `ring_color` (у
 /// скошенного чипа сот — цвет его заливки: бейдж лежит внутри формы).
-#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
 pub(super) fn badge_ringed(
     tc: &TextCell,
     painter: &Painter,
@@ -572,7 +568,6 @@ pub(super) fn value_text(
 }
 
 /// Как [`value_text`], с якорем `align`; возвращает занятый прямоугольник.
-#[expect(clippy::too_many_arguments, reason = "плоские параметры текста")]
 pub(super) fn value_text_at(
     tc: &TextCell,
     painter: &Painter,
@@ -682,7 +677,6 @@ pub(super) fn badge_inline(
 /// [`stepper_value_size`] между знаками; между знаками не помещается —
 /// знаков нет, значение во всю форму (длинное — с многоточием; полное — в
 /// строке состояния).
-#[expect(clippy::too_many_arguments, reason = "плоские параметры рисования")]
 pub(super) fn stepper_face(
     tc: &TextCell,
     painter: &Painter,

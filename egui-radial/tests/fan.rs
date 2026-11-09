@@ -1701,6 +1701,44 @@ fn fan_allocs_do_not_scale_with_cells_and_kids() {
 /// «Только прямые линии» (план, Global Constraints): ни одна фигура веера —
 /// ни переключатели, ни «ещё…», ни плашки и ряд детей, ни хаб — не круг, не
 /// эллипс, не кривая и не скруглённый прямоугольник.
+/// Кадр без кругов, кривых и скруглённых прямоугольников (только прямые).
+/// Круглый конец прогресса (`Path::add_circle`) — тоже круг, но в меше: его
+/// ловит модульный тест `paint::chip` (концы скошенного чипа).
+fn assert_straight(out: &FrameOutput, case: &str) {
+    for s in out.flat() {
+        match s {
+            Shape::Circle(_)
+            | Shape::Ellipse(_)
+            | Shape::QuadraticBezier(_)
+            | Shape::CubicBezier(_) => panic!("{case}: кривая или круг: {s:?}"),
+            Shape::Rect(r) => assert_eq!(
+                r.corner_radius,
+                egui::CornerRadius::ZERO,
+                "{case}: скруглённый прямоугольник {r:?}"
+            ),
+            _ => {}
+        }
+    }
+}
+
+/// Дети всех видов содержимого: переключатель, шаг, индикатор, прогресс и
+/// бейджи (число, точка, предупреждение).
+fn kid_kinds() -> Vec<Child<'static, u32>> {
+    vec![
+        Child::toggle("Флажок", true).id(("kk", 0u32)),
+        Child::stepper("Шаг", 2.0, 0.0..=10.0, 1.0).id(("kk", 1u32)),
+        Child::gauge("Доля", 0.4).id(("kk", 2u32)),
+        Child::new("Загрузка", 3)
+            .progress(0.6)
+            .badge(Badge::Count(5))
+            .id(("kk", 3u32)),
+        Child::new("Точка", 4).badge(Badge::Dot).id(("kk", 4u32)),
+        Child::new("Тревога", 5)
+            .badge(Badge::Warning)
+            .id(("kk", 5u32)),
+    ]
+}
+
 #[test]
 fn fan_draws_no_circles_or_arcs() {
     let radial = || {
@@ -1715,46 +1753,102 @@ fn fan_draws_no_circles_or_arcs() {
             if i == 1 || i == 2 {
                 let n = if i == 1 { 3 } else { 6 };
                 for j in 0..n {
-                    node = node.child(Child::toggle(format!("К {j}"), j % 2 == 0).id(("k", i, j)));
+                    let mut k = Child::toggle(format!("К {j}"), j % 2 == 0).id(("k", i, j));
+                    if j == 1 {
+                        // Прогресс плашки (скошенный чип) — концы прямые.
+                        k = Child::new(format!("К {j}"), 900 + j)
+                            .progress(0.37)
+                            .id(("k", i, j));
+                    }
+                    node = node.child(k);
+                }
+            }
+            if i == 3 {
+                node = node.progress(0.42);
+                for k in kid_kinds() {
+                    node = node.child(k);
                 }
             }
             r.push(node);
         }
         r
     };
-    for open in [None, Some(("f", 1u32)), Some(("f", 2u32))] {
+    for open in [
+        None,
+        Some(("f", 1u32)),
+        Some(("f", 2u32)),
+        Some(("f", 3u32)),
+    ] {
         for children in [FanChildren::Plates, FanChildren::Row] {
-            let rig = Rig::new([1000.0, 640.0]).warmed_up();
-            let state = RefCell::new(RadialState::default());
-            state.borrow_mut().open = open.map(|k| RadialId::new(k).0);
-            let r = radial();
-            let draw = |ui: &mut Ui| {
-                Fan::new("fan")
-                    .style(style())
-                    .capacity(3)
-                    .children(children)
-                    .corner(Corner::BottomRight)
-                    .animate(false)
-                    .show_in(ui, square(), &r, &mut state.borrow_mut());
-            };
-            rig.frame(vec![], draw);
-            let out = rig.frame(vec![egui::Event::PointerMoved(C)], draw);
-            for s in out.flat() {
-                match s {
-                    Shape::Circle(_)
-                    | Shape::Ellipse(_)
-                    | Shape::QuadraticBezier(_)
-                    | Shape::CubicBezier(_) => {
-                        panic!("{open:?} {children:?}: кривая или круг: {s:?}")
+            // 480 — полный вид; 130 — `Tiny` (дети списком строк).
+            for side in [480.0, 130.0] {
+                let rig = Rig::new([1000.0, 640.0]).warmed_up();
+                let state = RefCell::new(RadialState::default());
+                state.borrow_mut().open = open.map(|k| RadialId::new(k).0);
+                let r = radial();
+                let rect = Rect::from_center_size(C, Vec2::splat(side));
+                let draw = |ui: &mut Ui| {
+                    Fan::new("fan")
+                        .style(style())
+                        .capacity(4)
+                        .children(children)
+                        .corner(Corner::BottomRight)
+                        .animate(false)
+                        .show_in(ui, rect, &r, &mut state.borrow_mut());
+                };
+                rig.frame(vec![], draw);
+                let out = rig.frame(vec![egui::Event::PointerMoved(C)], draw);
+                assert_straight(&out, &format!("{open:?} {children:?} {side}"));
+                // Строка списка под указателем и в фокусе — тоже прямоугольник.
+                if side < 200.0 && open.is_some() {
+                    for p in [C + vec2(0.0, 40.0), C + vec2(0.0, 60.0)] {
+                        let out = rig.frame(vec![egui::Event::PointerMoved(p)], draw);
+                        assert_straight(&out, &format!("{open:?} {children:?} список {p:?}"));
                     }
-                    Shape::Rect(r) => assert_eq!(
-                        r.corner_radius,
-                        egui::CornerRadius::ZERO,
-                        "{open:?} {children:?}: скруглённый прямоугольник"
-                    ),
-                    _ => {}
                 }
             }
         }
     }
+}
+
+/// Нижняя граница полноценного веера (R-F3): при `k < FAN_K_MIN` (0,5) класс
+/// не выше `Tiny` — дети списком, — хотя `480·k` ещё в `Compact`. Узкая
+/// область: без перекрытий ячеек и не конечных чисел.
+#[test]
+fn fan_below_k_min_is_at_most_tiny() {
+    for side in [146.0, 150.0] {
+        // k = side / 303,96 ∈ [0,48; 0,49]: `480·k` ≈ 230..237 — `Compact`.
+        let rect = Rect::from_center_size(C, Vec2::splat(side));
+        let s = Scene::new(Cfg {
+            rect,
+            size: Size::default(),
+            ..Cfg::default()
+        });
+        s.frame(vec![]);
+        assert_eq!(s.seen.borrow().class, Some(Class::Tiny), "{side}");
+        s.state.borrow_mut().open = Some(RadialId::new(("f", 2u32)).0);
+        s.frame(vec![]);
+        let out = s.frame(vec![]);
+        for name in ["Ряд 0", "Ряд 1", "Ряд 2"] {
+            assert!(
+                out.has_text(name),
+                "{side}: список {name} в {:?}",
+                out.texts()
+            );
+        }
+        for sh in out.flat() {
+            if let Shape::Mesh(m) = sh {
+                assert!(m.vertices.iter().all(|v| v.pos.is_finite()), "{side}");
+            }
+        }
+    }
+    // На границе и выше — прежний класс (`Compact`).
+    let rect = Rect::from_center_size(C, Vec2::splat(160.0));
+    let s = Scene::new(Cfg {
+        rect,
+        size: Size::default(),
+        ..Cfg::default()
+    });
+    s.frame(vec![]);
+    assert_eq!(s.seen.borrow().class, Some(Class::Compact));
 }

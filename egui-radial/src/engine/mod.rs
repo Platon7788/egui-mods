@@ -179,7 +179,6 @@ impl Engine {
     /// приведённый вход, итог, итог прошлого кадра — `place::wake`, A7), иначе
     /// приложение, каждый кадр пишущее один и тот же мусор, держало бы панель
     /// в вечной перерисовке.
-    #[expect(clippy::too_many_arguments, reason = "вход кадра — плоские данные")]
     pub(crate) fn run<A: Clone>(
         &mut self,
         arr: &dyn Arrangement,
@@ -198,7 +197,6 @@ impl Engine {
     /// вызова панели с теми же моделью, состоянием и входом (кадр свежий:
     /// между вызовами ни данные, ни состояние не менялись). Экономит сборку
     /// кадра на каждом кадре с вводом.
-    #[expect(clippy::too_many_arguments, reason = "вход кадра — плоские данные")]
     pub(crate) fn run_more<A: Clone>(
         &mut self,
         arr: &dyn Arrangement,
@@ -212,7 +210,6 @@ impl Engine {
         self.run_inner(false, arr, params, radial, state, input, cmds, events)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "вход кадра — плоские данные")]
     fn run_inner<A: Clone>(
         &mut self,
         rebuild: bool,
