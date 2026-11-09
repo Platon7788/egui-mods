@@ -1487,3 +1487,70 @@ fn far_anchor_is_clamped_into_host() {
         }
     }
 }
+
+/// Колесо в HUD переносится тягой хаба и закрепляется у якоря (`Pinned`),
+/// без действия сектора и без `Closed`; после — стоит у якоря.
+#[test]
+fn wheel_hud_moves_and_pins() {
+    use egui_radial::Wheel;
+    let rig = rig();
+    let host = tab_a();
+    let st = RefCell::new(RadialState::default());
+    let used = Cell::new(Rect::NOTHING);
+    let events = RefCell::new(Vec::new());
+    let mut f = |ui: &mut Ui| {
+        let ctx = ui.ctx().clone();
+        let out = Wheel::new("w")
+            .style(style())
+            .size(Size::Fixed(D))
+            .anchor(host.center())
+            .host(Host::Rect(host))
+            .movable(true)
+            .pinning(Pinning::snap())
+            .animate(false)
+            .show_hud(
+                &ctx,
+                Id::unique("wheel-pin"),
+                &radial(),
+                &mut st.borrow_mut(),
+            );
+        used.set(out.used_rect);
+        events.borrow_mut().extend(out.events);
+    };
+    rig.settle(3, &mut f);
+    let fd = used.get().width();
+    let c0 = used.get().center();
+    let want = pin::anchor_point(Anchor::TopLeft, host, fd, MARGIN);
+    events.borrow_mut().clear();
+    drag_to(&rig, c0, want + vec2(6.0, 4.0), &mut f);
+    rig.settle(2, &mut f);
+    let evs = std::mem::take(&mut *events.borrow_mut());
+    assert_eq!(
+        count(&evs, |e| matches!(e, RadialEvent::Pinned(Anchor::TopLeft))),
+        1,
+        "{evs:?}"
+    );
+    assert_eq!(
+        count(&evs, |e| matches!(e, RadialEvent::Action(_))),
+        0,
+        "{evs:?}"
+    );
+    assert_eq!(
+        count(&evs, |e| matches!(e, RadialEvent::Closed)),
+        0,
+        "{evs:?}"
+    );
+    assert_eq!(
+        st.borrow().placement,
+        Some(Placement::Pinned {
+            anchor: Anchor::TopLeft,
+            margin: MARGIN
+        })
+    );
+    assert!(
+        used.get().center().distance(want) < 0.5,
+        "{:?} ≠ {want:?}",
+        used.get()
+    );
+    assert!(host.contains_rect(used.get()));
+}

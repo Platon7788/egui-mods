@@ -1282,6 +1282,14 @@ mod tests {
             assert_eq!(s.critical, p.danger.to_color32());
             assert_eq!(s.focus_ring, s.fg_hover);
             assert_ne!(s.fg, s.fg_disabled);
+            // Выключенный сектор колеса — тон `node_bg → bg` (`disabled_bg`
+            // колеса): из непрозрачных он непрозрачен — сквозь сектор popup
+            // не читается чужое содержимое (приёмка Task 20).
+            let off = egui_mods_core::color::mix_toward(s.node_bg, s.bg, 0.4);
+            assert!(
+                off.is_opaque(),
+                "выключенный тон колеса непрозрачен: {off:?}"
+            );
             // Полная проверка контраста — `egui-radial/tests/contrast.rs`.
             let r = egui_mods_core::color::contrast_ratio(s.fg_hover, s.node_bg_hover);
             assert!(r >= 4.5, "fg_hover на наведённом узле: {r:.2}:1");

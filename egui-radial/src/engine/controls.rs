@@ -434,12 +434,21 @@ fn confirm(mem: &mut ControlsMemory, key: TargetKey, now: f64) -> bool {
 /// Центр формы цели: показанной в прошлом проходе (половина шага — по тому,
 /// что видел пользователь, A1), иначе в раскладке кадра.
 fn shape_center(engine: &Engine, key: TargetKey, pass: u64) -> Option<egui::Pos2> {
+    // Центр формы, а не её рамки: у многоугольника — центроид (лицо шага
+    // рисуется у него). У диагонального сектора колеса центр рамки сдвинут
+    // наружу, и клик правее лица попадал в «−».
     if let Some(s) = engine.seen_shape(pass, key) {
-        return Some(s.bounds().center());
+        return Some(crate::present::center_of(s));
     }
     match engine.frame().resolve_key(key)? {
-        Target::Slot(i) => engine.slots().get(i).map(|s| s.shape.bounds().center()),
-        Target::Chip(j) => engine.chip_shapes().get(j).map(|s| s.bounds().center()),
+        Target::Slot(i) => engine
+            .slots()
+            .get(i)
+            .map(|s| crate::present::center_of(s.shape)),
+        Target::Chip(j) => engine
+            .chip_shapes()
+            .get(j)
+            .map(|&s| crate::present::center_of(s)),
         Target::Hub => None,
     }
 }

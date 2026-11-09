@@ -1719,3 +1719,167 @@ fn wheel_accesskit_expand_collapse_sets_hot_sector() {
     let out = rig.frame(vec![], draw);
     assert!(node(&out, "Дитя 0").is_none(), "Collapse: горячего нет");
 }
+
+/// Колесо с переключателем (сектор 0) и шагом (сектор 1, `wheel_step`):
+/// приложение применяет события к своей модели (`on`, `value`).
+struct Kinds {
+    rig: Rig,
+    state: RefCell<RadialState>,
+    on: Cell<bool>,
+    value: Cell<f32>,
+    events: RefCell<Vec<RadialEvent<u32>>>,
+}
+
+impl Kinds {
+    fn new() -> Self {
+        Self {
+            rig: Rig::new(SCREEN).warmed_up(),
+            state: RefCell::default(),
+            on: Cell::new(false),
+            value: Cell::new(5.0),
+            events: RefCell::default(),
+        }
+    }
+
+    fn model(&self) -> Radial<'static, u32> {
+        Radial::new()
+            .node(Node::toggle("Флаг", self.on.get()).id(("t", 0u32)))
+            .node(
+                Node::stepper("Шаг", self.value.get(), 0.0..=10.0, 1.0)
+                    .wheel_step(true)
+                    .id(("t", 1u32)),
+            )
+            .node(Node::new("Три", 2).id(("t", 2u32)))
+            .node(Node::new("Четыре", 3).id(("t", 3u32)))
+    }
+
+    fn frame(&self, events: Vec<Event>) -> FrameOutput {
+        let r = self.model();
+        let out = self.rig.frame(events, |ui: &mut Ui| {
+            let rect = Rect::from_center_size(C, Vec2::splat(480.0));
+            let out = Wheel::new("kinds").style(style()).animate(false).show_in(
+                ui,
+                rect,
+                &r,
+                &mut self.state.borrow_mut(),
+            );
+            self.events.borrow_mut().extend(out.events);
+        });
+        // Приложение применяет события к модели.
+        for e in self.events.borrow().iter() {
+            match *e {
+                RadialEvent::Toggled { on, .. } => self.on.set(on),
+                RadialEvent::Stepped { value, .. } => self.value.set(value),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn take(&self) -> Vec<RadialEvent<u32>> {
+        std::mem::take(&mut self.events.borrow_mut())
+    }
+
+    fn click(&self, p: Pos2) -> Vec<RadialEvent<u32>> {
+        self.frame(vec![Event::PointerMoved(p)]);
+        self.take();
+        self.frame(ev::click(p, M));
+        self.frame(vec![]);
+        self.take()
+    }
+}
+
+fn toggled(evs: &[RadialEvent<u32>]) -> Vec<bool> {
+    evs.iter()
+        .filter_map(|e| match e {
+            RadialEvent::Toggled { on, .. } => Some(*on),
+            _ => None,
+        })
+        .collect()
+}
+
+fn stepped(evs: &[RadialEvent<u32>]) -> Vec<f32> {
+    evs.iter()
+        .filter_map(|e| match e {
+            RadialEvent::Stepped { value, .. } => Some(*value),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Переключатель и шаг в колесе: клик по переключателю — `Toggled`, клик по
+/// левой/правой половине шага — `−1`/`+1`, колесо мыши над шагом (с
+/// `wheel_step`) — шаг; клавиатура: Enter на переключателе, →/← на шаге в
+/// фокусе — шаг, а не соседний сектор. Действий (`Action`) нет.
+#[test]
+fn wheel_toggle_and_stepper_nodes() {
+    let s = Kinds::new();
+    for _ in 0..3 {
+        s.frame(vec![]);
+    }
+    s.take();
+    // Мышь.
+    let evs = s.click(sector_at(C, 0));
+    assert_eq!(toggled(&evs), [true], "{evs:?}");
+    assert!(actions(&evs).is_empty());
+    let mid = sector_at(C, 1);
+    let evs = s.click(mid + vec2(10.0, 0.0));
+    assert_eq!(stepped(&evs), [6.0], "правая половина: {evs:?}");
+    let evs = s.click(mid - vec2(10.0, 0.0));
+    assert_eq!(stepped(&evs), [5.0], "левая половина: {evs:?}");
+    assert!(actions(&evs).is_empty());
+    s.frame(vec![Event::PointerMoved(mid)]);
+    s.take();
+    s.frame(vec![ev::wheel(vec2(0.0, 120.0), M)]);
+    let evs = s.take();
+    assert_eq!(stepped(&evs), [6.0], "колесо мыши над шагом: {evs:?}");
+    // Клавиатура: Tab — в панель, → — сектор 0, Enter — переключить.
+    s.frame(vec![Event::PointerMoved(AWAY)]);
+    for _ in 0..3 {
+        s.frame(vec![]);
+    }
+    s.take();
+    s.frame(ev::key(Key::Tab, M));
+    s.frame(ev::key(Key::ArrowRight, M));
+    s.frame(vec![]);
+    s.take();
+    s.frame(ev::key(Key::Enter, M));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(toggled(&evs), [false], "Enter на переключателе: {evs:?}");
+    // → на переключателе — к шагу; → на шаге — шаг значения.
+    s.frame(ev::key(Key::ArrowRight, M));
+    s.frame(vec![]);
+    s.take();
+    s.frame(ev::key(Key::ArrowRight, M));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(stepped(&evs), [7.0], "→ на шаге: {evs:?}");
+    s.frame(ev::key(Key::ArrowLeft, M));
+    s.frame(vec![]);
+    let evs = s.take();
+    assert_eq!(stepped(&evs), [6.0], "← на шаге: {evs:?}");
+}
+
+/// Колесо с переключателем и шагом в покое: после первых кадров — ни одного
+/// запроса кадра (простой), и после щелчка по шагу — тоже.
+#[test]
+fn wheel_toggle_stepper_idle() {
+    let s = Kinds::new();
+    for _ in 0..3 {
+        s.frame(vec![]);
+    }
+    let out = s.frame(vec![]);
+    assert_eq!(out.repaint_delay(), std::time::Duration::MAX, "покой");
+    s.click(sector_at(C, 1) + vec2(10.0, 0.0));
+    s.frame(vec![Event::PointerMoved(AWAY)]);
+    let mut out = s.frame(vec![]);
+    for _ in 0..4 {
+        out = s.frame(vec![]);
+    }
+    assert_eq!(
+        out.repaint_delay(),
+        std::time::Duration::MAX,
+        "покой после шага"
+    );
+}

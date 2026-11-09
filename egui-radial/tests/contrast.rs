@@ -73,3 +73,69 @@ fn contrast_wcag_icon_3_to_1_label_4_5_to_1_dark_and_light_all_packs() {
         fails.join("\n")
     );
 }
+
+/// Колесо и веер (доля выключенного тона — `paint::NODE_DISABLED_BG`, тон
+/// призрака веера — `place::hud::FAN_GHOST_MIX`).
+const NODE_DISABLED_BG: f32 = 0.6;
+const FAN_GHOST_MIX: f32 = 0.3;
+
+/// Тона колеса и веера во всех паках:
+/// - выключенный сектор колеса — непрозрачный тон `node_bg → bg` (сквозь
+///   него не читается чужое содержимое); его значок и подпись `fg_disabled`
+///   — не ниже 2:1 (выключенное WCAG 1.4.3 не нормирует; порог проекта —
+///   «видно, что выключено»), обычный `fg` на нём — 4.5:1;
+/// - призрак закрепления веера (`line` к `fg_dim` на 0,3) на фоне `bg` —
+///   3:1 (нетекстовое);
+/// - карточка в центре колеса: название `fg` и подсказка `fg_dim` на хабе
+///   (`node_bg`, под указателем `node_bg_hover`) — 4.5:1.
+#[test]
+fn contrast_wheel_disabled_fan_ghost_and_hub_card_all_packs() {
+    use egui_mods_core::color::mix_toward;
+    let mut fails = Vec::new();
+    for pack in egui_theme_kit::packs() {
+        let s = radial_theme(&pack.palette);
+        let id = pack.id;
+        let off = mix_toward(s.node_bg, s.bg, 1.0 - NODE_DISABLED_BG);
+        assert!(
+            off.is_opaque(),
+            "{id}: выключенный тон колеса непрозрачен: {off:?}"
+        );
+        check(
+            &format!("{id}: выкл. fg_disabled / тон"),
+            s.fg_disabled,
+            off,
+            2.0,
+            &mut fails,
+        );
+        check(&format!("{id}: fg / выкл. тон"), s.fg, off, 4.5, &mut fails);
+        let ghost = s.line.lerp_to_gamma(s.fg_dim, FAN_GHOST_MIX);
+        check(
+            &format!("{id}: призрак веера / bg"),
+            ghost,
+            s.bg,
+            3.0,
+            &mut fails,
+        );
+        for (what, fg, bg) in [
+            ("карточка fg / node_bg", s.fg, s.node_bg),
+            ("карточка fg / node_bg_hover", s.fg, s.node_bg_hover),
+            ("подсказка fg_dim / node_bg", s.fg_dim, s.node_bg),
+            (
+                "подсказка fg_dim / node_bg_hover",
+                s.fg_dim,
+                s.node_bg_hover,
+            ),
+        ] {
+            check(&format!("{id}: {what}"), fg, bg, 4.5, &mut fails);
+        }
+    }
+    assert!(
+        fails.is_empty(),
+        "нарушения контраста:
+{}",
+        fails.join(
+            "
+"
+        )
+    );
+}
