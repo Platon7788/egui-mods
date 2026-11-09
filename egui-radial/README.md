@@ -427,24 +427,26 @@ anchors give `Auto`. Pinning ghosts are the outlines of the hub and the plate
 in the orientation of their anchor. A collapsed HUD is only the hub. `Moved`
 reports the **hub** position in host coordinates. In `show_popup` the hub is at
 the opening point and the fan opens toward the larger free space on each axis.
-A HUD anchor moved far off screen (1e4 was checked in acceptance) is ignored
-and the fan takes its default place (the centre); an anchor near an edge is
-clamped normally.
+A HUD anchor moved far outside its frame (+-1e4) is clamped to the frame, as
+in every view (covered by a test).
 
 **Children.** `Plates` are bevelled plates beside the opened cell (small cut
 of 3 px, a straight pointer line); when the column does not fit in the frame
 the fan falls back to a second row. `Row` is a second row of trapezoids over
 the cell, one caption mode for the whole row. `Auto` picks a row for up to 4
 children without steppers or toggles when the captions fit, plates for more
-than 4 children, long names, a stepper or a toggle, and a row with
-abbreviations when nothing else fits. More than 6 children are paged (a
+than 4 children, long names, a stepper or a toggle, and otherwise a row (with
+icons only when the captions do not fit; abbreviations are not drawn, see
+Known limits). More than 6 children are paged (a
 "more..." cell, from 7). The fan's square includes the second row even in
 `Plates` mode (see Known limits).
 
 **Keyboard.** Arrows walk the arc (the direction follows the fan); an arrow
 pointing outward goes into the children of the opened cell, inward goes back.
-Inside a row or a column of plates the engine steps +-1 around the ring; there
-is no choice of a child by angle. Home / End are the ends.
+Inside a row the arrows follow the row and the radius (inward goes back to the
+parent cell); inside a column of plates they follow the column, and across it
+go back to the parent; there is no choice of a child by angle. Home / End are
+the ends.
 
 **Sizes.** The square is 304 pt at scale 1 (`FAN_BASE` = 303.96) and
 shrinks with the area (`k` = side / 304). The size class is taken from `480 * k`,
@@ -543,12 +545,17 @@ by half the gap (4 px, 3 px in a small window), the hit area is the whole cell
 the hint of the target under the pointer; in a popup it shows a cross when
 nothing is hovered. Tiles are quadrilaterals of a wedge that grows with the
 number of children (41.8 to 86.8 degrees); a caption is an icon plus an
-abbreviation of at least three letters, otherwise only the icon. Callouts are
+abbreviation of at least three letters, otherwise only the icon. A toggle
+sector shows its mark left of the caption (under the icon without a caption),
+and a gauge sector shows its value ("42 %", or "-" without a value) as a line
+under the caption, else in place of the caption, else in place of the icon;
+nothing overlaps. Callouts are
 rectangular plates with a small 3 px cut. No arcs and no circles; states are a
 colour change inside the shape plus a 1 px inner outline; progress runs along
 the perimeter. The square of the wheel is 364 pt at scale 1 (with the tile
 band; callouts reserve room for a column on each side) and shrinks with the
-area; below scale 0.6 the class is `Hub` (a lone centre).
+area; the class follows the common threshold, so the wheel becomes `Hub` (a
+lone centre) only below `480 * k < 160` (k < 1/3).
 
 **Hot sector.** The children of the sector under the pointer (or in the roving
 focus) are shown. `RadialState::open` is not written and there is no
@@ -556,9 +563,13 @@ focus) are shown. `RadialState::open` is not written and there is no
 pointer is within 222 pt of the centre (hysteresis).
 
 **Size classes.** The class comes from the common thresholds (`Class`), the
-wheel shrinks with the area (`k`). Below scale 0.6 the class is `Hub` (a lone
-centre: a click is `HubClicked`, the sectors are not registered; tested at a
-120 pt `Fixed` size). The wheel's tables cover `Full` and `Hub` and a tiny
+wheel shrinks with the area (`k`). Below `480 * k < 160` (k < 1/3) the class
+is `Hub` (a lone centre: a click is `HubClicked`, the sectors are not
+registered; tested at a 120 pt `Fixed` size). The plan's earlier rule "`Hub`
+below k = 0.6" was not adopted: acceptance draws the wheel smaller than that
+(fonts and icons keep a floor of scale 0.6, captions are fitted to the
+sector), and `Hub` at 0.6 would hide a working wheel whose square is 121-218 pt.
+The wheel's tables cover `Full` and `Hub` and a tiny
 `Host` frame (no NaN, the square stays inside); `Compact` and the `Tiny`
 children list of the other views are not specially tuned or accepted for the
 wheel. A popup or a HUD never leaves its window or `Host` frame (a frame smaller
@@ -584,7 +595,10 @@ release over the centre after a swipe cancels the gesture (a popup gets
 `Closed`). Esc, a lost window focus and the pointer leaving the window cancel
 the gesture without an action. A press on a sector, tile or the centre followed
 by a drag starts the same gesture in click mode. A node with
-`hold_to_confirm` is not fired by a release.
+`hold_to_confirm` is not fired by a release, and neither is a sector with
+children when the release is on the sector itself rather than on one of its
+tiles (R-W7): the wheel stays open, and such a parent is picked by a click or
+the keyboard.
 
 **The world click after a still release (R-W9).** egui decides a click before
 the wheel's code runs and the crate cannot change it: if the application opened
@@ -1136,13 +1150,18 @@ checks for panics, non-finite shapes and growth of live memory.
     fan.
   - **Captions.** `Labels::Always` shows cell captions only if they fit in
     *all* cells (otherwise icons only, as in v7); "Profiler" does not fit even
-    at k = 1; there is no "icon + abbreviation" mode in the row.
+    at k = 1. There is no "icon + abbreviation" mode in the cells or the
+    children row (`Auto`'s "row with abbreviations" draws icons only): the
+    wheel's abbreviation rule would change the approved v7 row at k >= 0.75
+    (long names in `Row`), so it was not adopted. Cell badges below k = 0.75
+    and the row size in narrow panels (above) stay for the same reason.
   - **Pages of children** ("more...") have not been checked in a live window
     (the demo has no node with more than 6 children); covered by the test
     `kid_pages_follow_filter`.
-  - **Arrows.** Inside a row or plates the engine steps +-1 around the ring;
-    there is no child choice by angle. "Right" on cell 0 for bottom-right is a
-    radial move inward and does nothing (R-F9).
+  - **Arrows.** Inside a row or plates the arrows follow their geometry
+    (`Arrangement::chip_neighbor_in`); there is no child choice by angle.
+    "Right" on cell 0 for bottom-right is a radial move inward and does nothing
+    (R-F9).
   - **Pinning ghosts.** The tone in the dark theme was tuned by eye (line,
     shifted 0.3 towards `fg_dim`); the nine ghosts on the radar overlap (a ghost
     is the whole occupied shape); the active (magnet) ghost is hidden by the fan
@@ -1152,9 +1171,9 @@ checks for panics, non-finite shapes and growth of live memory.
     build (only a rasteriser model; orientations other than bottom-right are
     checked by the mirror formulas); the seam of the row step at the concave
     vertex runs along the bisector and has not been checked on a real GPU.
-  - **HUD anchor far off screen** (1e4 was tried) is ignored and the fan takes
-    the default place (the centre); an anchor near an edge is clamped. This is
-    not covered by a test.
+  - **A page of one or two cells** (the last "more..." page) keeps the card
+    inside the narrower backing plate; when it does not fit, the status line
+    goes to the corner opposite the fan (R-F8).
   - **Tones.** Fan plates use `node_bg` / `node_bg_hover` (as cells, mock-up
     v7), honeycomb chips are unchanged; the backing plate is `bg` shifted 0.45
     towards `node_bg`, opacity 0.78, a 1 px inner outline (`line` x 0.55) -
