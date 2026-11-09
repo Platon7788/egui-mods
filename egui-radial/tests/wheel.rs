@@ -888,6 +888,30 @@ fn gesture_press_swipe_release_selects_without_second_click() {
     assert!(!s.seen.borrow().canvas_clicked, "второго клика нет");
 }
 
+/// Колесо скрыли посреди жеста (вкладка ушла, док-панель закрыта), кнопку
+/// отпустили без него, затем колесо показали снова: отпускание, которого
+/// колесо не видело, ничего не выбирает (раньше — `Action` и `Closed` в
+/// первом кадре возврата; нашёл прогон жизни вкладок `tests/stress.rs`).
+#[test]
+fn gesture_hidden_mid_swipe_does_not_select_on_return() {
+    Scene::baseline_selects(Cfg::default());
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    s.swipe(C, sector_at(C, 4), 5);
+    // Скрыто: кадры без колеса, отпускание — в них.
+    let to = sector_at(C, 4);
+    let _ = s.rig.frame(vec![], |_| {});
+    let _ = s.rig.frame(button(to, RIGHT, false), |_| {});
+    let _ = s.rig.frame(vec![], |_| {});
+    s.take();
+    for _ in 0..3 {
+        s.frame(vec![]);
+    }
+    let evs = s.take();
+    assert!(actions(&evs).is_empty() && closed(&evs) == 0, "{evs:?}");
+    assert!(s.open.get(), "колесо осталось открытым");
+}
+
 /// W1, W3: смах через сектор 2 к его плитке 1 — событие ребёнка; смах дальше
 /// за `K1` в клине — тот же ребёнок.
 #[test]

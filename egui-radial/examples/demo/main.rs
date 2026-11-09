@@ -19,7 +19,7 @@
 //!
 //! Переменные окружения (для воспроизводимых скриншотов):
 //! `RADIAL_DEMO_PPP=<0.5..4>` (дробный масштаб, например `1.25` или `1.5`),
-//! `RADIAL_DEMO_TAB=hud|popup|dock|host`, `RADIAL_DEMO_PACK=<id пака>`,
+//! `RADIAL_DEMO_TAB=hud|popup|dock|host|tabs`, `RADIAL_DEMO_PACK=<id пака>`,
 //! `RADIAL_DEMO_LIGHT=1` (первый светлый пак), `RADIAL_DEMO_FILTER=<строка>`,
 //! `RADIAL_DEMO_COLLAPSED=1`, `RADIAL_DEMO_OPEN=<id узла>` (раскрытые чипы,
 //! например `memory`), `RADIAL_DEMO_SELECT=<id узла>`, `RADIAL_DEMO_SIZE=<pt>`,
@@ -70,6 +70,10 @@
 //! `RADIAL_DEMO_HEX_SELECT=<id>`, `RADIAL_DEMO_HEX_CAPACITY=<1..12>`,
 //! `RADIAL_DEMO_FIELD_OPEN=<id>`, `RADIAL_DEMO_FIELD_SELECT=<id>`,
 //! `RADIAL_DEMO_FIELD_CAPACITY=<1..37>` (id полные, например `hex.showcase`).
+//! Вкладки (`RADIAL_DEMO_TAB=tabs`): `RADIAL_DEMO_TABS_N=<1..200>` (вкладок,
+//! по умолчанию 12), `RADIAL_DEMO_TABS_CHURN=1` (карусель: создание, закрытие
+//! и переключение каждый кадр), `RADIAL_DEMO_TABS_OPEN=1` (колесо открыто у
+//! каждой третьей), `RADIAL_DEMO_TABS_ANTI=1` (антишаблон: свой `Id` у вкладки).
 //! Данные: `RADIAL_DEMO_STEP=<доля>` (шаг прогресса кнопки «Событие», по
 //! умолчанию 0,17), `RADIAL_DEMO_PROFILER=<0..1>` (начальный прогресс).
 //!
@@ -85,6 +89,7 @@
 mod app;
 mod model;
 mod perf;
+mod tabs;
 mod trace;
 
 use egui::Ui;

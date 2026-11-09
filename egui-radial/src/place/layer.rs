@@ -23,9 +23,10 @@
 //!   линейный поиск в `set_state`). Слой HUD и popup — `LayerId::new(order,
 //!   Id экземпляра)` (публичный контракт: по нему приложение ставит
 //!   `set_transform_layer` до первого показа), поэтому новый `Id` на каждую
-//!   сессию — утечка. Рекомендуется постоянный `Id` на место панели и
-//!   `Orbit::forget` при смене сессии; отладочная сборка один раз на окно
-//!   предупреждает (`log::warn!`), когда слоёв в окне больше [`LAYER_WARN`].
+//!   сессию — утечка. Рекомендуется постоянный `Id` на место панели и ключ
+//!   вкладки в `session(..)` (сброс временного состояния без нового слоя);
+//!   отладочная сборка один раз на окно предупреждает (`log::warn!`), когда
+//!   слоёв в окне больше [`LAYER_WARN`].
 
 use egui::{Align2, AreaState, Context, LayerId, Rect, Ui, UiBuilder, Vec2};
 
@@ -80,7 +81,11 @@ fn warn_many_layers(ctx: &Context, layers: usize) {
     }
     ctx.data_mut(|d| d.insert_temp(id, true));
     log::warn!(
-        "egui-radial: в окне {:?} уже {layers} слоёв egui (больше {LAYER_WARN}); egui их не          освобождает. Не создавайте новый Id для show_hud/show_popup на каждую сессию или          вкладку — держите постоянный Id места и зовите Orbit::forget при смене сессии.",
+        "egui-radial: в окне {:?} уже {layers} слоёв egui (больше {LAYER_WARN}), а egui их \
+         не освобождает. Слой HUD и popup — их Id: не делайте новый Id на вкладку или \
+         сессию. Держите постоянный Id места (роль панели или док-слот) и передавайте \
+         .session(ключ вкладки) — временное состояние сбросится само, данные вкладки \
+         остаются в её RadialState (README, раздел «Tabs and documents»).",
         ctx.viewport_id()
     );
 }
@@ -138,24 +143,45 @@ mod tests {
         );
         assert!(cfg!(not(debug_assertions)) || warned_many_layers(rig.ctx()));
 
-        // Постоянный `Id` места; сессия сменилась — `forget`.
-        let rig = Rig::new([800.0, 600.0]).warmed_up();
-        let slot = Id::unique("autobattle");
-        let mut after_first = 0;
-        for session in 0..2000 {
-            if session % 50 == 0 {
-                Orbit::forget(rig.ctx(), slot);
+        // Постоянный `Id` места: сессия сменилась — `forget` (прежняя
+        // рекомендация) или ключ `session` (новая: каждый кадр — другая
+        // сессия, HUD и popup); слоёв не прибавляется, предупреждения нет.
+        for with_session in [false, true] {
+            let rig = Rig::new([800.0, 600.0]).warmed_up();
+            let slot = Id::unique("autobattle");
+            let mut after_first = 0;
+            for session in 0..2000u32 {
+                if !with_session && session % 50 == 0 {
+                    Orbit::forget(rig.ctx(), slot);
+                }
+                let _ = rig.frame(vec![], |ui| {
+                    let ctx = ui.ctx().clone();
+                    let mut st = RadialState::default();
+                    if with_session {
+                        let _ = Orbit::new("s").session(session).show_hud(
+                            &ctx,
+                            slot,
+                            &radial(),
+                            &mut st,
+                        );
+                        let _ = Orbit::new("p").session(session).show_popup(
+                            &ctx,
+                            egui::pos2(400.0, 300.0),
+                            session % 2 == 0,
+                            &radial(),
+                            &mut st,
+                        );
+                    } else {
+                        let _ = Orbit::new("s").show_hud(&ctx, slot, &radial(), &mut st);
+                    }
+                });
+                if session == 1 {
+                    after_first = layers(&rig);
+                }
             }
-            let _ = rig.frame(vec![], |ui| {
-                let ctx = ui.ctx().clone();
-                let _ =
-                    Orbit::new("s").show_hud(&ctx, slot, &radial(), &mut RadialState::default());
-            });
-            if session == 0 {
-                after_first = layers(&rig);
-            }
+            assert_eq!(layers(&rig), after_first, "слоёв не прибавляется");
+            assert!(layers(&rig) <= LAYER_WARN && !warned_many_layers(rig.ctx()));
+            assert!(crate::stats(rig.ctx()).instances <= 2);
         }
-        assert_eq!(layers(&rig), after_first, "слоёв не прибавляется");
-        assert!(layers(&rig) <= LAYER_WARN && !warned_many_layers(rig.ctx()));
     }
 }

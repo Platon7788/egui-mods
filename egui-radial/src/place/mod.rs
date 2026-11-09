@@ -280,6 +280,85 @@ struct Instance {
     /// Итоговое эффективное состояние прошлого кадра (A7): с ним сравнивается
     /// приведённый вход, чтобы повторный ремонт того же мусора не просил кадр.
     effective: Option<Effective>,
+    /// Ключ сессии последнего показа (`session(..)`; `None` — не задавался).
+    session: Option<Id>,
+}
+
+impl Instance {
+    /// Сменилась сессия (`session(..)`): временное состояние — к началу,
+    /// как у первого показа, но анимации сразу в покое (`PaintMemory::settle`).
+    /// Остаются кэш текстов и пулы рисования (ключ — содержимое), отметки
+    /// реестра (`seen`, место в нём) и проход (обнаружение двойников).
+    fn reset_session(&mut self, session: Id) {
+        let mut paint = std::mem::take(&mut self.paint);
+        paint.settle();
+        *self = Self {
+            paint,
+            pass: self.pass,
+            seen: self.seen,
+            session: Some(session),
+            ..Self::default()
+        };
+    }
+
+    /// Идёт нажатие на виджете панели или жест колеса: захват egui (тяга,
+    /// возможный клик) принадлежит её виджетам.
+    fn busy(&self) -> bool {
+        self.input.pressed() || self.wheel.gesture.is_some()
+    }
+}
+
+/// Основа `Id` виджетов панели: без сессии — `Id` экземпляра (как было), с
+/// ключом — своя у каждого ключа (`RadialOutput::widgets`).
+pub(crate) fn widgets_id(instance: Id, session: Option<Id>) -> Id {
+    session.map_or(instance, |s| instance.with(("egui-radial.session", s)))
+}
+
+/// Вход показа с ключом сессии `session` (до памяти размещения и движка):
+/// ключ записи экземпляра `instance` сменился — временное состояние
+/// сбрасывается ([`Instance::reset_session`]), фокус клавиатуры у хаба
+/// прошлой сессии отдаётся, захват тяги egui её виджетами снимается.
+/// Возвращает «сессия сменилась» — размещение сбрасывает и свою память
+/// (HUD, popup). Первый показ (записи нет) и первый ключ у записи без ключа
+/// — без сброса; без ключа — ничего (ни чтения, ни записи). Без выделений.
+pub(crate) fn session_enter(ctx: &Context, instance: Id, session: Option<Id>) -> bool {
+    let Some(new) = session else {
+        return false;
+    };
+    let switched = ctx.data_mut(|d| {
+        let inst = registry::instance_mut(d, instance)?;
+        let old = inst.session.replace(new)?;
+        if old == new {
+            return None;
+        }
+        let busy = inst.busy();
+        inst.reset_session(new);
+        Some((old, busy))
+    });
+    let Some((old, busy)) = switched else {
+        return false;
+    };
+    // Колесо новой вкладки под неподвижным указателем горячего не выбирает,
+    // пока указатель не сдвинется (иначе кадром позже раскрылся бы сектор
+    // под ним — анимация, которой пользователь не просил).
+    let at = ctx.input(|i| i.pointer.hover_pos());
+    ctx.data_mut(|d| {
+        if let Some(inst) = registry::instance_mut(d, instance) {
+            inst.wheel.still = at;
+        }
+    });
+    // Фокус принадлежал виджету прошлой вкладки: egui снял бы его сам только
+    // в конце прохода (виджета больше нет), а мир и popup в этом кадре уже
+    // спрашивают, у кого фокус.
+    let hub = input::widget_id(widgets_id(instance, Some(old)), TargetKey::Hub);
+    ctx.memory_mut(|m| m.surrender_focus(hub));
+    if busy {
+        // Нажатие прошлой вкладки не продолжается тягой в новой (и не держит
+        // «тянут другой виджет» до отпускания). Возможный клик egui забудет
+        // сам: его виджета в следующем проходе нет.
+        ctx.stop_dragging();
+    }
+    true
 }
 
 /// Эффективное состояние панели — то, что видит приложение после кадра:
@@ -489,7 +568,8 @@ struct Pass<'p, 'a, 'r, A> {
     core: &'p Core<'a>,
     arr: &'static dyn Arrangement,
     place: &'p Place,
-    instance: Id,
+    /// Основа `Id` виджетов ([`widgets_id`]).
+    widgets: Id,
     radial: &'p Radial<'r, A>,
     params: &'p Params<'p>,
     fin: &'p FrameInput<'p>,
@@ -573,7 +653,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
             a11y::poll(
                 ctx,
                 &inst.engine,
-                self.instance,
+                self.widgets,
                 kin.hub,
                 self.place.focus,
                 &mut inst.keys,
@@ -632,7 +712,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
             hub_focusable,
             active: roving
                 .filter(|_| focused_before)
-                .map(|k| input::widget_id(self.instance, k)),
+                .map(|k| input::widget_id(self.widgets, k)),
             armed: inst.controls.armed(ctx.input(|i| i.time)),
             hub_badge: self.core.hub.badge,
             hub_progress: self.core.hub.progress,
@@ -644,7 +724,7 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
             lui,
             &inst.engine,
             &mut inst.input,
-            self.instance,
+            self.widgets,
             &opts,
             &mut |u, id, key, rect| describer.describe(u, id, key, rect),
         );
@@ -789,7 +869,20 @@ pub(crate) fn panel<A: Clone>(
             opts.kind.name()
         );
     }
+    // Панель пропустила проход (скрытая вкладка, закрытая док-панель):
+    // жест колеса, начатый до скрытия, не продолжается и не выбирает по
+    // отпусканию, случившемуся без неё (как удержание, `engine::controls`).
+    let skipped = inst.pass.is_some_and(|p| p.saturating_add(1) < pass_nr);
     inst.pass = Some(pass_nr);
+    if skipped && inst.wheel.gesture.take().is_some() {
+        inst.wheel.suppress = true;
+    }
+    // Ключ сессии (смену уже обработал `session_enter` размещения); виджеты
+    // панели — от основы этой сессии.
+    if core.session.is_some() {
+        inst.session = core.session;
+    }
+    let widgets = widgets_id(instance, core.session);
     let field = opts.kind == ViewKind::HexField;
     // Вход приложения как есть (до сброса popup и приведения).
     let raw = Effective::of(state, field);
@@ -923,7 +1016,7 @@ pub(crate) fn panel<A: Clone>(
         if inst.wheel.gesture.is_none() && !inst.wheel.suppress {
             let sig = || gesture::model_sig(radial, state.page);
             inst.wheel.gesture = if place.opening {
-                gesture::begin_on_open(&ctx, gesture::area_id(instance), core.filter, sig)
+                gesture::begin_on_open(&ctx, gesture::area_id(widgets), core.filter, sig)
             } else {
                 let own = inst.input.pressed_target().is_some();
                 gesture::begin_on_press(&ctx, ui.layer_id(), own, core.filter, sig)
@@ -966,7 +1059,12 @@ pub(crate) fn panel<A: Clone>(
         if remodel {
             ctx.request_repaint();
         }
-        let moved = at != inst.wheel.ptr || pressed || remodel || repick;
+        // После смены сессии неподвижный указатель — не движение (покой).
+        if at != inst.wheel.still {
+            inst.wheel.still = None;
+        }
+        let still = inst.wheel.still.is_some();
+        let moved = (at != inst.wheel.ptr && !still) || pressed || remodel || repick;
         // Пока у движка нет кадра (первый кадр открытия, пустая модель), выбирать
         // не из чего: движение не «съедается», иначе указатель, вставший на
         // сектор вместе с открытием, не открыл бы его детей, пока не двинется.
@@ -1015,7 +1113,7 @@ pub(crate) fn panel<A: Clone>(
         core,
         arr,
         place,
-        instance,
+        widgets,
         radial,
         params: &params,
         fin: &fin,
@@ -1057,7 +1155,7 @@ pub(crate) fn panel<A: Clone>(
     // рисуется приглушённо и команд не исполняет сама.
     let enabled = p.core.enabled && ui.is_enabled();
     let mut kin = KeyInput {
-        hub: input::widget_id(instance, TargetKey::Hub),
+        hub: input::widget_id(widgets, TargetKey::Hub),
         focus: place.focus,
         request_focus: place.request_focus,
         enabled,
@@ -1093,7 +1191,7 @@ pub(crate) fn panel<A: Clone>(
 
     let mut pui = ui.new_child(
         UiBuilder::new()
-            .id_salt(instance)
+            .id_salt(widgets)
             .max_rect(square)
             .accessibility_role(place.role.role()),
     );
@@ -1142,7 +1240,7 @@ pub(crate) fn panel<A: Clone>(
             .engine
             .frame()
             .open
-            .map(|id| input::widget_id(instance, TargetKey::Node(id)));
+            .map(|id| input::widget_id(widgets, TargetKey::Node(id)));
         let mut lui = inst
             .engine
             .list()
@@ -1164,7 +1262,7 @@ pub(crate) fn panel<A: Clone>(
             && place.chip_bounds.is_finite()
             && place.chip_bounds.is_positive()
         {
-            let _ = pui.interact(place.chip_bounds, gesture::area_id(instance), Sense::drag());
+            let _ = pui.interact(place.chip_bounds, gesture::area_id(widgets), Sense::drag());
         }
         // Отпускание жеста — клик, который egui считает «мимо» хаба (тягу
         // держала площадь жеста, хаб не наведён) и снимает с него фокус при
@@ -1416,6 +1514,7 @@ pub(crate) fn panel<A: Clone>(
     out.class = class;
     out.focused = focused;
     out.instance = instance;
+    out.widgets = widgets;
     let show = registry::Show::of(&ctx, core.memory_ttl);
     // Запись — на место, показ — в реестр окна, попутно уборка ушедших.
     ctx.data_mut(|d| registry::put_back(d, instance, inst, show));

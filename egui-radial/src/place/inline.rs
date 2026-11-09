@@ -25,6 +25,7 @@ pub(crate) fn show<'a, V: View<'a>, A: Clone>(
 ) -> RadialOutput<A> {
     let core = v.core();
     let instance = ui.scope_id().with_salt(core.salt);
+    let _ = super::session_enter(ui.ctx(), instance, core.session);
     let avail = ui.available_rect_before_wrap();
     let d = core.size.diameter(avail.size());
     let square = place_square(avail, d, core.align);
@@ -44,6 +45,7 @@ pub(crate) fn show_in<'a, V: View<'a>, A: Clone>(
 ) -> RadialOutput<A> {
     let core = v.core();
     let instance = ui.scope_id().with_salt(core.salt);
+    let _ = super::session_enter(ui.ctx(), instance, core.session);
     let d = core.size.diameter(rect.size());
     let square = place_square(rect, d, core.align);
     let place = Place {

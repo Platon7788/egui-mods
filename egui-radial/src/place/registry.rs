@@ -169,7 +169,7 @@ fn instance_ref(d: &IdTypeMap, id: Id) -> Option<&Instance> {
     d.get_temp_raw(RawKey::new::<Instance>(id))?.downcast_ref()
 }
 
-fn instance_mut(d: &mut IdTypeMap, id: Id) -> Option<&mut Instance> {
+pub(super) fn instance_mut(d: &mut IdTypeMap, id: Id) -> Option<&mut Instance> {
     d.get_temp_raw_mut(RawKey::new::<Instance>(id))?
         .downcast_mut()
 }
@@ -364,6 +364,60 @@ pub(super) fn put_back(d: &mut IdTypeMap, instance: Id, mut inst: Instance, show
 /// Забыть экземпляр `instance` сразу (`Orbit::forget`).
 pub(crate) fn forget(ctx: &Context, instance: Id) {
     ctx.data_mut(|d| remove_memory(d, instance));
+}
+
+/// Сводка памяти egui-radial и слоёв egui окна ([`stats`]): что держит
+/// крейт в `ctx.data` и сколько слоёв уже накопил egui.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Stats {
+    /// Записей экземпляров панелей (все окна): память движка, ввода,
+    /// анимаций и кэш текстов. Ограничено уборкой (`memory_ttl`), с
+    /// постоянными `Id` мест — числом мест.
+    pub instances: usize,
+    /// Записей памяти HUD (все окна) — экземпляров, показанных `show_hud`.
+    pub huds: usize,
+    /// Записей памяти popup (все окна) — экземпляров, показанных
+    /// `show_popup`.
+    pub popups: usize,
+    /// Записей в реестре уборки текущего окна (запись забытого экземпляра
+    /// уходит обходом чуть позже).
+    pub registered: usize,
+    /// Окон, у которых есть реестр.
+    pub viewports: usize,
+    /// Слоёв egui в текущем окне — **всех**, не только крейта (`Areas`:
+    /// окна, всплывающие, HUD, popup, списки `Tiny`). egui 0.37 записи слоёв
+    /// не освобождает: число только растёт, и каждый слой удорожает каждый
+    /// проход. С постоянными `Id` мест (и [`crate::Orbit::session`] для
+    /// вкладок) оно перестаёт расти после первого показа каждого места.
+    pub egui_layers: usize,
+}
+
+/// Сводка памяти egui-radial и слоёв egui текущего окна — для отладочной
+/// строки приложения и тестов («слоёв не прибавляется»). Только чтение;
+/// цена — проход по `ctx.data` (`O(записей)`), не для горячего пути.
+pub fn stats(ctx: &Context) -> Stats {
+    let rid = registry_id(ctx.viewport_id());
+    let mut s = ctx.data(|d| {
+        let registered = d
+            .get_temp_raw(RawKey::new::<Registry>(rid))
+            .and_then(|r| r.downcast_ref::<Registry>())
+            .map_or(0, |r| r.ids.len());
+        let viewports = d
+            .get_temp_raw(RawKey::new::<Viewports>(viewports_id()))
+            .and_then(|v| v.downcast_ref::<Viewports>())
+            .map_or(0, |v| v.ids.len());
+        Stats {
+            instances: d.count::<Instance>(),
+            huds: d.count::<HudMemory>(),
+            popups: d.count::<PopupMemory>(),
+            registered,
+            viewports,
+            egui_layers: 0,
+        }
+    });
+    s.egui_layers = ctx.memory(|m| m.layer_ids().len());
+    s
 }
 
 /// Есть ли запись экземпляра `instance` (тесты).

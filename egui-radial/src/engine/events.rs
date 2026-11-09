@@ -101,6 +101,11 @@ pub struct RadialOutput<A> {
     /// [`crate::Orbit::forget`]. У встроенных — `ui.scope_id().with_salt(..)`,
     /// у HUD — `hud_id`, у popup — `Id::NULL.with_salt(..)`.
     pub instance: Id,
+    /// Основа `Id` виджетов панели (узлы — [`crate::RadialId::egui_id`]
+    /// от неё): без [`crate::Orbit::session`] равна [`Self::instance`], с
+    /// ключом сессии — своя у каждого ключа (фокус и захват нажатия прошлой
+    /// вкладки к новой не переходят).
+    pub widgets: Id,
     /// Ввод указателя отклонён: преобразование слоя панели или списка
     /// (`Context::set_transform_layer`) недопустимо — не конечный сдвиг по
     /// любой оси, нулевой, отрицательный или не конечный масштаб. Панель
@@ -120,6 +125,7 @@ impl<A> Default for RadialOutput<A> {
             focused: false,
             layer: None,
             instance: Id::NULL,
+            widgets: Id::NULL,
             bad_transform: false,
         }
     }

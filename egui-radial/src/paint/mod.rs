@@ -244,6 +244,21 @@ impl PaintMemory {
         t.expand
     }
 
+    /// Смена сессии экземпляра (`session(..)`): анимации, комета, живые
+    /// значения и строка состояния — к началу, следующий кадр рисуется сразу
+    /// в покое (чипы раскрытого узла не вылетают, `TimingMemory::settle`).
+    /// Кэш галлей и пулы мешей остаются: их ключ — содержимое.
+    pub(crate) fn settle(&mut self) {
+        self.timing = TimingMemory::settled();
+        self.comet = None;
+        self.comet_k = anim::Tween::default();
+        self.comet_vis = anim::Flip::default();
+        self.comet_hidden = true;
+        // `clear` сохраняет ёмкость.
+        self.live.clear();
+        self.status_top = false;
+    }
+
     /// Забрать кэш галлей (измерение ширин скошенных чипов до рисования).
     pub(crate) fn take_texts(&mut self) -> Texts {
         TextCell::new(std::mem::take(&mut self.texts))

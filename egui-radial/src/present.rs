@@ -146,9 +146,20 @@ pub(crate) struct TimingMemory {
     /// Страница, для которой запущен вылет узлов, и сам вылет.
     page: Option<usize>,
     page_fly: anim::Tween,
+    /// Ближайший кадр — в покое (смена сессии): чипы, уже раскрытые в
+    /// `RadialState`, стоят на месте, а не вылетают.
+    settle: bool,
 }
 
 impl TimingMemory {
+    /// Память «с нуля», но ближайший кадр — сразу в покое (смена сессии).
+    pub(crate) fn settled() -> Self {
+        Self {
+            settle: true,
+            ..Self::default()
+        }
+    }
+
     /// Раскрытие — сразу в ноль без хода (popup: каждое открытие проигрывает
     /// анимацию заново).
     pub(crate) fn reset_expand(&mut self, now: f64) {
@@ -248,8 +259,15 @@ pub(crate) fn timing(
         // вернувшиеся ключи ведёт `ChipFx` (A2), не это значение.
         mem.chip_parent = frame.open;
         let to = if frame.open.is_some() { 1.0 } else { 0.0 };
-        mem.chips.restart(0.0, to, now);
+        if mem.settle {
+            mem.chips = anim::Tween::at(to);
+        } else {
+            mem.chips.restart(0.0, to, now);
+        }
     }
+    // Покой — только для состава, застанного сменой сессии: раскрытие
+    // командой позже в том же кадре анимируется как обычно.
+    mem.settle = false;
     // Ничего не раскрыто — значение стоит в нуле (кадров не просит).
     let chips = mem.chips.get(now, pdt, open_secs);
     mem.chips_secs = open_secs;

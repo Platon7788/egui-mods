@@ -210,6 +210,9 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
 ) -> RadialOutput<A> {
     let core = v.core();
     let instance = hud_id;
+    // Место показывает другую сессию: перенос, перелёт и ориентация прошлой
+    // — к началу (до чтения памяти HUD).
+    let switched = super::session_enter(ctx, instance, core.session);
     let order = core.order.unwrap_or(match core.host {
         Host::Rect(_) => Order::Middle,
         _ => Order::Foreground,
@@ -244,7 +247,11 @@ pub(crate) fn show_hud<'a, V: View<'a>, A: Clone>(
         state.placement = None;
     }
     let mem_id = memory_id(instance);
-    let mut hm: HudMemory = ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default();
+    let mut hm: HudMemory = if switched {
+        HudMemory::default()
+    } else {
+        ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default()
+    };
     // Веер (R-F5): точка — хаб, одна для свёрнутого и раскрытого (свёрнутый
     // занимает хаб там же, где он у раскрытого); прижим — квадратом вида в
     // ориентации кадра. `Auto` без якоря — угол по `align` (R-F4).

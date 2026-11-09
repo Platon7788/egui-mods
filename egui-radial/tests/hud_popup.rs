@@ -18,7 +18,7 @@ use egui::{
 };
 use egui_radial::{
     Child, Class, Node, Orbit, Placement, Radial, RadialEvent, RadialOutput, RadialState,
-    RadialStyle, Selection, Size, pin,
+    RadialStyle, Selection, Size, Wheel, pin,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 
@@ -1532,5 +1532,498 @@ fn touch_tap_selects_node_in_popup_and_hud() {
             "HUD, same_frame={same_frame}: {:?}",
             seen.borrow().events
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Вкладки (`session`): одно место на роль панели — постоянный `Id`, данные
+// вкладки — её `RadialState`, ключ вкладки — `session(..)`.
+
+/// Вкладка приложения: свои `RadialState` и флаг открытия колеса.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Tab {
+    id: u64,
+    wheel_open: bool,
+    wheel: RadialState,
+    hud: RadialState,
+}
+
+impl Tab {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            ..Self::default()
+        }
+    }
+}
+
+/// Как приложение переключает место на другую вкладку.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Switch {
+    /// `session(tab.id)` (рекомендация).
+    Session,
+    /// Прежняя рекомендация: `Orbit::forget(hud_id)` в кадре смены.
+    Forget,
+}
+
+/// Удержание у узла «Один».
+const TAB_HOLD: Duration = Duration::from_millis(600);
+
+/// Модель HUD вкладки: действия `base + 1 ..= base + 4`, у «Один» —
+/// удержание, у «Три» — два ребёнка.
+fn tab_radial(base: u32) -> Radial<'static, u32> {
+    Radial::new()
+        .node(
+            Node::new("Один", base + 1)
+                .id("t.one")
+                .hold_to_confirm(TAB_HOLD),
+        )
+        .node(Node::new("Два", base + 2).id("t.two"))
+        .node(
+            Node::new("Три", base + 3)
+                .id("t.three")
+                .child(Child::new("Альфа", base + 31).id("t.alpha"))
+                .child(Child::new("Бета", base + 32).id("t.beta")),
+        )
+        .node(Node::new("Четыре", base + 4).id("t.four"))
+}
+
+/// Модель колеса: восемь секторов `W0..W7`, у `W2` — три ребёнка `Wk*`.
+fn tab_wheel_model() -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    for i in 0..8u32 {
+        let mut n = Node::new(format!("W{i}"), 1000 + i).id(("w", i));
+        if i == 2 {
+            for j in 0..3u32 {
+                n = n.child(Child::new(format!("Wk{j}"), 1100 + j).id(("wk", j)));
+            }
+        }
+        r.push(n);
+    }
+    r
+}
+
+/// Середина сектора `k` колеса с центром `C` (`k = 1`: апофемы 58 и 132).
+fn wheel_sector(k: usize) -> Pos2 {
+    let a = (-90.0 + 45.0 * k as f32).to_radians();
+    C + 95.0 * vec2(a.cos(), a.sin())
+}
+
+/// HUD места вкладки `tab` (база действий — `100 · id`).
+fn tab_hud(ctx: &egui::Context, tab: &mut Tab, session: bool) -> RadialOutput<u32> {
+    let mut o = hud().movable(true);
+    if session {
+        o = o.session(tab.id);
+    }
+    let base = u32::try_from(tab.id).expect("id") * 100;
+    o.show_hud(ctx, hud_id(), &tab_radial(base), &mut tab.hud)
+}
+
+/// Кадр места HUD вкладки `tab` (`switched` — первый кадр после смены).
+fn tab_hud_frame(
+    rig: &Rig,
+    tab: &mut Tab,
+    how: Switch,
+    switched: bool,
+    evs: Vec<Event>,
+) -> (FrameOutput, RadialOutput<u32>) {
+    let mut out = None;
+    let fo = rig.frame(evs, |ui| {
+        let ctx = ui.ctx().clone();
+        if how == Switch::Forget && switched {
+            Orbit::forget(&ctx, hud_id());
+        }
+        out = Some(tab_hud(&ctx, tab, how == Switch::Session));
+    });
+    (fo, out.expect("кадр"))
+}
+
+/// Кадр места колеса вкладки `tab`; по `Closed` вкладка закрывает колесо.
+fn tab_wheel_frame(
+    rig: &Rig,
+    tab: &mut Tab,
+    session: bool,
+    evs: Vec<Event>,
+) -> (FrameOutput, RadialOutput<u32>) {
+    let mut out = None;
+    let fo = rig.frame(evs, |ui| {
+        let ctx = ui.ctx().clone();
+        let mut w = Wheel::new("tabs.wheel");
+        if session {
+            w = w.session(tab.id);
+        }
+        let o = w.show_popup(&ctx, C, tab.wheel_open, &tab_wheel_model(), &mut tab.wheel);
+        if closed(&o.events) > 0 {
+            tab.wheel_open = false;
+        }
+        out = Some(o);
+    });
+    (fo, out.expect("кадр"))
+}
+
+/// В кадре нарисован хоть один сектор колеса.
+fn has_w(fo: &FrameOutput) -> bool {
+    fo.texts().iter().any(|t| t.starts_with('W'))
+}
+
+/// Плитки детей горячего сектора нарисованы: значков «W» больше, чем
+/// секторов (у плиток подписей нет — только первая буква).
+fn tiles_shown(fo: &FrameOutput) -> bool {
+    fo.texts().iter().filter(|t| *t == "W").count() > 8
+}
+
+/// Кадры колеса вкладки `tab` без событий до покоя; кадр покоя.
+fn wheel_calm(rig: &Rig, tab: &mut Tab) -> FrameOutput {
+    for _ in 0..120 {
+        let f = tab_wheel_frame(rig, tab, true, vec![]).0;
+        if f.repaint_delay() == Duration::MAX {
+            return f;
+        }
+    }
+    panic!("колесо не успокоилось");
+}
+
+/// Колесо открыто во вкладке A (горячий сектор с плитками, фокус у хаба),
+/// место переключилось на B, где колесо закрыто: в первом же кадре ничего
+/// не рисуется, событий нет, фокус отдан, кадров не просит. Вернулись в A
+/// (её флаг открытия — у приложения, `true`): колесо стоит открытым сразу,
+/// без анимации и захвата фокуса, горячий сектор прошлого показа сброшен,
+/// `RadialState` обеих вкладок не тронуты.
+#[test]
+fn session_switch_hides_other_tabs_popup_silently() {
+    let rig = rig();
+    let (mut a, mut b) = (Tab::new(1), Tab::new(2));
+    a.wheel_open = true;
+    let _ = tab_wheel_frame(&rig, &mut a, true, vec![]);
+    let _ = tab_wheel_frame(
+        &rig,
+        &mut a,
+        true,
+        vec![Event::PointerMoved(wheel_sector(2))],
+    );
+    let fo = wheel_calm(&rig, &mut a);
+    assert!(
+        tiles_shown(&fo),
+        "в A горячий сектор с плитками: {:?}",
+        fo.texts()
+    );
+    assert!(
+        rig.ctx().memory(|m| m.focused()).is_some(),
+        "фокус у колеса A"
+    );
+    let (saved_a, saved_b) = (a.clone(), b.clone());
+
+    let (fo, out) = tab_wheel_frame(&rig, &mut b, true, vec![]);
+    assert!(out.events.is_empty(), "без событий: {:?}", out.events);
+    assert!(!has_w(&fo), "колесо A в B не рисуется: {:?}", fo.texts());
+    assert_eq!(
+        fo.repaint_delay(),
+        Duration::MAX,
+        "кадр смены не просит кадров"
+    );
+    assert_eq!(rig.ctx().memory(|m| m.focused()), None, "фокус отдан");
+    assert_eq!(b, saved_b);
+    let (fo, _) = tab_wheel_frame(&rig, &mut b, true, vec![]);
+    assert!(!has_w(&fo) && fo.repaint_delay() == Duration::MAX);
+
+    let (fo, out) = tab_wheel_frame(&rig, &mut a, true, vec![]);
+    assert!(out.events.is_empty(), "{:?}", out.events);
+    assert!(fo.has_text("W0"), "открытое колесо A — сразу");
+    // «W2» в центре — имя горячего сектора: остаётся только подпись сектора.
+    let w2 = fo.texts().iter().filter(|t| *t == "W2").count();
+    assert!(
+        !tiles_shown(&fo) && w2 == 1,
+        "горячий сектор прошлого показа сброшен: {:?}",
+        fo.texts()
+    );
+    assert!(!out.focused && rig.ctx().memory(|m| m.focused()).is_none());
+    assert_eq!(fo.repaint_delay(), Duration::MAX, "без анимации открытия");
+    assert_eq!(a, saved_a, "RadialState A цел");
+    // Неподвижный указатель (он так и стоит над сектором 2) горячего не
+    // выбирает и кадров не просит — сектор раскрывается, только когда
+    // указатель сдвинется.
+    assert!(!tiles_shown(&wheel_calm(&rig, &mut a)));
+    let _ = tab_wheel_frame(
+        &rig,
+        &mut a,
+        true,
+        vec![Event::PointerMoved(wheel_sector(2) + vec2(4.0, 4.0))],
+    );
+    assert!(tiles_shown(&wheel_calm(&rig, &mut a)));
+}
+
+/// Контроль (поведение без `session`): тот же `Id` без ключа — закрытие
+/// колеса A доигрывается в B (кадры с секторами A) и просит кадры.
+#[test]
+fn without_session_popup_of_previous_tab_bleeds() {
+    let rig = rig();
+    let (mut a, mut b) = (Tab::new(1), Tab::new(2));
+    a.wheel_open = true;
+    for _ in 0..60 {
+        let _ = tab_wheel_frame(&rig, &mut a, false, vec![]);
+    }
+    let (fo, _) = tab_wheel_frame(&rig, &mut b, false, vec![]);
+    assert!(has_w(&fo), "колесо A закрывается в B");
+    assert!(fo.repaint_delay() < Duration::MAX);
+}
+
+/// Нажатие на узел в A, смена вкладки, отпускание там же в B: действия нет
+/// ни у B, ни у A (и с прежней рекомендацией — `Orbit::forget` при смене:
+/// у свежего экземпляра нет снимка целей для клика).
+#[test]
+fn session_switch_mid_press_does_not_click_in_new_tab() {
+    for how in [Switch::Session, Switch::Forget] {
+        let rig = rig();
+        let (mut a, mut b) = (Tab::new(1), Tab::new(2));
+        for _ in 0..3 {
+            let _ = tab_hud_frame(&rig, &mut a, how, false, vec![]);
+        }
+        let p = node(1);
+        let _ = tab_hud_frame(&rig, &mut a, how, false, vec![Event::PointerMoved(p)]);
+        let (_, o) = tab_hud_frame(&rig, &mut a, how, false, ev::press(p, M));
+        assert!(o.events.is_empty());
+        let mut events = Vec::new();
+        let (_, o) = tab_hud_frame(&rig, &mut b, how, true, vec![]);
+        events.extend(o.events);
+        let (_, o) = tab_hud_frame(&rig, &mut b, how, false, ev::release(p, M));
+        events.extend(o.events);
+        for _ in 0..3 {
+            events.extend(tab_hud_frame(&rig, &mut b, how, false, vec![]).1.events);
+        }
+        assert!(events.is_empty(), "{how:?}: без клика в B: {events:?}");
+        if how == Switch::Session {
+            // Следующий клик в B — обычный.
+            let (_, o) = tab_hud_frame(&rig, &mut b, how, false, ev::click(p, M));
+            let o2 = tab_hud_frame(&rig, &mut b, how, false, vec![]).1;
+            let all: Vec<_> = o.events.into_iter().chain(o2.events).collect();
+            assert_eq!(actions(&all), [202], "{all:?}");
+        }
+    }
+}
+
+/// Удержание в A, смена вкладки с зажатой кнопкой: ни хода, ни отмены, ни
+/// действия — ни в B (дольше срока удержания), ни после отпускания, ни в A
+/// по возвращении. Потом — простой.
+#[test]
+fn session_switch_mid_hold_is_silent() {
+    let rig = rig();
+    let (mut a, mut b) = (Tab::new(1), Tab::new(2));
+    let s = Switch::Session;
+    let p = node(0);
+    for _ in 0..3 {
+        let _ = tab_hud_frame(&rig, &mut a, s, false, vec![]);
+    }
+    let _ = tab_hud_frame(&rig, &mut a, s, false, vec![Event::PointerMoved(p)]);
+    let _ = tab_hud_frame(&rig, &mut a, s, false, ev::press(p, M));
+    let mut a_events = Vec::new();
+    for _ in 0..5 {
+        a_events.extend(tab_hud_frame(&rig, &mut a, s, false, vec![]).1.events);
+    }
+    assert!(
+        a_events
+            .iter()
+            .any(|e| matches!(e, RadialEvent::HoldProgress { .. })),
+        "удержание в A идёт: {a_events:?}"
+    );
+    let mut events = Vec::new();
+    for _ in 0..60 {
+        events.extend(tab_hud_frame(&rig, &mut b, s, false, vec![]).1.events);
+    }
+    events.extend(
+        tab_hud_frame(&rig, &mut b, s, false, ev::release(p, M))
+            .1
+            .events,
+    );
+    for _ in 0..3 {
+        events.extend(tab_hud_frame(&rig, &mut a, s, false, vec![]).1.events);
+    }
+    assert!(events.is_empty(), "{events:?}");
+    let calm = (0..10).any(|_| {
+        tab_hud_frame(&rig, &mut a, s, false, vec![])
+            .0
+            .repaint_delay()
+            == Duration::MAX
+    });
+    assert!(calm, "простой");
+}
+
+/// Тяга хаба HUD в A, смена вкладки посреди тяги: B не двигается и не
+/// получает `Moved`, положение A — то, что записала тяга до смены.
+#[test]
+fn session_switch_mid_drag_does_not_move_new_tab() {
+    let rig = rig();
+    let (mut a, mut b) = (Tab::new(1), Tab::new(2));
+    let s = Switch::Session;
+    for _ in 0..3 {
+        let _ = tab_hud_frame(&rig, &mut a, s, false, vec![]);
+    }
+    let _ = tab_hud_frame(&rig, &mut a, s, false, vec![Event::PointerMoved(C)]);
+    let _ = tab_hud_frame(&rig, &mut a, s, false, ev::press(C, M));
+    for i in 1..=6 {
+        let at = C + vec2(10.0 * i as f32, 0.0);
+        let _ = tab_hud_frame(&rig, &mut a, s, false, vec![Event::PointerMoved(at)]);
+    }
+    let moved_a = a.hud.placement;
+    assert!(moved_a.is_some(), "A двигалась");
+    let mut events = Vec::new();
+    for i in 7..=12 {
+        let at = C + vec2(10.0 * i as f32, 0.0);
+        let (_, o) = tab_hud_frame(&rig, &mut b, s, false, vec![Event::PointerMoved(at)]);
+        events.extend(o.events);
+    }
+    let (_, o) = tab_hud_frame(&rig, &mut b, s, false, ev::release(C + vec2(120.0, 0.0), M));
+    events.extend(o.events);
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(b.hud.placement, None, "B на месте");
+    assert_eq!(a.hud.placement, moved_a);
+    assert!(rig.ctx().dragged_id().is_none(), "тяга egui снята");
+}
+
+/// Фокус у панели вкладки A (popup с захватом и встроенная по
+/// `request_focus`): смена ключа отдаёт фокус в том же кадре; B его не
+/// получает и не закрывается.
+#[test]
+fn session_switch_releases_focus_held_by_previous_tab() {
+    // Popup: у обеих вкладок колесо открыто.
+    let rig = rig();
+    let (mut a, mut b) = (Tab::new(1), Tab::new(2));
+    a.wheel_open = true;
+    b.wheel_open = true;
+    for _ in 0..3 {
+        let (_, o) = tab_wheel_frame(&rig, &mut a, true, vec![]);
+        assert!(o.events.is_empty());
+    }
+    assert!(rig.ctx().memory(|m| m.focused()).is_some());
+    let (fo, o) = tab_wheel_frame(&rig, &mut b, true, vec![]);
+    assert!(o.events.is_empty() && !o.focused);
+    assert!(has_w(&fo));
+    assert_eq!(rig.ctx().memory(|m| m.focused()), None);
+    assert!(b.wheel_open, "B не закрыта");
+    // Esc без фокуса у кого-либо по-прежнему закрывает popup B (его правило).
+    let (_, o) = tab_wheel_frame(&rig, &mut b, true, ev::key(Key::Escape, M));
+    assert_eq!(closed(&o.events), 1);
+
+    // Контроль — прежняя рекомендация (`forget` при смене, `Id` виджетов
+    // те же): фокус, захваченный колесом A, достаётся колесу B.
+    let rig = self::rig();
+    let (mut a, mut b) = (Tab::new(1), Tab::new(2));
+    a.wheel_open = true;
+    b.wheel_open = true;
+    let mut inst = Id::NULL;
+    for _ in 0..3 {
+        inst = tab_wheel_frame(&rig, &mut a, false, vec![]).1.instance;
+    }
+    Wheel::forget(rig.ctx(), inst);
+    let (_, o) = tab_wheel_frame(&rig, &mut b, false, vec![]);
+    assert!(o.focused, "контроль: фокус A у B");
+
+    // Встроенная панель, `Focus::Tab` по умолчанию.
+    let rig = self::rig();
+    let f = |rig: &Rig, tab: u64, request: bool| {
+        let mut focused = false;
+        let _ = rig.frame(vec![], |ui| {
+            let o = Orbit::new("inline")
+                .size(Size::Fixed(240.0))
+                .session(tab)
+                .request_focus(request)
+                .show_in(
+                    ui,
+                    Rect::from_center_size(C, Vec2::splat(240.0)),
+                    &radial(0),
+                    &mut RadialState::default(),
+                );
+            focused = o.focused;
+        });
+        focused
+    };
+    let _ = f(&rig, 1, true);
+    assert!(f(&rig, 1, false), "A в фокусе");
+    assert!(!f(&rig, 2, false), "B без фокуса");
+    assert_eq!(rig.ctx().memory(|m| m.focused()), None);
+}
+
+/// Нажатие и отпускание в самом кадре смены: egui решает попадание по
+/// виджетам прошлого кадра (они — вкладки A), так что клик не достаётся
+/// никому — ни A, ни B; следующий клик — B.
+#[test]
+fn session_switch_same_frame_click_goes_nowhere_then_works() {
+    let rig = rig();
+    let (mut a, mut b) = (Tab::new(1), Tab::new(2));
+    let s = Switch::Session;
+    let p = node(1);
+    let _ = tab_hud_frame(&rig, &mut a, s, false, vec![Event::PointerMoved(p)]);
+    let _ = tab_hud_frame(&rig, &mut a, s, false, vec![]);
+    let mut events = tab_hud_frame(&rig, &mut b, s, true, ev::click(p, M))
+        .1
+        .events;
+    events.extend(tab_hud_frame(&rig, &mut b, s, false, vec![]).1.events);
+    assert!(events.is_empty(), "{events:?}");
+    let mut events = tab_hud_frame(&rig, &mut b, s, false, ev::click(p, M))
+        .1
+        .events;
+    events.extend(tab_hud_frame(&rig, &mut b, s, false, vec![]).1.events);
+    assert_eq!(actions(&events), [202], "{events:?}");
+}
+
+/// Вкладка с раскрытыми чипами (`RadialState::open`) после смены ключа —
+/// сразу в покое: кадр смены рисует чипы и кадров не просит. Первый показ
+/// (свежий экземпляр) — как раньше: чипы вылетают.
+#[test]
+fn session_switch_shows_resting_pose_first_show_still_animates() {
+    let rig = rig();
+    let (mut a, mut b) = (Tab::new(1), Tab::new(2));
+    let s = Switch::Session;
+    // B: раскрыть «Три» кликом, дождаться покоя.
+    let _ = tab_hud_frame(&rig, &mut b, s, false, vec![]);
+    let _ = tab_hud_frame(&rig, &mut b, s, false, ev::click(node(2), M));
+    let _ = run_until_idle(&rig, |ui| {
+        let _ = tab_hud(&ui.ctx().clone(), &mut b, true);
+    });
+    assert!(b.hud.open.is_some(), "чипы B раскрыты");
+    // A, затем обратно в B.
+    let _ = run_until_idle(&rig, |ui| {
+        let _ = tab_hud(&ui.ctx().clone(), &mut a, true);
+    });
+    let (fo, o) = tab_hud_frame(&rig, &mut b, s, false, vec![]);
+    assert!(o.events.is_empty());
+    assert!(fo.has_text("Альфа"), "чипы B — сразу");
+    assert_eq!(fo.repaint_delay(), Duration::MAX, "без вылета чипов");
+
+    // Первый показ на свежем контексте с тем же состоянием: чипы вылетают.
+    let fresh = self::rig();
+    let mut b2 = b.clone();
+    let first = fresh.frame(vec![], |ui| {
+        let _ = tab_hud(&ui.ctx().clone(), &mut b2, true);
+    });
+    assert!(
+        first.repaint_delay() < Duration::MAX,
+        "первый показ — как раньше"
+    );
+}
+
+/// 300 смен вкладки в одном месте (HUD и колесо): записей крейта и слоёв
+/// egui не прибавляется (`egui_radial::stats`).
+#[test]
+fn session_switches_add_no_layers_or_instances() {
+    let rig = rig();
+    let mut tabs: Vec<Tab> = (1..=30).map(Tab::new).collect();
+    for t in tabs.iter_mut().step_by(3) {
+        t.wheel_open = true;
+    }
+    let mut after_first = None;
+    for i in 0..300 {
+        let t = &mut tabs[(i * 7) % 30];
+        let (_, h) = tab_hud_frame(&rig, t, Switch::Session, false, vec![]);
+        assert!(h.events.is_empty());
+        let (_, w) = tab_wheel_frame(&rig, t, true, vec![]);
+        assert!(w.events.is_empty());
+        let s = egui_radial::stats(rig.ctx());
+        if i == 30 {
+            after_first = Some(s);
+        }
+        if let Some(f) = after_first {
+            assert_eq!(s.egui_layers, f.egui_layers, "слоёв не прибавляется");
+        }
+        assert!(s.instances <= 2 && s.huds <= 1 && s.popups <= 1, "{s:?}");
     }
 }

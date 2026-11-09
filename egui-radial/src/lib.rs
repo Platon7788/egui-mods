@@ -56,6 +56,7 @@ pub use orbit::Orbit;
 pub use place::Size;
 pub use place::pin;
 pub use place::pin::{Anchor, Anchors, Host, Pinning, Placement};
+pub use place::registry::{Stats, stats};
 pub use state::RadialState;
 pub use style::RadialStyle;
 pub use wheel::{ChildrenStyle, Wheel};

@@ -118,23 +118,19 @@ show). egui 0.37 never frees a layer once used: every distinct `hud_id` keeps an
 `Areas` entry for the life of the context and makes every later pass a little
 slower (measured headless: one HUD frame 95 us after 0 other ids, 134 us after
 1 000, 1.7 ms after 10 000). So give each **slot** where a HUD can be visible a
-constant id (one per simultaneously visible panel, e.g. per dock tab slot), keep
-the per-session `RadialState` yourself, and call `Orbit::forget(ctx, hud_id)`
-when the slot switches to another session (the next show is a fresh first
-show). A debug build logs one `log::warn!` per viewport once it holds more than
-256 egui layers. The same applies to `show_popup` (its layer id is the instance
-id).
+constant id (one per simultaneously visible panel, e.g. per dock pane), keep
+the per-session `RadialState` yourself and pass the session (tab, document) as
+`.session(key)`: when the key changes, the crate resets the slot's transient
+state by itself (see [Tabs and documents](#tabs-and-documents)). A debug build
+logs one `log::warn!` per viewport once it holds more than 256 egui layers. The
+same applies to `show_popup` (its layer id is the instance id).
 
 ```rust
 use egui_radial::{Focus, Host, Node, Orbit, Pinning, Radial, RadialState, Selection};
 
-# fn f(ctx: &egui::Context, radar: egui::Rect, session_changed: bool, state: &mut RadialState) {
-// One constant id per HUD slot, not per session.
+# fn f(ctx: &egui::Context, radar: egui::Rect, session_id: u64, state: &mut RadialState) {
+// One constant id per HUD slot, not per session; the session is the key.
 let hud_id = egui::Id::unique("autobattle");
-if session_changed {
-    // `state` is now the new session's; drop the old session's instance memory.
-    Orbit::forget(ctx, hud_id);
-}
 let radial: Radial<'_, u8> = Radial::new()
     .node(Node::toggle("Auto", true).id("auto"))
     .node(Node::gauge("Target", 0.4).id("target"));
@@ -145,6 +141,7 @@ let out = Orbit::new("autobattle")
     .movable(true)
     .host(Host::Rect(radar)) // given every frame, before show_hud
     .pinning(Pinning::snap())
+    .session(session_id) // `state` is this session's
     .show_hud(ctx, hud_id, &radial, state);
 
 if out.pointer_over {
@@ -192,6 +189,166 @@ wheel gesture and a `hold_to_confirm` hold are cancelled with every value. It
 reacts to the transition "focused -> not focused" while the popup is open, so a
 popup opened in an unfocused window is not closed at once. `show`, `show_in` and
 `show_hud` have nothing to close: the gesture is cancelled, nothing else changes.
+
+## Tabs and documents
+
+An app with many tabs or documents (say 100 tabs with one or two radial
+controls each, created and closed all day) has two different things that a
+naive design folds into one `Id`:
+
+- **The place on screen.** A HUD or popup is an egui layer
+  (`LayerId::new(order, id)`), and egui 0.37 never frees a layer. The place is
+  the *role* of the control in a visible slot: "the wheel of the editor pane",
+  "the HUD of the radar". Only the visible tab draws it, so it needs **one
+  constant id per role and visible slot**, not one per tab.
+- **The data of a tab.** Selection, open node, page, collapsed flag, HUD
+  position and pinning, field offset and slots are `RadialState`, owned by the
+  app: keep one per tab, next to the tab's other data (and the popup's `open`
+  flag, which is yours too).
+
+The crate's **transient** state of a place (hover, focus ring, an in-flight
+press, drag, `hold_to_confirm` or wheel gesture, the hot wheel sector, the open
+or closing popup, animations, the HUD drag grab) belongs to whatever the place
+showed last. `.session(key)` (a core builder of every view; `key` is anything
+`Hash + Debug`, like the salt of `new(..)`: the tab's `u64`, an `Id`, a path,
+a `(document, pane)` tuple) tells the crate which tab the place shows now:
+
+```rust
+use egui_radial::{Host, Node, Orbit, Radial, RadialEvent, RadialState, Wheel};
+
+struct Tab {
+    id: u64,
+    hud: RadialState,
+    wheel: RadialState,
+    wheel_open: bool,
+    wheel_at: egui::Pos2,
+}
+
+# fn f(ctx: &egui::Context, body: egui::Rect, tab: &mut Tab) {
+let hud_model: Radial<'_, u8> = Radial::new().node(Node::new("Grid", 1).id("grid"));
+let wheel_model: Radial<'_, u8> = Radial::new().node(Node::new("Export", 2).id("export"));
+
+// The place: constant ids per role. The tab: its key and its states.
+let out = Orbit::new("editor.hud")
+    .host(Host::Rect(body))
+    .session(tab.id)
+    .show_hud(ctx, egui::Id::unique("editor.hud"), &hud_model, &mut tab.hud);
+# let _ = out;
+let out = Wheel::new("editor.wheel")
+    .session(tab.id)
+    .show_popup(ctx, tab.wheel_at, tab.wheel_open, &wheel_model, &mut tab.wheel);
+if out.events.iter().any(|e| matches!(e, RadialEvent::Closed)) {
+    tab.wheel_open = false;
+}
+# }
+```
+
+When the key of the same place changes between two shows, the transient state
+is reset **before** the engine runs, silently: no `Closed`, no
+`HoldCancelled`, no action, nothing fires. The new tab is drawn in its resting
+pose at once (its open chips stand still instead of flying out again; an open
+popup of the new tab - its `open` is `true` - is shown open without the
+opening animation and without grabbing keyboard focus; a closed one draws
+nothing even if the old tab's popup was open or still closing). The switch
+frame requests no repaint of its own. The ids of the panel's widgets depend on
+the key (`RadialOutput::widgets`): egui's keyboard focus, press capture and drag
+stay with the old tab's widgets, which are gone (focus on the old hub is
+released in the switch frame), so a press started in tab A and released in tab
+B is not a click in B, and a hold or gesture of A never completes in B. Text
+layout caches are kept (they are keyed by content). The first show of a place,
+shows without `.session`, and shows with the same key behave exactly as
+before; the cost is one read of the instance record per show, no allocation.
+
+What `.session` changes in numbers (`tests/stress.rs`, 6 000 steps of 100-150
+tabs, about 675 created and closed, 1 923 switches, a wheel popup, a fan HUD and
+an inline orbit per tab): with constant role ids and `.session(tab.id)` the
+window holds 3 egui layers and 3 instance records from the first frame to the
+last; with a fresh id per tab (the anti-pattern) it reached 521 layers and 656
+instance records after 3 000 steps, and a frame keeps getting slower with every
+layer (95 us -> 1.5 ms per frame at 0 -> 10 000 layers headless, see
+`docs/RADIAL-PERF.md` section 15).
+
+**Closing a tab** frees nothing and needs nothing: the place is shared, the
+tab's `RadialState` goes away with the tab. `Orbit::forget(ctx, id)` (the same
+function on every view, for any view's instance) is for a *place* that
+disappears (a removed pane, a closed dock window): it drops every crate-side
+record of the instance at once (engine and input memory with its text cache,
+the HUD and popup memory; the registry entry goes on the next sweep) instead
+of waiting for `memory_ttl`. It cannot free the egui layer entry - egui 0.37
+has no API for that - which is why constant ids are the real fix and `forget`
+is not.
+
+**Several panes at once** (a dock, split editors): the place key is the
+**pane or slot**, not the tab - two panes visible at the same time need two
+places, and moving a tab to another pane is just a different key in that
+pane. With `egui-docking` the visible tab of each group is the place's
+session and the group is the slot; groups come and go (splits, floating
+windows, `from_layout` gives new `GroupId`s), so map each live group to a
+small reusable slot number instead of putting the `GroupId` into the id:
+
+```rust
+use std::collections::HashMap;
+use egui_radial::{Host, Orbit, Radial, RadialState};
+
+/// Slot numbers for live dock groups, reused when a group goes away.
+#[derive(Default)]
+struct Slots {
+    of_group: HashMap<u64, usize>,
+    free: Vec<usize>,
+    next: usize,
+}
+
+impl Slots {
+    fn slot(&mut self, group: u64) -> usize {
+        if let Some(&s) = self.of_group.get(&group) {
+            return s;
+        }
+        let s = self.free.pop().unwrap_or_else(|| {
+            self.next += 1;
+            self.next - 1
+        });
+        self.of_group.insert(group, s);
+        s
+    }
+
+    /// Call when the dock reports a group gone.
+    fn release(&mut self, group: u64) {
+        if let Some(s) = self.of_group.remove(&group) {
+            self.free.push(s);
+        }
+    }
+}
+
+// In the dock viewer's `ui(ui, view, ctx)`: `ctx.group.get()`, `ctx.panel`
+// and `ctx.rect` of `egui_docking::PanelCtx`.
+# fn pane(ui: &mut egui::Ui, slots: &mut Slots, group: u64, panel: u64,
+#         body: egui::Rect, model: &Radial<'_, u8>, state: &mut RadialState) {
+let slot = slots.slot(group);
+let _ = Orbit::new("pane.hud")
+    .host(Host::Rect(body))
+    .session(panel) // the tab shown in this pane
+    .show_hud(ui.ctx(), egui::Id::unique(("pane.hud", slot)), model, state);
+# }
+```
+
+With `egui-tabs` alone (one strip, one body) there is one slot: a constant id
+and `.session(active_tab_id)`.
+
+**Diagnostics.** `egui_radial::stats(ctx) -> Stats` is a read-only snapshot:
+`instances` (instance records, all viewports), `huds`, `popups`, `registered`
+(registry entries of this viewport), `viewports`, and `egui_layers` (all egui
+layers of this viewport, the app's own included - the number that only grows).
+It walks `ctx.data` (O(entries)): fine for a debug readout or a test assertion
+like "layers did not grow after the first frame", not for a hot path. The demo
+tab "Вкладки" shows it live while it creates, closes and switches tabs every
+frame.
+
+Limits: a click pressed **and** released in the very frame of a switch goes to
+nobody (egui hit-tests against the previous frame's widgets, which belonged to
+the old tab); the next click works. In a debug build egui itself keeps a
+string for every distinct `Id` ever created (`id_source::SOURCE_MAP`, debug
+only), and every new tab key means new widget ids, about 9 KB per tab with
+three panels; release builds have no such map.
 
 ## Honeycomb views: `HexOrbit` and `HexField`
 
@@ -655,8 +812,9 @@ movement longer than 50 pt over a target picks it (`Action` of the node or
 child, and `Closed` for a popup by `close_on_action`); release without movement
 leaves the wheel open in the *click mode* (hover, click, digits, arrows);
 release over the centre after a swipe cancels the gesture (a popup gets
-`Closed`). Esc, a lost window focus and the pointer leaving the window cancel
-the gesture without an action (whether a popup then stays open is
+`Closed`). Esc, a lost window focus, the pointer leaving the window and a pass
+in which the wheel is not shown (a hidden tab or dock pane; the release it
+never saw picks nothing when it comes back) cancel the gesture without an action (whether a popup then stays open is
 `on_focus_loss`, see [`show_popup`](#show_popup---a-palette-at-a-point)). A press on a sector, tile or the centre followed
 by a drag starts the same gesture in click mode. A node with
 `hold_to_confirm` is not fired by a release, and neither is a sector with
@@ -758,7 +916,8 @@ impl Panel {
 
 `RadialOutput<A>` (`#[non_exhaustive]`): `events`, `first_match`,
 `pointer_over`, `used_rect`, `class`, `focused`, `layer` (own layer of a HUD or
-popup), `instance`, `bad_transform` (pointer input refused because the layer
+popup), `instance`, `widgets` (base of the widget ids, `RadialId::egui_id(out.widgets)`;
+equal to `instance` without `.session`), `bad_transform` (pointer input refused because the layer
 transform is invalid, see [Input rules](#input-rules-what-absorbs-what-passes-through))
 and the helpers `has_events()` and `bring_to_front(ctx)`.
 `RadialEvent<A>` (`#[non_exhaustive]`, always keep a `_ => {}` arm):
@@ -805,7 +964,8 @@ panel that comes back after collection behaves exactly like its first show:
 `RadialState` (selection, open node, page, placement) is intact, no events are
 emitted, an interrupted press or hold is simply forgotten. Call
 `Orbit::forget(ctx, out.instance)` (for a HUD: its `hud_id`) to drop it at once
-when the app knows a session or tab is closed. Instances shown in a viewport that
+when the app knows a place (a pane, a dock window) is gone; a tab shown in a
+shared place needs no `forget` (see [Tabs and documents](#tabs-and-documents)). Instances shown in a viewport that
 egui has since closed (its parent stopped showing it) are collected by the next
 show in any other viewport, one closed viewport per pass.
 
@@ -1020,8 +1180,9 @@ is not affected by `animation_speed`.
 `show_hud`** (a tab body, a dock panel). The panel is clipped to the host, and
 dragging and clamping stay inside it. A rect-hosted HUD defaults to
 `Order::Middle`, a screen-hosted one to `Order::Foreground`; `order()` overrides.
-A hidden tab simply does not call `show_hud`; its `RadialState` is kept (give
-every tab its own `hud_id`).
+A hidden tab simply does not call `show_hud`; its `RadialState` is kept by the
+app. Tabs shown one at a time in the same place share the place's `hud_id` and
+differ by `.session(tab_id)` (see [Tabs and documents](#tabs-and-documents)).
 
 The position is stored host-relative in `RadialState::placement`
 (`Option<Placement>`, serde): `Floating { frac, offset }` (a fraction of the free
@@ -1169,8 +1330,8 @@ checks for panics, non-finite shapes and growth of live memory.
   layer forever, with no API to drop it, and every pass sorts and scans all of
   them. A fresh `hud_id` per session therefore leaks inside egui and slows
   every later frame (1.7 ms per frame after 10 000 ids, headless); give each
-  HUD slot a constant id and `forget` it on a session change (see
-  [`show_hud`](#show_hud---a-permanent-panel-above-the-world)). The layer id is
+  HUD slot a constant id and pass the tab or session as `.session(key)` (see
+  [Tabs and documents](#tabs-and-documents)). The layer id is
   derived from the instance id on purpose (public contract, transforms can be
   set before the first show), so the crate does not pool layer ids.
 - **Rendering a custom `Arrangement`** is not exposed (see
@@ -1298,6 +1459,7 @@ and `cargo test --release -p egui-radial --lib engine_frame_budget -- --ignored 
 | `ctx.data` entries after 10 000 distinct ids in a row | bounded | ≤ 300 (TTL 16 passes) |
 | 50 `show_in` panels, 49 outside the clip rect, vs one visible (p50) | far below 50× | 10.6× (`Orbit`), 14× (`Wheel`); 54× before |
 | Whole egui frame with one HUD after 0 / 1 000 / 10 000 distinct `hud_id`s (p50) | — | 95 µs / 134 µs / 1.7 ms (egui keeps every layer; use a constant id per slot) |
+| Whole egui frame, HUD + wheel popup of the visible tab, after 0 / 200 tabs shown with `.session` (p50) | — | 111–123 µs / 108–112 µs, 3 egui layers both; a fresh id per tab: 133–138 µs and 268 layers after 200 tabs (`tabs_session_frame_cost`) |
 
 ¹ The remaining one is egui's `Ui::new_child` (`Arc<UiStack>` of the panel's
 child `Ui` carrying the AccessKit role). Progress, gauge and hold arcs are
@@ -1375,8 +1537,12 @@ cargo run --release -p egui-radial --example radial-demo
 Tabs: orbit navigation (U1/U2), honeycomb ring and field (`hexorbit`,
 `hexfield`), the fan (`fan`), the wheel (`wheel`: a popup opened by a press on
 the tab's canvas, the gesture and the click mode), two HUDs over a radar (U8), a palette on Ctrl+Space (U3), a narrow
-dock panel with all size classes (U7), and panels in a host tab with movable
-pinned positions. The demo requests no frames of its own
+dock panel with all size classes (U7), panels in a host tab with movable
+pinned positions, and "Вкладки" (`tabs`: up to 200 document tabs, each with a
+wheel popup and a HUD on constant role ids + `.session(tab_id)`, create / close
+buttons, a churn toggle that creates, closes and switches tabs every frame, and
+a live `egui_radial::stats` readout; the "anti-pattern" toggle gives every tab
+its own id to show the layers growing). The demo requests no frames of its own
 (the frame counter stands still while idle). Environment variables for
 reproducible screenshots: the table lists the main ones; the full list (also
 the fan and wheel showcase, capacities, children counts, focus-loss policy,
@@ -1385,7 +1551,8 @@ underlay, trace and measurement output) is the header of
 
 | Variable | Meaning |
 |----------|---------|
-| `RADIAL_DEMO_TAB=hexorbit\|hexfield\|hud\|popup\|dock\|host` | start tab (default: orbit) |
+| `RADIAL_DEMO_TAB=hexorbit\|hexfield\|hud\|popup\|dock\|host\|tabs` | start tab (default: orbit) |
+| `RADIAL_DEMO_TABS_N=<1..200>`, `RADIAL_DEMO_TABS_CHURN=1`, `RADIAL_DEMO_TABS_OPEN=1`, `RADIAL_DEMO_TABS_ANTI=1` | "Вкладки" tab: tab count, churn, wheel open in every third tab, anti-pattern (own id per tab) |
 | `RADIAL_DEMO_PACK=<id>`, `RADIAL_DEMO_LIGHT=1` | theme pack / first light pack |
 | `RADIAL_DEMO_FILTER=<text>` | filter string |
 | `RADIAL_DEMO_COLLAPSED=1`, `RADIAL_DEMO_HUD_COLLAPSED=1` | collapsed orbit / HUD |

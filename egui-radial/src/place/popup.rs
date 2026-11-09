@@ -73,10 +73,26 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
     let core = v.core();
     let instance = Id::NULL.with_salt(core.salt);
     let mem_id = memory_id(instance);
-    let mut pm: PopupMemory = ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default();
+    let mut pm: PopupMemory = if super::session_enter(ctx, instance, core.session) {
+        // Другая сессия: открытость, анимация и фокус прошлой не переходят.
+        // Открытый у новой (её `open`) popup стоит открытым сразу, без
+        // анимации открытия и без захвата фокуса — это не открытие, а
+        // переключение вкладки; закрытый — не рисуется вовсе. Память пишется
+        // сразу: закрытый вернётся ниже, не дойдя до записи.
+        let pm = PopupMemory {
+            open,
+            shown: open,
+            ..PopupMemory::default()
+        };
+        ctx.data_mut(|m| *m.get_temp_mut_or_default::<PopupMemory>(mem_id) = pm);
+        pm
+    } else {
+        ctx.data(|m| m.get_temp(mem_id)).unwrap_or_default()
+    };
     if !open && !pm.open && !pm.shown {
         return RadialOutput {
             instance,
+            widgets: super::widgets_id(instance, core.session),
             ..RadialOutput::default()
         };
     }
@@ -88,7 +104,7 @@ pub(crate) fn show_popup<'a, V: View<'a>, A: Clone>(
             .any(|e| matches!(e, egui::Event::WindowFocused(false)));
         (i.time, i.focused, event)
     });
-    let hub = widget_id(instance, TargetKey::Hub);
+    let hub = widget_id(super::widgets_id(instance, core.session), TargetKey::Hub);
     let focus = core.focus.unwrap_or(Focus::Manual);
     let rising = open && !pm.open;
     // Потеря фокуса окна (`FocusLoss`): переход «был → нет» с прошлого

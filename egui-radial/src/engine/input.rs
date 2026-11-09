@@ -208,6 +208,13 @@ impl InputMemory {
         self.press.and_then(|p| p.target)
     }
 
+    /// Идёт нажатие, закреплённое за панелью (любая цель, в том числе угол
+    /// квадрата).
+    #[must_use]
+    pub(crate) fn pressed(&self) -> bool {
+        self.press.is_some()
+    }
+
     /// Идёт решённая тяга поля (R5).
     #[must_use]
     pub(crate) fn panning(&self) -> bool {

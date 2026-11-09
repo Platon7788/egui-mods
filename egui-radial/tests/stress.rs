@@ -2206,3 +2206,331 @@ fn nested_in_scene_and_scroll_area() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Жизнь вкладок: 100–150 вкладок × три панели, создание, закрытие, повторное
+// создание и переключение тысячи раз. Видна одна вкладка; места панелей —
+// постоянные `Id` ролей, ключ вкладки — `session(..)`.
+
+/// Документ-вкладка приложения: её данные.
+#[derive(Clone, Debug, PartialEq)]
+struct TabDoc {
+    id: u64,
+    wheel_open: bool,
+    wheel: RadialState,
+    fan: RadialState,
+    inline: RadialState,
+}
+
+impl TabDoc {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            wheel_open: false,
+            wheel: RadialState::default(),
+            fan: RadialState::default(),
+            inline: RadialState::default(),
+        }
+    }
+}
+
+/// Модель панелей вкладки: восемь узлов, у второго — три ребёнка, у
+/// третьего — удержание.
+fn tab_model() -> Radial<'static, u32> {
+    let mut r = Radial::new();
+    for i in 0..8u32 {
+        let mut n = Node::new(LABELS[i as usize % LABELS.len()], i).id(("tab", i));
+        if i == 1 {
+            for j in 0..3u32 {
+                n = n.child(Child::new(LABELS[j as usize + 1], 10 + j).id(("tab.kid", j)));
+            }
+        }
+        if i == 2 {
+            n = n.hold_to_confirm(Duration::from_millis(300));
+        }
+        r.push(n);
+    }
+    r
+}
+
+/// Центр колеса, хаб веера и центр встроенной панели (экран 1000 × 700).
+const TAB_WHEEL: Pos2 = Pos2::new(500.0, 350.0);
+const TAB_FAN: Pos2 = Pos2::new(150.0, 560.0);
+const TAB_INLINE: Pos2 = Pos2::new(850.0, 150.0);
+
+/// Кадр видимой вкладки: колесо (popup), веер (HUD) и встроенная орбита.
+/// `session` — места ролей постоянны, ключ — вкладка; иначе антишаблон —
+/// свои `Id` у каждой вкладки.
+fn tab_frame(
+    rig: &Rig,
+    model: &Radial<'static, u32>,
+    tab: &mut TabDoc,
+    session: bool,
+    evs: Vec<Event>,
+) -> (egui_test_rig::FrameOutput, Vec<RadialEvent<u32>>) {
+    let mut events: Vec<RadialEvent<u32>> = Vec::new();
+    let out = rig.frame(evs, |ui| {
+        let ctx = ui.ctx().clone();
+        let (w, f, fan_id) = if session {
+            (
+                Wheel::new("tabs.wheel").session(tab.id),
+                Fan::new("tabs.fan").session(tab.id),
+                Id::NULL.with("tabs.fan"),
+            )
+        } else {
+            (
+                Wheel::new(("tabs.wheel", tab.id)),
+                Fan::new("tabs.fan"),
+                Id::NULL.with(("tabs.fan", tab.id)),
+            )
+        };
+        let o = w.show_popup(&ctx, TAB_WHEEL, tab.wheel_open, model, &mut tab.wheel);
+        if o.events.iter().any(|e| matches!(e, RadialEvent::Closed)) {
+            tab.wheel_open = false;
+        }
+        events.extend(o.events);
+        let o = f
+            .movable(true)
+            .anchor(TAB_FAN)
+            .size(Size::Fixed(260.0))
+            .show_hud(&ctx, fan_id, model, &mut tab.fan);
+        events.extend(o.events);
+        let mut inline = Orbit::new("tabs.inline").size(Size::Fixed(240.0));
+        if session {
+            inline = inline.session(tab.id);
+        }
+        let o = ui
+            .push_id(if session { 0 } else { tab.id }, |ui| {
+                inline.show_in(
+                    ui,
+                    Rect::from_center_size(TAB_INLINE, vec2(240.0, 240.0)),
+                    model,
+                    &mut tab.inline,
+                )
+            })
+            .inner;
+        events.extend(o.events);
+    });
+    (out, events)
+}
+
+/// Итоги прогона жизни вкладок.
+#[derive(Debug, Default)]
+struct TabsReport {
+    /// Слоёв egui после разогрева и в конце; наибольшее за прогон.
+    layers_warm: usize,
+    layers_end: usize,
+    layers_max: usize,
+    /// Наибольшее число записей экземпляров крейта.
+    instances_max: usize,
+    /// Смен вкладки и смен с открытым колесом у новой.
+    switches: usize,
+    switches_open_new: usize,
+    created: u64,
+    /// Проверенных смен без ввода (тишина и простой).
+    quiet_checked: usize,
+    /// Живых байт: среднее второй и последней четверти.
+    live_q2: i64,
+    live_q4: i64,
+}
+
+/// Прогон жизни вкладок: `session` — рекомендованный шаблон (постоянные
+/// `Id` ролей + ключ вкладки), иначе антишаблон (свой `Id` у каждой вкладки).
+fn tabs_run(seed: u64, steps: usize, session: bool) -> TabsReport {
+    let _serial = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let rig = Rig::new([1000.0, 700.0]).warmed_up();
+    let r = Rng::new(seed);
+    let model = tab_model();
+    let mut next_id = 1u64;
+    let mut tabs: Vec<TabDoc> = (0..120)
+        .map(|_| {
+            next_id += 1;
+            TabDoc::new(next_id)
+        })
+        .collect();
+    let mut active = 0usize;
+    let mut down = false;
+    let mut rep = TabsReport::default();
+    let mut samples: Vec<i64> = Vec::new();
+    for step in 0..steps {
+        // Операции приложения над вкладками.
+        let mut switched = false;
+        let roll = r.below(100);
+        if roll < 12 && tabs.len() < 150 {
+            next_id += 1;
+            rep.created += 1;
+            tabs.push(TabDoc::new(next_id));
+            if r.chance(0.5) {
+                active = tabs.len() - 1;
+                switched = true;
+            }
+        } else if roll < 22 && tabs.len() > 100 {
+            let k = r.below(tabs.len());
+            let _ = tabs.swap_remove(k);
+            if k == active || active >= tabs.len() {
+                active = r.below(tabs.len());
+                switched = true;
+            } else if active == tabs.len() {
+                active = k;
+            }
+        } else if roll < 47 {
+            let k = r.below(tabs.len());
+            switched = k != active;
+            active = k;
+        } else if roll < 57 {
+            tabs[active].wheel_open = !tabs[active].wheel_open;
+        }
+        // Ввод: на кадрах смены — половина без ввода (проверка тишины),
+        // половина — с вводом в тот же кадр (смена посреди жеста).
+        let quiet = switched && r.chance(0.5);
+        let mut evs = Vec::new();
+        if !quiet && r.chance(0.6) {
+            let targets = [TAB_WHEEL, TAB_FAN, TAB_INLINE];
+            let c = r.pick(&targets);
+            let pos = c + vec2(r.f32_in(-120.0, 120.0), r.f32_in(-120.0, 120.0));
+            evs.push(Event::PointerMoved(pos));
+            match r.below(6) {
+                0 if !down => {
+                    down = true;
+                    evs.push(ev::pointer_button(
+                        pos,
+                        PointerButton::Primary,
+                        true,
+                        Modifiers::NONE,
+                    ));
+                }
+                1 if down => {
+                    down = false;
+                    evs.push(ev::pointer_button(
+                        pos,
+                        PointerButton::Primary,
+                        false,
+                        Modifiers::NONE,
+                    ));
+                }
+                2 => evs.push(ev::key_event(r.pick(&KEYS), true, Modifiers::NONE)),
+                3 => evs.push(ev::pointer_button(
+                    pos,
+                    PointerButton::Secondary,
+                    true,
+                    Modifiers::NONE,
+                )),
+                _ => {}
+            }
+        }
+        if switched {
+            rep.switches += 1;
+            rep.switches_open_new += usize::from(tabs[active].wheel_open);
+        }
+        let before = tabs[active].clone();
+        let tab = &mut tabs[active];
+        let (out, events) = tab_frame(&rig, &model, tab, session, evs);
+        // Антишаблон проверяется только на слои: у своего `Id` вкладки
+        // память её прошлого показа жива (HUD, скрытый посреди тяги, при
+        // возврате сообщает `Moved` — положение уже записано тягой).
+        if quiet && session {
+            assert!(
+                events.is_empty(),
+                "шаг {step}: смена без ввода — без событий: {events:?}"
+            );
+            {
+                assert_eq!(*tab, before, "шаг {step}: данные вкладки не тронуты сменой");
+                // Кадр смены сам кадров не просит. Его итог может быть «ещё
+                // кадр» — это эхо egui (запрос прошлого кадра даёт два кадра,
+                // `context.rs` `outstanding`); причины кадра смены видны после
+                // следующего кадра (`repaint_causes` — прошлого прохода).
+                let (next, ev2) = tab_frame(&rig, &model, tab, session, vec![]);
+                let ours: Vec<_> = rig
+                    .ctx()
+                    .repaint_causes()
+                    .into_iter()
+                    .filter(|c| c.file.contains("egui-radial"))
+                    .collect();
+                assert!(
+                    ours.is_empty(),
+                    "шаг {step}: кадр смены просил кадр: {ours:?}"
+                );
+                assert!(ev2.is_empty(), "шаг {step}: {ev2:?}");
+                if next.repaint_delay() != Duration::MAX {
+                    let _ = tab_frame(&rig, &model, tab, session, vec![]);
+                    panic!(
+                        "шаг {step}: после смены — простой (было {:?}); причины: {:?}; {before:?}",
+                        out.repaint_delay(),
+                        rig.ctx().repaint_causes()
+                    );
+                }
+                rep.quiet_checked += 1;
+            }
+        }
+        let s = egui_radial::stats(rig.ctx());
+        rep.instances_max = rep.instances_max.max(s.instances);
+        rep.layers_max = rep.layers_max.max(s.egui_layers);
+        if step == steps / 10 {
+            rep.layers_warm = s.egui_layers;
+        }
+        rep.layers_end = s.egui_layers;
+        if step % 10 == 0 {
+            // Без картинки атласа шрифтов (ступени роста — дело egui, см. `run`).
+            let [aw, ah] = rig.ctx().fonts_mut(|f| f.font_image_size());
+            let atlas = (aw * ah * std::mem::size_of::<egui::Color32>()) as i64;
+            samples.push(LIVE.load(Relaxed) - atlas);
+        }
+    }
+    let q = samples.len() / 4;
+    let avg = |v: &[i64]| v.iter().sum::<i64>() / v.len().max(1) as i64;
+    rep.live_q2 = avg(&samples[q..2 * q]);
+    rep.live_q4 = avg(&samples[3 * q..]);
+    rep
+}
+
+/// 6000 шагов жизни 100–150 вкладок (≈ 900 созданных за прогон): слоёв egui
+/// не прибавляется после разогрева, записей крейта — по числу ролей, смены
+/// без ввода — без событий, без правки данных вкладки и без кадров сверх;
+/// живые байты на плато. Смена посреди нажатия, удержания, тяги, жеста и
+/// с открытым колесом — без паник (половина смен идёт с вводом в том же
+/// кадре).
+#[test]
+fn tabs_lifecycle_constant_role_ids_with_session() {
+    let rep = tabs_run(0x7AB5_0001, 6000, true);
+    eprintln!("жизнь вкладок, session: {rep:?}");
+    assert!(rep.switches > 1000 && rep.created > 300, "{rep:?}");
+    assert_eq!(
+        rep.layers_end, rep.layers_warm,
+        "слоёв не прибавляется: {rep:?}"
+    );
+    assert!(rep.layers_max <= rep.layers_warm, "{rep:?}");
+    assert!(rep.instances_max <= 3, "по экземпляру на роль: {rep:?}");
+    // Плато: прирост между второй и последней четвертью — в пределах шума.
+    // В debug egui хранит строку-источник каждого нового `Id` навсегда
+    // (`egui-0.37.0/src/id.rs`, `id_source::SOURCE_MAP`, только
+    // `debug_assertions`): у каждой новой вкладки свои `Id` виджетов
+    // (≈ 9 КБ строк на вкладку, ≈ 3 МБ за прогон) — это не крейт; release
+    // (без карты) — плато.
+    let limit = if cfg!(debug_assertions) {
+        16 * 1024 * 1024
+    } else {
+        64 * 1024
+    };
+    assert!(
+        rep.live_q4 - rep.live_q2 < limit,
+        "живые байты растут: {rep:?}"
+    );
+}
+
+/// Контроль (антишаблон): свой `Id` у каждой вкладки — слои egui копятся с
+/// каждой показанной вкладкой (их egui не освобождает).
+#[test]
+fn tabs_lifecycle_fresh_id_per_tab_grows_layers() {
+    let good = tabs_run(0x7AB5_0001, 3000, true);
+    let bad = tabs_run(0x7AB5_0001, 3000, false);
+    eprintln!("антишаблон: {bad:?}; шаблон: {good:?}");
+    assert!(
+        bad.layers_end > good.layers_end + 300,
+        "слоёв: {} против {}",
+        bad.layers_end,
+        good.layers_end
+    );
+    assert!(bad.layers_end > bad.layers_warm + 200, "{bad:?}");
+}

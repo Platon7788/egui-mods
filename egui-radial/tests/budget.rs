@@ -1687,3 +1687,98 @@ fn several_plated_wheels_budget() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Вкладки: места ролей + `session` (§16 замеров)
+
+/// Кадр egui целиком (`run_ui` + `tessellate`) приложения с вкладками:
+/// колесо-popup (открыто у каждой третьей вкладки) и HUD-орбита видимой
+/// вкладки. `processed` вкладок показаны заранее (каждая — свой ключ
+/// `session`, или свой `Id` при `anti`); затем замер: видимая вкладка
+/// постоянна (`churn = false`, вкладка 0 — колесо открыто) или меняется
+/// каждый кадр по кругу `processed` вкладок (колесо открыто у каждой
+/// третьей). Печатает p50 и число слоёв окна.
+fn run_tabs(processed: usize, churn: bool, anti: bool) -> (Stats, usize) {
+    let rig = Rig::new([1000.0, 640.0]).dt(1.0 / 60.0).warmed_up();
+    let names = labels(8);
+    let hud = build(Radial::new(), &names, 0.5, true);
+    let wheel = wheel_model(&names, 3, true);
+    let n = processed.max(1);
+    let mut states: Vec<(RadialState, RadialState)> = vec![Default::default(); n];
+    let mut t = 0.0;
+    let frame = |rig: &Rig, tab: usize, st: &mut (RadialState, RadialState), t: f64| {
+        let input = rig.input_at(Some(t), vec![Event::PointerMoved(AWAY)]);
+        let out = rig.ctx().run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            let key = tab as u64;
+            let (hud_id, wheel_salt) = if anti {
+                (
+                    egui::Id::unique(("tabs.hud", key)),
+                    egui::Id::unique(("tabs.wheel", key)),
+                )
+            } else {
+                (egui::Id::unique("tabs.hud"), egui::Id::unique("tabs.wheel"))
+            };
+            let mut o = Orbit::new("hud").size(Size::Fixed(240.0));
+            let mut w = Wheel::new(wheel_salt);
+            if !anti {
+                o = o.session(key);
+                w = w.session(key);
+            }
+            let _ = o.show_hud(&ctx, hud_id, &hud, &mut st.0);
+            let _ = w.show_popup(
+                &ctx,
+                Pos2::new(500.0, 320.0),
+                tab.is_multiple_of(3),
+                &wheel,
+                &mut st.1,
+            );
+        });
+        let ppp = out.pixels_per_point;
+        rig.ctx().tessellate(out.shapes, ppp)
+    };
+    for (k, st) in states.iter_mut().enumerate().take(processed) {
+        t += 1.0 / 60.0;
+        let _ = frame(&rig, k, st, t);
+    }
+    let mut stats = Stats::default();
+    for f in 0..(WARMUP + FRAMES) {
+        t += 1.0 / 60.0;
+        let tab = if churn { f % n } else { 0 };
+        let st = &mut states[tab];
+        let (_, dt, a) = measure(|| frame(&rig, tab, st, t));
+        if f >= WARMUP {
+            stats.push(dt, a);
+        }
+    }
+    let layers = egui_radial::stats(rig.ctx()).egui_layers;
+    (stats, layers)
+}
+
+/// Цена кадра приложения с вкладками (замер §16): 0 и 200 показанных
+/// вкладок, видимая постоянна или меняется каждый кадр; антишаблон (свой
+/// `Id` у вкладки) — для сравнения.
+#[test]
+#[ignore = "бенч: release, -- --ignored --nocapture"]
+fn tabs_session_frame_cost() {
+    header("Кадр egui целиком: вкладки на местах ролей с session (§16)");
+    // Первый прогон в процессе медленнее (прогрев процессора и кэшей) —
+    // выбрасывается, иначе первая строка выглядит дороже остальных.
+    let _ = run_tabs(0, false, false);
+    for (processed, churn, anti) in [
+        (0, false, false),
+        (200, false, false),
+        (200, true, false),
+        (200, false, true),
+        (200, true, true),
+    ] {
+        let (st, layers) = run_tabs(processed, churn, anti);
+        let what = match (churn, anti) {
+            (false, false) => "session, видимая постоянна",
+            (true, false) => "session, смена каждый кадр",
+            (false, true) => "свой Id, видимая постоянна",
+            (true, true) => "свой Id, смена каждый кадр",
+        };
+        st.row(&format!("{processed} вкл., {what}: слоёв {layers}"));
+    }
+}

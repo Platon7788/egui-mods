@@ -40,6 +40,8 @@ enum Tab {
     Popup,
     Dock,
     Host,
+    /// Много вкладок-документов: места ролей + `session` (`crate::tabs`).
+    Tabs,
 }
 
 /// Вид панели в узкой док-панели.
@@ -168,6 +170,7 @@ impl Tab {
             Self::Popup => "Попап по Ctrl+Space",
             Self::Dock => "Узкая док-панель",
             Self::Host => "Панель во вкладке-родителе",
+            Self::Tabs => "Вкладки",
         }
     }
 }
@@ -182,6 +185,8 @@ struct LogLine {
 
 pub struct App {
     model: Model,
+    /// Сцена «Вкладки» (N документов, `session`).
+    tabs_scene: crate::tabs::TabsScene,
     tab: Tab,
     query: String,
     focus_query: bool,
@@ -461,6 +466,7 @@ impl App {
 
         Self {
             model,
+            tabs_scene: crate::tabs::TabsScene::new(),
             tab: match env("RADIAL_DEMO_TAB").as_deref() {
                 _ if perf.as_ref().is_some_and(Perf::wants_hud_tab) => Tab::Hud,
                 _ if perf.as_ref().is_some_and(Perf::wants_fan_hud) => Tab::Hud,
@@ -476,6 +482,7 @@ impl App {
                 Some("popup") => Tab::Popup,
                 Some("dock") => Tab::Dock,
                 Some("host") => Tab::Host,
+                Some("tabs") => Tab::Tabs,
                 _ => Tab::Orbit,
             },
             query: env("RADIAL_DEMO_FILTER").unwrap_or_default(),
@@ -709,6 +716,7 @@ impl App {
             Tab::Popup => popup_help(ui),
             Tab::Dock => self.dock_tab(ui),
             Tab::Host => self.host_tab(ui),
+            Tab::Tabs => self.tabs_scene.ui(ui),
         });
         if self.tab == Tab::Hud {
             self.huds(&ctx);
@@ -1516,6 +1524,7 @@ impl App {
                 Tab::Popup,
                 Tab::Dock,
                 Tab::Host,
+                Tab::Tabs,
             ] {
                 ui.selectable_value(&mut self.tab, tab, tab.title());
             }
@@ -2710,7 +2719,7 @@ fn help(ui: &mut Ui) {
     egui::CollapsingHeader::new("Что где смотреть")
         .default_open(false)
         .show(ui, |ui| {
-            let items: [(&str, &str); 13] = [
+            let items: [(&str, &str); 14] = [
                 (
                     "Орбита",
                     "13 узлов на 8 мест — страницы и «Ещё»; «Память» — чипы; «Настройки» — \
@@ -2761,6 +2770,15 @@ fn help(ui: &mut Ui) {
                 (
                     "Вкладка-родитель",
                     "HUD в рамке Host::Rect, перенос, закрепление, две вкладки, Ctrl+D.",
+                ),
+                (
+                    "Вкладки",
+                    "До 200 вкладок-документов, в каждой колесо (правый клик) и HUD. Места \
+                     панелей — постоянные Id ролей, ключ вкладки — session(id): при смене \
+                     вкладки колесо и тяга прошлой не переходят, данные (выбор, положение \
+                     HUD) — свои у каждой. «Карусель» создаёт, закрывает и переключает \
+                     вкладки каждый кадр — строка сводки: слоёв egui и экземпляров не \
+                     прибавляется; «Антишаблон» (свой Id у вкладки) — слои растут.",
                 ),
                 (
                     "Дополнительно",
