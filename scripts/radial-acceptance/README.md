@@ -13,6 +13,7 @@ drive it with real mouse and keyboard input, and capture the client area.
 | `shot.ps1` | Starts the demo, sizes its client area, runs an action list, saves screenshots, closes the demo |
 | `crop.ps1` | Cuts a rectangle out of a screenshot and enlarges it without smoothing (nearest neighbour) |
 | `px.ps1` | Prints the colour of given pixels of a screenshot |
+| `perf.ps1` | Real-window measurement (`RADIAL_DEMO_PERF`): CPU as % of **all** cores (like Task Manager), memory, handles, the demo's frame report; runs interleaved, with / without panels |
 
 ## Usage
 
@@ -47,10 +48,33 @@ window):
 | `c:x,y` / `r:x,y` | left / right click at a point |
 | `a:x,y` | left click, then require that the demo has the keyboard focus |
 | `f` | bring the demo window to the front |
+| `blur` | bring a helper window of the script to the front: the demo loses focus (`WindowFocused(false)`) while mouse buttons stay as they are — focus loss in the middle of a wheel gesture |
 | `k:VK` / `kd:VK` / `ku:VK` | tap / press / release a virtual key (`0x..` hex or decimal) |
 | `w:ms` | wait |
 | `s:path` | save a PNG of the client area |
 | `sz:w,h` | resize the client area |
+
+Focus loss in the middle of a wheel gesture (with `RADIAL_DEMO_TRACE` the
+frame log shows the panel events; expected: no `Action`, the popup closes):
+
+```powershell
+.\scripts\radial-acceptance\shot.ps1 `
+    -Env "RADIAL_DEMO_TAB=wheel;RADIAL_DEMO_NOANIM=1;RADIAL_DEMO_TRACE=$PWD\trace.txt" `
+    -Actions "w:400;m:640,400;d:r;M:708,468,10;w:300;s:mid.png;blur;w:400;u:r;w:300;s:after.png"
+```
+
+`perf.ps1` (no mouse input except parking the cursor in the bottom-right
+corner of the screen before each start; close other heavy processes first):
+
+```powershell
+.\scripts\radial-acceptance\perf.ps1 -Scenarios "idle@wheel,idle@fan,wheelhover,wheelhud,fanhover,hover" -Repeats 3
+```
+
+Parameters: `-Scenarios` (comma-separated; `idle@<tab>` — idle of a tab,
+`orbit` is the default tab; other names are `RADIAL_DEMO_PERF` scenarios, each
+also run with `RADIAL_DEMO_PERF_NOPANEL=1` unless `-NoBase`), `-Repeats`,
+`-From` / `-To` (CPU window in seconds after start, default 8..18), `-Secs`
+(scenario length, default 20), `-OutDir` (demo reports).
 
 ## Guards
 

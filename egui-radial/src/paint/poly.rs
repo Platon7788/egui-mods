@@ -382,6 +382,68 @@ pub(crate) fn perimeter_progress(
     path.stroke_open(feather, &stroke, mesh);
 }
 
+/// Ребро формы `poly`, ближайшее к точке `hub` (по середине ребра) —
+/// внутренняя хорда ребёнка-четырёхугольника.
+pub(crate) fn inner_edge(poly: &Poly, hub: Pos2) -> usize {
+    let pts = poly.points();
+    let n = pts.len();
+    (0..n)
+        .min_by(|&a, &b| {
+            let m = |i: usize| (pts[i].lerp(pts[(i + 1) % n], 0.5) - hub).length_sq();
+            m(a).total_cmp(&m(b))
+        })
+        .unwrap_or(0)
+}
+
+/// Шкала индикатора `t` (`0..=1`) вдоль ребра `edge` формы `poly` (макет v7:
+/// `gtr`/`gfl` по внутренней хорде ребёнка): средняя линия — на
+/// [`PROGRESS_INSET`] внутри формы, концы — в углах той же сжатой формы, что
+/// и у прогресса по периметру; дорожка `track` во всю длину, заполнение
+/// `fill` — от конца ребра к началу, концы прямые. Обход формы по часовой у
+/// внутренней хорды идёт против часовой вокруг хаба, поэтому заполнение
+/// растёт по часовой вокруг хаба — от луча `b0` к `b1`, как `gfl` макета.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn edge_gauge(
+    path: &mut Path,
+    mesh: &mut Mesh,
+    poly: &Poly,
+    edge: usize,
+    t: f32,
+    width: f32,
+    (track, fill): (Color32, Color32),
+    feather: f32,
+) {
+    let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+    let Some(ring) = geom::poly_inset(poly, PROGRESS_INSET) else {
+        return;
+    };
+    let pts = ring.points();
+    let n = pts.len();
+    let (a, b) = (pts[(edge + 1) % n], pts[edge % n]);
+    // NaN длины — тоже выход (сравнение с NaN ложно в обе стороны).
+    let long = |v: Vec2| v.length().partial_cmp(&1e-3) == Some(std::cmp::Ordering::Greater);
+    if !long(b - a) {
+        return;
+    }
+    let mut seg = |to: Pos2, color: Color32| {
+        if color.a() == 0 || !long(to - a) {
+            return;
+        }
+        let stroke = PathStroke {
+            width,
+            color: ColorMode::Solid(color),
+            kind: StrokeKind::Middle,
+        };
+        path.clear();
+        path.add_open_points(&[a, to]);
+        path.stroke_open(feather, &stroke, mesh);
+    };
+    seg(b, track);
+    if t > 0.0 {
+        seg(a.lerp(b, t), fill);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,6 +495,63 @@ mod tests {
         outline_inside(&mut m, &q, f32::NAN, Color32::RED, 1.0);
         fill_convex(&mut m, &q[..2], Color32::RED, 1.0, u32::MAX);
         assert!(m.vertices.is_empty());
+    }
+
+    /// Шкала индикатора по ребру: внутри формы, у выбранного ребра (полоса
+    /// не дальше отступа и полуширины с растушёвкой), заполнение — доля `t`
+    /// длины от начала ребра; мусор и вырожденные формы — без паники и без
+    /// не конечных вершин.
+    #[test]
+    fn edge_gauge_stays_on_edge() {
+        let q = quad();
+        let poly = Poly::new(&q).expect("форма");
+        let pts = poly.points();
+        let hub = pos2(12.0, 80.0);
+        let e = inner_edge(&poly, hub);
+        assert_eq!(e, 2, "ребро 2 → 3 — ближе всех к точке снизу");
+        let (a, b) = (pts[e], pts[(e + 1) % 4]);
+        let line_d = |p: Pos2| {
+            let ab = b - a;
+            cross(ab, p - a).abs() / ab.length()
+        };
+        let mut path = Path::default();
+        let mut m = Mesh::default();
+        let cols = (Color32::GRAY, Color32::BLUE);
+        edge_gauge(&mut path, &mut m, &poly, e, 0.5, PROGRESS_W, cols, 1.0);
+        assert!(!m.vertices.is_empty());
+        for v in &m.vertices {
+            assert!(inside(pts, v.pos), "{:?}", v.pos);
+            let d = line_d(v.pos);
+            assert!(d <= PROGRESS_INSET + 0.5 * PROGRESS_W + 1.0 + 1e-3, "{d}");
+        }
+        // Заполнение — половина длины сжатого ребра, от его конца.
+        let ring = geom::poly_inset(&poly, PROGRESS_INSET).expect("кольцо");
+        let (ra, rb) = (ring.points()[e], ring.points()[(e + 1) % 4]);
+        let blue: Vec<Pos2> = m
+            .vertices
+            .iter()
+            .filter(|v| v.color == Color32::BLUE)
+            .map(|v| v.pos)
+            .collect();
+        let along = |p: Pos2| (p - rb).dot((ra - rb).normalized());
+        let far = blue.iter().map(|&p| along(p)).fold(f32::MIN, f32::max);
+        let near = blue.iter().map(|&p| along(p)).fold(f32::MAX, f32::min);
+        assert!(near > -1.5, "от конца ребра: {near}");
+        let half = 0.5 * (rb - ra).length();
+        assert!((far - half).abs() < 1.5, "{far} против {half}");
+        // 0 — только дорожка; мусор — ничего не конечного.
+        let mut m = Mesh::default();
+        edge_gauge(&mut path, &mut m, &poly, e, 0.0, PROGRESS_W, cols, 1.0);
+        assert!(m.vertices.iter().all(|v| v.color != Color32::BLUE));
+        for t in [f32::NAN, -1.0, 2.0] {
+            let mut m = Mesh::default();
+            edge_gauge(&mut path, &mut m, &poly, e, t, PROGRESS_W, cols, 1.0);
+            assert!(m.vertices.iter().all(|v| v.pos.is_finite()));
+        }
+        let tiny = geom::octagon(pos2(5.0, 5.0), 1e-6, 22.5);
+        let mut m = Mesh::default();
+        edge_gauge(&mut path, &mut m, &tiny, 0, 0.5, PROGRESS_W, cols, 1.0);
+        assert!(m.vertices.iter().all(|v| v.pos.is_finite()));
     }
 
     /// Две части, делящие прямоугольник швом: у шва растушёвки нет, вершины

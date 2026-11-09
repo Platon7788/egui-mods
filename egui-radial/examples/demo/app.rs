@@ -1775,6 +1775,15 @@ impl App {
             self.wheel_at = rect.center();
             self.wheel_open = true;
         }
+        if self.perf.as_ref().is_some_and(|p| p.no_panel) {
+            // База замера: тот же кадр без колеса (центр и кольцо секторов —
+            // как у колеса 364 pt в центре мира). Без этой ветки «база»
+            // `wheelhover` рисовала колесо (панели ≈ 100–160 мкс в отчёте).
+            if let Some(p) = &mut self.perf {
+                p.hub = Some((self.wheel_at, 95.0));
+            }
+            return;
+        }
         let button = self.wheel_button;
         let press = ctx.input(|i| {
             i.pointer

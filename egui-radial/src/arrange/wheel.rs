@@ -49,8 +49,9 @@ pub(crate) const WHEEL_GAP: f32 = 4.0;
 pub(crate) const WHEEL_GAP_SMALL: f32 = 3.0;
 /// Масштаб, ниже которого зазор — [`WHEEL_GAP_SMALL`].
 pub(crate) const WHEEL_GAP_K: f32 = 0.8;
-/// Полоса плиток детей.
-pub(crate) const WHEEL_K0: f32 = WHEEL_R1 + 8.0;
+/// Полоса плиток детей: внешняя хорда. Внутренняя — в зазоре `gap` от
+/// внешней хорды сектора (макет v7: «ряды отделены тем же зазором g»), см.
+/// [`WheelDims::new`].
 pub(crate) const WHEEL_K1: f32 = WHEEL_R1 + 46.0;
 /// Поле у края квадрата колеса, pt.
 pub(crate) const WHEEL_MARGIN: f32 = 4.0;
@@ -76,8 +77,8 @@ pub(crate) const CALL_MIN_ROOM: f32 = 84.0;
 /// Радиальный указатель выноски: от `R1 + 1` до `R1 + 6` (px).
 const LEAD_FROM: f32 = 1.0;
 const LEAD_TO: f32 = 6.0;
-/// Пороги выбора (W3): дети, смена сектора, гистерезис.
-pub(crate) const WHEEL_KID_R: f32 = WHEEL_R1 + 6.0;
+/// Пороги выбора (W3): смена сектора, гистерезис (порог детей — середина
+/// зазора между сектором и плитками, `WheelDims::kid_r`).
 pub(crate) const WHEEL_SWITCH_R: f32 = WHEEL_R1 + 14.0;
 pub(crate) const WHEEL_HYST_R: f32 = WHEEL_R1 + 90.0;
 /// Порог смещения жеста (W1).
@@ -142,9 +143,11 @@ impl WheelDims {
             r1: WHEEL_R1 * k,
             hub_a: WHEEL_HUB_R * k,
             gap,
-            k0: WHEEL_K0 * k,
+            // Зазор сектор — плитки — тот же `gap`, что между секторами (не
+            // масштабируется, как у веера).
+            k0: WHEEL_R1 * k + gap,
             k1: WHEEL_K1 * k,
-            k_mid: 0.5 * (WHEEL_K0 + WHEEL_K1) * k,
+            k_mid: 0.5 * (WHEEL_R1 * k + gap + WHEEL_K1 * k),
             tile_gap: gap,
             tile_min_w: TILE_MIN_W * k,
             call_w: CALL_W * k,
@@ -153,7 +156,7 @@ impl WheelDims {
             call_cut: CALL_CUT,
             call_offset: CALL_OFFSET * k,
             call_min_room: CALL_MIN_ROOM * k,
-            kid_r: WHEEL_KID_R * k,
+            kid_r: WHEEL_R1 * k + 0.5 * gap,
             switch_r: WHEEL_SWITCH_R * k,
             hyst_r: WHEEL_HYST_R * k,
             gesture_min: WHEEL_GESTURE_MIN * k,
@@ -244,17 +247,33 @@ pub(crate) fn tiles_wedge(n: usize, d: &WheelDims) -> f32 {
     finite_or(w, TILE_WEDGE_MIN).clamp(TILE_WEDGE_MIN, TILE_WEDGE_MAX)
 }
 
-/// Клин плитки `j` из `n` у сектора `k`: `(b0, b1, ось)`, градусы.
+/// Клин плитки `j` из `n` у сектора `k`: `(b0, b1, лицо)`, градусы. Лицо —
+/// ось сектора, над которым лежит середина плитки (свой сектор или, у
+/// широкого клина с 4+ детьми, соседний): хорды плитки параллельны внешней
+/// хорде этого сектора, и зазор до него по всей хорде — ровно `gap`, как у
+/// ряда детей макета v7 (`W.push({…, f: ca})`). Над чужим сектором хорда
+/// плитки только дальше (угол до своей оси не меньше, чем до чужой), так что
+/// зазор нигде не меньше `gap`. С хордами по оси самой плитки зазор крайних
+/// плиток сходил на нет у угла (8 pt в середине, ≈ 0,3 pt у угла).
 fn tile_wedge(k: usize, j: usize, n: usize, d: &WheelDims) -> (f32, f32, f32) {
     let n = n.max(1);
     let w = tiles_wedge(n, d);
     let step = w / n as f32;
-    let b0 = sector_deg(k) - 0.5 * w + step * j.min(n - 1) as f32;
-    (b0, b0 + step, b0 + 0.5 * step)
+    let m = sector_deg(k);
+    let b0 = m - 0.5 * w + step * j.min(n - 1) as f32;
+    let axis = b0 + 0.5 * step;
+    let off = angle_diff(axis, m);
+    let face = if off.abs() <= 22.5 {
+        m
+    } else {
+        m + 45.0 * off.signum()
+    };
+    (b0, b0 + step, face)
 }
 
 /// Хит плитки `j` из `n` сектора `k`: клин плитки между хордами `K0`, `K1`
-/// (перпендикулярными её оси) без зазора.
+/// (перпендикулярными оси сектора под плиткой, см. [`tile_wedge`]) без
+/// зазора.
 #[must_use]
 pub(crate) fn tile_hit(k: usize, j: usize, n: usize, d: &WheelDims) -> Poly {
     let (b0, b1, f) = tile_wedge(k, j, n, d);
@@ -479,7 +498,7 @@ fn kid_at(kg: KidsGeom, v: Vec2, r: f32, ang: f32, gesture: bool, d: &WheelDims)
                 // «Смах»: без верхнего предела радиуса.
                 return (r >= d.kid_r).then_some(j);
             }
-            // Только по форме: хорды `K0`, `K1` по оси плитки.
+            // Только по форме: хорды `K0`, `K1` по лицу плитки.
             let (_, _, f) = tile_wedge(k, j, n, d);
             let x = v.dot(u(f));
             (x >= d.k0 && x <= d.k1).then_some(j)

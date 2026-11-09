@@ -10,6 +10,8 @@
 # Действия через ';': m:x,y  M:x,y,steps(плавно от текущей)  d:l|r|m  u:l|r|m  c:x,y(левый клик)
 #   r:x,y(правый клик)  a:x,y(клик и проверка фокуса)  f(окно вперёд)  k:VK(hex/dec, нажать-отпустить)
 #   kd:VK  ku:VK  w:ms  s:path(снимок PNG)  sz:w,h(размер клиентской области)
+#   blur(окно демо теряет фокус: на передний план выходит вспомогательная форма этого процесса;
+#   кнопки мыши не трогаются — так проверяется потеря фокуса посреди жеста)
 # ВНИМАНИЕ: двигает настоящую мышь и шлёт настоящие клавиши. Стражи: точка вне окна демо или окно
 # не в фокусе — ввод останавливается с ошибкой; зажатые кнопки отпускаются, демо закрывается в finally.
 # Пути: -Exe (по умолчанию release-демо) — от корня репозитория, если не абсолютный; s:path — от
@@ -106,10 +108,12 @@ function Shot([string]$path) {
     Write-Output "shot $path ${w}x$hh org=$($o.X),$($o.Y)"
 }
 $held = @{}
+$other = $null
 try {
     foreach ($a in ($Actions -split ';')) {
         $a = $a.Trim(); if (-not $a) { continue }
-        $i = $a.IndexOf(':'); $op = $a.Substring(0, $i); $arg = $a.Substring($i + 1)
+        # Действие без аргумента (`f`, `blur`) — без двоеточия.
+        $i = $a.IndexOf(':'); if ($i -lt 0) { $op = $a; $arg = '' } else { $op = $a.Substring(0, $i); $arg = $a.Substring($i + 1) }
         switch ($op) {
             'm' { $v = $arg -split ','; MoveTo $v[0] $v[1]; Start-Sleep -Milliseconds 30 }
             'M' {
@@ -129,12 +133,28 @@ try {
             'sz' { $v = $arg -split ','; Fit $v[0] $v[1]; Start-Sleep -Milliseconds 400 }
             'a' { $v = $arg -split ','; MoveTo $v[0] $v[1]; Start-Sleep -Milliseconds 60; Btn 'l' $true; Start-Sleep -Milliseconds 50; Btn 'l' $false; Start-Sleep -Milliseconds 200; KeyGuard }
             'f' { [U]::Front($hwnd); Start-Sleep -Milliseconds 100 }
+            'blur' {
+                # Своё окно (форма WinForms этого процесса) — вперёд через AttachThreadInput: демо
+                # получает WM_KILLFOCUS / WindowFocused(false), пока кнопка мыши ещё зажата.
+                if (-not $other) {
+                    Add-Type -AssemblyName System.Windows.Forms
+                    $other = New-Object System.Windows.Forms.Form
+                    $other.Text = "radial-acceptance blur"; $other.StartPosition = 'Manual'
+                    $other.Location = New-Object System.Drawing.Point 0, 0; $other.Size = New-Object System.Drawing.Size 240, 120
+                    $other.Show(); [System.Windows.Forms.Application]::DoEvents()
+                }
+                $oh = $other.Handle
+                [U]::Front($oh); [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 150
+                $fg = [U]::GetForegroundWindow()
+                Write-Output "blur fg=$fg demo=$hwnd other=$oh lost=$($fg -ne $hwnd)"
+            }
             default { Write-Error "неизвестное действие $op" }
         }
     }
 } finally {
     foreach ($b in @($held.Keys)) { Btn $b $false }
     if (-not $p.HasExited) { $p.Kill() }
+    if ($other) { $other.Close(); $other.Dispose() }
 }
 
 

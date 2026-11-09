@@ -24,7 +24,8 @@ const M: Modifiers = Modifiers::NONE;
 const C: Pos2 = Pos2::new(500.0, 320.0);
 const R0: f32 = 58.0;
 const R1: f32 = 132.0;
-const K0: f32 = 140.0;
+/// Внутренняя хорда плиток — в зазоре 4 от внешней хорды сектора (v7).
+const K0: f32 = 136.0;
 const K1: f32 = 178.0;
 const K_MID: f32 = 0.5 * (K0 + K1);
 const SCREEN: Vec2 = Vec2::new(1000.0, 640.0);
@@ -1658,7 +1659,8 @@ fn wheel_in_tiny_host_stays_inside_without_nan() {
 }
 
 /// Дети на второй странице: плиток меньше семи — жест целится по числу
-/// детей страницы, а не по первой странице (плитка 0 из 4 — ребёнок 506).
+/// плиток страницы (4 ребёнка и «ещё…» — 5), а не по первой странице
+/// (плитка 0 из 5 — ребёнок 506).
 #[test]
 fn gesture_on_second_kids_page_targets_by_page_count() {
     let s = Scene::new(Cfg {
@@ -1683,7 +1685,7 @@ fn gesture_on_second_kids_page_targets_by_page_count() {
     s.mv(p0);
     s.take();
     s.frame(ev::press(p0, M));
-    let to = tile_at(C, 5, 0, 4);
+    let to = tile_at(C, 5, 0, 5);
     for i in 1..=6 {
         s.mv(p0 + (to - p0) * (i as f32 / 6.0));
     }
@@ -2065,6 +2067,69 @@ fn wheel_toggle_mark_clear_of_label_and_icon() {
             !mark.intersects(icon),
             "on={on}: отметка {mark:?} на значке {icon:?}"
         );
+    }
+}
+
+/// Плитки — сверка с макетом v7: доля индикатора ребёнка — шкала по
+/// внутренней хорде (акцентные вершины только у хорды `K0` = `R1 + 4`), а
+/// прогресс ребёнка — по периметру (акцент и у внешней хорды). Постоянный
+/// зазор плиток до сектора — `arrange::wheel::tests::tiles_keep_gap_to_sectors`.
+#[test]
+fn wheel_tile_gauge_on_inner_chord() {
+    let st = style();
+    let accent = |c: Color32| {
+        c.a() > 0 && (c.r(), c.g(), c.b()) == (st.accent.r(), st.accent.g(), st.accent.b())
+    };
+    for (gauge, label) in [(true, "индикатор"), (false, "прогресс")] {
+        let rig = Rig::new(SCREEN).warmed_up();
+        let state = RefCell::new(RadialState::default());
+        let kid = if gauge {
+            Child::gauge("Доля", 0.6).id(("k", 1u32))
+        } else {
+            Child::new("Доля", 21).progress(0.6).id(("k", 1u32))
+        };
+        let r = Radial::new()
+            .node(Node::new("Ноль", 0).id(("w", 0u32)))
+            .node(Node::new("Один", 1).id(("w", 1u32)))
+            .node(
+                Node::new("Два", 2)
+                    .id(("w", 2u32))
+                    .child(Child::new("Лево", 20).id(("k", 0u32)))
+                    .child(kid)
+                    .child(Child::new("Право", 22).id(("k", 2u32))),
+            );
+        let draw = |ui: &mut Ui| {
+            let rect = Rect::from_center_size(C, Vec2::splat(480.0));
+            Wheel::new("tiles").style(style()).animate(false).show_in(
+                ui,
+                rect,
+                &r,
+                &mut state.borrow_mut(),
+            );
+        };
+        rig.frame(vec![Event::PointerMoved(sector_at(C, 2))], draw);
+        rig.frame(vec![], draw);
+        let out = rig.frame(vec![], draw);
+        // Сектор 2 — вправо (ось 0°): по оси x от центра.
+        let mut xs = Vec::new();
+        for m in meshes(&out) {
+            for v in &m.vertices {
+                let d = v.pos - C;
+                if d.x > K0 - 1.0 && d.x < K1 + 1.0 && d.y.abs() < 12.0 && accent(v.color) {
+                    xs.push(d.x);
+                }
+            }
+        }
+        assert!(!xs.is_empty(), "{label}: акцент на средней плитке");
+        let far = xs.iter().copied().fold(f32::MIN, f32::max);
+        let near = xs.iter().copied().fold(f32::MAX, f32::min);
+        assert!(near >= K0 - 0.01, "{label}: {near}");
+        if gauge {
+            // Средняя линия на 2,75 внутри, полуширина 1, растушёвка 1.
+            assert!(far <= K0 + 2.75 + 1.0 + 1.0 + 0.01, "{label}: {far}");
+        } else {
+            assert!(far > K1 - 6.0, "{label}: {far} — периметр до внешней хорды");
+        }
     }
 }
 

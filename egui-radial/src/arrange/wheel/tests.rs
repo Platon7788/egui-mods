@@ -164,8 +164,9 @@ fn tiles_wedge_by_count() {
     for n in 1..=3 {
         assert!((tiles_wedge(n, &d) - TILE_WEDGE_MIN).abs() < 1e-3, "{n}");
     }
+    // 4·(30 + 4) / K_mid, K_mid = (R1 + gap + K1) / 2 = 157 → 49,6°.
     assert!(
-        (tiles_wedge(4, &d) - 49.0).abs() < 0.6,
+        (tiles_wedge(4, &d) - 49.6).abs() < 0.3,
         "{}",
         tiles_wedge(4, &d)
     );
@@ -197,6 +198,49 @@ fn tiles_wedge_by_count() {
                 let h = tile_hit(k, j, n, &d);
                 assert_eq!(h.points().len(), 4);
                 assert_eq!(t.points().len(), 4);
+            }
+        }
+    }
+}
+
+/// Зазор плиток до секторов (макет v7: «ряды отделены тем же зазором g»):
+/// ни одна нарисованная плитка не ближе `gap` ни к одному нарисованному
+/// сектору, а у плиток над своим сектором внутренняя хорда параллельна его
+/// внешней и отстоит ровно на `gap` (до правки — хорды по оси плитки: 8 pt в
+/// середине, ≈ 0,3 pt у угла крайней плитки).
+#[test]
+fn tiles_keep_gap_to_sectors() {
+    for scale in [1.0, 0.85, 0.7, 0.5] {
+        let d = WheelDims::new(scale);
+        let secs: Vec<Vec<Pos2>> = (0..8)
+            .map(|s| sector_drawn(s, &d).points().to_vec())
+            .collect();
+        for k in 0..8 {
+            for n in 1..=7 {
+                for j in 0..n {
+                    let t = tile_drawn(k, j, n, &d);
+                    let pts = t.points();
+                    for (s, sp) in secs.iter().enumerate() {
+                        let gap = poly_dist(pts, sp);
+                        assert!(
+                            gap >= d.gap - 0.02,
+                            "k={scale} сектор {k} n={n} j={j} ↔ сектор {s}: {gap}"
+                        );
+                    }
+                    let (_, _, f) = tile_wedge(k, j, n, &d);
+                    if (f - sector_deg(k)).abs() < 1e-3 {
+                        // Внутренняя хорда — на `r1 + gap` по оси сектора.
+                        let inner: Vec<f32> = pts
+                            .iter()
+                            .map(|&p| (p - Pos2::ZERO).dot(u(f)))
+                            .filter(|&x| x < 0.5 * (d.k0 + d.k1))
+                            .collect();
+                        assert_eq!(inner.len(), 2, "k={scale} {k} n={n} j={j}");
+                        for x in inner {
+                            assert!((x - (d.r1 + d.gap)).abs() < 1e-2, "{x}");
+                        }
+                    }
+                }
             }
         }
     }

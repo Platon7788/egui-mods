@@ -466,11 +466,11 @@ impl Model {
                     .badge(Badge::count(60)),
             )
             .child(
-                Child::new("Память", Act::Heaps)
+                // Индикатор, как «Память» макета v7 (шкала по внутренней хорде
+                // плитки и ребёнка ряда; прогресс узла — по периметру).
+                Child::gauge("Память", 0.62)
                     .id("fan.prof.memory")
-                    .glyph(glyph(ICON_MEMORY))
-                    .progress(0.62)
-                    .hint("индикатор 62 %"),
+                    .glyph(glyph(ICON_MEMORY)),
             )
             .child(leaks);
         let more = [

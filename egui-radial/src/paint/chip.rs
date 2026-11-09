@@ -1376,8 +1376,9 @@ fn kid_mark_at<A>(
 }
 
 /// Ребёнок ряда веера — четырёхугольник (макет v7): заливка `node_bg`
-/// (наведение — `node_bg_hover`), контур или фокус 1 px внутри, прогресс
-/// (доля индикатора, удержание) по периметру; значок, подпись под ним (если
+/// (наведение — `node_bg_hover`), контур или фокус 1 px внутри, прогресс и
+/// удержание по периметру, доля индикатора — шкалой с дорожкой по внутренней
+/// хорде (ребро, ближайшее к хабу); значок, подпись под ним (если
 /// помещается у всего ряда), у шага — значение, у переключателя — отметка,
 /// бейдж у внешнего угла. Состояния — только цветом внутри формы (B1).
 fn kid_quad<A>(
@@ -1450,8 +1451,20 @@ fn kid_quad<A>(
             super::poly::fill_convex(mesh, pts, bg, feather, u32::MAX);
             let line = ink.focus.map_or(mul(ink.border, a), |c| mul(c, bg_a));
             super::poly::outline_inside(mesh, pts, 1.0, line, feather);
+            let gauge = matches!(data.map(|d| d.kind()), Some(NodeKind::Gauge { .. }));
             let prog = match (cs.hold, cs.live.ring) {
                 (Some(h), _) => Some((h, mul(st.fg_hover, a))),
+                // Индикатор — шкала по внутренней хорде с дорожкой (макет v7,
+                // план R-W4: «индикатор — полоса по внутренней хорде»), а не
+                // прогресс по периметру: иначе доля индикатора неотличима от
+                // прогресса узла.
+                (None, Some(v)) if gauge => {
+                    let edge = super::poly::inner_edge(p, cs.hub);
+                    let w = super::poly::PROGRESS_W;
+                    let colors = (mul(st.line, a), mul(ink.progress, a));
+                    super::poly::edge_gauge(path, mesh, p, edge, v, w, colors, feather);
+                    None
+                }
                 (None, Some(v)) => Some((v, mul(ink.progress, a))),
                 (None, None) => None,
             };
