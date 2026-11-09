@@ -1,6 +1,7 @@
 //! Рисование колеса (спека §9.4, утверждённый вид v7): сектора-четырёхугольники
 //! одним мешем пула, значки по чернилам и подписи-сокращения по ширине
-//! сектора, бейджи у внешней вершины, прогресс по периметру, центр-
+//! сектора, отметка переключателя слева от подписи, значение индикатора
+//! строкой под ней, бейджи у внешней вершины, прогресс по периметру, центр-
 //! восьмиугольник с названием и подсказкой (`Decor::card`), линия-указатель
 //! выносок. Плитки и выноски детей рисует `chip`.
 //!
@@ -12,12 +13,14 @@ use std::sync::Arc;
 
 use egui::epaint::Mesh;
 use egui::epaint::tessellator::Path;
-use egui::{Align2, Pos2, Rect, Stroke, Vec2, vec2};
+use egui::{Align2, FontId, Pos2, Rect, Stroke, Vec2, vec2};
 use smallvec::SmallVec;
 
 use super::fan::{badge_size, outer_edge, rect_badge, stack_fits, text_w};
 use super::hex::{flush_mesh, pool_mesh};
-use super::text::{icon_galley, icon_ink_galley, stepper_face, text};
+use super::text::{
+    TEXT_NO_VALUE, font_size, icon_galley, icon_ink_galley, stepper_face, text, text_fmt,
+};
 use super::{
     BUMP_AMP, DIM, Scene, Timing, disabled_bg, hold_of, label_mode, label_of, more_squares, mul,
     poly, toggle_mark_sq,
@@ -40,6 +43,13 @@ const ICON_DY: f32 = 7.0;
 const LABEL_DY: f32 = 11.0;
 /// Подпись и значок — не ближе к краю формы, pt.
 const LABEL_INSET: f32 = 2.0;
+/// Строка значения индикатора: кегль, центр ниже основания столбца и высота
+/// рамки проверки, pt при `k = 1` (под полосой подписи `+3..+16`).
+const VALUE_FONT: f32 = 9.5;
+const VALUE_DY: f32 = 24.0;
+const VALUE_BAND: f32 = 11.0;
+/// Половина стороны отметки переключателя, pt при `k = 1`.
+const MARK_R: f32 = 2.5;
 /// Наименьшая подпись — столько знаков с многоточием (R-W4).
 const MIN_CHARS: usize = 3;
 /// Сдвиг столбца сектора наружу, когда полная подпись не помещается у
@@ -120,9 +130,35 @@ fn sector_ink<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, sv: &SectorView) ->
     super::item_ink(sc.st, item.flags, state, sv.live.ring)
 }
 
+/// Что ещё должно поместиться у столбца «значок над подписью» сектора:
+/// место отметки переключателя по бокам строки (`pad`, [`super::mark_pad`])
+/// и строка значения индикатора под подписью шириной `value_w` (`0` — нет).
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Extra {
+    pub(super) pad: f32,
+    pub(super) value_w: f32,
+}
+
+/// Рамка строки значения индикатора у столбца с основанием `c`: под полосой
+/// подписи, ширина текста `vw`, масштаб `s`.
+fn value_box(c: Pos2, vw: f32, s: f32) -> Rect {
+    Rect::from_center_size(
+        c + vec2(0.0, VALUE_DY * s),
+        vec2(vw + 2.0 * s, VALUE_BAND * s),
+    )
+}
+
+impl Extra {
+    /// Строка значения (если есть) лежит в форме `inner` у основания `c`.
+    fn value_fits(self, inner: &Poly, c: Pos2, s: f32) -> bool {
+        self.value_w <= 0.0 || super::fan::box_in(inner, value_box(c, self.value_w, s))
+    }
+}
+
 /// Подпись сектора: наибольшая ширина `lw ≤ полной`, при которой столбец
-/// «значок над подписью» лежит в форме; не короче `MIN_CHARS` знаков с
-/// многоточием (иначе — `None`, только значок).
+/// «значок над подписью» (с местом `ex.pad` по бокам строки) лежит в форме;
+/// не короче `MIN_CHARS` знаков с многоточием (иначе — `None`, только
+/// значок).
 pub(super) fn fit_label<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     inner: &Poly,
@@ -131,6 +167,7 @@ pub(super) fn fit_label<A>(
     size: f32,
     ich: f32,
     s: f32,
+    pad: f32,
 ) -> Option<f32> {
     let full = text_w(sc.tc, sc.painter, label, size);
     if full <= 0.0 {
@@ -147,7 +184,7 @@ pub(super) fn fit_label<A>(
     let least = text_w(sc.tc, sc.painter, short, size).min(full);
     let mut lw = full;
     for _ in 0..24 {
-        if stack_fits(inner, c, lw, ich, s) {
+        if stack_fits(inner, c, lw + pad, ich, s) {
             return Some(lw);
         }
         if lw <= least {
@@ -155,7 +192,7 @@ pub(super) fn fit_label<A>(
         }
         lw = (lw - 2.0 * s).max(least);
     }
-    stack_fits(inner, c, lw, ich, s).then_some(lw)
+    stack_fits(inner, c, lw + pad, ich, s).then_some(lw)
 }
 
 /// Столбец «значок над подписью» сектора: от центроида `c0`; если полная
@@ -165,16 +202,26 @@ pub(super) fn fit_label<A>(
 /// диагональных секторов горизонтальная строка у центроида упирается в
 /// боковой луч («Профай…», приёмка Task 20), а место для неё есть ближе к
 /// одной из сторон. Нигде — центроид и сокращение `fit_label`.
+///
+/// `ex` — что ещё должно поместиться (отметка, строка значения). Если строка
+/// значения не помещается у центроида, сетка перебирается и без полной
+/// подписи у него; нигде — `(c0, None)`, вызывающий решает без строки.
 fn column_fit<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     inner: &Poly,
     (center, c0): (Pos2, Pos2),
     label: &str,
     (size, ich, s): (f32, f32, f32),
+    ex: Extra,
 ) -> (Pos2, Option<f32>) {
-    let at_c0 = fit_label(sc, inner, c0, label, size, ich, s);
+    let value_c0 = ex.value_fits(inner, c0, s);
+    let at_c0 = if value_c0 {
+        fit_label(sc, inner, c0, label, size, ich, s, ex.pad)
+    } else {
+        None
+    };
     let full = text_w(sc.tc, sc.painter, label, size);
-    if at_c0.is_none_or(|w| w >= full - 0.5) {
+    if value_c0 && at_c0.is_none_or(|w| w >= full - 0.5) {
         return (c0, at_c0);
     }
     let along = (c0 - center).normalized();
@@ -188,12 +235,98 @@ fn column_fit<A>(
                 continue;
             }
             let c = c0 + (along * i as f32 + across * j as f32) * (COLUMN_STEP * s);
-            if stack_fits(inner, c, full, ich, s) {
+            if stack_fits(inner, c, full + ex.pad, ich, s) && ex.value_fits(inner, c, s) {
                 best = Some((d2, c));
             }
         }
     }
     best.map_or((c0, at_c0), |(_, c)| (c, Some(full)))
+}
+
+/// Значение индикатора для `Display` (без `String` на кадр): «42 %» или
+/// прочерк, если значения нет.
+#[derive(Clone, Copy, Debug)]
+struct GaugeText(Option<f32>);
+
+impl std::fmt::Display for GaugeText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(v) => write!(f, "{:.0} %", v.clamp(0.0, 1.0) * 100.0),
+            None => f.write_str(TEXT_NO_VALUE),
+        }
+    }
+}
+
+/// Где строка значения индикатора сектора.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ValueAt {
+    /// Не индикатор.
+    None,
+    /// Третьей строкой под подписью.
+    Below,
+    /// На месте подписи (подпись не поместилась вместе со значением или
+    /// подписи выключены; название — в центре при наведении).
+    Row,
+    /// Вместо значка (места нет и для строки).
+    Icon,
+}
+
+/// Раскладка лица сектора: основание столбца, ширина подписи (`None` — без
+/// подписи), место значения индикатора.
+#[derive(Clone, Copy, Debug)]
+struct SectorLayout {
+    c: Pos2,
+    lw: Option<f32>,
+    value: ValueAt,
+}
+
+/// Раскладка лица сектора `drawn` (центроид `c0`, центр колеса `center`):
+/// подпись `label` (`None` — подписи выключены) по [`column_fit`] с местом
+/// `ex`. У индикатора (`ex.value_w > 0`) — по порядку: значок, подпись и
+/// строка значения; значок и значение на месте подписи; значение вместо
+/// значка. Ничто не ложится на соседнее (R-W4, приёмка демо).
+fn sector_layout<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    drawn: &Poly,
+    (center, c0): (Pos2, Pos2),
+    label: Option<&str>,
+    (size, ich, s): (f32, f32, f32),
+    ex: Extra,
+) -> SectorLayout {
+    let gauge = ex.value_w > 0.0;
+    let bare = SectorLayout {
+        c: c0,
+        lw: None,
+        value: if gauge { ValueAt::Icon } else { ValueAt::None },
+    };
+    let Some(inner) = geom::poly_inset(drawn, LABEL_INSET) else {
+        return bare;
+    };
+    if let Some(label) = label.filter(|l| !l.is_empty()) {
+        let (c, lw) = column_fit(sc, &inner, (center, c0), label, (size, ich, s), ex);
+        if !gauge {
+            return SectorLayout {
+                c,
+                lw,
+                value: ValueAt::None,
+            };
+        }
+        if lw.is_some() && ex.value_fits(&inner, c, s) {
+            return SectorLayout {
+                c,
+                lw,
+                value: ValueAt::Below,
+            };
+        }
+    }
+    if gauge && stack_fits(&inner, c0, ex.value_w, ich, s) {
+        return SectorLayout {
+            c: c0,
+            lw: None,
+            value: ValueAt::Row,
+        };
+    }
+    bare
 }
 
 /// Сектора: тела одним мешем (заливка, контур или фокус 1 px внутри,
@@ -308,23 +441,60 @@ fn paint_sectors<A>(
         // нарисованной: центр — центр нарисованной формы по оси.
         let c0 = sv.drawn.centroid();
         let label = label_of(item, data);
-        let (c, lw) = if mode != Labels::None && !sc.frame.collapsed && !label.is_empty() {
-            geom::poly_inset(&sv.drawn, LABEL_INSET).map_or((c0, None), |inner| {
-                column_fit(sc, &inner, (center, c0), label, (lsize, ich, s))
-            })
-        } else {
-            (c0, None)
+        let kind = match item.kind {
+            ItemKind::Node { .. } => data.map(|d| d.kind()),
+            ItemKind::Nav { .. } | ItemKind::Free { .. } => None,
         };
-        let (ic, lc) = match lw {
-            Some(_) => {
-                let (ic, lc) = super::stack_points(c, s, (ICON_DY, LABEL_DY));
+        let toggle = matches!(kind, Some(NodeKind::Toggle { .. }));
+        let gauge = matches!(kind, Some(NodeKind::Gauge { .. })).then_some(GaugeText(sv.live.ring));
+        let vfont = FontId::proportional(font_size(VALUE_FONT * s));
+        let ex = Extra {
+            pad: if toggle {
+                super::mark_pad(MARK_R * s, s)
+            } else {
+                0.0
+            },
+            value_w: gauge.map_or(0.0, |g| {
+                sc.tc
+                    .borrow_mut()
+                    .galley_fmt(sc.painter, format_args!("{g}"), &vfont, f32::INFINITY)
+                    .size()
+                    .x
+            }),
+        };
+        let lay = sector_layout(
+            sc,
+            &sv.drawn,
+            (center, c0),
+            (mode != Labels::None && !sc.frame.collapsed).then_some(label),
+            (lsize, ich, s),
+            ex,
+        );
+        let (ic, lc) = match (lay.lw, lay.value) {
+            (Some(_), _) | (None, ValueAt::Row) => {
+                let (ic, lc) = super::stack_points(lay.c, s, (ICON_DY, LABEL_DY));
                 (ic, Some(lc))
             }
-            None => (c, None),
+            _ => (lay.c, None),
+        };
+        let value_at = match lay.value {
+            ValueAt::None => None,
+            ValueAt::Below => Some(value_box(lay.c, ex.value_w, s).center()),
+            ValueAt::Row => lc,
+            ValueAt::Icon => Some(ic),
         };
         let glyph = match (item.kind, data) {
-            (ItemKind::Node { .. }, Some(d)) if !matches!(d.kind(), NodeKind::Stepper { .. }) => {
+            (ItemKind::Node { .. }, Some(d))
+                if !matches!(d.kind(), NodeKind::Stepper { .. }) && lay.value != ValueAt::Icon =>
+            {
                 icon_galley(sc.tc, sc.painter, d.glyph(), d.label(), ich)
+            }
+            _ => None,
+        };
+        let mark = match kind {
+            Some(&NodeKind::Toggle { on }) => {
+                let label_row = lc.zip(lay.lw);
+                Some((super::mark_at(ic, ich, label_row, MARK_R * s, s), on))
             }
             _ => None,
         };
@@ -362,14 +532,13 @@ fn paint_sectors<A>(
                         (_, Some(g)) => icon_ink_galley(sc.painter, ic, g, fg),
                         (_, None) => {}
                     }
-                    if let NodeKind::Toggle { on } = *d.kind() {
-                        let at = ic + vec2(0.0, 0.5 * ich + 4.0 * s);
-                        toggle_mark_sq(sc.painter, at, 2.5 * s, on, st, sv.alpha);
+                    if let Some((at, on)) = mark {
+                        toggle_mark_sq(sc.painter, at, MARK_R * s, on, st, sv.alpha);
                     }
                 }
             }
         }
-        if let (Some(lc), Some(w), true) = (lc, lw, sv.alpha > 0.0) {
+        if let (Some(lc), Some(w), true) = (lc, lay.lw, sv.alpha > 0.0) {
             let col = mul(if sv.on { st.fg } else { st.fg_disabled }, sv.alpha);
             text(
                 sc.tc,
@@ -381,6 +550,26 @@ fn paint_sectors<A>(
                 None,
                 col,
                 w + 1.0,
+            );
+        }
+        if let (Some(at), Some(g)) = (value_at, gauge) {
+            // Вместо значка — цветом значка; строкой — тише подписи.
+            let col = if lay.value == ValueAt::Icon {
+                fg
+            } else {
+                mul(st.fg_dim, sv.alpha)
+            };
+            let args = format_args!("{g}");
+            let max_w = ex.value_w + 1.0;
+            text_fmt(
+                sc.tc,
+                sc.painter,
+                at,
+                Align2::CENTER_CENTER,
+                args,
+                VALUE_FONT * s,
+                col,
+                max_w,
             );
         }
         let badge = match (item.kind, data) {
@@ -428,10 +617,16 @@ fn paint_sectors<A>(
                     }
                 })
                 .unwrap_or(0);
-            let avoid = Rect::from_center_size(ic, Vec2::splat(ich)).union(match lc {
-                Some(l) => Rect::from_center_size(l, vec2(lw.unwrap_or(0.0), 12.0 * s)),
-                None => Rect::NOTHING,
-            });
+            let mut avoid = Rect::from_center_size(ic, Vec2::splat(ich));
+            if let (Some(l), Some(w)) = (lc, lay.lw) {
+                avoid = avoid.union(Rect::from_center_size(l, vec2(w + ex.pad, 12.0 * s)));
+            }
+            if let Some(v) = value_at {
+                avoid = avoid.union(Rect::from_center_size(v, vec2(ex.value_w, 12.0 * s)));
+            }
+            if let Some((m, _)) = mark {
+                avoid = avoid.union(Rect::from_center_size(m, Vec2::splat(2.0 * MARK_R * s)));
+            }
             if let Some(r) = crate::arrange::badge_box(&sv.drawn, corner, size, avoid) {
                 let r = if k > 1.0 {
                     Rect::from_center_size(r.center(), r.size() * k.min(1.15))

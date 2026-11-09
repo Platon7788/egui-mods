@@ -1852,3 +1852,52 @@ fn fan_below_k_min_is_at_most_tiny() {
     s.frame(vec![]);
     assert_eq!(s.seen.borrow().class, Some(Class::Compact));
 }
+
+/// Отметка переключателя ячейки при показанной подписи — слева от строки,
+/// не на подписи и не на значке (приёмка демо: у колеса отметка лежала на
+/// строке подписи; у веера при `Labels::Always` — так же).
+#[test]
+fn fan_toggle_mark_clear_of_label() {
+    for on in [true, false] {
+        let rig = Rig::new([1000.0, 640.0]).warmed_up();
+        let state = RefCell::new(RadialState::default());
+        let r = Radial::new()
+            .node(Node::toggle("Флаг", on).id(("t", 0u32)))
+            .node(Node::new("Два", 1).id(("t", 1u32)))
+            .node(Node::new("Три", 2).id(("t", 2u32)));
+        let draw = |ui: &mut Ui| {
+            Fan::new("fan")
+                .style(style())
+                .corner(Corner::BottomRight)
+                .labels(Labels::Always)
+                .animate(false)
+                .show_in(ui, square(), &r, &mut state.borrow_mut());
+        };
+        rig.frame(vec![egui::Event::PointerMoved(AWAY)], draw);
+        rig.frame(vec![], draw);
+        let out = rig.frame(vec![], draw);
+        let label = text_rects(&out, "Флаг");
+        assert_eq!(label.len(), 1, "on={on}: подпись видна");
+        let marks: Vec<Rect> = out
+            .rects()
+            .into_iter()
+            .filter(|r| r.rect.width() < 8.0 && r.rect.height() < 8.0)
+            .filter(|r| r.fill == style().accent || r.stroke.width > 0.0)
+            .map(|r| r.rect)
+            .collect();
+        assert_eq!(marks.len(), 1, "on={on}: одна отметка: {marks:?}");
+        assert!(
+            !marks[0].intersects(label[0]),
+            "on={on}: отметка {:?} на подписи {:?}",
+            marks[0],
+            label[0]
+        );
+        let icon = out
+            .text_hits()
+            .into_iter()
+            .find(|t| t.text == "Ф")
+            .map(|t| t.galley.mesh_bounds.translate(t.pos.to_vec2()))
+            .expect("значок-буква");
+        assert!(!marks[0].intersects(icon), "on={on}: отметка на значке");
+    }
+}

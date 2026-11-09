@@ -1339,6 +1339,42 @@ fn kid_badge_box(
     fallback
 }
 
+/// Половина стороны отметки переключателя ребёнка-четырёхугольника, pt при
+/// `k = 1`.
+const KID_MARK_R: f32 = 2.5;
+
+/// Центр отметки переключателя ребёнка-четырёхугольника `p` со значком в
+/// `ic` (высота `ich`) и подписью с центром `lc` (`None` — без подписи):
+/// слева от строки ([`super::mark_at`]; у плитки колеса место под неё
+/// оставил `fit_label`), а если в ряду веера там тесно — справа от значка;
+/// без подписи — под значком. Ни подпись, ни значок отметка не задевает.
+fn kid_mark_at<A>(
+    sc: &Scene<'_, '_, '_, '_, A>,
+    p: &geom::Poly,
+    (ic, ich): (Pos2, f32),
+    lc: Option<Pos2>,
+    (own, label, max_w): (Option<&str>, &str, f32),
+    r: f32,
+) -> Pos2 {
+    let k = sc.k;
+    let Some(lc) = lc else {
+        return super::mark_at(ic, ich, None, r, k);
+    };
+    let text = own.unwrap_or(label);
+    let tw = super::fan::text_w(sc.tc, sc.painter, text, super::FAN_KID_FONT * k).min(max_w);
+    let left = super::mark_at(ic, ich, Some((lc, tw)), r, k);
+    let fits = |c: Pos2| {
+        geom::poly_inset(p, 1.0).is_some_and(|inner| {
+            super::fan::box_in(&inner, Rect::from_center_size(c, Vec2::splat(2.0 * r)))
+        })
+    };
+    if fits(left) {
+        return left;
+    }
+    let right = ic + Vec2::new(0.5 * ich + super::MARK_GAP * k + r, 0.0);
+    if fits(right) { right } else { left }
+}
+
 /// Ребёнок ряда веера — четырёхугольник (макет v7): заливка `node_bg`
 /// (наведение — `node_bg_hover`), контур или фокус 1 px внутри, прогресс
 /// (доля индикатора, удержание) по периметру; значок, подпись под ним (если
@@ -1369,7 +1405,12 @@ fn kid_quad<A>(
         let fit = geom::poly_inset(&drawn, 2.0).and_then(|inner| {
             let ich = st.icon_size * pose.scale;
             let size = super::FAN_KID_FONT * k;
-            super::wheel::fit_label(sc, &inner, drawn.centroid(), label, size, ich, k)
+            // Переключатель: место отметки слева от строки (R-W4, приёмка демо).
+            let pad = match data.map(|d| d.kind()) {
+                Some(NodeKind::Toggle { .. }) => super::mark_pad(KID_MARK_R * k, k),
+                _ => 0.0,
+            };
+            super::wheel::fit_label(sc, &inner, drawn.centroid(), label, size, ich, k, pad)
         });
         cs.stack = fit.map(|_| 0.0);
         if let Some(w) = fit {
@@ -1445,8 +1486,9 @@ fn kid_quad<A>(
                 super::text::icon_ink_galley(sc.painter, ic, g, fg);
             }
             if let Some(&NodeKind::Toggle { on }) = kind {
-                let at = ic + Vec2::new(0.0, 0.5 * ich + 4.0 * k);
-                super::toggle_mark_sq(sc.painter, at, 2.5 * k, on, st, a);
+                let r = KID_MARK_R * k;
+                let at = kid_mark_at(sc, p, (ic, ich), lc, (cs.label, d.label(), label_w), r);
+                super::toggle_mark_sq(sc.painter, at, r, on, st, a);
             }
         }
         (_, None) => {

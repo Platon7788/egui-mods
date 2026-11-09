@@ -814,9 +814,46 @@ fn fan_card_rules() {
             assert!(c.width() >= FAN_CARD_MIN_W * fr.d.s);
         }
     }
-    let p = params(&st, C, 1.0, Quadrant::BottomRight, 2, big());
-    let fr = fan_frame(&p, 2);
-    assert_eq!(fan_card(&fr.d, &fr.f, 2), None);
+    let p = params(&st, C, 1.0, Quadrant::BottomRight, 0, big());
+    let fr = fan_frame(&p, 0);
+    assert_eq!(fan_card(&fr.d, &fr.f, 0), None);
+}
+
+/// Последняя страница с двумя ячейками (приёмка демо: строка состояния
+/// уходила в дальний угол квадрата, за подложку): карточка есть, целиком в
+/// подложке, в `g` от ячеек и не на хабе; при одной ячейке — в подложке или
+/// нет совсем (строка состояния, R-F8).
+#[test]
+fn fan_card_on_short_page_inside_plate() {
+    let st = style();
+    for q in QS {
+        for n in [1, 2] {
+            let p = params(&st, C, 1.0, q, n, big());
+            let fr = fan_frame(&p, n);
+            let card = fan_card(&fr.d, &fr.f, n);
+            if n == 2 {
+                assert!(card.is_some(), "{q:?}: у двух ячеек карточка есть");
+            }
+            let Some(card) = card else { continue };
+            assert_eq!(PLATES.decor(&p).card, Some(card));
+            let plate = backdrop(&PLATES, &p).outline.unwrap();
+            let rp = rect_pts(card);
+            assert!(
+                rp.iter().all(|&v| plate.contains(v)),
+                "{q:?} n={n}: вне подложки {card:?}"
+            );
+            assert!(
+                poly_dist(&rp, plate.points()) >= 0.5 * fr.d.g - 0.05,
+                "у края"
+            );
+            for i in 0..n {
+                let c = cell_drawn(i, n, &fr.d, &fr.f).unwrap();
+                assert!(poly_dist(&rp, c.points()) >= fr.d.g - 0.05);
+            }
+            let hub = poly(&PLATES.decor(&p).hub);
+            assert!(!convex_overlap(&rp, hub.points(), 0.0));
+        }
+    }
 }
 
 #[test]
@@ -1026,10 +1063,11 @@ fn fan_garbage_never_panics() {
 /// Прямой перебор карточки (до оптимизации Task 8: лучи считались в каждом
 /// узле сетки) — оракул для `fan_card`.
 fn fan_card_brute(d: &FanDims, f: &Facing, n: usize) -> Option<Rect> {
-    if !(FAN_CAP_MIN..=FAN_N_MAX).contains(&n) {
+    if !(1..=FAN_N_MAX).contains(&n) {
         return None;
     }
-    let wedge = 90.0 / n as f32;
+    let wedge = 90.0 / n.max(FAN_CAP_MIN) as f32;
+    let span = wedge * n as f32;
     let (h, lim, lo) = (FAN_CARD_H * d.s, d.a0 - d.g, 0.5 * d.g);
     let (wmin, wmax) = (FAN_CARD_MIN_W * d.s, FAN_CARD_MAX_W * d.s);
     let clear = d.cut_a + d.p;
@@ -1055,8 +1093,21 @@ fn fan_card_brute(d: &FanDims, f: &Facing, n: usize) -> Option<Rect> {
             }
             if w >= wmin {
                 let w = w.floor().min(wmax);
-                if apart(x0, y0, w) {
-                    let sc = w - 0.35 * ((x0 + 0.5 * w) - (y0 + 0.5 * h)).abs();
+                // Подложка уже 90° (ячеек меньше трёх): все углы карточки —
+                // в `g/2` внутрь от луча `span`; счёт — от биссектрисы `span/2`.
+                let inside = span >= 90.0
+                    || [(x0, y0), (x0 + w, y0), (x0, y0 + h), (x0 + w, y0 + h)]
+                        .iter()
+                        .all(|&(x, y)| vec2(x, y).dot(u(span + 90.0)) <= -0.5 * d.g);
+                if inside && apart(x0, y0, w) {
+                    let off = if span < 90.0 {
+                        let m = u(0.5 * span);
+                        let (cx, cy) = (x0 + 0.5 * w, y0 + 0.5 * h);
+                        std::f32::consts::SQRT_2 * (cx * m.y - cy * m.x)
+                    } else {
+                        (x0 + 0.5 * w) - (y0 + 0.5 * h)
+                    };
+                    let sc = w - 0.35 * off.abs();
                     if best.is_none_or(|b| sc > b.3) {
                         best = Some((x0, y0, w, sc));
                     }

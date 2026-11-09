@@ -42,6 +42,8 @@ pub(crate) const FAN_LABEL_FONT: f32 = 10.5;
 const STACK_ICON_DY: f32 = 6.0;
 const STACK_LABEL_DY: f32 = 10.0;
 const STACK_BAND: (f32, f32) = (3.0, 16.0);
+/// Половина стороны отметки переключателя ячейки, pt (× `s`).
+const CELL_MARK_R: f32 = 3.0;
 /// Подпись и значок — не ближе к краю формы, pt (контур 1 и воздух).
 const LABEL_INSET: f32 = 2.0;
 /// Сдвиги всего столбца вдоль оси ячейки, пока подписи не поместятся у всех
@@ -92,7 +94,7 @@ pub(crate) struct FanPaint {
 }
 
 /// Прямоугольник целиком в выпуклой форме.
-fn box_in(poly: &Poly, r: Rect) -> bool {
+pub(crate) fn box_in(poly: &Poly, r: Rect) -> bool {
     r.is_finite()
         && [
             r.left_top(),
@@ -473,7 +475,15 @@ fn paint_cells<A>(
             let c = slot.label.pos;
             let dir = (c - hub).normalized();
             let lw = text_w(sc.tc, sc.painter, label_of(item, data_of(item)), lsize);
-            forms.push((inner, c, dir, lw));
+            // Переключатель: место отметки слева от строки (по обе стороны —
+            // подпись по центру столбца).
+            let pad = match (item.kind, data_of(item).map(|d| d.kind())) {
+                (ItemKind::Node { .. }, Some(NodeKind::Toggle { .. })) => {
+                    super::mark_pad(CELL_MARK_R * s, s)
+                }
+                _ => 0.0,
+            };
+            forms.push((inner, c, dir, lw + pad));
         }
     }
     let shift = stack_shift(&forms, ich, s);
@@ -562,8 +572,11 @@ fn paint_cells<A>(
                         (_, None) => {}
                     }
                     if let NodeKind::Toggle { on } = *d.kind() {
-                        let at = rotate_point(base + vec2(0.0, 13.0 * s), hub, cv.deg);
-                        toggle_mark_sq(sc.painter, at, 3.0 * u, on, st, cv.alpha);
+                        let r = CELL_MARK_R * u;
+                        let row = lc.map(|lc| (lc, text_w(sc.tc, sc.painter, d.label(), lsize)));
+                        let at = super::mark_at(ic, ich, row, r, s);
+                        let at = rotate_point(at, hub, cv.deg);
+                        toggle_mark_sq(sc.painter, at, r, on, st, cv.alpha);
                     }
                 }
             }

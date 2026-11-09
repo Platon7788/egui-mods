@@ -899,6 +899,22 @@ fn gesture_swipe_into_tile_selects_child() {
     }
 }
 
+/// R-W7: отпускание на секторе с детьми без выбранного ребёнка (плитки
+/// открыты, указатель на самом секторе) — без действия: событий нет, popup
+/// открыт; следующий смах в плитку выбирает ребёнка.
+#[test]
+fn gesture_release_on_parent_sector_keeps_open() {
+    let s = Scene::gesture_scene(Cfg::default());
+    s.press(C);
+    s.swipe(C, sector_at(C, 2), 6);
+    let evs = s.release(sector_at(C, 2));
+    assert!(actions(&evs).is_empty(), "{evs:?}");
+    assert_eq!(closed(&evs), 0, "popup остался открытым: {evs:?}");
+    assert!(s.open.get(), "колесо открыто");
+    let evs = s.click(tile_at(C, 2, 1, 3));
+    assert_eq!(actions(&evs), [101], "дальше — щелчком: {evs:?}");
+}
+
 /// W2: отпускание без сдвига — колесо открыто, событий нет; следующий клик по
 /// сектору — выбор.
 #[test]
@@ -1882,4 +1898,102 @@ fn wheel_toggle_stepper_idle() {
         std::time::Duration::MAX,
         "покой после шага"
     );
+}
+
+/// Рамка значка-буквы `letter` (узел без `glyph`) — по чернилам галлея.
+fn letter_rect(out: &FrameOutput, letter: &str) -> Option<Rect> {
+    out.text_hits()
+        .into_iter()
+        .find(|t| t.text == letter)
+        .map(|t| t.galley.mesh_bounds.translate(t.pos.to_vec2()))
+}
+
+/// Отметка переключателя сектора не задевает ни подпись, ни значок
+/// (приёмка демо: у «Звука» квадрат лежал на строке подписи).
+#[test]
+fn wheel_toggle_mark_clear_of_label_and_icon() {
+    let s = Kinds::new();
+    for on in [true, false] {
+        s.on.set(on);
+        for _ in 0..3 {
+            s.frame(vec![]);
+        }
+        let out = s.frame(vec![]);
+        let marks: Vec<Rect> = out
+            .rects()
+            .into_iter()
+            .filter(|r| r.rect.width() < 8.0 && r.rect.height() < 8.0)
+            .filter(|r| r.fill == style().accent || r.stroke.width > 0.0)
+            .map(|r| r.rect)
+            .collect();
+        assert_eq!(marks.len(), 1, "on={on}: одна отметка: {marks:?}");
+        let mark = marks[0];
+        let label = text_rects(&out, "Флаг");
+        assert_eq!(label.len(), 1, "on={on}: подпись видна");
+        assert!(
+            !mark.intersects(label[0]),
+            "on={on}: отметка {mark:?} на подписи {:?}",
+            label[0]
+        );
+        let icon = letter_rect(&out, "Ф").expect("значок-буква");
+        assert!(
+            !mark.intersects(icon),
+            "on={on}: отметка {mark:?} на значке {icon:?}"
+        );
+    }
+}
+
+/// Индикатор в секторе колеса показывает значение (как карточка веера и
+/// плитки): «42 %» в пределах сектора, не на подписи и не на значке; при
+/// меньшем колесе — тоже.
+#[test]
+fn wheel_gauge_sector_shows_value() {
+    for side in [480.0_f32, 300.0, 230.0] {
+        let rig = Rig::new(SCREEN).warmed_up();
+        let state = RefCell::new(RadialState::default());
+        let r = Radial::new()
+            .node(Node::gauge("Заряд", 0.42).id(("g", 0u32)))
+            .node(Node::new("Два", 1).id(("g", 1u32)))
+            .node(Node::new("Три", 2).id(("g", 2u32)))
+            .node(Node::gauge("Пусто", f32::NAN).id(("g", 3u32)));
+        let draw = |ui: &mut Ui| {
+            let rect = Rect::from_center_size(C, Vec2::splat(side));
+            Wheel::new("gauge").style(style()).animate(false).show_in(
+                ui,
+                rect,
+                &r,
+                &mut state.borrow_mut(),
+            );
+        };
+        rig.frame(vec![Event::PointerMoved(AWAY)], draw);
+        rig.frame(vec![], draw);
+        let out = rig.frame(vec![], draw);
+        let k = (side / 364.0).min(1.0);
+        let value = text_rects(&out, "42 %");
+        assert_eq!(value.len(), 1, "side {side}: значение видно");
+        let v = value[0];
+        for p in [
+            v.left_top(),
+            v.right_top(),
+            v.left_bottom(),
+            v.right_bottom(),
+        ] {
+            let d = (p - C).length();
+            assert!(
+                d > R0 * k && d < R1 * k / std::f32::consts::FRAC_1_SQRT_2.min(1.0) && p.y < C.y,
+                "side {side}: значение {v:?} вне сектора 0"
+            );
+        }
+        if let Some(label) = text_rects(&out, "Заряд").first() {
+            assert!(!v.intersects(*label), "side {side}: на подписи {label:?}");
+        }
+        if let Some(icon) = letter_rect(&out, "З") {
+            assert!(!v.intersects(icon), "side {side}: на значке {icon:?}");
+        }
+        // Значения нет — прочерк.
+        assert!(
+            out.has_text("—"),
+            "side {side}: прочерк у индикатора без значения"
+        );
+    }
 }

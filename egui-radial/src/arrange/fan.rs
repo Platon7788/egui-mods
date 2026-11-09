@@ -1084,13 +1084,24 @@ fn chamfer_rect(r: Rect, c: f32) -> Option<Poly> {
 /// Карточка названия и подсказки в выемке подложки (`fanCard5`, R-F8):
 /// прямоугольник высоты [`FAN_CARD_H`] в `g` от ячеек и в `p` от выреза и
 /// сторон подложки, ширины `64..=128`, самый широкий и ближе к биссектрисе.
-/// `None` — не помещается (строка состояния) или ячеек меньше трёх.
+/// Ячеек меньше трёх (последняя страница) — клин ячейки тот же, что у трёх,
+/// подложка уже (`span < 90°`): карточка ещё и в `g/2` внутрь от луча
+/// `span` (боковой стороны подложки), а «ближе к биссектрисе» — к лучу
+/// `span/2`; иначе она уходила бы за подложку (приёмка демо). `None` — не
+/// помещается (строка состояния, R-F8) или ячеек нет.
 #[must_use]
 pub(crate) fn fan_card(d: &FanDims, f: &Facing, n: usize) -> Option<Rect> {
-    if !(FAN_CAP_MIN..=FAN_N_MAX).contains(&n) {
+    if !(1..=FAN_N_MAX).contains(&n) {
         return None;
     }
-    let wedge = 90.0 / n as f32;
+    let wedge = 90.0 / n.max(FAN_CAP_MIN) as f32;
+    let span = wedge * n as f32;
+    // Нормаль боковой стороны `span` наружу и луч биссектрисы (только при
+    // `span < 90°`: при 90° сторона — ось, её держит `x0 ≥ lo`, и счёт —
+    // прежний, побитно).
+    let narrow = span < 90.0;
+    let side_n = u(span + 90.0);
+    let mid = u(0.5 * span);
     let (h, lim, lo) = (FAN_CARD_H * d.s, d.a0 - d.g, 0.5 * d.g);
     let (wmin, wmax) = (FAN_CARD_MIN_W * d.s, FAN_CARD_MAX_W * d.s);
     // Вырез, расширенный на `p`: восьмиугольник с апофемой `cut_a + p`, его
@@ -1129,8 +1140,16 @@ pub(crate) fn fan_card(d: &FanDims, f: &Facing, n: usize) -> Option<Rect> {
                 break;
             }
             let w = w.floor().min(wmax);
-            if apart(x0, y0, w) {
-                let sc = w - 0.35 * ((x0 + 0.5 * w) - (y0 + 0.5 * h)).abs();
+            // Угол карточки, ближний к стороне `span`, — левый дальний.
+            let inside = !narrow || vec2(x0, y0 + h).dot(side_n) <= -lo;
+            if inside && apart(x0, y0, w) {
+                let off = if narrow {
+                    let cc = vec2(x0 + 0.5 * w, y0 + 0.5 * h);
+                    std::f32::consts::SQRT_2 * (cc.x * mid.y - cc.y * mid.x)
+                } else {
+                    (x0 + 0.5 * w) - (y0 + 0.5 * h)
+                };
+                let sc = w - 0.35 * off.abs();
                 if best.is_none_or(|b| sc > b.3) {
                     best = Some((x0, y0, w, sc));
                 }
