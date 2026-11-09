@@ -58,11 +58,17 @@ fi
 step "egui-radial и egui-nav независимы (ни прямо, ни через фичи и dev)"
 # Граф со всеми фичами и всеми видами рёбер; плюс объявление зависимости в
 # Cargo.toml и путь в исходниках (комментарии с «egui-nav» не мешают).
-if cargo tree -p egui-radial --all-features -e normal,build,dev | rg -q 'egui-nav'; then
+# Вывод `cargo tree` — сначала в переменную: в конвейере `rg -q` выходит на
+# первом совпадении, `cargo tree` получает SIGPIPE, и с `pipefail` условие
+# ложно — зависимость не ловилась бы. Сбой самого `cargo tree` (set -e) —
+# сбой гейта.
+tree_radial=$(cargo tree -p egui-radial --all-features -e normal,build,dev)
+tree_nav=$(cargo tree -p egui-nav --all-features -e normal,build,dev)
+if rg -q 'egui-nav' <<<"$tree_radial"; then
     echo "egui-radial зависит от egui-nav" >&2
     exit 1
 fi
-if cargo tree -p egui-nav --all-features -e normal,build,dev | rg -q 'egui-radial'; then
+if rg -q 'egui-radial' <<<"$tree_nav"; then
     echo "egui-nav зависит от egui-radial" >&2
     exit 1
 fi
