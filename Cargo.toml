@@ -13,6 +13,7 @@ members = [
     "egui-vtree",
     "egui-modal",
     "egui-toast",
+    "egui-popup",
     "egui-icons",
     "egui-menu",
     "egui-nav",
