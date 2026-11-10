@@ -953,6 +953,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-hint"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui-mods-core",
+ "egui-test-rig",
+]
+
+[[package]]
 name = "egui-host"
 version = "0.1.0"
 dependencies = [

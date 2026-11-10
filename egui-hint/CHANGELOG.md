@@ -1,0 +1,12 @@
+# Changelog
+
+## Не выпущено
+
+### Новый крейт
+
+- `Hint` — содержимое подсказки как данные: строки `Title`/`Text`/`Dim`/`Warning`/`Kbd` (`HintKind`, `HintLine`), `monospace`, `warning_prefix` (глиф значка передаёт вызывающий), `is_empty`, `lines`. `Kbd` рисуется «клавишей» внутри своего прямоугольника.
+- `HintCache<K>` — кэш по ключу: `get_or_build` собирает содержимое только при смене ключа, `clear`.
+- `HintExt` для `egui::Response`: `hint`, `hint_opts`, `hint_with`, `hint_with_opts` — подсказка по наведению на `egui::Tooltip` со штатной задержкой `tooltip_delay` (своих таймеров нет).
+- `HintAt::pointer` / `HintAt::rect` + `show` / `show_with` — ручной показ «всегда открыта», когда наведение определяет вызывающий.
+- `HintOptions`: `max_width` (наружная, по умолчанию `OverlayMetrics::hint_max_width`), `suppress_while_pressed` (по умолчанию `true`), `interactive` (по умолчанию `false`), `metrics`.
+- Скин красит только дочерний `Ui`, `Style` контекста не меняется; числа — через `sanitize`; открытая подсказка в простое не просит перерисовок.

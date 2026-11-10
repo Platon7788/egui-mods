@@ -1,0 +1,373 @@
+//! Тесты `egui-hint` через `egui_test_rig`: задержка и уход курсора,
+//! подавление при зажатой кнопке, цвета скина, кэш, простой, ширина,
+//! положение `HintAt`.
+
+use std::cell::Cell;
+use std::time::Duration;
+
+use egui::{Color32, Event, Id, Pos2, Rect, RectAlign, Sense, Vec2, pos2, vec2};
+use egui_hint::{Hint, HintAt, HintCache, HintExt, HintOptions};
+use egui_mods_core::overlay::{OverlayMetrics, OverlaySkin};
+use egui_test_rig::{FrameOutput, Rig, ev};
+
+const SCREEN: Vec2 = Vec2::new(800.0, 600.0);
+const NONE: egui::Modifiers = egui::Modifiers::NONE;
+
+fn rig() -> Rig {
+    let rig = Rig::new(SCREEN).dt(0.1).warmed_up();
+    let _ = rig.frame(vec![], |_| {});
+    rig
+}
+
+/// Скин с заведомо различимыми цветами.
+fn skin() -> OverlaySkin {
+    OverlaySkin {
+        bg: Color32::from_rgb(11, 22, 33),
+        fg: Color32::from_rgb(250, 240, 230),
+        fg_dim: Color32::from_rgb(120, 130, 140),
+        warn: Color32::from_rgb(240, 160, 10),
+        border: Color32::from_rgb(70, 80, 90),
+        field_bg: Color32::from_rgb(44, 55, 66),
+        ..OverlaySkin::dark()
+    }
+}
+
+fn hint() -> Hint {
+    Hint::new()
+        .title("Tip title")
+        .text("Tip text")
+        .dim("Tip dim")
+        .warning("Tip warning")
+        .kbd("Ctrl+K")
+}
+
+fn moved(pos: Pos2) -> Vec<Event> {
+    vec![Event::PointerMoved(pos)]
+}
+
+/// Один кадр с виджетом `Sense::click` (при нажатии egui считает «наведённым» только его) и подсказкой по наведению.
+fn widget_frame(
+    rig: &Rig,
+    events: Vec<Event>,
+    skin: &OverlaySkin,
+    opts: &HintOptions,
+    hint: &Hint,
+    rect: &Cell<Rect>,
+) -> FrameOutput {
+    rig.frame(events, |ui| {
+        let (r, resp) = ui.allocate_exact_size(vec2(120.0, 40.0), Sense::click());
+        rect.set(r);
+        resp.hint_opts(skin, opts, hint);
+    })
+}
+
+fn shown(out: &FrameOutput) -> bool {
+    out.has_text("Tip title")
+}
+
+/// Прогрев раскладки: виджет в `rect`, указателя нет.
+fn layout(rig: &Rig, skin: &OverlaySkin, rect: &Cell<Rect>) {
+    for _ in 0..2 {
+        let _ = widget_frame(rig, vec![], skin, &HintOptions::default(), &hint(), rect);
+    }
+}
+
+#[test]
+fn hint_appears_after_delay_and_goes_away_on_leave() {
+    let rig = rig();
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    layout(&rig, &skin, &rect);
+    let delay = f64::from(rig.ctx().global_style().interaction.tooltip_delay);
+    let inside = rect.get().center();
+    let opts = HintOptions::default();
+    let h = hint();
+
+    let t0 = rig.time();
+    let first = widget_frame(&rig, moved(inside), &skin, &opts, &h, &rect);
+    assert!(!shown(&first), "подсказка в первом кадре наведения");
+
+    let mut appeared = None;
+    for _ in 0..20 {
+        let out = widget_frame(&rig, vec![], &skin, &opts, &h, &rect);
+        if shown(&out) {
+            appeared = Some(rig.time() - t0);
+            break;
+        }
+    }
+    let appeared = appeared.expect("подсказка так и не появилась");
+    assert!(
+        appeared >= delay - 1e-6,
+        "появилась через {appeared} с, раньше tooltip_delay {delay}"
+    );
+
+    // Уход курсора.
+    let _ = widget_frame(&rig, moved(pos2(700.0, 500.0)), &skin, &opts, &h, &rect);
+    let mut out = FrameOutput::default();
+    for _ in 0..4 {
+        out = widget_frame(&rig, vec![], &skin, &opts, &h, &rect);
+    }
+    assert!(!shown(&out), "подсказка осталась после ухода курсора");
+}
+
+fn run_pressed(opts: &HintOptions) -> bool {
+    let rig = rig();
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    layout(&rig, &skin, &rect);
+    let inside = rect.get().center();
+    let h = hint();
+    let _ = widget_frame(&rig, moved(inside), &skin, opts, &h, &rect);
+    let _ = widget_frame(&rig, ev::press(inside, NONE), &skin, opts, &h, &rect);
+    let mut any = false;
+    for _ in 0..14 {
+        let out = widget_frame(&rig, vec![], &skin, opts, &h, &rect);
+        any |= shown(&out);
+    }
+    any
+}
+
+#[test]
+fn suppressed_while_pressed_by_default() {
+    assert!(!run_pressed(&HintOptions::default()));
+}
+
+#[test]
+fn shown_while_pressed_when_suppression_is_off() {
+    assert!(run_pressed(
+        &HintOptions::new().suppress_while_pressed(false)
+    ));
+}
+
+#[test]
+fn hint_at_is_suppressed_while_pressed_unless_disabled() {
+    for (suppress, expect) in [(true, false), (false, true)] {
+        let rig = rig();
+        let skin = skin();
+        let h = hint();
+        let p = pos2(300.0, 200.0);
+        let _ = rig.frame(moved(p), |_| {});
+        let _ = rig.frame(ev::press(p, NONE), |_| {});
+        let mut any = false;
+        for _ in 0..4 {
+            let out = rig.frame(vec![], |ui| {
+                HintAt::pointer(Id::unique("p"))
+                    .suppress_while_pressed(suppress)
+                    .show(ui.ctx(), ui.layer_id(), &skin, &h);
+            });
+            any |= shown(&out);
+        }
+        assert_eq!(any, expect, "suppress_while_pressed({suppress})");
+    }
+}
+
+fn open_at_pointer(
+    rig: &Rig,
+    skin: &OverlaySkin,
+    h: &Hint,
+    p: Pos2,
+    w: Option<f32>,
+) -> (FrameOutput, Rect) {
+    let _ = rig.frame(moved(p), |_| {});
+    let rect = Cell::new(Rect::NOTHING);
+    let mut out = FrameOutput::default();
+    for _ in 0..4 {
+        out = rig.frame(vec![], |ui| {
+            let mut at = HintAt::pointer(Id::unique("p"));
+            if let Some(w) = w {
+                at = at.max_width(w);
+            }
+            if let Some(r) = at.show(ui.ctx(), ui.layer_id(), skin, h) {
+                rect.set(r.response.rect);
+            }
+        });
+    }
+    (out, rect.get())
+}
+
+#[test]
+fn colors_follow_skin_and_style_is_untouched() {
+    let rig = rig();
+    let skin = skin();
+    let before = rig.ctx().global_style();
+    let (out, _) = open_at_pointer(&rig, &skin, &hint(), pos2(300.0, 200.0), None);
+    assert!(!out.rects_with_fill(skin.bg).is_empty(), "фон не skin.bg");
+    for (text, color) in [
+        ("Tip title", skin.fg),
+        ("Tip text", skin.fg),
+        ("Tip dim", skin.fg_dim),
+        ("Tip warning", skin.warn),
+    ] {
+        let hit = out
+            .find_text(text)
+            .unwrap_or_else(|| panic!("нет «{text}»"));
+        let got = hit.galley.job.sections[0].format.color;
+        assert_eq!(got, color, "цвет «{text}»");
+    }
+    assert_eq!(*before, *rig.ctx().global_style(), "скин протёк в Style");
+}
+
+#[test]
+fn kbd_is_a_key_cap_inside_its_rect() {
+    let rig = rig();
+    let skin = skin();
+    let (out, _) = open_at_pointer(&rig, &skin, &hint(), pos2(300.0, 200.0), None);
+    let hit = out.find_text("Ctrl+K").expect("нет Kbd");
+    assert_eq!(hit.color, skin.fg);
+    let text = Rect::from_min_size(hit.pos, hit.galley.size());
+    let cap = out
+        .rects_with_fill(skin.field_bg)
+        .into_iter()
+        .find(|r| r.stroke.color == skin.border && r.rect.contains_rect(text))
+        .expect("рамка клавиши с border/field_bg вокруг текста");
+    assert!(cap.rect.width() > text.width() && cap.rect.height() >= text.height());
+}
+
+#[test]
+fn warning_prefix_is_prepended() {
+    let rig = rig();
+    let skin = skin();
+    let h = Hint::new().warning("careful").warning_prefix("!");
+    let (out, _) = open_at_pointer(&rig, &skin, &h, pos2(300.0, 200.0), None);
+    assert!(out.has_text("! careful"), "{:?}", out.texts());
+}
+
+#[test]
+fn cache_builds_once_per_key() {
+    let mut cache = HintCache::<u32>::new();
+    let mut built = 0;
+    for key in [1, 1, 1, 2, 2, 1] {
+        let h = cache.get_or_build(key, || {
+            built += 1;
+            Hint::new().text(format!("k{key}"))
+        });
+        assert_eq!(h.lines()[0].text, format!("k{key}"));
+    }
+    assert_eq!(built, 3, "1, затем 2, затем снова 1");
+    cache.clear();
+    cache.get_or_build(1, || {
+        built += 1;
+        Hint::new()
+    });
+    assert_eq!(built, 4, "после clear — пересборка");
+}
+
+#[test]
+fn empty_hint_is_not_shown() {
+    let rig = rig();
+    let skin = skin();
+    let shown = Cell::new(true);
+    let _ = rig.frame(moved(pos2(300.0, 200.0)), |_| {});
+    let _ = rig.frame(vec![], |ui| {
+        shown.set(
+            HintAt::pointer(Id::unique("p"))
+                .show(ui.ctx(), ui.layer_id(), &skin, &Hint::new())
+                .is_some(),
+        );
+    });
+    assert!(!shown.get());
+}
+
+#[test]
+fn open_hint_requests_no_repaint_when_idle() {
+    let rig = rig();
+    let skin = skin();
+    let h = hint();
+    let _ = rig.frame(moved(pos2(300.0, 200.0)), |_| {});
+    let mut delay = Duration::ZERO;
+    for _ in 0..8 {
+        let out = rig.frame(vec![], |ui| {
+            HintAt::pointer(Id::unique("p")).show(ui.ctx(), ui.layer_id(), &skin, &h);
+        });
+        delay = out.repaint_delay();
+    }
+    assert_eq!(delay, Duration::MAX);
+}
+
+#[test]
+fn width_is_limited_by_max_width() {
+    let long = "word ".repeat(200);
+    let h = Hint::new().title("Tip title").text(long);
+    for (w, limit) in [(None, 460.0), (Some(200.0), 200.0)] {
+        let rig = rig();
+        let skin = skin();
+        let (out, rect) = open_at_pointer(&rig, &skin, &h, pos2(100.0, 100.0), w);
+        assert!(shown(&out));
+        assert!(rect.width() <= limit + 0.5, "{} > {limit}", rect.width());
+        assert!(
+            rect.width() > limit * 0.8,
+            "не растянулась: {}",
+            rect.width()
+        );
+    }
+    // Мусорная ширина — запасная из метрик.
+    let rig = rig();
+    let skin = skin();
+    let (_, rect) = open_at_pointer(&rig, &skin, &h, pos2(100.0, 100.0), Some(f32::NAN));
+    assert!(rect.width() <= OverlayMetrics::default().hint_max_width + 0.5);
+}
+
+#[test]
+fn hint_near_screen_edge_stays_on_screen() {
+    let rig = rig();
+    let skin = skin();
+    let screen = rig.screen_rect();
+    for p in [pos2(795.0, 595.0), pos2(2.0, 595.0), pos2(795.0, 2.0)] {
+        let (out, rect) = open_at_pointer(&rig, &skin, &hint(), p, None);
+        assert!(shown(&out), "нет подсказки у {p:?}");
+        assert!(screen.contains_rect(rect), "{rect:?} вне экрана у {p:?}");
+    }
+}
+
+#[test]
+fn hint_at_pointer_is_next_to_the_pointer() {
+    let rig = rig();
+    let skin = skin();
+    let p = pos2(300.0, 200.0);
+    let (_, rect) = open_at_pointer(&rig, &skin, &hint(), p, None);
+    assert!(rect.expand(12.0).contains(p), "{rect:?} далеко от {p:?}");
+}
+
+#[test]
+fn hint_at_rect_sits_below_the_anchor() {
+    let rig = rig();
+    let skin = skin();
+    let h = hint();
+    let anchor = Rect::from_min_size(pos2(300.0, 200.0), vec2(80.0, 20.0));
+    let rect = Cell::new(Rect::NOTHING);
+    for _ in 0..4 {
+        let _ =
+            rig.frame(vec![], |ui| {
+                if let Some(r) = HintAt::rect(Id::unique("r"), anchor, RectAlign::BOTTOM_START)
+                    .show(ui.ctx(), ui.layer_id(), &skin, &h)
+                {
+                    rect.set(r.response.rect);
+                }
+            });
+    }
+    let r = rect.get();
+    assert!((r.left() - anchor.left()).abs() < 0.5, "{r:?}");
+    assert!(
+        r.top() >= anchor.bottom() && r.top() <= anchor.bottom() + 8.0,
+        "{r:?}"
+    );
+}
+
+#[test]
+fn widget_hint_requests_no_repaint_once_open_and_idle() {
+    let rig = rig();
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    layout(&rig, &skin, &rect);
+    let opts = HintOptions::default();
+    let h = hint();
+    let _ = widget_frame(&rig, moved(rect.get().center()), &skin, &opts, &h, &rect);
+    let mut out = FrameOutput::default();
+    let mut was_shown = false;
+    for _ in 0..16 {
+        out = widget_frame(&rig, vec![], &skin, &opts, &h, &rect);
+        was_shown |= shown(&out);
+    }
+    assert!(was_shown && shown(&out));
+    assert_eq!(out.repaint_delay(), Duration::MAX);
+}
