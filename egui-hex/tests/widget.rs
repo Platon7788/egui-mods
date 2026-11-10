@@ -1312,9 +1312,9 @@ fn config_drives_labels_undo_depth_and_overlay_colors() {
     let f = rig.frame(&src, &mut st, vec![]);
     let fills: Vec<String> = f.rects().iter().map(|r| format!("{:?}", r.fill)).collect();
     assert!(
-        f.rects().iter().any(|r| r.fill == rig.theme.overlay_bg),
+        f.rects().iter().any(|r| r.fill == rig.theme.overlay.bg),
         "нет панели в цвете темы; нужен {:?}; есть {fills:?}",
-        rig.theme.overlay_bg
+        rig.theme.overlay.bg
     );
     // Цвет текста egui запекает в секции галлеи.
     let fg_used = f.flat().into_iter().any(|s| match s {
@@ -1323,10 +1323,44 @@ fn config_drives_labels_undo_depth_and_overlay_colors() {
             .job
             .sections
             .iter()
-            .any(|sec| sec.format.color == rig.theme.overlay_fg),
+            .any(|sec| sec.format.color == rig.theme.overlay.fg),
         _ => false,
     });
     assert!(fg_used, "текст overlay не в цвете темы");
+}
+
+/// Панель поиска — карточка общего скина: фон `overlay.bg`, текст `overlay.fg`,
+/// положение — у правого верхнего угла body.
+#[test]
+fn search_panel_uses_overlay_skin() {
+    let src = gen_bytes(4096, 5);
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.focus(&src, &mut st);
+    st.request_search(None);
+    rig.idle(&src, &mut st, 30);
+    let f = rig.frame(&src, &mut st, vec![]);
+    let skin = &rig.theme.overlay;
+    assert!(
+        f.rects().iter().any(|r| r.fill == skin.bg),
+        "нет панели поиска в overlay.bg"
+    );
+    let fg_used = f.flat().into_iter().any(|s| match s {
+        Shape::Text(t) => t
+            .galley
+            .job
+            .sections
+            .iter()
+            .any(|sec| sec.format.color == skin.fg),
+        _ => false,
+    });
+    assert!(fg_used, "текст панели поиска не в overlay.fg");
+    // Панель стоит у правого верхнего угла body.
+    let g = st.geometry().unwrap().clone();
+    let panel = f.rects().into_iter().find(|r| r.fill == skin.bg).unwrap();
+    assert!(panel.rect.right() <= g.body.right() + 1.0);
+    assert!(panel.rect.top() >= g.body.top());
 }
 
 #[test]

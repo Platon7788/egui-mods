@@ -55,7 +55,7 @@ canvas = [
     "egui-theme-day-rider?/canvas",
 ]
 
-hex = ["dep:egui-hex"]
+hex = ["dep:egui-hex", "overlay"]
 code-editor = ["dep:code-editor"]
 listing = ["dep:egui-listing"]
 graph = ["dep:egui-graph"]

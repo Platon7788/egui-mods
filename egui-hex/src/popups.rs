@@ -1,13 +1,15 @@
 //! Overlays: goto (`Ctrl+G`), поиск (`Ctrl+F`), «копировать как»
 //! (`Ctrl+Shift+C`), список закладок (`Ctrl+K`) и подсказка при наведении.
 //!
-//! Все — `egui::Area` в `Order::Foreground` у правого верхнего угла body;
-//! закрываются Esc, крестиком или действием. Строки UI — русские, как в
+//! Панели — `egui_popup::Card` в скине `HexTheme::overlay` у правого верхнего
+//! угла body; закрываются Esc, крестиком или действием. Подсказка — пока
+//! `egui::Tooltip` (переедет в `egui-hint`). Строки UI — русские, как в
 //! листинге.
 
 use std::fmt::Write as _;
 
-use egui::{Color32, Id, Key, Order, Pos2, Response, RichText, Ui, Vec2};
+use egui::{Color32, Id, Key, Response, RichText, Ui, Vec2};
+use egui_popup::Card;
 use smallvec::SmallVec;
 
 use crate::config::{CopyFormat, Endian, HexLabels, TextEncoding, fill};
@@ -20,77 +22,35 @@ use crate::search::{SearchQuery, SearchScope};
 use crate::state::{HexState, Pending, ScrollAlign, SearchMode, TooltipKey};
 use crate::theme::{ByteCategory, HexTheme};
 
-/// Цвет крестика — единый по workspace.
-const CLOSE_RED: Color32 = Color32::from_rgb(220, 90, 90);
-const POPUP_W: f32 = 380.0;
-const POPUP_MARGIN: f32 = 8.0;
-
 // ─── Общее ────────────────────────────────────────────────────────────
 
-fn popup_pos(g: &Geometry, y: f32) -> Pos2 {
-    Pos2::new(
-        (g.body.right() - POPUP_W - POPUP_MARGIN).max(g.body.left() + POPUP_MARGIN),
-        y,
-    )
-}
-
-/// Панель overlay в цветах темы: не зависит от `egui::Visuals` потребителя
-/// (`theme.overlay_bg` / `overlay_fg` / `hair` / `accent`).
+/// Карточка overlay в правом верхнем углу body в скине `theme.overlay`: не
+/// зависит от `egui::Visuals` потребителя. Ввод — только при включённом `ui` и
+/// фокусе окна; от краёв `outer` карточка не выходит.
 fn popup_area<R>(
     ui: &mut Ui,
     id: Id,
     g: &Geometry,
     theme: &HexTheme,
-    y: f32,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    egui::Area::new(id)
-        .enabled(ui.is_enabled() && ui.input(|i| i.focused))
-        .order(Order::Foreground)
-        .fixed_pos(popup_pos(g, y))
+    Card::new(id, &theme.overlay)
+        .region(g.body)
         .constrain_to(g.outer)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style())
-                .fill(theme.overlay_bg)
-                .stroke(egui::Stroke::new(1.0, theme.hair))
-                .show(ui, |ui| {
-                    ui.set_width(POPUP_W - 16.0);
-                    let v = ui.visuals_mut();
-                    v.override_text_color = Some(theme.overlay_fg);
-                    v.widgets.inactive.fg_stroke.color = theme.overlay_fg;
-                    v.widgets.hovered.fg_stroke.color = theme.overlay_fg;
-                    v.widgets.active.fg_stroke.color = theme.overlay_fg;
-                    v.selection.bg_fill = theme.selection;
-                    v.selection.stroke.color = theme.accent;
-                    content(ui)
-                })
-                .inner
-        })
+        .enabled(ui.is_enabled() && ui.input(|i| i.focused))
+        .show(ui.ctx(), content)
         .inner
 }
 
 /// Заголовок с крестиком. `true` — закрыть.
-fn header(ui: &mut Ui, title: &str, texts: &HexLabels) -> bool {
-    let mut close = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).strong());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let r = ui.add(
-                egui::Button::new(RichText::new("×").color(CLOSE_RED).size(15.0))
-                    .frame(false)
-                    .min_size(Vec2::splat(18.0)),
-            );
-            // Подпись для скринридера: глиф «×» сам по себе ничего не говорит.
-            r.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::Role::Button, true, texts.close.as_str())
-            });
-            if r.on_hover_text(texts.close_hover.as_str()).clicked() {
-                close = true;
-            }
-        });
-    });
-    ui.separator();
-    close
+fn header(ui: &mut Ui, theme: &HexTheme, title: &str, texts: &HexLabels) -> bool {
+    egui_popup::header(
+        ui,
+        &theme.overlay,
+        title,
+        texts.close.as_str(),
+        texts.close_hover.as_str(),
+    )
 }
 
 /// Строка списка: моноширинная, на всю ширину.
@@ -167,51 +127,49 @@ fn show_goto(
     let edit_id = id.with("goto_edit");
     let mut close = esc;
     let mut submit: Option<String> = None;
-    popup_area(
-        ui,
-        id.with("goto"),
-        ctx.g,
-        ctx.theme,
-        ctx.g.body.top() + POPUP_MARGIN,
-        |ui| {
-            if header(ui, ctx.cfg.texts.goto_title.as_str(), &ctx.cfg.texts) {
-                close = true;
-            }
-            let Some(gp) = state.goto_popup.as_mut() else {
-                return;
-            };
-            let owned_enter = ui.is_enabled()
-                && ui.input(|i| i.focused)
-                && ui.memory(|m| m.has_focus(edit_id))
-                && ui.input(|i| {
-                    i.events.iter().any(|event| {
-                        matches!(event,
+    popup_area(ui, id.with("goto"), ctx.g, ctx.theme, |ui| {
+        if header(
+            ui,
+            ctx.theme,
+            ctx.cfg.texts.goto_title.as_str(),
+            &ctx.cfg.texts,
+        ) {
+            close = true;
+        }
+        let Some(gp) = state.goto_popup.as_mut() else {
+            return;
+        };
+        let owned_enter = ui.is_enabled()
+            && ui.input(|i| i.focused)
+            && ui.memory(|m| m.has_focus(edit_id))
+            && ui.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(event,
                     egui::Event::Key {key: Key::Enter, pressed: true, repeat: false, modifiers, ..}
                     if modifiers.is_none())
-                    })
-                });
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut gp.buf)
-                    .id(edit_id)
-                    .hint_text("0x401000 · +10 · main+0x30 · $end · ($+4)*2")
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY),
-            );
-            if gp.focus {
-                resp.request_focus();
-                gp.focus = false;
-            }
-            if owned_enter && resp.lost_focus() {
-                take_plain_key(ui, Key::Enter);
-                submit = Some(gp.buf.clone());
-            }
-            if let Some(err) = &gp.error {
-                ui.colored_label(CLOSE_RED, err);
-            } else {
-                ui.weak(ctx.cfg.texts.goto_help.as_str());
-            }
-        },
-    );
+                })
+            });
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut gp.buf)
+                .id(edit_id)
+                .hint_text("0x401000 · +10 · main+0x30 · $end · ($+4)*2")
+                .font(egui::TextStyle::Monospace)
+                .desired_width(f32::INFINITY),
+        );
+        if gp.focus {
+            resp.request_focus();
+            gp.focus = false;
+        }
+        if owned_enter && resp.lost_focus() {
+            take_plain_key(ui, Key::Enter);
+            submit = Some(gp.buf.clone());
+        }
+        if let Some(err) = &gp.error {
+            ui.colored_label(ctx.theme.overlay.danger, err);
+        } else {
+            ui.weak(ctx.cfg.texts.goto_help.as_str());
+        }
+    });
     if let Some(text) = submit {
         let resolve = |name: &str| ctx.view.resolve_symbol(name);
         let env = GotoEnv {
@@ -277,227 +235,219 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
     let stale = state.search.key.is_some_and(|(l, v, p)| {
         l != ctx.len || v != ctx.source.version() || p != state.patches.version()
     });
-    popup_area(
-        ui,
-        id.with("search"),
-        ctx.g,
-        ctx.theme,
-        ctx.g.body.top() + POPUP_MARGIN,
-        |ui| {
-            if header(ui, ctx.cfg.texts.search_title.as_str(), &ctx.cfg.texts) {
-                close = true;
-            }
-            let Some(sp) = state.search_popup.as_mut() else {
-                return;
-            };
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut sp.mode, SearchMode::Hex, "Hex");
-                ui.selectable_value(
-                    &mut sp.mode,
-                    SearchMode::Text,
-                    texts.search_mode_text.as_str(),
-                );
-                ui.selectable_value(
-                    &mut sp.mode,
-                    SearchMode::Int,
-                    texts.search_mode_int.as_str(),
-                );
-                match sp.mode {
-                    SearchMode::Text => {
-                        egui::ComboBox::from_id_salt(id.with("enc"))
-                            .selected_text(sp.encoding.label())
-                            .width(90.0)
-                            .show_ui(ui, |ui| {
-                                for e in TextEncoding::ALL {
-                                    ui.selectable_value(&mut sp.encoding, e, e.label());
-                                }
-                            });
-                        ui.checkbox(&mut sp.ignore_case, texts.search_ignore_case.as_str());
-                    }
-                    SearchMode::Int => {
-                        egui::ComboBox::from_id_salt(id.with("width"))
-                            .selected_text(fill(
-                                &texts.search_width,
-                                &[("n", &sp.width.to_string())],
-                            ))
-                            .width(70.0)
-                            .show_ui(ui, |ui| {
-                                for w in [1u8, 2, 4, 8] {
-                                    ui.selectable_value(
-                                        &mut sp.width,
-                                        w,
-                                        fill(&texts.search_width, &[("n", &w.to_string())]),
-                                    );
-                                }
-                            });
-                        ui.selectable_value(&mut sp.endian, Endian::Little, "LE");
-                        ui.selectable_value(&mut sp.endian, Endian::Big, "BE");
-                    }
-                    SearchMode::Hex => {}
+    popup_area(ui, id.with("search"), ctx.g, ctx.theme, |ui| {
+        if header(
+            ui,
+            ctx.theme,
+            ctx.cfg.texts.search_title.as_str(),
+            &ctx.cfg.texts,
+        ) {
+            close = true;
+        }
+        let Some(sp) = state.search_popup.as_mut() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut sp.mode, SearchMode::Hex, "Hex");
+            ui.selectable_value(
+                &mut sp.mode,
+                SearchMode::Text,
+                texts.search_mode_text.as_str(),
+            );
+            ui.selectable_value(
+                &mut sp.mode,
+                SearchMode::Int,
+                texts.search_mode_int.as_str(),
+            );
+            match sp.mode {
+                SearchMode::Text => {
+                    egui::ComboBox::from_id_salt(id.with("enc"))
+                        .selected_text(sp.encoding.label())
+                        .width(90.0)
+                        .show_ui(ui, |ui| {
+                            for e in TextEncoding::ALL {
+                                ui.selectable_value(&mut sp.encoding, e, e.label());
+                            }
+                        });
+                    ui.checkbox(&mut sp.ignore_case, texts.search_ignore_case.as_str());
                 }
-            });
-            let hint = match sp.mode {
-                SearchMode::Hex => "4D 5A ?? 00 · 4? · 0x90",
-                SearchMode::Text => texts.search_hint_text.as_str(),
-                SearchMode::Int => texts.search_hint_int.as_str(),
-            };
-            let owned_enter = ui.is_enabled()
-                && ui.input(|i| i.focused)
-                && ui.memory(|m| m.has_focus(edit_id))
-                && ui.input(|i| {
-                    i.events.iter().any(|event| {
-                        matches!(event,
+                SearchMode::Int => {
+                    egui::ComboBox::from_id_salt(id.with("width"))
+                        .selected_text(fill(&texts.search_width, &[("n", &sp.width.to_string())]))
+                        .width(70.0)
+                        .show_ui(ui, |ui| {
+                            for w in [1u8, 2, 4, 8] {
+                                ui.selectable_value(
+                                    &mut sp.width,
+                                    w,
+                                    fill(&texts.search_width, &[("n", &w.to_string())]),
+                                );
+                            }
+                        });
+                    ui.selectable_value(&mut sp.endian, Endian::Little, "LE");
+                    ui.selectable_value(&mut sp.endian, Endian::Big, "BE");
+                }
+                SearchMode::Hex => {}
+            }
+        });
+        let hint = match sp.mode {
+            SearchMode::Hex => "4D 5A ?? 00 · 4? · 0x90",
+            SearchMode::Text => texts.search_hint_text.as_str(),
+            SearchMode::Int => texts.search_hint_int.as_str(),
+        };
+        let owned_enter = ui.is_enabled()
+            && ui.input(|i| i.focused)
+            && ui.memory(|m| m.has_focus(edit_id))
+            && ui.input(|i| {
+                i.events.iter().any(|event| {
+                    matches!(event,
                     egui::Event::Key {key: Key::Enter, pressed: true, repeat: false, modifiers, ..}
                     if modifiers.is_none())
-                    })
-                });
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut sp.buf)
-                    .id(edit_id)
-                    .hint_text(hint)
-                    .font(egui::TextStyle::Monospace)
-                    .desired_width(f32::INFINITY),
-            );
-            if sp.focus {
-                resp.request_focus();
-                sp.focus = false;
-            }
-            let enter = owned_enter && resp.lost_focus();
-            if enter {
-                take_plain_key(ui, Key::Enter);
-                // Search не закрывается после submit. TextEdit сдаёт фокус
-                // на Enter; возвращаем его владельцу действующего overlay,
-                // чтобы следующий F3 не оказался без хозяина.
-                resp.request_focus();
-            }
-            ui.horizontal(|ui| {
-                let mut in_sel = sp.in_selection.is_some();
-                let can = sel.is_some() || in_sel;
-                let label = match &sp.in_selection {
-                    Some(r) => fill(
-                        &texts.search_in_selection_range,
-                        &[
-                            ("lo", &format!("{:X}", r.start)),
-                            ("hi", &format!("{:X}", r.end)),
-                        ],
-                    ),
-                    None => texts.search_in_selection.to_string(),
+                })
+            });
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut sp.buf)
+                .id(edit_id)
+                .hint_text(hint)
+                .font(egui::TextStyle::Monospace)
+                .desired_width(f32::INFINITY),
+        );
+        if sp.focus {
+            resp.request_focus();
+            sp.focus = false;
+        }
+        let enter = owned_enter && resp.lost_focus();
+        if enter {
+            take_plain_key(ui, Key::Enter);
+            // Search не закрывается после submit. TextEdit сдаёт фокус
+            // на Enter; возвращаем его владельцу действующего overlay,
+            // чтобы следующий F3 не оказался без хозяина.
+            resp.request_focus();
+        }
+        ui.horizontal(|ui| {
+            let mut in_sel = sp.in_selection.is_some();
+            let can = sel.is_some() || in_sel;
+            let label = match &sp.in_selection {
+                Some(r) => fill(
+                    &texts.search_in_selection_range,
+                    &[
+                        ("lo", &format!("{:X}", r.start)),
+                        ("hi", &format!("{:X}", r.end)),
+                    ],
+                ),
+                None => texts.search_in_selection.to_string(),
+            };
+            if ui
+                .add_enabled(can, egui::Checkbox::new(&mut in_sel, label))
+                .changed()
+            {
+                // Диапазон фиксируется в момент включения: дальше
+                // выделение переезжает на найденные совпадения.
+                sp.in_selection = if in_sel {
+                    sel.map(|(lo, hi)| lo..hi)
+                } else {
+                    None
                 };
-                if ui
-                    .add_enabled(can, egui::Checkbox::new(&mut in_sel, label))
-                    .changed()
-                {
-                    // Диапазон фиксируется в момент включения: дальше
-                    // выделение переезжает на найденные совпадения.
-                    sp.in_selection = if in_sel {
-                        sel.map(|(lo, hi)| lo..hi)
-                    } else {
-                        None
-                    };
-                }
-                ui.checkbox(&mut sp.backward, texts.search_backward.as_str());
-            });
-            let owned_focus = ui.memory(|m| m.focused()).is_some_and(|focused| {
-                ui.ctx()
-                    .read_response(focused)
-                    .is_some_and(|response| response.layer_id == ui.layer_id())
-            });
-            // Focus query/editor, кнопок и checkbox принадлежит одному
-            // конкретному Area. Чужой редактор/кнопка другого слоя не хозяин.
-            if ui.is_enabled() && ui.input(|i| i.focused) && owned_focus {
-                ui.input_mut(|input| {
-                    input.events.retain(|event| {
-                        if let egui::Event::Key {
-                            key: Key::F3,
-                            pressed: true,
-                            repeat: false,
-                            modifiers,
-                            ..
-                        } = event
-                            && !modifiers.ctrl
-                            && !modifiers.alt
-                            && !modifiers.command
-                            && !modifiers.mac_cmd
-                        {
-                            step = Some(!modifiers.shift);
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                });
             }
-            ui.horizontal(|ui| {
-                let run_response = ui.button(texts.search_run.as_str());
-                let clicked_run = run_response.clicked();
-                if clicked_run {
-                    // Pointer Button не получает focus автоматически. Явный
-                    // хозяин chrome сохраняет F3 workflow после click-submit.
-                    run_response.request_focus();
-                }
-                if clicked_run || enter {
-                    run = true;
-                }
-                let has = !state.search.results.is_empty();
-                for (icon, label, fwd) in [
-                    (
-                        egui_icons::icons::ICON_ARROW_UPWARD,
-                        texts.search_prev.as_str(),
-                        false,
-                    ),
-                    (
-                        egui_icons::icons::ICON_ARROW_DOWNWARD,
-                        texts.search_next.as_str(),
-                        true,
-                    ),
-                ] {
-                    let r = ui.add_enabled(has, egui::Button::new(icon.rich_text()));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, has, label));
-                    if r.on_hover_text(label).clicked() {
-                        step = Some(fwd);
+            ui.checkbox(&mut sp.backward, texts.search_backward.as_str());
+        });
+        let owned_focus = ui.memory(|m| m.focused()).is_some_and(|focused| {
+            ui.ctx()
+                .read_response(focused)
+                .is_some_and(|response| response.layer_id == ui.layer_id())
+        });
+        // Focus query/editor, кнопок и checkbox принадлежит одному
+        // конкретному Area. Чужой редактор/кнопка другого слоя не хозяин.
+        if ui.is_enabled() && ui.input(|i| i.focused) && owned_focus {
+            ui.input_mut(|input| {
+                input.events.retain(|event| {
+                    if let egui::Event::Key {
+                        key: Key::F3,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } = event
+                        && !modifiers.ctrl
+                        && !modifiers.alt
+                        && !modifiers.command
+                        && !modifiers.mac_cmd
+                    {
+                        step = Some(!modifiers.shift);
+                        false
+                    } else {
+                        true
                     }
-                }
-                if ui
-                    .add_enabled(
-                        state.search.query.is_some(),
-                        egui::Button::new(texts.search_reset.as_str()),
-                    )
-                    .clicked()
-                {
-                    clear = true;
-                }
-                let s = &state.search;
-                if let Some(err) = s.error.as_ref().map(|e| e.message(texts)) {
-                    ui.colored_label(CLOSE_RED, err);
-                } else if s.running() {
-                    ui.add(
-                        egui::ProgressBar::new(s.progress())
-                            .desired_width(80.0)
-                            .show_percentage(),
-                    );
-                    ui.weak(format!("{}", s.total));
-                } else if s.query.is_some() {
-                    let cur = s.current.map_or(0, |c| c + 1);
-                    let mut t = format!("{cur} / {}", s.total);
-                    if (s.results.len() as u64) < s.total {
-                        let _ = write!(
-                            t,
-                            " {}",
-                            fill(&texts.search_saved, &[("n", &s.results.len().to_string())])
-                        );
-                    }
-                    ui.label(t);
-                    if stale {
-                        ui.colored_label(
-                            Color32::from_rgb(240, 170, 60),
-                            texts.search_stale.as_str(),
-                        );
-                    }
-                }
+                });
             });
-            ui.weak(texts.search_help.as_str());
-        },
-    );
+        }
+        ui.horizontal(|ui| {
+            let run_response = ui.button(texts.search_run.as_str());
+            let clicked_run = run_response.clicked();
+            if clicked_run {
+                // Pointer Button не получает focus автоматически. Явный
+                // хозяин chrome сохраняет F3 workflow после click-submit.
+                run_response.request_focus();
+            }
+            if clicked_run || enter {
+                run = true;
+            }
+            let has = !state.search.results.is_empty();
+            for (icon, label, fwd) in [
+                (
+                    egui_icons::icons::ICON_ARROW_UPWARD,
+                    texts.search_prev.as_str(),
+                    false,
+                ),
+                (
+                    egui_icons::icons::ICON_ARROW_DOWNWARD,
+                    texts.search_next.as_str(),
+                    true,
+                ),
+            ] {
+                let r = ui.add_enabled(has, egui::Button::new(icon.rich_text()));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, has, label));
+                if r.on_hover_text(label).clicked() {
+                    step = Some(fwd);
+                }
+            }
+            if ui
+                .add_enabled(
+                    state.search.query.is_some(),
+                    egui::Button::new(texts.search_reset.as_str()),
+                )
+                .clicked()
+            {
+                clear = true;
+            }
+            let s = &state.search;
+            if let Some(err) = s.error.as_ref().map(|e| e.message(texts)) {
+                ui.colored_label(ctx.theme.overlay.danger, err);
+            } else if s.running() {
+                ui.add(
+                    egui::ProgressBar::new(s.progress())
+                        .desired_width(80.0)
+                        .show_percentage(),
+                );
+                ui.weak(format!("{}", s.total));
+            } else if s.query.is_some() {
+                let cur = s.current.map_or(0, |c| c + 1);
+                let mut t = format!("{cur} / {}", s.total);
+                if (s.results.len() as u64) < s.total {
+                    let _ = write!(
+                        t,
+                        " {}",
+                        fill(&texts.search_saved, &[("n", &s.results.len().to_string())])
+                    );
+                }
+                ui.label(t);
+                if stale {
+                    ui.colored_label(ctx.theme.overlay.warn, texts.search_stale.as_str());
+                }
+            }
+        });
+        ui.weak(texts.search_help.as_str());
+    });
     if clear {
         state.search.clear();
     }
@@ -592,24 +542,22 @@ fn show_copy_as(
 ) {
     let mut close = esc;
     let mut pick: Option<CopyFormat> = None;
-    popup_area(
-        ui,
-        id.with("copy_as"),
-        ctx.g,
-        ctx.theme,
-        ctx.g.body.top() + POPUP_MARGIN,
-        |ui| {
-            if header(ui, ctx.cfg.texts.copy_as_title.as_str(), &ctx.cfg.texts) {
-                close = true;
+    popup_area(ui, id.with("copy_as"), ctx.g, ctx.theme, |ui| {
+        if header(
+            ui,
+            ctx.theme,
+            ctx.cfg.texts.copy_as_title.as_str(),
+            &ctx.cfg.texts,
+        ) {
+            close = true;
+        }
+        for f in CopyFormat::ALL {
+            let cur = f == ctx.cfg.copy_format;
+            if list_row(ui, f.label_in(&ctx.cfg.texts), ctx.theme.overlay.fg, cur).clicked() {
+                pick = Some(f);
             }
-            for f in CopyFormat::ALL {
-                let cur = f == ctx.cfg.copy_format;
-                if list_row(ui, f.label_in(&ctx.cfg.texts), ctx.theme.fg, cur).clicked() {
-                    pick = Some(f);
-                }
-            }
-        },
-    );
+        }
+    });
     if let Some(f) = pick {
         copy_selection(ui, ctx, state, events, f);
         close = true;
@@ -634,64 +582,64 @@ fn show_bookmarks(
     let mut go: Option<u64> = None;
     let mut remove: Option<u64> = None;
     let cursor_addr = ctx.addr(state.cursor);
-    popup_area(
-        ui,
-        id.with("bookmarks"),
-        ctx.g,
-        ctx.theme,
-        ctx.g.body.top() + POPUP_MARGIN,
-        |ui| {
-            if header(ui, ctx.cfg.texts.bookmarks_title.as_str(), &ctx.cfg.texts) {
-                close = true;
-            }
-            if state.bookmarks.is_empty() {
-                // Сочетания — из актуальной раскладки, а не зашитые.
-                let add = ui.ctx().format_shortcut(&ctx.keymap.bookmark_toggle);
-                let mods = ui.ctx().format_modifiers(ctx.keymap.bookmark_slot_set);
-                let slot = if mods.is_empty() {
-                    "1…9".to_owned()
-                } else {
-                    format!("{mods}+1…9")
-                };
-                ui.weak(fill(
-                    &ctx.cfg.texts.bookmarks_empty,
-                    &[("add", &add), ("slot", &slot)],
-                ));
-                return;
-            }
-            let mut text = String::new();
-            egui::ScrollArea::vertical()
-                .max_height(240.0)
-                .show(ui, |ui| {
-                    for (addr, e) in state.bookmarks.iter() {
-                        text.clear();
-                        match e.slot {
-                            Some(s) => {
-                                let _ = write!(text, "[{s}] ");
-                            }
-                            None => text.push_str("    "),
+    popup_area(ui, id.with("bookmarks"), ctx.g, ctx.theme, |ui| {
+        if header(
+            ui,
+            ctx.theme,
+            ctx.cfg.texts.bookmarks_title.as_str(),
+            &ctx.cfg.texts,
+        ) {
+            close = true;
+        }
+        if state.bookmarks.is_empty() {
+            // Сочетания — из актуальной раскладки, а не зашитые.
+            let add = ui.ctx().format_shortcut(&ctx.keymap.bookmark_toggle);
+            let mods = ui.ctx().format_modifiers(ctx.keymap.bookmark_slot_set);
+            let slot = if mods.is_empty() {
+                "1…9".to_owned()
+            } else {
+                format!("{mods}+1…9")
+            };
+            ui.weak(fill(
+                &ctx.cfg.texts.bookmarks_empty,
+                &[("add", &add), ("slot", &slot)],
+            ));
+            return;
+        }
+        let mut text = String::new();
+        egui::ScrollArea::vertical()
+            .max_height(240.0)
+            .show(ui, |ui| {
+                for (addr, e) in state.bookmarks.iter() {
+                    text.clear();
+                    match e.slot {
+                        Some(s) => {
+                            let _ = write!(text, "[{s}] ");
                         }
-                        let _ = write!(text, "0x{addr:X}  {}", e.label);
-                        ui.horizontal(|ui| {
-                            let r = list_row(ui, &text, ctx.theme.fg, addr == cursor_addr);
-                            if r.clicked() {
-                                go = Some(addr);
-                            }
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("×").color(CLOSE_RED))
-                                        .frame(false),
-                                )
-                                .clicked()
-                            {
-                                remove = Some(addr);
-                            }
-                        });
+                        None => text.push_str("    "),
                     }
-                });
-            ui.weak(ctx.cfg.texts.bookmarks_help.as_str());
-        },
-    );
+                    let _ = write!(text, "0x{addr:X}  {}", e.label);
+                    ui.horizontal(|ui| {
+                        let r = list_row(ui, &text, ctx.theme.overlay.fg, addr == cursor_addr);
+                        if r.clicked() {
+                            go = Some(addr);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("×").color(ctx.theme.overlay.close),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            remove = Some(addr);
+                        }
+                    });
+                }
+            });
+        ui.weak(ctx.cfg.texts.bookmarks_help.as_str());
+    });
     if let Some(a) = remove {
         state.bookmarks.remove(a);
         events.bookmarks_changed = true;
@@ -839,7 +787,7 @@ fn show_tooltip(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState) {
                 }
                 HintKind::Warning => {
                     ui.colored_label(
-                        theme.tooltip_warning,
+                        theme.overlay.warn,
                         format!("{} {}", egui_icons::icons::ICON_WARNING.codepoint, l.text),
                     );
                 }

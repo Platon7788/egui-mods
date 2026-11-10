@@ -81,10 +81,8 @@ pub fn hex_theme(p: &ThemePalette) -> egui_hex::HexTheme {
     t.cursor_inactive = a(p.accent, 60);
     t.hover = p.hover_overlay();
     t.text = p.ink.to_color32();
-    t.overlay_bg = p.surface.to_color32();
-    t.overlay_fg = p.ink.to_color32();
+    t.overlay = overlay_skin(p);
     t.overview_bg = p.well.to_color32();
-    t.tooltip_warning = p.warn.to_color32();
     t.patched = p.warn.to_color32();
     t.hole = p.danger.to_color32();
     t.bookmark = p.warn.to_color32();
@@ -892,6 +890,16 @@ pub fn overlay_skin(p: &ThemePalette) -> egui_mods_core::overlay::OverlaySkin {
 mod tests {
     #![allow(unused_imports)]
     use super::*;
+
+    #[cfg(all(feature = "hex", feature = "packs"))]
+    #[test]
+    fn hex_bridge_overlay_is_the_shared_skin() {
+        for pack in crate::packs() {
+            let theme = hex_theme(&pack.palette);
+            assert_eq!(theme.overlay, overlay_skin(&pack.palette));
+            assert_eq!(theme.overlay.bg, pack.palette.surface.to_color32());
+        }
+    }
 
     #[cfg(all(feature = "code-editor", feature = "packs"))]
     #[test]

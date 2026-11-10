@@ -939,6 +939,7 @@ dependencies = [
  "egui",
  "egui-icons",
  "egui-mods-core",
+ "egui-popup",
  "egui-test-rig",
  "egui-theme-kit",
  "emath",

@@ -2,6 +2,8 @@
 
 ## Не выпущено
 
+- **Ломающее:** панели goto/поиска/«копировать как»/закладок переведены на общий скин и `egui-popup` (`Card`, `header`). В `HexTheme` удалены `overlay_bg`, `overlay_fg`, `tooltip_warning` (и зашитый красный крестика) — вместо них `HexTheme::overlay: egui_mods_core::overlay::OverlaySkin` (`dark()`/`light()` по умолчанию; мост `egui-theme-kit` собирает его через `overlay_skin`, фича `hex` теперь включает `overlay`). Миграция: `theme.overlay_bg` → `theme.overlay.bg`, `overlay_fg` → `overlay.fg`, `tooltip_warning` → `overlay.warn`.
+- Вид панелей: ширина карточки — ровно 380 pt вместе с рамкой (была 382); внутренний отступ — 8 pt; крестик «×» нарисован линиями цвета `overlay.close` со своей подложкой при наведении и кольцом фокуса, подпись для скринридера прежняя; ошибки (goto/поиск) — `overlay.danger`, «устарело» — `overlay.warn`, строки списков и крестики закладок — в `overlay.fg`/`overlay.close`; рамка панели — `overlay.border` и тень скина (раньше `hair` и тень `egui`), кнопки внутри — по правилу скина (наведение — подложка и акцентный текст); выделение в полях — `overlay.selection_bg`/`selection_fg` (раньше `theme.selection`/`accent`). Предупреждение подсказки — `overlay.warn`.
 - `AddressWidth::Hidden`: скрывает адресную колонку, её заголовок, зазор и разделитель; Auto-ширина использует освободившееся место, hit-test байтов сохранён. Значение по умолчанию не изменено.
 
 ### egui 0.37 (2026-10-17)

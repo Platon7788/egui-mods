@@ -2,6 +2,7 @@
 //! категорий байтов (256 записей, собирается раз при смене темы/конфига).
 
 use egui::{Color32, FontFamily, FontId};
+use egui_mods_core::overlay::OverlaySkin;
 
 use crate::config::HexConfig;
 
@@ -62,10 +63,10 @@ pub struct HexTheme {
     /// Фон связанного диапазона ([`crate::HexState::set_linked_offsets`]) —
     /// подсветка синхронизации с листингом/графом.
     pub linked: Color32,
-    /// Фон/текст overlay-панелей.
-    pub overlay_bg: Color32,
-    pub overlay_fg: Color32,
-    pub tooltip_warning: Color32,
+    /// Скин overlay-панелей (goto, поиск, «копировать как», закладки) и
+    /// предупреждений подсказки: цвета не зависят от `egui::Visuals`
+    /// потребителя.
+    pub overlay: OverlaySkin,
     /// Моноширинное семейство колонок.
     pub font_family: FontFamily,
     /// Шрифт overlay/инспектора.
@@ -118,9 +119,7 @@ impl HexTheme {
             overview_viewport: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
             flash: Color32::from_rgba_unmultiplied(255, 220, 90, 120),
             linked: Color32::from_rgba_unmultiplied(120, 200, 160, 50),
-            overlay_bg: Color32::from_rgb(36, 38, 46),
-            overlay_fg: Color32::from_gray(220),
-            tooltip_warning: Color32::from_rgb(240, 170, 60),
+            overlay: OverlaySkin::dark(),
             font_family: FontFamily::Monospace,
             font_ui: FontId::proportional(13.0),
         }
@@ -165,9 +164,7 @@ impl HexTheme {
             overview_viewport: Color32::from_rgba_unmultiplied(0, 0, 0, 26),
             flash: Color32::from_rgba_unmultiplied(255, 200, 40, 110),
             linked: Color32::from_rgba_unmultiplied(40, 150, 100, 45),
-            overlay_bg: Color32::from_gray(245),
-            overlay_fg: Color32::from_gray(30),
-            tooltip_warning: Color32::from_rgb(200, 120, 20),
+            overlay: OverlaySkin::light(),
             font_family: FontFamily::Monospace,
             font_ui: FontId::proportional(13.0),
         }

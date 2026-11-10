@@ -156,8 +156,8 @@ pub struct HexConfig {
 ### 2.7. Тема
 
 `HexTheme { bg, fg, fg_dim, hair, accent, header_bg, header_fg, addr, selection,
-overlay_bg, overlay_fg (панели goto/поиска/закладок — цвета не зависят от `egui::Visuals`
-потребителя), tooltip_warning,
+overlay: OverlaySkin (панели goto/поиска/закладок и предупреждение подсказки — цвета
+не зависят от `egui::Visuals` потребителя; ранее `overlay_bg`, `overlay_fg`, `tooltip_warning`),
 selection_outline, cursor, cursor_inactive, hover, cat_zero, cat_control,
 cat_printable, cat_high, cat_ff, text, text_dot, patched, search, search_current,
 hole, region_alpha: u8, detect_string, detect_pointer, entropy_low, entropy_mid,

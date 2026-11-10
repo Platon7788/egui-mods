@@ -379,8 +379,9 @@ in one frame, column-aware paste, copy/paste limits, AccessKit.
 - Swapping the source for one with the same length and version goes unnoticed by the window —
   bump `version()`.
 - The inspector is built from standard egui widgets and paints its own `theme.bg` background;
-  overlay panels use `theme.overlay_bg`/`overlay_fg`, so colors do not depend on the host's
-  `egui::Visuals`.
+  overlay panels (goto, search, copy-as, bookmarks) are `egui_popup` cards painted with the
+  shared `theme.overlay` skin (`OverlaySkin`; `egui_theme_kit::widgets::overlay_skin` builds it
+  from a palette), so colors do not depend on the host's `egui::Visuals`.
 - The inspector never widens its container: long values (u64, GUID, FILETIME) are elided with
   the full text in a tooltip — otherwise a side panel would grow and squeeze the hex widget.
 - Copy is capped at `cfg.copy_limit` (4 MiB), paste at `cfg.paste_limit` (16 MiB), fill at
