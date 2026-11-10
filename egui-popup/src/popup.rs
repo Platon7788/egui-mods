@@ -256,8 +256,10 @@ pub fn context_menu<R>(
     egui::Popup::context_menu(response)
         .frame(skin.frame())
         .style(move |s: &mut egui::Style| {
-            egui::containers::menu::menu_style(s);
+            // Сначала скин, потом стиль меню: иначе рамка скина (`bg_stroke`
+            // у покоя/наведения) возвращает контур каждому пункту.
             owned.apply(s);
+            egui::containers::menu::menu_style(s);
         })
         .show(content)
 }

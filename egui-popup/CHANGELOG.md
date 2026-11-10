@@ -2,6 +2,8 @@
 
 ## Не выпущено
 
+- Исправлено: `context_menu` красил пункты рамкой скина (скин применялся после `menu_style`); теперь порядок обратный, пункты без рамки, наведение — подложка `hover_bg`. Найдено на демо `egui-hint/examples/overlay_demo.rs` в светлом и тёмных паках.
+
 ### Новый крейт
 
 - `Popup` — тонкая обёртка над `egui::Popup`: якорь (`PopupAnchor`), `align`/`align_alternatives`, `gap`, `width`, `title` с крестиком, скин `OverlaySkin`. Закрытие по умолчанию — Esc и крестик; клик снаружи — только `dismiss_on_outside_click(true)`. `PopupOutput { inner, closed, response }`. Без заголовка и `width` панель по содержимому, с заголовком — шириной `card_width`.

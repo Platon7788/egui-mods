@@ -957,9 +957,13 @@ dependencies = [
 name = "egui-hint"
 version = "0.1.0"
 dependencies = [
+ "eframe",
  "egui",
  "egui-mods-core",
+ "egui-popup",
  "egui-test-rig",
+ "egui-theme-kit",
+ "wgpu",
 ]
 
 [[package]]

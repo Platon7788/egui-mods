@@ -14,12 +14,14 @@ feature).
 
 | Crate | What it gives you |
 |-------|-------------------|
-| [`egui-mods-core`](egui-mods-core/) | Foundation: virtual-row clipper, interval-based multi-selection with anchor, ring/retention buffers with eviction reports, history, bookmarks, TSV export, glyph-atlas probe, WCAG contrast and color mixing, single-row text with ellipsis and vertical centering, number sanitizers, hex byte formatting, close-cross painter |
+| [`egui-mods-core`](egui-mods-core/) | Foundation: virtual-row clipper, interval-based multi-selection with anchor, ring/retention buffers with eviction reports, history, bookmarks, TSV export, glyph-atlas probe, WCAG contrast and color mixing, the shared overlay skin (`OverlaySkin` / `OverlayMetrics`), single-row text with ellipsis and vertical centering, number sanitizers, hex byte formatting, close-cross painter |
 | [`egui-test-rig`](egui-test-rig/) | Dev-only headless test harness shared by all widget tests: context with a controllable clock, frames with synthetic input, flattened frame output queries |
 | [`egui-vtable`](egui-vtable/) | Virtual table: 1M rows, sort/filter/resize, `CellKind` (text/icon/checkbox/button/badge/arrow), inline editing, same-frame `filtered_len` |
 | [`egui-vtree`](egui-vtree/) | Virtual tree on a generational arena; feature parity with `egui-vtable` (sort, filter keeping ancestors, editing) plus nesting |
 | [`egui-listing`](egui-listing/) | Disassembly listing for millions of lines: xref arrows, token-aware navigation, IDA hotkeys, wrapped comments, public token colors |
 | [`egui-graph`](egui-graph/) | Graph engine: Sugiyama layout, orthogonal routing, camera, minimap, LOD, DOT/SVG export, `listing` bridge for CFG nodes |
+| [`egui-popup`](egui-popup/) | Popups in the shared `OverlaySkin`: `Popup` (anchored panel on `egui::Popup`, title with close cross, Esc, opt-in outside-click dismissal), `context_menu`, `Card` / `CardStack` (corner panels clamped to a region), `header`; demo in `egui-hint/examples/overlay_demo.rs` |
+| [`egui-hint`](egui-hint/) | Hints in the shared `OverlaySkin`: content as data (`Hint`: Title/Text/Dim/Warning/Kbd), `HintCache`, `Response::hint` on `egui::Tooltip`, manual `HintAt` at the pointer or a rect, optional interactive (selectable) hint; no repaints while idle |
 | [`egui-hex`](egui-hex/) | Hex viewer/editor: read-only source + patch overlay, holes, regions, overview, inspector, masked search, grouped undo, goto expressions |
 | [`code-editor`](code-editor/) | TextEdit-based code editor: 15 syntax languages, custom highlighting, line numbers, markers, find/replace, checked edits, read-only selection and a theme bridge |
 | [`egui-modal`](egui-modal/) | Modal dialog with backdrop, shadow, focus trap, Enter/Esc |

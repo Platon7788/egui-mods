@@ -344,6 +344,14 @@ tab dragged out of a floating window has no target under its own window; a
 whole-window drag still passes through its own window. Floating dock
 groups keep a frameless, zero-margin body for their tab strip.
 
+## Migration: overlay skin
+
+`DockTheme::overlay: egui_mods_core::overlay::OverlaySkin` is a required field (the tab
+context-menu skin). Fill it from a palette with `egui_theme_kit::widgets::dock_theme(&palette)`
+(feature `dock` enables `overlay`), or with `OverlaySkin::from_style(ctx.style().as_ref())` /
+`OverlaySkin::dark()` / `light()`; a `DockTheme { .. }` literal without
+`..DockTheme::dark()` must add it.
+
 ## Configuration
 
 `DockConfig` (all numbers are sanitized every frame — NaN/∞ fall back to

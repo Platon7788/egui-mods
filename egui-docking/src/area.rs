@@ -905,8 +905,10 @@ fn context_menu<T: TabItem, V: DockViewer<T> + ?Sized>(
     .layout(Layout::top_down_justified(Align::Min))
     .frame(skin.frame())
     .style(move |s: &mut egui::Style| {
-        menu_style(s);
+        // Сначала скин, затем `menu_style`: иначе `apply` вернул бы рамку
+        // `bg_stroke` каждому пункту (как в `egui_popup::context_menu`).
         owned.apply(s);
+        menu_style(s);
     })
     .open_memory(requested.map(|_| SetOpenCommand::Bool(true)))
     .show(|ui| {

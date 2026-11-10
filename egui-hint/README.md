@@ -81,6 +81,15 @@ Use `hint_opts` / `hint_with_opts` on a `Response` to pass options.
 The skin paints only the child `Ui` of the hint (`OverlaySkin::apply`) and its
 frame (`frame_with`); the context `Style` is never changed.
 
+## Demo
+
+`cargo run -p egui-hint --example overlay-demo` (the same example shows `egui-popup`): pick any
+theme pack (dark and light), hover buttons (Title/Text/Dim/Warning/Kbd, monospace, selectable
+`interactive(true)`), a `HintAt::pointer` + `HintCache` area, an anchored `Popup` (close cross,
+Esc, outside-click toggle), a `CardStack` of three cards and a context menu. Screenshots from
+inside the app: `OVERLAY_DEMO_SHOT=<png> OVERLAY_DEMO_SCENE=hint:0..5|popup|cards|menu|all
+OVERLAY_DEMO_PACK=<pack id>` (the `hint:N` and `menu` scenes inject real pointer events).
+
 ## Notes
 
 - Event-driven: no own timers and no `request_repaint*`. While the pointer

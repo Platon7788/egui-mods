@@ -535,11 +535,20 @@ fn context_menu_uses_skin_and_opens_on_secondary_click() {
     let rig = rig();
     let skin = skin();
     let target = pos2(10.0, 10.0);
+    let frameless = Cell::new(false);
+    let hover_fill = Cell::new(egui::Color32::TRANSPARENT);
     let scene = |ui: &mut egui::Ui| {
         let (rect, r) = ui.allocate_exact_size(vec2(120.0, 30.0), egui::Sense::click());
         let _ = rect;
         egui_popup::context_menu(&r, &skin, |ui| {
             ui.label("menu item");
+            // Пункты меню без рамки: скин не должен возвращать контур покоя.
+            let w = &ui.style().visuals.widgets;
+            frameless.set(
+                w.inactive.bg_stroke == egui::Stroke::NONE
+                    && w.hovered.bg_stroke == egui::Stroke::NONE,
+            );
+            hover_fill.set(w.hovered.weak_bg_fill);
         });
     };
     for _ in 0..2 {
@@ -553,6 +562,8 @@ fn context_menu_uses_skin_and_opens_on_secondary_click() {
     let hit = out.find_text("menu item").expect("меню открыто");
     assert_eq!(hit.color, skin.fg);
     assert!(!out.rects_with_fill(skin.bg).is_empty());
+    assert!(frameless.get(), "пункты меню получили рамку скина");
+    assert_eq!(hover_fill.get(), skin.hover_bg);
 }
 
 #[test]

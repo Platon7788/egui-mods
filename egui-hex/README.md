@@ -362,6 +362,16 @@ Alt+↑/↓, detection and hints, search across frames and F3, overlays, overvie
 history, Auto bpr, source version change, atlas recreation, a `u64::MAX` source, undo + typing
 in one frame, column-aware paste, copy/paste limits, AccessKit.
 
+## Migration: overlay skin
+
+`HexTheme::overlay_bg`, `overlay_fg` and `tooltip_warning` were replaced by one field,
+`HexTheme::overlay: egui_mods_core::overlay::OverlaySkin`
+(`overlay_bg` -> `overlay.bg`, `overlay_fg` -> `overlay.fg`, `tooltip_warning` -> `overlay.warn`).
+Fill it from a palette with `egui_theme_kit::widgets::hex_theme(&palette)` (feature `hex` enables
+`overlay`, the skin is `overlay_skin(&palette)`), or without the theme crate with
+`OverlaySkin::from_style(ctx.style().as_ref())` / `OverlaySkin::dark()` / `light()`. A full
+`HexTheme { .. }` literal must name `overlay`; `HexTheme::dark()` / `light()` already carry one.
+
 ## Decisions and limitations (v1)
 
 - Overwrite only; inserting/deleting bytes is not in v1 (region offsets stay stable).

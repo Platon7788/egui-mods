@@ -1,5 +1,23 @@
 # Изменения поведения при модернизации
 
+## Оверлеи на `OverlaySkin` (2026-11-10)
+
+Панели, контекстное меню, подсказки и плашка прогресса красятся общим скином
+`egui_mods_core::overlay::OverlaySkin`; панели — `egui_popup::Card`.
+
+| Было | Стало |
+|------|-------|
+| `ListingTheme::close` | `theme.overlay.close` |
+| `ListingTheme::error` | `theme.overlay.danger` |
+| `theme::popup_style` | удалён; скин красит `Ui` панели сам (`OverlaySkin::apply`) |
+| литерал `ListingTheme { .. }` без `overlay` | добавьте поле `overlay` |
+
+Заполнить `overlay`: через мост — `egui_theme_kit::widgets::listing_theme(&palette)`
+(фича `listing` включает `overlay`; скин — `overlay_skin(&palette)`); без темы
+workspace — `OverlaySkin::from_style(ctx.style().as_ref())` или
+`OverlaySkin::dark()` / `light()`. Пресеты `ListingTheme::dark()` / `light()` /
+`ida()` уже содержат подогнанный скин.
+
 ## Удаление устаревшего (2026-10-13)
 
 Устаревшие пути удалены без `#[deprecated]`-прослоек. Миграция:

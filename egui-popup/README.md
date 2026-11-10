@@ -73,6 +73,14 @@ frame (`OverlaySkin::frame_with`); the context `Style` is never changed.
   button carries `WidgetInfo` (`Role::Button`, `close_label`) for screen
   readers.
 
+- `context_menu` applies the skin first and egui's `menu_style` second, so menu items stay
+  frameless (the skin's border would otherwise outline every item).
+
+## Demo
+
+`cargo run -p egui-hint --example overlay-demo` shows `Popup`, `Card`/`CardStack` and
+`context_menu` in every theme pack (see the `egui-hint` README for the screenshot variables).
+
 ## Notes
 
 - Numbers from `OverlayMetrics` pass through `sanitized()` (NaN / infinity /
