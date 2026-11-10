@@ -95,6 +95,7 @@ OVERLAY_DEMO_PACK=<pack id>` (the `hint:N` and `menu` scenes inject real pointer
 - Event-driven: no own timers and no `request_repaint*`. While the pointer
   waits for the delay egui schedules one repaint; an open hint on an idle
   screen requests none.
-- Numbers from `OverlayMetrics` and `max_width` pass through `sanitize`.
+- Numbers from `OverlayMetrics` and `max_width` pass through `sanitize`; a
+  `HintAt::rect` with a non-finite rect shows nothing.
 - egui runs an invisible sizing pass when a hint opens, so its first frame
   paints nothing.

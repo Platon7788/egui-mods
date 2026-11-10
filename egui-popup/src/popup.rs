@@ -150,7 +150,8 @@ impl<'a> Popup<'a> {
         self
     }
 
-    /// Показать панель поверх всего. `None` — якорь — указатель, а его нет.
+    /// Показать панель поверх всего. `None` — якорь — указатель, а его нет,
+    /// или якорь нефинитный (NaN/∞ в прямоугольнике или позиции).
     pub fn show<R>(
         self,
         ctx: &Context,
@@ -185,6 +186,15 @@ impl<'a> Popup<'a> {
             close_label,
             close_hover,
         } = self;
+        // egui не принимает NaN-прямоугольники (`debug_assert!` в раскладке).
+        let finite = match anchor {
+            PopupAnchor::ParentRect(r) => r.is_finite(),
+            PopupAnchor::Position(p) => p.is_finite(),
+            PopupAnchor::Pointer | PopupAnchor::PointerFixed => true,
+        };
+        if !finite {
+            return None;
+        }
         let owned = skin.clone();
         let m = metrics.sanitized();
         // Заголовок прижимает крестик к правому краю, поэтому у панели с
@@ -255,11 +265,6 @@ pub fn context_menu<R>(
     let owned = skin.clone();
     egui::Popup::context_menu(response)
         .frame(skin.frame())
-        .style(move |s: &mut egui::Style| {
-            // Сначала скин, потом стиль меню: иначе рамка скина (`bg_stroke`
-            // у покоя/наведения) возвращает контур каждому пункту.
-            owned.apply(s);
-            egui::containers::menu::menu_style(s);
-        })
+        .style(move |s: &mut egui::Style| owned.apply_menu(s))
         .show(content)
 }

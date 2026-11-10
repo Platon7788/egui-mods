@@ -176,19 +176,25 @@ fn overlay_skin_reads_on_every_pack() {
     for (id, p) in pals() {
         let s = egui_theme_kit::widgets::overlay_skin(&p);
         assert_eq!(s.is_dark, p.is_dark, "{id}");
+        // Как обещает документация моста: текст ≥ 4.5:1 на фоне, полях и
+        // заливке наведения; подпись под курсором (`accent`) — на фоне и
+        // наведении; крестик ≥ 3:1.
         for bg in [s.bg, s.hover_bg, s.field_bg] {
-            let r = contrast_ratio(s.fg, bg);
-            assert!(r >= TEXT, "{id}: fg {r:.2}");
-        }
-        for (what, c) in [("warn", s.warn), ("danger", s.danger)] {
-            let r = contrast_ratio(c, s.bg);
-            assert!(r >= TEXT, "{id}: {what} {r:.2}");
-        }
-        for (what, c) in [("close", s.close), ("accent", s.accent)] {
-            for bg in [s.bg, s.hover_bg] {
+            for (what, c) in [
+                ("fg", s.fg),
+                ("fg_dim", s.fg_dim),
+                ("warn", s.warn),
+                ("danger", s.danger),
+            ] {
                 let r = contrast_ratio(c, bg);
-                assert!(r >= 3.0, "{id}: {what} {r:.2}");
+                assert!(r >= TEXT, "{id}: {what} на {bg:?} {r:.2}");
             }
+        }
+        for bg in [s.bg, s.hover_bg] {
+            let r = contrast_ratio(s.accent, bg);
+            assert!(r >= TEXT, "{id}: accent {r:.2}");
+            let r = contrast_ratio(s.close, bg);
+            assert!(r >= 3.0, "{id}: close {r:.2}");
         }
         assert_eq!(s.hover_bg.a(), 255, "{id}: hover_bg непрозрачен");
         let mut style = egui::Style::default();

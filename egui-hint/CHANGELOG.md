@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Исправлено: `HintAt::rect` с нефинитным прямоугольником ронял egui в отладочной сборке — теперь подсказки нет. Тесты `hint_at_non_finite_rect_stays_finite`, `disabled_widget_shows_no_hint`.
 - Демо `examples/overlay_demo.rs` (`cargo run -p egui-hint --example overlay-demo`): все паки kit, подсказки всех видов, `HintAt` + `HintCache`, `Popup`, `CardStack`, контекстное меню; снимки `OVERLAY_DEMO_SHOT`/`OVERLAY_DEMO_SCENE`/`OVERLAY_DEMO_PACK`. Dev-зависимости: `egui-popup`, `egui-theme-kit` (`packs`, `overlay`), `eframe`, `wgpu`.
 - Тест `interactive`: при `interactive(true)` подсказка остаётся открытой, когда курсор перешёл внутрь неё, при `false` — закрывается (`tests/hint.rs`). Первый потребитель — `egui-hex` (подсказка ячейки).
 

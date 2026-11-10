@@ -9,8 +9,9 @@
 //!
 //! Правило состояний кнопок: наведение — фон [`OverlaySkin::hover_bg`] и
 //! акцентный текст, без акцентной заливки и без выхода за прямоугольник
-//! (`expansion = 0`); нажатие — чуть темнее и акцентный текст; фокус — не
-//! заливкой.
+//! (`expansion = 0`); нажатие и фокус клавиатуры (у egui это одно состояние
+//! `active`) — фон чуть темнее, акцентный текст и рамка 1 px акцента внутри
+//! прямоугольника, без акцентной заливки.
 //!
 //! ```
 //! use egui_mods_core::overlay::OverlaySkin;
@@ -249,6 +250,19 @@ impl OverlaySkin {
             widget.bg_stroke = border;
             widget.expansion = 0.0;
         }
+        // egui показывает фокус клавиатуры состоянием `active` (как и
+        // нажатие): кольцо 1 px акцента, которое `Frame` кнопки рисует
+        // внутрь своего прямоугольника.
+        w.active.bg_stroke = Stroke::new(1.0, self.accent);
+    }
+
+    /// [`apply`](Self::apply) для **меню**: сначала скин, затем штатный
+    /// `menu_style` egui. Порядок важен: `apply` ставит рамку `bg_stroke`
+    /// всем состояниям, а `menu_style` её снимает у пунктов; в обратном
+    /// порядке каждый пункт меню получил бы контур.
+    pub fn apply_menu(&self, style: &mut Style) {
+        self.apply(style);
+        egui::containers::menu::menu_style(style);
     }
 
     /// Рамка панели с отступами по умолчанию ([`OverlayMetrics::default`]).
@@ -316,6 +330,17 @@ mod tests {
     }
 
     #[test]
+    fn apply_menu_leaves_menu_items_without_outline() {
+        let mut style = Style::default();
+        OverlaySkin::dark().apply_menu(&mut style);
+        let w = &style.visuals.widgets;
+        assert_eq!(w.inactive.bg_stroke, Stroke::NONE);
+        assert_eq!(w.hovered.bg_stroke, Stroke::NONE);
+        // Цвет скина при этом применён.
+        assert_eq!(w.hovered.fg_stroke.color, OverlaySkin::dark().accent);
+    }
+
+    #[test]
     fn apply_state_rules() {
         let skin = OverlaySkin::dark();
         let mut style = Style::default();
@@ -328,6 +353,10 @@ mod tests {
         assert_eq!(w.hovered.fg_stroke.color, skin.accent);
         assert_ne!(w.hovered.bg_fill, skin.accent);
         assert_eq!(w.active.fg_stroke.color, skin.accent);
+        assert_ne!(w.active.bg_fill, skin.accent);
+        // Фокус клавиатуры (`active`) — рамка 1 px акцента, не заливка.
+        assert_eq!(w.active.bg_stroke, Stroke::new(1.0, skin.accent));
+        assert_ne!(w.inactive.bg_stroke.color, skin.accent);
         assert!(relative_luminance(w.active.bg_fill) < relative_luminance(skin.bg));
         assert_eq!(w.inactive.fg_stroke.color, skin.fg);
     }

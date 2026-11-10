@@ -424,3 +424,54 @@ fn interactive_hint_stays_open_when_the_pointer_enters_it() {
 fn non_interactive_hint_closes_when_the_pointer_enters_it() {
     assert!(!stays_open_after_entering_hint(&HintOptions::default()));
 }
+
+/// Нефинитный прямоугольник `HintAt::rect` и нефинитная ширина не роняют
+/// egui (`debug_assert!` на NaN) и не дают NaN-прямоугольник.
+#[test]
+fn hint_at_non_finite_rect_stays_finite() {
+    let rig = rig();
+    let skin = skin();
+    let h = hint();
+    let bad = Rect::from_min_max(pos2(f32::NAN, 10.0), pos2(f32::INFINITY, f32::NAN));
+    let rect = Cell::new(Rect::NOTHING);
+    for _ in 0..4 {
+        let _ = rig.frame(vec![], |ui| {
+            if let Some(r) = HintAt::rect(Id::unique("bad"), bad, RectAlign::BOTTOM_START)
+                .max_width(f32::NAN)
+                .show(ui.ctx(), ui.layer_id(), &skin, &h)
+            {
+                rect.set(r.response.rect);
+            }
+        });
+    }
+    let r = rect.get();
+    assert!(r == Rect::NOTHING || r.is_finite(), "{r:?}");
+}
+
+/// У выключенного виджета подсказки по наведению нет (как у
+/// `Response::on_hover_ui`).
+#[test]
+fn disabled_widget_shows_no_hint() {
+    let rig = rig();
+    let skin = skin();
+    let h = hint();
+    let rect = Cell::new(Rect::NOTHING);
+    let frame = |events: Vec<Event>| {
+        rig.frame(events, |ui| {
+            ui.add_enabled_ui(false, |ui| {
+                let (r, resp) = ui.allocate_exact_size(vec2(120.0, 40.0), Sense::click());
+                rect.set(r);
+                resp.hint(&skin, &h);
+            });
+        })
+    };
+    for _ in 0..2 {
+        let _ = frame(vec![]);
+    }
+    let _ = frame(moved(rect.get().center()));
+    let mut any = false;
+    for _ in 0..20 {
+        any |= shown(&frame(vec![]));
+    }
+    assert!(!any, "подсказка у выключенного виджета");
+}

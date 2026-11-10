@@ -1,6 +1,5 @@
 //! Отрисовка дока за кадр: сплиты, группы, окна, перетаскивание и цели.
 
-use egui::containers::menu::menu_style;
 use egui::{
     Align, Align2, CornerRadius, CursorIcon, EventFilter, Id, Key, LayerId, Layout, Margin,
     Modifiers, Order, PointerButton, Popup, PopupAnchor, PopupKind, Pos2, Rect, Sense,
@@ -904,12 +903,7 @@ fn context_menu<T: TabItem, V: DockViewer<T> + ?Sized>(
     .kind(PopupKind::Menu)
     .layout(Layout::top_down_justified(Align::Min))
     .frame(skin.frame())
-    .style(move |s: &mut egui::Style| {
-        // Сначала скин, затем `menu_style`: иначе `apply` вернул бы рамку
-        // `bg_stroke` каждому пункту (как в `egui_popup::context_menu`).
-        owned.apply(s);
-        menu_style(s);
-    })
+    .style(move |s: &mut egui::Style| owned.apply_menu(s))
     .open_memory(requested.map(|_| SetOpenCommand::Bool(true)))
     .show(|ui| {
         // Свои пункты вьюера — перед встроенными; разделитель только если

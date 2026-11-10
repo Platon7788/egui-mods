@@ -548,3 +548,31 @@ fn has_line_color(output: &FrameOutput, color: Color32) -> bool {
         .into_iter()
         .any(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == color))
 }
+
+/// Скины оверлеев пресетов читаемы: текст ≥ 4.5:1 на фоне панели и на
+/// подложке строки под курсором (и акцент — подпись под курсором и
+/// текущая строка), приглушённый (`weak`, неинтерактивный) —
+/// на фоне, предупреждение/ошибка/крестик ≥ 3:1.
+#[test]
+fn preset_overlay_skins_are_readable() {
+    use egui_mods_core::color::contrast_ratio;
+    for (name, t) in [
+        ("dark", ListingTheme::dark()),
+        ("light", ListingTheme::light()),
+        ("ida", ListingTheme::ida()),
+    ] {
+        let s = &t.overlay;
+        let r = contrast_ratio(s.fg_dim, s.bg);
+        assert!(r >= 4.5, "{name}: fg_dim {r:.2}");
+        for bg in [s.bg, s.hover_bg] {
+            for (what, c) in [("fg", s.fg), ("accent", s.accent)] {
+                let r = contrast_ratio(c, bg);
+                assert!(r >= 4.5, "{name}: {what} на {bg:?} {r:.2}");
+            }
+            for (what, c) in [("warn", s.warn), ("danger", s.danger), ("close", s.close)] {
+                let r = contrast_ratio(c, bg);
+                assert!(r >= 3.0, "{name}: {what} на {bg:?} {r:.2}");
+            }
+        }
+    }
+}

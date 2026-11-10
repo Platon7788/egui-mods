@@ -199,10 +199,11 @@ impl ListingTheme {
             overlay: OverlaySkin {
                 bg: Color32::from_gray(240),
                 border: Color32::from_gray(222),
-                fg_dim: Color32::from_gray(110),
+                // Темнее `fg_dim` листинга (110 давал 4,47:1 на фоне 240), а
+                // акцент — скина: `ACCENT` подписи под курсором на 232 — 2,4:1.
+                fg_dim: Color32::from_gray(106),
                 field_bg: Color32::from_gray(250),
                 hover_bg: Color32::from_gray(232),
-                accent: ACCENT,
                 ..OverlaySkin::light()
             },
             font_family: FontFamily::Monospace,

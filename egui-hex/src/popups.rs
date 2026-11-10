@@ -53,19 +53,20 @@ fn header(ui: &mut Ui, theme: &HexTheme, title: &str, texts: &HexLabels) -> bool
     )
 }
 
-/// Строка списка: моноширинная, на всю ширину.
+/// Строка списка: моноширинная, на всю ширину. Текущая строка — заливка
+/// выделения скина (`ui` карточки уже в скине `theme.overlay`).
 fn list_row(ui: &mut Ui, text: &str, color: Color32, current: bool) -> Response {
-    let r = ui.add(
+    let fill = if current {
+        ui.visuals().selection.bg_fill
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.add(
         egui::Button::new(RichText::new(text).monospace().color(color))
             .frame(false)
-            .fill(if current {
-                Color32::from_white_alpha(12)
-            } else {
-                Color32::TRANSPARENT
-            })
+            .fill(fill)
             .min_size(Vec2::new(ui.available_width(), 18.0)),
-    );
-    r
+    )
 }
 
 /// Все overlays кадра.

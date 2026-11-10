@@ -84,7 +84,9 @@ frame (`OverlaySkin::frame_with`); the context `Style` is never changed.
 ## Notes
 
 - Numbers from `OverlayMetrics` pass through `sanitized()` (NaN / infinity /
-  negative values fall back to defaults).
+  negative values fall back to defaults). A non-finite or inverted `Card`
+  `region` / `constrain_to` falls back to the screen / the region, a non-finite
+  `pos` to the region corner; a `Popup` with a non-finite anchor is not shown.
 - A `Card` wider than its `constrain_to` rect keeps its left edge inside and
   overflows on the right (egui constrains the position, not the size).
 - An idle open panel requests no repaint.

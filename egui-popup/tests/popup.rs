@@ -593,3 +593,115 @@ fn bad_metrics_are_sanitized() {
     assert_eq!(rect.get().width(), d.card_width);
     assert!(region().contains_rect(rect.get()));
 }
+
+/// Нефинитные `pos`/`region`/`constrain_to` и вывернутый или нулевой регион
+/// не роняют egui (`debug_assert!` на NaN-прямоугольниках) и не уводят
+/// карточку в NaN.
+#[test]
+fn card_with_bad_geometry_stays_finite() {
+    let nan = f32::NAN;
+    let inf = f32::INFINITY;
+    let cases: [(Option<Pos2>, Rect, Option<Rect>); 5] = [
+        (Some(pos2(nan, inf)), region(), None),
+        (
+            None,
+            Rect::from_min_max(pos2(nan, 0.0), pos2(400.0, inf)),
+            None,
+        ),
+        (
+            None,
+            region(),
+            Some(Rect::from_min_max(pos2(nan, nan), pos2(nan, nan))),
+        ),
+        (
+            None,
+            Rect::from_min_max(pos2(500.0, 400.0), pos2(100.0, 50.0)),
+            None,
+        ),
+        (
+            None,
+            Rect::from_min_size(pos2(200.0, 100.0), Vec2::ZERO),
+            None,
+        ),
+    ];
+    for (i, (pos, reg, bound)) in cases.into_iter().enumerate() {
+        let rig = rig();
+        let skin = skin();
+        let rect = Cell::new(Rect::NOTHING);
+        for _ in 0..4 {
+            let _ = rig.frame(vec![], |ui| {
+                let mut card = Card::new(Id::unique("bad"), &skin).region(reg);
+                if let Some(p) = pos {
+                    card = card.pos(p);
+                }
+                if let Some(b) = bound {
+                    card = card.constrain_to(b);
+                }
+                let out = card.show(ui.ctx(), |ui| {
+                    ui.label("x");
+                });
+                rect.set(out.response.rect);
+            });
+        }
+        let r = rect.get();
+        assert!(r.is_finite(), "случай {i}: {r:?}");
+        let screen = Rect::from_min_size(Pos2::ZERO, SCREEN);
+        assert!(screen.contains(r.min), "случай {i}: {r:?} вне экрана");
+    }
+}
+
+/// Нефинитный якорь `Popup` не роняет egui и не даёт NaN-прямоугольник.
+#[test]
+fn popup_with_non_finite_anchor_stays_finite() {
+    let rig = rig();
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    for _ in 0..4 {
+        let _ = rig.frame(vec![], |ui| {
+            if let Some(out) = Popup::new(Id::unique("nan"), &skin)
+                .anchor(PopupAnchor::Position(pos2(f32::NAN, f32::INFINITY)))
+                .width(f32::NAN)
+                .gap(f32::NAN)
+                .show(ui.ctx(), |ui| {
+                    ui.label("x");
+                })
+            {
+                rect.set(out.response.rect);
+            }
+        });
+    }
+    let r = rect.get();
+    assert!(r == Rect::NOTHING || r.is_finite(), "{r:?}");
+}
+
+/// `Card::enabled(false)`: карточка видна, но крестик заголовка не нажимается.
+#[test]
+fn disabled_card_ignores_close_click() {
+    let rig = rig();
+    let skin = skin();
+    let closed = Cell::new(false);
+    let rect = Cell::new(Rect::NOTHING);
+    let frame = |events: Vec<egui::Event>| {
+        let out = rig.frame(events, |ui| {
+            let out = Card::new(Id::unique("off"), &skin)
+                .region(region())
+                .enabled(false)
+                .show(ui.ctx(), |ui| {
+                    if header(ui, &skin, "Title", "Close", "") {
+                        closed.set(true);
+                    }
+                });
+            rect.set(out.response.rect);
+        });
+        out
+    };
+    for _ in 0..4 {
+        let _ = frame(vec![]);
+    }
+    let shown = frame(vec![]);
+    assert!(shown.has_text("Title"), "карточка не видна");
+    let p = close_center(rect.get());
+    let _ = frame(ev::press(p, NONE));
+    let _ = frame(ev::release(p, NONE));
+    assert!(!closed.get(), "выключенная карточка закрылась");
+}

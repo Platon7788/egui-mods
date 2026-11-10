@@ -280,8 +280,9 @@ left to the field. Filtering out disabled or hidden items is up to the caller.
 or a struct literal (e.g. from the `egui-theme-kit` bridge). `apply(&mut Style)`
 paints the **local** style of a child `Ui` (fonts and spacing untouched,
 idempotent). Button states: hover = `hover_bg` + accent text, no accent fill,
-`expansion = 0`; pressed = slightly darker + accent text; focus is never a
-fill. `frame()` / `frame_with(&OverlayMetrics)` give the panel frame.
+`expansion = 0`; pressed and keyboard focus (one `active` state in egui) =
+slightly darker + accent text + a 1 px accent ring inside the rect, never an
+accent fill. `frame()` / `frame_with(&OverlayMetrics)` give the panel frame.
 `OverlayMetrics` (`padding`, `gap`, `card_width`, `hint_max_width`, `margin`)
 is read through `sanitized()`.
 

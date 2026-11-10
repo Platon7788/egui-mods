@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Исправлено: нефинитные `Card::pos`/`region`/`constrain_to` (и вывернутый регион) роняли egui в отладочной сборке (`debug_assert!` на NaN-прямоугольнике) — теперь заменяются углом региона, экраном и регионом; `Popup` с нефинитным якорем возвращает `None`. Тесты `card_with_bad_geometry_stays_finite`, `popup_with_non_finite_anchor_stays_finite`, `disabled_card_ignores_close_click`.
 - Исправлено: `context_menu` красил пункты рамкой скина (скин применялся после `menu_style`); теперь порядок обратный, пункты без рамки, наведение — подложка `hover_bg`. Найдено на демо `egui-hint/examples/overlay_demo.rs` в светлом и тёмных паках.
 
 ### Новый крейт

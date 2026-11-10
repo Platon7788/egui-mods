@@ -12,6 +12,12 @@ fn corner_pos(region: Rect, width: f32, margin: f32, y: f32) -> Pos2 {
     )
 }
 
+/// Прямоугольник из публичного поля, пригодный для egui: конечный и не
+/// вывернутый (нулевой размер допустим).
+fn sane_rect(rect: Option<Rect>) -> Option<Rect> {
+    rect.filter(|r| r.is_finite() && r.width() >= 0.0 && r.height() >= 0.0)
+}
+
 /// Панель в углу региона на `egui::Area` (`Order::Foreground`, фиксированная
 /// позиция). В отличие от [`crate::Popup`] ограничивается **заданным
 /// прямоугольником**, а не экраном: у `egui::Popup` нет `constrain_to`.
@@ -105,15 +111,20 @@ impl<'a> Card<'a> {
 
     /// Показать карточку. Возвращает результат содержимого и ответ области
     /// (`response.rect` — фактический прямоугольник).
+    ///
+    /// Нефинитные или вывернутые `region`/`constrain_to` заменяются
+    /// умолчаниями (экран и регион), нефинитные `pos`/`y` — углом региона:
+    /// egui не принимает NaN-прямоугольники.
     pub fn show<R>(self, ctx: &Context, content: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
         let m = self.metrics.sanitized();
-        let region = self.region.unwrap_or_else(|| ctx.content_rect());
+        let region = sane_rect(self.region).unwrap_or_else(|| ctx.content_rect());
         let y = self
             .y
             .filter(|y| y.is_finite())
             .unwrap_or(region.top() + m.margin);
         let pos = self
             .pos
+            .filter(|p| p.is_finite())
             .unwrap_or_else(|| corner_pos(region, m.card_width, m.margin, y));
         let skin = self.skin;
         let frame = skin.frame_with(&m);
@@ -125,7 +136,7 @@ impl<'a> Card<'a> {
             .enabled(self.enabled)
             .order(Order::Foreground)
             .fixed_pos(pos)
-            .constrain_to(self.constrain_to.unwrap_or(region))
+            .constrain_to(sane_rect(self.constrain_to).unwrap_or(region))
             .show(ctx, |ui| {
                 skin.apply(ui.style_mut());
                 frame

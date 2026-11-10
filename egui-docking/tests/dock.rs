@@ -2286,6 +2286,7 @@ fn tab_menu_uses_overlay_skin() {
     let mut skin = egui_mods_core::overlay::OverlaySkin::dark();
     skin.bg = egui::Color32::from_rgb(11, 22, 33);
     skin.fg = egui::Color32::from_rgb(201, 211, 221);
+    skin.border = egui::Color32::from_rgb(77, 66, 55);
     h.theme.overlay = skin.clone();
     let mut v = Rec {
         add_item: true,
@@ -2307,6 +2308,14 @@ fn tab_menu_uses_overlay_skin() {
         out.rects().iter().any(|r| r.fill == skin.bg),
         "фон меню не skin.bg"
     );
+    // Рамка скина — только у панели меню: пункты без контура (скин
+    // применяется до `menu_style`, иначе `bg_stroke` покоя обводит каждый).
+    let outlined = out
+        .rects()
+        .into_iter()
+        .filter(|r| r.stroke.color == skin.border && r.stroke.width > 0.0)
+        .count();
+    assert_eq!(outlined, 1, "контур skin.border у пунктов меню");
     for text in ["Дублировать", h.cfg.labels.maximize.as_str()] {
         let hit = out
             .find_text(text)

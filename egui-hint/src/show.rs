@@ -221,7 +221,8 @@ impl HintAt {
         }
     }
 
-    /// Подсказка у прямоугольника `rect` на стороне `align`.
+    /// Подсказка у прямоугольника `rect` на стороне `align`; у нефинитного
+    /// `rect` подсказки нет.
     pub fn rect(id: Id, rect: Rect, align: RectAlign) -> Self {
         Self {
             id,
@@ -290,6 +291,12 @@ impl HintAt {
         content: impl FnOnce(&mut Ui) -> R,
     ) -> Option<InnerResponse<R>> {
         if self.options.suppress_while_pressed && pressed(ctx) {
+            return None;
+        }
+        // egui не принимает NaN-прямоугольники (`debug_assert!` в раскладке).
+        if let PopupAnchor::ParentRect(r) = self.anchor
+            && !r.is_finite()
+        {
             return None;
         }
         let mut tooltip = Tooltip::always_open(ctx.clone(), layer_id, self.id, self.anchor);
