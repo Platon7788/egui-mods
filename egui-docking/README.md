@@ -55,7 +55,7 @@ stationary drag).
 - **Custom tab menu items** — implement `DockViewer` and call
   `dock_area_with` to add your own items to the tab context menu.
 - **Theming** — every color is in `DockTheme` (splitter states, the dimming of unfocused groups' tab accent,
-  drop preview, drop target buttons, empty-dock text) plus nested
+  drop preview, drop target buttons, empty-dock text, the tab context-menu skin `overlay`) plus nested
   `TabTheme` / `WindowTheme`. The workspace palette maps onto it through
   `egui_theme_kit::widgets::dock_theme(&palette)` (feature `dock`).
 - **Accessibility** — AccessKit roles: `TabList`/`Tab` (strips), `TabPanel`

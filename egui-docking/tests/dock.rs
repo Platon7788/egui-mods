@@ -2277,3 +2277,58 @@ fn disallowed_viewer_request_still_closes_the_menu() {
         "меню закрыто: {after:?}"
     );
 }
+
+/// Меню вкладки окрашено скином `DockTheme::overlay`: фон, цвет пунктов,
+/// пункты вьюера доступны, клик и закрытие работают как прежде.
+#[test]
+fn tab_menu_uses_overlay_skin() {
+    let (mut h, a, _) = Harness::two_columns(menu_cfg());
+    let mut skin = egui_mods_core::overlay::OverlaySkin::dark();
+    skin.bg = egui::Color32::from_rgb(11, 22, 33);
+    skin.fg = egui::Color32::from_rgb(201, 211, 221);
+    h.theme.overlay = skin.clone();
+    let mut v = Rec {
+        add_item: true,
+        ..Rec::default()
+    };
+    let tab = first_tab(&h, a);
+    viewer_frame(&mut h, &mut v, ev::right_click(tab, Modifiers::NONE));
+    // Меню egui появляется плавно: ждём полной непрозрачности.
+    for _ in 0..30 {
+        viewer_frame(&mut h, &mut v, vec![]);
+    }
+    let out = {
+        let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+        h.rig.frame(vec![], |ui| {
+            dock_area_with(ui, "dock", dock, cfg, theme, &mut v);
+        })
+    };
+    assert!(
+        out.rects().iter().any(|r| r.fill == skin.bg),
+        "фон меню не skin.bg"
+    );
+    for text in ["Дублировать", h.cfg.labels.maximize.as_str()] {
+        let hit = out
+            .find_text(text)
+            .unwrap_or_else(|| panic!("нет «{text}»"));
+        let colors: Vec<_> = hit
+            .galley
+            .job
+            .sections
+            .iter()
+            .map(|s| s.format.color)
+            .collect();
+        assert!(
+            colors.contains(&skin.fg) || hit.color == skin.fg,
+            "«{text}» не в skin.fg: {colors:?} {:?}",
+            hit.color
+        );
+    }
+    // Контекст egui не перекрашен скином.
+    assert_ne!(h.rig.ctx().global_style().visuals.window_fill, skin.bg);
+    // Пункт вьюера кликается, меню закрывается.
+    click_text(&mut h, &mut v, "Дублировать");
+    assert_eq!(v.clicked, vec![pid("a1")]);
+    let (_, texts) = viewer_frame(&mut h, &mut v, vec![]);
+    assert!(!texts.iter().any(|t| t == "Дублировать"));
+}

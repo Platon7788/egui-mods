@@ -1,11 +1,14 @@
 //! Цветовая тема дока.
 
 use egui::Color32;
+use egui_mods_core::overlay::OverlaySkin;
 use egui_tabs::TabTheme;
 use egui_window::WindowTheme;
 
 /// Все цвета дока: собственные (фон, разделители, фокус, цели сброса,
 /// превью) и вложенные темы лент вкладок и плавающих окон.
+///
+/// Меню вкладок красится скином [`Self::overlay`], а не `Visuals` контекста.
 ///
 /// Пресеты — [`Self::dark`] (он же `Default`) и [`Self::light`]; маппинг
 /// палитры тем workspace — мост `egui_theme_kit::widgets::dock_theme`
@@ -48,6 +51,9 @@ pub struct DockTheme {
     pub tabs: TabTheme,
     /// Тема плавающих окон.
     pub window: WindowTheme,
+    /// Скин контекстного меню вкладок ([`DockConfig::context_menu`](crate::DockConfig::context_menu)):
+    /// общий скин оверлеев workspace.
+    pub overlay: OverlaySkin,
 }
 
 impl Default for DockTheme {
@@ -79,6 +85,7 @@ impl DockTheme {
             empty_text: Color32::from_gray(150),
             tabs,
             window: WindowTheme::DEFAULT,
+            overlay: OverlaySkin::dark(),
         }
     }
 
@@ -124,6 +131,7 @@ impl DockTheme {
             empty_text: Color32::from_gray(90),
             tabs,
             window: WindowTheme::DEFAULT,
+            overlay: OverlaySkin::light(),
         }
     }
 }

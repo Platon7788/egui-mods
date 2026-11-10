@@ -102,7 +102,7 @@ impl App {
   entry), groups (`begin_group`/`end_group`: non-adjacent edits — one entry), limits by
   entry count (`cfg.undo_depth`) and by memory (`cfg.undo_bytes`; the most recent entry is
   always kept).
-- **`HexView`** — hooks: `hint` (tooltip), `format_address` (`module+off` instead of hex),
+- **`HexView`** — hooks: `hint` (hover hint lines), `format_address` (`module+off` instead of hex),
   `resolve_pointer` (target name), `is_pointer_candidate` (detection), `resolve_symbol` (goto by
   name), `version` (grows when hook answers change — the key of the detection and hint caches),
   `rva_base` (image base for the inspector's "RVA → VA" when the source is a slice).
@@ -379,7 +379,7 @@ in one frame, column-aware paste, copy/paste limits, AccessKit.
 - Swapping the source for one with the same length and version goes unnoticed by the window —
   bump `version()`.
 - The inspector is built from standard egui widgets and paints its own `theme.bg` background;
-  overlay panels (goto, search, copy-as, bookmarks) are `egui_popup` cards painted with the
+  overlay panels (goto, search, copy-as, bookmarks) are `egui_popup` cards and the hover hint is an `egui_hint` hint, painted with the
   shared `theme.overlay` skin (`OverlaySkin`; `egui_theme_kit::widgets::overlay_skin` builds it
   from a palette), so colors do not depend on the host's `egui::Visuals`.
 - The inspector never widens its container: long values (u64, GUID, FILETIME) are elided with

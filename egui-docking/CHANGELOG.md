@@ -2,6 +2,8 @@
 
 ## Не выпущено
 
+- **Ломающее:** контекстное меню вкладок рисуется в скине: новое поле `DockTheme::overlay: egui_mods_core::overlay::OverlaySkin` (`OverlaySkin::dark()`/`light()` в пресетах; миграция: литералы `DockTheme` без `..DockTheme::dark()` дополнить полем; мост `egui-theme-kit::widgets::dock_theme` берёт `overlay_skin(p)`, фича `dock` включает `overlay`). Рамка, фон, цвет пунктов и наведение — по скину; пункты вьюера и поведение (клик, закрытие, флаги панели) прежние. Вид: меню теперь не в `Visuals` контекста, а в цветах скина (меню включается по-прежнему флагом `DockConfig::context_menu`). Меню вкладок остаётся на своей `egui::Popup` (а не `egui_popup::context_menu`): вкладка определяется запросом ленты, а не откликом одного виджета.
+
 ### egui 0.37 (2026-10-17)
 
 - Демо: eframe на wgpu (DX12, `wgpu_no_default_features` + wgpu `dx12`/`wgsl`, как у egui-host) вместо glow — OpenGL из графа примеров убран.

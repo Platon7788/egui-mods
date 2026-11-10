@@ -74,7 +74,7 @@ icons = ["dep:egui-icons"]
 # Скин оверлеев (подсказки и панели): `widgets::overlay_skin`.
 overlay = ["dep:egui-mods-core"]
 # Док: вложенные темы вкладок и окон строятся теми же мостами.
-dock = ["dep:egui-docking", "tabs", "window"]
+dock = ["dep:egui-docking", "tabs", "window", "overlay"]
 widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "toast", "nav", "radial", "dock", "code-editor", "icons", "overlay"]
 
 [dev-dependencies]

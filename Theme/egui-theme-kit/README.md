@@ -140,7 +140,7 @@ let radial_style  = widgets::radial_theme(p);   // feature "radial": Orbit::new(
 let overlay_skin  = widgets::overlay_skin(p);   // feature "overlay": egui_mods_core::overlay::OverlaySkin for hints and panels
 let icon_theme    = widgets::icon_theme(p);     // feature "icons": ActiveTheme installs it into the context itself
 let prof_theme    = widgets::prof_theme(p);     // feature "prof" (+ vtable): ProfPanel::with_theme(prof_theme)
-let dock_theme    = widgets::dock_theme(p);     // feature "dock" (+ tabs, window): dock_area(.., &dock_theme, ..)
+let dock_theme    = widgets::dock_theme(p);     // feature "dock" (+ tabs, window, overlay): dock_area(.., &dock_theme, ..)
 ```
 
 `tab_theme_for(p, &cfg)` is the only tab bridge. For the `Surface` fill (the
@@ -192,6 +192,8 @@ named mark colors stay categorical preset colors; consumers can customize
 Tabs, Window and Modal Close roles also follow `palette.danger`; nested
 Dock/Prof themes inherit these bridges. This intentionally changes the former
 fixed red Close color, while callers retain explicit theme-field overrides.
+
+The dock bridge fills `DockTheme::overlay` (the tab context-menu skin) the same way (feature `dock` enables `overlay`).
 
 The profiler bridge (`prof_theme`) maps colors only: the panel's UI strings
 (`ProfTheme::strings`, the language) are not part of the palette and are left
@@ -247,7 +249,7 @@ viewport preset live in `egui-host::chrome`; feed it the palette from
 | `packs` *(default)* | `night-rider` + `dark-outlet` + `slate-rider` + `day-rider` |
 | `night-rider` / `dark-outlet` / `slate-rider` / `day-rider` | a single pack |
 | `canvas` *(default)* | `Canvas` (PNG decode + tiling, `egui-theme/canvas`) and the PNG bytes of the enabled packs; without it `canvas_png == None` |
-| `hex` / `code-editor` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `toast` / `nav` / `radial` / `prof` / `dock` / `icons` / `overlay` | the bridge into that widget crate's theme (`prof` also enables `vtable`, `dock` — `tabs` + `window`) |
+| `hex` / `code-editor` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `toast` / `nav` / `radial` / `prof` / `dock` / `icons` / `overlay` | the bridge into that widget crate's theme (`prof` also enables `vtable`, `dock` — `tabs` + `window` + `overlay`) |
 | `widgets` | all bridges |
 
 ```toml

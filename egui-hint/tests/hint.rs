@@ -371,3 +371,56 @@ fn widget_hint_requests_no_repaint_once_open_and_idle() {
     assert!(was_shown && shown(&out));
     assert_eq!(out.repaint_delay(), Duration::MAX);
 }
+
+/// Наведение на виджет, ожидание подсказки и перенос курсора внутрь неё;
+/// `true` — подсказка осталась открытой.
+fn stays_open_after_entering_hint(opts: &HintOptions) -> bool {
+    let rig = rig();
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    layout(&rig, &skin, &rect);
+    let h = hint();
+    let hint_rect = Cell::new(Rect::NOTHING);
+    let frame = |events: Vec<Event>| {
+        rig.frame(events, |ui| {
+            let (r, resp) = ui.allocate_exact_size(vec2(120.0, 40.0), Sense::click());
+            rect.set(r);
+            if let Some(out) = resp.hint_opts(&skin, opts, &h) {
+                hint_rect.set(out.response.rect);
+            }
+        })
+    };
+    let _ = frame(moved(rect.get().center()));
+    let mut open = false;
+    for _ in 0..20 {
+        hint_rect.set(Rect::NOTHING);
+        open = shown(&frame(vec![]));
+        if open {
+            break;
+        }
+    }
+    assert!(open, "подсказка не появилась");
+    let target = hint_rect.get();
+    assert!(
+        target.is_positive() && !rect.get().intersects(target),
+        "подсказка рядом с виджетом, а не поверх: {target:?}"
+    );
+    let _ = frame(moved(target.center()));
+    let mut out = FrameOutput::default();
+    for _ in 0..6 {
+        out = frame(moved(target.center()));
+    }
+    shown(&out)
+}
+
+#[test]
+fn interactive_hint_stays_open_when_the_pointer_enters_it() {
+    assert!(stays_open_after_entering_hint(
+        &HintOptions::new().interactive(true)
+    ));
+}
+
+#[test]
+fn non_interactive_hint_closes_when_the_pointer_enters_it() {
+    assert!(!stays_open_after_entering_hint(&HintOptions::default()));
+}

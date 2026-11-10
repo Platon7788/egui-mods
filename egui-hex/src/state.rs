@@ -10,7 +10,7 @@ use egui_mods_core::history::{Anchor, NavigationHistory};
 
 use crate::config::{Endian, HexConfig, TextEncoding};
 use crate::detect::Detected;
-use crate::events::{Column, Hint};
+use crate::events::Column;
 use crate::glyphs::GlyphCache;
 use crate::layout::Hit;
 use crate::overview::OverviewCache;
@@ -231,7 +231,7 @@ pub struct HexState {
     /// Scratch символов текстовой колонки: `(ячейка, символ, печатный, продолжение)`.
     pub(crate) text_scratch: Vec<(usize, char, bool, bool)>,
     /// Подсказка при наведении — строится при смене ключа, а не каждый кадр.
-    pub(crate) tooltip: Option<(TooltipKey, Hint)>,
+    pub(crate) tooltip: egui_hint::HintCache<TooltipKey>,
     // ── Кадр ─────────────────────────────────────────────────────────
     pub(crate) pending: Option<Pending>,
     /// Запрошенное из кода копирование: исполняется виджетом в следующем кадре.
@@ -348,7 +348,7 @@ impl HexState {
             sel_occ_key: None,
             fmt: String::with_capacity(64),
             text_scratch: Vec::new(),
-            tooltip: None,
+            tooltip: egui_hint::HintCache::new(),
             pending: None,
             pending_copy: None,
             rowmap: None,
@@ -1155,7 +1155,7 @@ impl HexState {
         self.detected.invalidate();
         self.overview.invalidate();
         self.sel_occ_key = None;
-        self.tooltip = None;
+        self.tooltip.clear();
         self.search.clear();
     }
 }

@@ -726,7 +726,7 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
 /// курсором — `hair`↔`accent` пополам, при перетаскивании — `accent`),
 /// превью места сброса — `selection_fill` с обводкой `accent`, кнопки целей — `surface` (под
 /// курсором — `surface`↔`accent` 35 %) с рамкой `hair` и схемой `ink_dim`,
-/// текст пустого дока — `ink_dim`. Вложенные темы лент и окон — теми же
+/// текст пустого дока — `ink_dim`, скин контекстного меню — [`overlay_skin`]. Вложенные темы лент и окон — теми же
 /// токенами, что у [`tab_theme_for`] и [`window_theme`].
 #[must_use]
 pub fn dock_theme(p: &ThemePalette) -> egui_docking::DockTheme {
@@ -749,6 +749,7 @@ pub fn dock_theme(p: &ThemePalette) -> egui_docking::DockTheme {
     t.target_glyph = p.ink_dim.to_color32();
     t.empty_text = p.ink_dim.to_color32();
     t.window = window_theme(p);
+    t.overlay = overlay_skin(p);
     t
 }
 
@@ -1510,6 +1511,8 @@ mod tests {
             assert_eq!(t.bg, p.ground.to_color32());
             // Единый источник: тело панели = заливка активной вкладки.
             assert_eq!(t.content_bg, t.tabs.active_bg);
+            // Скин контекстного меню — общий мост.
+            assert_eq!(t.overlay, overlay_skin(p));
             assert_eq!(
                 t.splitter,
                 egui_theme::readable_on(p.hair, &[p.ground, p.surface, p.well], 3.0).to_color32()

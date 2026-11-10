@@ -858,8 +858,8 @@ fn panel_ctx(pid: PanelId, gid: GroupId, floating: bool, body: Rect, env: &Env<'
     }
 }
 
-/// Контекстное меню вкладки (своя `Popup`, чтобы пункты видели флаги
-/// панели без копирования).
+/// Контекстное меню вкладки в скине `DockTheme::overlay` (своя `Popup`, чтобы
+/// пункты видели флаги панели без копирования).
 fn context_menu<T: TabItem, V: DockViewer<T> + ?Sized>(
     gui: &Ui,
     g: &mut Group<T>,
@@ -893,6 +893,8 @@ fn context_menu<T: TabItem, V: DockViewer<T> + ?Sized>(
     let pctx = panel_ctx(pid, gid, floating, body, env);
     let is_max = env.maximized == Some(gid);
     let labels = &env.cfg.labels;
+    let skin = &env.theme.overlay;
+    let owned = skin.clone();
     let shown = Popup::new(
         popup_id,
         ctx.clone(),
@@ -901,7 +903,11 @@ fn context_menu<T: TabItem, V: DockViewer<T> + ?Sized>(
     )
     .kind(PopupKind::Menu)
     .layout(Layout::top_down_justified(Align::Min))
-    .style(menu_style)
+    .frame(skin.frame())
+    .style(move |s: &mut egui::Style| {
+        menu_style(s);
+        owned.apply(s);
+    })
     .open_memory(requested.map(|_| SetOpenCommand::Bool(true)))
     .show(|ui| {
         // Свои пункты вьюера — перед встроенными; разделитель только если

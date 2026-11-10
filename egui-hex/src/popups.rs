@@ -3,7 +3,7 @@
 //!
 //! Панели — `egui_popup::Card` в скине `HexTheme::overlay` у правого верхнего
 //! угла body; закрываются Esc, крестиком или действием. Подсказка — пока
-//! `egui::Tooltip` (переедет в `egui-hint`). Строки UI — русские, как в
+//! `egui_hint::HintAt` в том же скине. Строки UI — русские, как в
 //! листинге.
 
 use std::fmt::Write as _;
@@ -729,6 +729,26 @@ fn build_hint(ctx: &FrameCtx<'_>, state: &HexState, offset: u64) -> crate::event
     hint
 }
 
+/// Наружная максимальная ширина подсказки: прежние 460 px ширины текста +
+/// рамка скина (`padding` 8 + обводка 1 px с каждой стороны).
+const HINT_MAX_WIDTH: f32 = 460.0 + 2.0 * (8.0 + 1.0);
+
+/// Данные подсказки hex (`HexView::hint`) → содержимое `egui-hint`.
+fn to_overlay_hint(hint: &crate::events::Hint) -> egui_hint::Hint {
+    let mut out = egui_hint::Hint::new()
+        .monospace(true)
+        .warning_prefix(egui_icons::icons::ICON_WARNING.codepoint.to_string());
+    for l in &hint.lines {
+        out = match l.kind {
+            HintKind::Title => out.title(l.text.as_str()),
+            HintKind::Text => out.text(l.text.as_str()),
+            HintKind::Dim => out.dim(l.text.as_str()),
+            HintKind::Warning => out.warning(l.text.as_str()),
+        };
+    }
+    out
+}
+
 fn show_tooltip(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState) {
     let any_down = ui.input(|i| i.pointer.any_down());
     if any_down || state.drag.is_some() {
@@ -754,44 +774,10 @@ fn show_tooltip(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState) {
     };
     // Строки подсказки собираются при смене ключа, а не каждый кадр
     // наведения (форматирование и хук `HexView::hint` — аллокации).
-    if state.tooltip.as_ref().is_none_or(|(k, _)| *k != key) {
-        let hint = build_hint(ctx, state, offset);
-        state.tooltip = Some((key, hint));
-    }
-    let Some((_, hint)) = state.tooltip.as_ref() else {
-        return;
-    };
-    if hint.is_empty() {
-        return;
-    }
-    let theme = ctx.theme;
-    egui::Tooltip::always_open(
-        ui.ctx().clone(),
-        ui.layer_id(),
-        id.with("hint"),
-        egui::PopupAnchor::Pointer,
-    )
-    .show(|ui| {
-        ui.set_max_width(460.0);
-        ui.spacing_mut().item_spacing.y = 3.0;
-        for l in &hint.lines {
-            match l.kind {
-                HintKind::Title => {
-                    ui.label(RichText::new(&l.text).strong().monospace().color(theme.fg));
-                }
-                HintKind::Text => {
-                    ui.label(RichText::new(&l.text).monospace());
-                }
-                HintKind::Dim => {
-                    ui.weak(&l.text);
-                }
-                HintKind::Warning => {
-                    ui.colored_label(
-                        theme.overlay.warn,
-                        format!("{} {}", egui_icons::icons::ICON_WARNING.codepoint, l.text),
-                    );
-                }
-            }
-        }
-    });
+    let mut cache = std::mem::take(&mut state.tooltip);
+    let hint = cache.get_or_build(key, || to_overlay_hint(&build_hint(ctx, state, offset)));
+    egui_hint::HintAt::pointer(id.with("hint"))
+        .max_width(HINT_MAX_WIDTH)
+        .show(ui.ctx(), ui.layer_id(), &ctx.theme.overlay, hint);
+    state.tooltip = cache;
 }

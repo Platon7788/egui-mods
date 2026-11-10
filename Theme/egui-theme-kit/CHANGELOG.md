@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Мост `dock`: `DockTheme::overlay = overlay_skin(p)` (скин контекстного меню вкладок); фича `dock` включает `overlay`. Тест `dock_bridge_maps_chrome_and_nested_themes` проверяет поле.
 - Мост `listing`: `ListingTheme::overlay = overlay_skin(p)`, поля `close`/`error` удалены вместе с полями листинга; фича `listing` включает `overlay`. Из теста `t03_palette_close` убран ряд `listing` (у листинга нет собственной роли Close, есть `overlay.close`).
 
 ### Мост `overlay` (скин оверлеев, 2026-11-10)

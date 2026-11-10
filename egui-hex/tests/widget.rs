@@ -1830,3 +1830,80 @@ fn bookmark_slot_defaults_are_alt_goto_and_ctrl_alt_set() {
     rig.frame(&src, &mut st, vec![]);
     assert_eq!(st.cursor_offset(), 0x8000);
 }
+
+/// Подсказка при наведении — на `egui-hint` в скине темы: фон `overlay.bg`,
+/// предупреждение `overlay.warn`, заголовок `overlay.fg`; строки кэшируются
+/// по ключу — повторные кадры без смены ключа хук `HexView::hint` не зовут.
+#[test]
+fn hover_hint_uses_overlay_skin_and_caches_lines() {
+    use std::cell::Cell;
+    struct V(Cell<u32>);
+    impl HexView for V {
+        fn hint(&self, _a: u64, _b: Option<u8>, out: &mut Hint) -> bool {
+            self.0.set(self.0.get() + 1);
+            out.warning("custom-warning");
+            true
+        }
+    }
+    let src = gen_bytes(4096, 7);
+    let rig = rig();
+    let v = V(Cell::new(0));
+    let mut st = HexState::new();
+    let id = egui::Id::unique("hint-hex");
+    // Постоянный `Id` виджета: подсказка проходит замер и становится видимой
+    // (`Rig::frame` берёт `Id::unique` на каждый кадр).
+    let frame = |st: &mut HexState, events: Vec<Event>| {
+        rig.rig.frame(events, |ui| {
+            egui_hex::hex_view(
+                ui,
+                id,
+                &src,
+                &rig.regions,
+                &rig.cfg,
+                &rig.theme,
+                &rig.keymap,
+                st,
+                &v,
+            );
+        })
+    };
+    frame(&mut st, vec![]);
+    let f = frame(&mut st, vec![]);
+    let skin = &rig.theme.overlay;
+    assert!(
+        !f.rects().iter().any(|r| r.fill == skin.bg),
+        "без наведения нет подсказки в overlay.bg"
+    );
+    // Подсказка egui появляется плавно: ждём полной непрозрачности.
+    let p = data_cell_center(&st, 0x22);
+    let mut f = frame(&mut st, vec![Event::PointerMoved(p)]);
+    for _ in 0..30 {
+        f = frame(&mut st, vec![Event::PointerMoved(p)]);
+    }
+    assert!(
+        f.rects().iter().any(|r| r.fill == skin.bg),
+        "подсказка не в overlay.bg"
+    );
+    let color_of = |needle: &str| {
+        f.flat().into_iter().find_map(|s| match s {
+            Shape::Text(t) if t.galley.text().contains(needle) => {
+                t.galley.job.sections.first().map(|sec| sec.format.color)
+            }
+            _ => None,
+        })
+    };
+    assert_eq!(color_of("custom-warning"), Some(skin.warn));
+    assert_eq!(color_of("0x"), Some(skin.fg), "заголовок в overlay.fg");
+    // Кэш: ещё кадры на той же ячейке хук не зовут.
+    let calls = v.0.get();
+    assert!(calls >= 1);
+    for _ in 0..3 {
+        frame(&mut st, vec![Event::PointerMoved(p)]);
+    }
+    assert_eq!(v.0.get(), calls, "строки пересобраны без смены ключа");
+    // Другая ячейка — новый ключ, новая сборка.
+    let q = data_cell_center(&st, 0x35);
+    frame(&mut st, vec![Event::PointerMoved(q)]);
+    frame(&mut st, vec![Event::PointerMoved(q)]);
+    assert!(v.0.get() > calls);
+}
