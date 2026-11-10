@@ -2,6 +2,10 @@
 
 ## Не выпущено
 
+### Мост `overlay` (скин оверлеев, 2026-11-10)
+
+- Фича `overlay` (входит в `widgets`, тянет `egui-mods-core`): `widgets::overlay_skin(p)` → `egui_mods_core::overlay::OverlaySkin`. Фон — `surface`, поля — `well`, рамка — `hair`, наведение — `widget_hover_fill` (нейтральный непрозрачный сдвиг), `accent` — `link`, выделение — `selection_fill`/`selection_ink`, скругление — `corner`. `fg`/`fg_dim`/`warn`/`danger` доведены `readable_on` ≥ 4.5:1 на `surface`, `well` и заливке наведения, `close` (от `danger`) ≥ 3:1. Тест `overlay_skin_reads_on_every_pack`.
+
 ### Мост `radial` (egui-radial, 2026-11-01)
 
 - Фича `radial` (входит в `widgets`, от `egui-nav` не зависит): `widgets::radial_theme(p)` → `egui_radial::RadialStyle` и поле `WidgetThemes::radial`. База — `RadialStyle::from_visuals` (метрики и время не меняются); фон площади — `ground`, узел и хаб — `surface`, под курсором — `widget_hover_fill` (нейтральный сдвиг, не акцент), контуры — `outline` (3:1), `warn`/`critical` — `warn`/`danger`. Цвета доведены `readable_on` на `ground`, узле и узле под курсором: `fg` ≥ 4.5:1, `fg_hover` и контур фокуса (= `ink`) ≥ 4.5:1, `fg_dim` (`muted`) ≥ 4.5:1, `accent` — `link` ≥ 4.5:1 (им подписан выбранный чип; сам `accent` паков на узле давал 3,0–4,2:1). Тест `radial_theme_matches_from_visuals_shape`; контраст по всем пакам — `egui-radial/tests/contrast.rs`; `scripts/check.sh` проверяет фичу отдельно.

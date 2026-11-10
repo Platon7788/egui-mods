@@ -1,0 +1,386 @@
+//! Единый «скин» оверлеев (подсказки и панели) как чистые данные.
+//!
+//! Виджетные крейты про темы не знают: потребитель собирает [`OverlaySkin`]
+//! (литералом, через [`OverlaySkin::dark`]/[`OverlaySkin::light`],
+//! [`OverlaySkin::from_style`] или мост `egui-theme-kit`) и красит им
+//! **локальный** стиль дочернего `Ui` ([`OverlaySkin::apply`]), а не глобальный
+//! `Context`. Рамка панели — [`OverlaySkin::frame`], размеры —
+//! [`OverlayMetrics`].
+//!
+//! Правило состояний кнопок: наведение — фон [`OverlaySkin::hover_bg`] и
+//! акцентный текст, без акцентной заливки и без выхода за прямоугольник
+//! (`expansion = 0`); нажатие — чуть темнее и акцентный текст; фокус — не
+//! заливкой.
+//!
+//! ```
+//! use egui_mods_core::overlay::OverlaySkin;
+//!
+//! let skin = OverlaySkin::dark();
+//! let mut style = egui::Style::default();
+//! skin.apply(&mut style);
+//! assert_eq!(style.visuals.window_fill, skin.bg);
+//! ```
+
+use egui::epaint::Shadow;
+use egui::{Color32, CornerRadius, Frame, Margin, Stroke, Style};
+
+use crate::color::{blend_opaque, mix_toward, with_alpha};
+use crate::sanitize::{non_negative_or, positive_or};
+
+/// Цвета, тень и скругление оверлея.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverlaySkin {
+    /// Фон панели.
+    pub bg: Color32,
+    /// Основной текст.
+    pub fg: Color32,
+    /// Вторичный текст.
+    pub fg_dim: Color32,
+    /// Линия рамки и разделителей (1 px).
+    pub border: Color32,
+    /// Акцент: текст под курсором и при нажатии, ссылки, каретка.
+    pub accent: Color32,
+    /// Заливка выделения текста (может быть полупрозрачной).
+    pub selection_bg: Color32,
+    /// Текст и рамка выделения.
+    pub selection_fg: Color32,
+    /// Фон полей ввода внутри панели.
+    pub field_bg: Color32,
+    /// Фон строк и кнопок под курсором: чуть светлее/темнее `bg`, непрозрачный.
+    pub hover_bg: Color32,
+    /// Предупреждение (текст).
+    pub warn: Color32,
+    /// Ошибка (текст).
+    pub danger: Color32,
+    /// Крестик «закрыть».
+    pub close: Color32,
+    /// Тень панели.
+    pub shadow: Shadow,
+    /// Радиус скругления рамки (точки).
+    pub corner: u8,
+    /// Тёмный скин.
+    pub is_dark: bool,
+}
+
+/// Размеры оверлеев. Числа из публичных полей читаются через
+/// [`OverlayMetrics::sanitized`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverlayMetrics {
+    /// Внутренний отступ панели.
+    pub padding: f32,
+    /// Зазор между панелями стека.
+    pub gap: f32,
+    /// Ширина карточки (панели ввода).
+    pub card_width: f32,
+    /// Максимальная ширина подсказки.
+    pub hint_max_width: f32,
+    /// Отступ от края региона.
+    pub margin: f32,
+}
+
+impl Default for OverlayMetrics {
+    fn default() -> Self {
+        Self {
+            padding: 8.0,
+            gap: 6.0,
+            card_width: 380.0,
+            hint_max_width: 460.0,
+            margin: 8.0,
+        }
+    }
+}
+
+impl OverlayMetrics {
+    /// Копия с исправленными значениями: отступы — конечные и не меньше
+    /// нуля (отрицательное → `0`), ширины — конечные и строго положительные;
+    /// `NaN`/`±∞` (и нулевая ширина) → значение по умолчанию.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        let d = Self::default();
+        Self {
+            padding: non_negative_or(self.padding, d.padding),
+            gap: non_negative_or(self.gap, d.gap),
+            card_width: positive_or(self.card_width, d.card_width),
+            hint_max_width: positive_or(self.hint_max_width, d.hint_max_width),
+            margin: non_negative_or(self.margin, d.margin),
+        }
+    }
+}
+
+/// Непрозрачный сдвиг `bg` к светлому полюсу в тёмном скине и к тёмному в
+/// светлом на долю `t`.
+fn shifted(bg: Color32, is_dark: bool, t: f32) -> Color32 {
+    let pole = if is_dark {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    blend_opaque(bg, with_alpha(pole, (t * 255.0).round() as u8))
+}
+
+impl OverlaySkin {
+    /// Тёмный скин (цвета — прежние умолчания overlay `egui-hex`).
+    #[must_use]
+    pub fn dark() -> Self {
+        let bg = Color32::from_rgb(36, 38, 46);
+        Self {
+            bg,
+            fg: Color32::from_gray(220),
+            fg_dim: Color32::from_gray(160),
+            border: Color32::from_gray(72),
+            accent: Color32::from_rgb(88, 156, 240),
+            selection_bg: Color32::from_rgba_unmultiplied(88, 156, 240, 60),
+            selection_fg: Color32::from_gray(240),
+            field_bg: Color32::from_rgb(26, 28, 34),
+            hover_bg: shifted(bg, true, 0.07),
+            warn: Color32::from_rgb(240, 170, 60),
+            danger: Color32::from_rgb(232, 100, 100),
+            close: Color32::from_rgb(220, 90, 90),
+            shadow: Shadow {
+                offset: [0, 4],
+                blur: 12,
+                spread: 0,
+                color: Color32::from_black_alpha(90),
+            },
+            corner: 6,
+            is_dark: true,
+        }
+    }
+
+    /// Светлый скин.
+    #[must_use]
+    pub fn light() -> Self {
+        let bg = Color32::from_gray(245);
+        Self {
+            bg,
+            fg: Color32::from_gray(30),
+            fg_dim: Color32::from_gray(95),
+            border: Color32::from_gray(200),
+            accent: Color32::from_rgb(30, 100, 200),
+            selection_bg: Color32::from_rgba_unmultiplied(50, 120, 220, 60),
+            selection_fg: Color32::from_gray(20),
+            field_bg: Color32::WHITE,
+            hover_bg: shifted(bg, false, 0.06),
+            warn: Color32::from_rgb(160, 90, 0),
+            danger: Color32::from_rgb(190, 40, 40),
+            close: Color32::from_rgb(190, 40, 40),
+            shadow: Shadow {
+                offset: [0, 4],
+                blur: 12,
+                spread: 0,
+                color: Color32::from_black_alpha(50),
+            },
+            corner: 6,
+            is_dark: false,
+        }
+    }
+
+    /// Скин из текущих `Visuals` — для потребителей без темы.
+    #[must_use]
+    pub fn from_style(style: &Style) -> Self {
+        let v = &style.visuals;
+        let bg = v.window_fill;
+        Self {
+            bg,
+            fg: v.text_color(),
+            fg_dim: v.weak_text_color(),
+            border: v.window_stroke.color,
+            accent: v.hyperlink_color,
+            selection_bg: v.selection.bg_fill,
+            selection_fg: v.selection.stroke.color,
+            field_bg: v.extreme_bg_color,
+            hover_bg: shifted(bg, v.dark_mode, 0.07),
+            warn: v.warn_fg_color,
+            danger: v.error_fg_color,
+            close: v.error_fg_color,
+            shadow: v.popup_shadow,
+            corner: v.window_corner_radius.nw,
+            is_dark: v.dark_mode,
+        }
+    }
+
+    /// Фон нажатой кнопки: `bg`, чуть темнее покоя и наведения.
+    fn active_bg(&self) -> Color32 {
+        mix_toward(self.bg, Color32::BLACK, 0.12)
+    }
+
+    /// Красит **локальный** стиль дочернего `Ui`. Шрифты, `spacing` и
+    /// метрики не меняются; повторный вызов ничего не меняет.
+    pub fn apply(&self, style: &mut Style) {
+        let hover = self.hover_bg;
+        let active = self.active_bg();
+        let v = &mut style.visuals;
+        v.dark_mode = self.is_dark;
+        v.override_text_color = None;
+        v.weak_text_color = Some(self.fg_dim);
+        v.panel_fill = self.bg;
+        v.window_fill = self.bg;
+        v.window_stroke = Stroke::new(1.0, self.border);
+        v.extreme_bg_color = self.field_bg;
+        v.text_edit_bg_color = Some(self.field_bg);
+        v.faint_bg_color = hover;
+        v.code_bg_color = self.field_bg;
+        v.hyperlink_color = self.accent;
+        v.warn_fg_color = self.warn;
+        v.error_fg_color = self.danger;
+        v.text_cursor.stroke.color = self.accent;
+        v.ime_composition.active_underline_stroke.color = self.accent;
+        v.ime_composition.inactive_underline_stroke.color = self.border;
+        v.selection.bg_fill = self.selection_bg;
+        v.selection.stroke = Stroke::new(1.0, self.selection_fg);
+        v.popup_shadow = self.shadow;
+        v.window_shadow = self.shadow;
+        let radius = CornerRadius::same(self.corner);
+        v.window_corner_radius = radius;
+        v.menu_corner_radius = radius;
+
+        let w = &mut v.widgets;
+        let border = Stroke::new(1.0, self.border);
+        for (widget, fg, bg_fill, weak) in [
+            (&mut w.noninteractive, self.fg, self.bg, self.bg),
+            (&mut w.inactive, self.fg, self.field_bg, self.bg),
+            (&mut w.hovered, self.accent, hover, hover),
+            (&mut w.active, self.accent, active, active),
+            (&mut w.open, self.fg, hover, hover),
+        ] {
+            widget.fg_stroke = Stroke::new(1.0, fg);
+            widget.bg_fill = bg_fill;
+            widget.weak_bg_fill = weak;
+            widget.bg_stroke = border;
+            widget.expansion = 0.0;
+        }
+    }
+
+    /// Рамка панели с отступами по умолчанию ([`OverlayMetrics::default`]).
+    pub fn frame(&self) -> Frame {
+        self.frame_with(&OverlayMetrics::default())
+    }
+
+    /// Рамка панели с отступами из `metrics`.
+    pub fn frame_with(&self, metrics: &OverlayMetrics) -> Frame {
+        let pad = metrics.sanitized().padding.round().clamp(0.0, 127.0) as i8;
+        Frame::new()
+            .fill(self.bg)
+            .stroke(Stroke::new(1.0, self.border))
+            .shadow(self.shadow)
+            .corner_radius(CornerRadius::same(self.corner))
+            .inner_margin(Margin::same(pad))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::{contrast_ratio, relative_luminance};
+
+    fn all_widgets(style: &Style) -> [&egui::style::WidgetVisuals; 5] {
+        let w = &style.visuals.widgets;
+        [
+            &w.noninteractive,
+            &w.inactive,
+            &w.hovered,
+            &w.active,
+            &w.open,
+        ]
+    }
+
+    #[test]
+    fn from_style_dark_and_light() {
+        let d = OverlaySkin::from_style(&Style {
+            visuals: egui::Visuals::dark(),
+            ..Style::default()
+        });
+        assert!(d.is_dark);
+        assert_eq!(d.bg, egui::Visuals::dark().window_fill);
+        assert!(contrast_ratio(d.fg, d.bg) >= 4.5);
+        let l = OverlaySkin::from_style(&Style {
+            visuals: egui::Visuals::light(),
+            ..Style::default()
+        });
+        assert!(!l.is_dark);
+        assert!(contrast_ratio(l.fg, l.bg) >= 4.5);
+        assert_ne!(d.hover_bg, d.bg);
+        assert_ne!(l.hover_bg, l.bg);
+    }
+
+    #[test]
+    fn apply_keeps_fonts_and_spacing() {
+        for skin in [OverlaySkin::dark(), OverlaySkin::light()] {
+            let before = Style::default();
+            let mut after = before.clone();
+            skin.apply(&mut after);
+            assert_eq!(before.spacing, after.spacing);
+            assert_eq!(before.text_styles, after.text_styles);
+            assert_eq!(before.interaction, after.interaction);
+        }
+    }
+
+    #[test]
+    fn apply_state_rules() {
+        let skin = OverlaySkin::dark();
+        let mut style = Style::default();
+        skin.apply(&mut style);
+        for w in all_widgets(&style) {
+            assert_eq!(w.expansion, 0.0);
+        }
+        let w = &style.visuals.widgets;
+        assert_eq!(w.hovered.weak_bg_fill, skin.hover_bg);
+        assert_eq!(w.hovered.fg_stroke.color, skin.accent);
+        assert_ne!(w.hovered.bg_fill, skin.accent);
+        assert_eq!(w.active.fg_stroke.color, skin.accent);
+        assert!(relative_luminance(w.active.bg_fill) < relative_luminance(skin.bg));
+        assert_eq!(w.inactive.fg_stroke.color, skin.fg);
+    }
+
+    #[test]
+    fn apply_is_idempotent() {
+        for skin in [OverlaySkin::dark(), OverlaySkin::light()] {
+            let mut once = Style::default();
+            skin.apply(&mut once);
+            let mut twice = once.clone();
+            skin.apply(&mut twice);
+            assert_eq!(once, twice);
+        }
+    }
+
+    #[test]
+    fn defaults_have_readable_contrast() {
+        for skin in [OverlaySkin::dark(), OverlaySkin::light()] {
+            assert!(contrast_ratio(skin.fg, skin.bg) >= 4.5);
+            assert!(contrast_ratio(skin.fg_dim, skin.bg) >= 4.5);
+            for c in [skin.warn, skin.danger, skin.close, skin.accent] {
+                assert!(contrast_ratio(c, skin.bg) >= 3.0);
+                assert!(contrast_ratio(c, skin.hover_bg) >= 3.0);
+            }
+        }
+    }
+
+    #[test]
+    fn frame_follows_skin_and_metrics() {
+        let skin = OverlaySkin::light();
+        let f = skin.frame_with(&OverlayMetrics {
+            padding: f32::NAN,
+            ..OverlayMetrics::default()
+        });
+        assert_eq!(f.fill, skin.bg);
+        assert_eq!(f.inner_margin, Margin::same(8));
+    }
+
+    #[test]
+    fn metrics_sanitized() {
+        let m = OverlayMetrics {
+            padding: -1.0,
+            gap: f32::INFINITY,
+            card_width: 0.0,
+            hint_max_width: f32::NAN,
+            margin: 3.0,
+        }
+        .sanitized();
+        let d = OverlayMetrics::default();
+        assert_eq!(m.padding, 0.0);
+        assert_eq!(m.gap, d.gap);
+        assert_eq!(m.card_width, d.card_width);
+        assert_eq!(m.hint_max_width, d.hint_max_width);
+        assert_eq!(m.margin, 3.0);
+    }
+}

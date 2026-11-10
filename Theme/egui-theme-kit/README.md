@@ -137,6 +137,7 @@ let modal_theme   = widgets::modal_theme(p);    // feature "modal": Modal::new(.
 let toast_theme   = widgets::toast_theme(p);    // feature "toast": Toasts::new().theme(&toast_theme)
 let nav_style     = widgets::nav_theme(p);      // feature "nav": Sidebar::new(..).style(nav_style)
 let radial_style  = widgets::radial_theme(p);   // feature "radial": Orbit::new(..).style(radial_style)
+let overlay_skin  = widgets::overlay_skin(p);   // feature "overlay": egui_mods_core::overlay::OverlaySkin for hints and panels
 let icon_theme    = widgets::icon_theme(p);     // feature "icons": ActiveTheme installs it into the context itself
 let prof_theme    = widgets::prof_theme(p);     // feature "prof" (+ vtable): ProfPanel::with_theme(prof_theme)
 let dock_theme    = widgets::dock_theme(p);     // feature "dock" (+ tabs, window): dock_area(.., &dock_theme, ..)
@@ -246,7 +247,7 @@ viewport preset live in `egui-host::chrome`; feed it the palette from
 | `packs` *(default)* | `night-rider` + `dark-outlet` + `slate-rider` + `day-rider` |
 | `night-rider` / `dark-outlet` / `slate-rider` / `day-rider` | a single pack |
 | `canvas` *(default)* | `Canvas` (PNG decode + tiling, `egui-theme/canvas`) and the PNG bytes of the enabled packs; without it `canvas_png == None` |
-| `hex` / `code-editor` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `toast` / `nav` / `radial` / `prof` / `dock` / `icons` | the bridge into that widget crate's theme (`prof` also enables `vtable`, `dock` — `tabs` + `window`) |
+| `hex` / `code-editor` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `toast` / `nav` / `radial` / `prof` / `dock` / `icons` / `overlay` | the bridge into that widget crate's theme (`prof` also enables `vtable`, `dock` — `tabs` + `window`) |
 | `widgets` | all bridges |
 
 ```toml

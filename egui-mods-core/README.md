@@ -272,6 +272,19 @@ focus, shortcuts without modifiers and keys the field owns (`A C V X Y Z`,
 arrows, Home/End, PageUp/PageDown, Backspace/Delete, Insert, Enter, Tab) are
 left to the field. Filtering out disabled or hidden items is up to the caller.
 
+### `overlay` — one skin for hints and panels
+
+`OverlaySkin` is plain data (`bg`, `fg`, `fg_dim`, `border`, `accent`,
+`selection_bg/fg`, `field_bg`, `hover_bg`, `warn`, `danger`, `close`, `shadow`,
+`corner`, `is_dark`); build it with `dark()`, `light()`, `from_style(&Style)`
+or a struct literal (e.g. from the `egui-theme-kit` bridge). `apply(&mut Style)`
+paints the **local** style of a child `Ui` (fonts and spacing untouched,
+idempotent). Button states: hover = `hover_bg` + accent text, no accent fill,
+`expansion = 0`; pressed = slightly darker + accent text; focus is never a
+fill. `frame()` / `frame_with(&OverlayMetrics)` give the panel frame.
+`OverlayMetrics` (`padding`, `gap`, `card_width`, `hint_max_width`, `margin`)
+is read through `sanitized()`.
+
 ### `paint` — tiny painters
 
 `cross(painter, center, half, stroke)` — the "close" cross as two diagonals

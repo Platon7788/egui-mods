@@ -34,6 +34,7 @@ egui-docking = { path = "../../egui-docking", optional = true }
 egui-nav     = { path = "../../egui-nav", optional = true }
 egui-radial  = { path = "../../egui-radial", optional = true }
 egui-icons   = { path = "../../egui-icons", optional = true }
+egui-mods-core = { path = "../../egui-mods-core", optional = true }
 code-editor = { path = "../../code-editor", optional = true }
 
 [features]
@@ -70,9 +71,11 @@ nav = ["dep:egui-nav"]
 radial = ["dep:egui-radial"]
 # Цвета ролей значков `egui-icons`; `ActiveTheme` кладёт их в контекст.
 icons = ["dep:egui-icons"]
+# Скин оверлеев (подсказки и панели): `widgets::overlay_skin`.
+overlay = ["dep:egui-mods-core"]
 # Док: вложенные темы вкладок и окон строятся теми же мостами.
 dock = ["dep:egui-docking", "tabs", "window"]
-widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "toast", "nav", "radial", "dock", "code-editor", "icons"]
+widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "toast", "nav", "radial", "dock", "code-editor", "icons", "overlay"]
 
 [dev-dependencies]
 egui-test-rig = { path = "../../egui-test-rig" }

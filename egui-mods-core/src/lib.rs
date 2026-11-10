@@ -34,6 +34,8 @@
 //! - [`chrome`] — метрики и рисование заголовка окна (общие для
 //!   `egui-window` и `egui-modal`);
 //! - [`paint`] — мелкие общие примитивы отрисовки (крестик «закрыть»);
+//! - [`overlay`] — единый скин оверлеев (подсказки и панели): цвета, тень,
+//!   скругление, правило состояний кнопок, рамка и размеры;
 //! - [`shortcut`] — единая политика глобальных сочетаний клавиш пунктов
 //!   (`egui-menu`, `egui-nav`).
 //!
@@ -59,6 +61,7 @@ pub mod history;
 pub mod input;
 pub mod mask;
 pub mod nav;
+pub mod overlay;
 pub mod paint;
 pub mod pointer;
 pub mod ring;

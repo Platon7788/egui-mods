@@ -169,3 +169,33 @@ fn window_focus_is_accent() {
         assert_eq!(t.focus, Some(c32(p.accent)), "{id}");
     }
 }
+
+#[cfg(feature = "overlay")]
+#[test]
+fn overlay_skin_reads_on_every_pack() {
+    for (id, p) in pals() {
+        let s = egui_theme_kit::widgets::overlay_skin(&p);
+        assert_eq!(s.is_dark, p.is_dark, "{id}");
+        for bg in [s.bg, s.hover_bg, s.field_bg] {
+            let r = contrast_ratio(s.fg, bg);
+            assert!(r >= TEXT, "{id}: fg {r:.2}");
+        }
+        for (what, c) in [("warn", s.warn), ("danger", s.danger)] {
+            let r = contrast_ratio(c, s.bg);
+            assert!(r >= TEXT, "{id}: {what} {r:.2}");
+        }
+        for (what, c) in [("close", s.close), ("accent", s.accent)] {
+            for bg in [s.bg, s.hover_bg] {
+                let r = contrast_ratio(c, bg);
+                assert!(r >= 3.0, "{id}: {what} {r:.2}");
+            }
+        }
+        assert_eq!(s.hover_bg.a(), 255, "{id}: hover_bg непрозрачен");
+        let mut style = egui::Style::default();
+        let before = style.clone();
+        s.apply(&mut style);
+        assert_eq!(style.spacing, before.spacing, "{id}");
+        assert_eq!(style.visuals.widgets.hovered.expansion, 0.0, "{id}");
+        let _ = s.frame();
+    }
+}

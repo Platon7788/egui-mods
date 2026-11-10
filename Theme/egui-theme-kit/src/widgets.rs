@@ -851,6 +851,43 @@ impl WidgetThemes {
     }
 }
 
+#[cfg(feature = "overlay")]
+/// Скин оверлеев (подсказки и панели) из палитры.
+///
+/// Фон — `surface`, поля ввода — `well`, наведение — `widget_hover_fill`
+/// (нейтральный непрозрачный сдвиг, без акцентной заливки). Цвета текста
+/// доведены [`egui_theme::readable_on`] на `surface`, `well` и заливке
+/// наведения: `fg`/`fg_dim`/`warn`/`danger` ≥ 4.5:1, `accent` — [`ThemePalette::link`]
+/// (≥ 4.5:1, им красятся подпись под курсором и при нажатии), крестик `close` —
+/// `danger` ≥ 3:1.
+#[must_use]
+pub fn overlay_skin(p: &ThemePalette) -> egui_mods_core::overlay::OverlaySkin {
+    let opq = |c: egui::Color32| egui_theme::Rgba8::rgb(c.r(), c.g(), c.b());
+    let hover = p.widget_hover_fill();
+    let bgs = [p.surface, p.well, opq(hover)];
+    let text = |c: egui_theme::Rgba8| egui_theme::readable_on(c, &bgs, 4.5).to_color32();
+    let mut skin = if p.is_dark {
+        egui_mods_core::overlay::OverlaySkin::dark()
+    } else {
+        egui_mods_core::overlay::OverlaySkin::light()
+    };
+    skin.bg = p.surface.to_color32();
+    skin.fg = text(p.ink);
+    skin.fg_dim = text(p.ink_dim);
+    skin.border = p.hair.to_color32();
+    skin.accent = p.link().to_color32();
+    skin.selection_bg = p.selection_fill();
+    skin.selection_fg = p.selection_ink.to_color32();
+    skin.field_bg = p.well.to_color32();
+    skin.hover_bg = hover;
+    skin.warn = text(p.warn);
+    skin.danger = text(p.danger);
+    skin.close = egui_theme::readable_on(p.danger, &bgs, 3.0).to_color32();
+    skin.corner = p.corner.round().clamp(0.0, 255.0) as u8;
+    skin.is_dark = p.is_dark;
+    skin
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(unused_imports)]
