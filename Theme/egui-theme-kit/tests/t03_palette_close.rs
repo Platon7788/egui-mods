@@ -2,8 +2,7 @@
     feature = "packs",
     feature = "tabs",
     feature = "window",
-    feature = "modal",
-    feature = "listing"
+    feature = "modal"
 ))]
 
 #[test]
@@ -27,10 +26,6 @@ fn t03_all_chrome_close_bridges_follow_custom_danger() {
         (
             "modal",
             egui_theme_kit::widgets::modal_theme(&palette).close,
-        ),
-        (
-            "listing",
-            egui_theme_kit::widgets::listing_theme(&palette).close,
         ),
     ];
     let wrong: Vec<_> = colors

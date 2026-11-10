@@ -7,6 +7,7 @@
 
 use crate::types::TokenClass;
 use egui::{Color32, FontFamily, FontId};
+use egui_mods_core::overlay::OverlaySkin;
 
 /// Единый акцент workspace (vtable/tabs/window).
 pub const ACCENT: Color32 = Color32::from_rgb(88, 156, 240);
@@ -18,10 +19,6 @@ pub struct ListingTheme {
     pub fg_dim: Color32,
     pub hair: Color32,
     pub accent: Color32,
-    /// Крестики закрытия/удаления и действие снятия маркера.
-    pub close: Color32,
-    /// Ошибки ввода, запросов и массовых действий.
-    pub error: Color32,
     /// Имена и цвета шести слотов picker. Сохраненные Mark хранят реальный
     /// цвет: смена палитры сама по себе их не перекрашивает.
     pub mark_palette: [(&'static str, Color32); 6],
@@ -78,6 +75,11 @@ pub struct ListingTheme {
     /// изменений, `1.0` — сливается с фоном.
     pub dim_mix: f32,
 
+    /// Скин оверлеев: панели xref/закладок/маркеров, goto, «копировать как»,
+    /// плашка прогресса и контекстное меню (фон, текст, ошибки, крестик).
+    /// Не зависит от `egui::Visuals` потребителя.
+    pub overlay: OverlaySkin,
+
     /// Семейство шрифта — mono по определению листинга.
     pub font_family: FontFamily,
 }
@@ -86,52 +88,6 @@ impl Default for ListingTheme {
     fn default() -> Self {
         Self::dark()
     }
-}
-
-/// Локальная палитра popup: шрифты, метрики и spacing не меняются.
-/// Применяется к дочернему Ui, а не к глобальному Context.
-pub(crate) fn popup_style(style: &mut egui::Style, theme: &ListingTheme) {
-    use egui::Stroke;
-    let v = &mut style.visuals;
-    v.dark_mode = u16::from(theme.bg.r()) + u16::from(theme.bg.g()) + u16::from(theme.bg.b()) < 384;
-    v.override_text_color = None;
-    v.weak_text_color = Some(theme.fg_dim);
-    v.panel_fill = theme.sticky_bg;
-    v.window_fill = theme.sticky_bg;
-    v.window_stroke = Stroke::new(1.0, theme.hair);
-    v.extreme_bg_color = theme.bg;
-    v.text_edit_bg_color = Some(theme.bg);
-    v.faint_bg_color = theme.sticky_bg;
-    v.code_bg_color = theme.bg;
-    v.hyperlink_color = theme.accent;
-    v.warn_fg_color = theme.tag_warning;
-    v.error_fg_color = theme.error;
-    v.text_cursor.stroke.color = theme.accent;
-    v.ime_composition.active_underline_stroke.color = theme.accent;
-    v.ime_composition.inactive_underline_stroke.color = theme.hair;
-    v.popup_shadow.color = egui_mods_core::color::with_alpha(theme.hair, 60);
-    v.selection.bg_fill = theme.char_selection;
-    v.selection.stroke = Stroke::new(1.0, theme.fg);
-    for widget in [
-        &mut v.widgets.noninteractive,
-        &mut v.widgets.inactive,
-        &mut v.widgets.hovered,
-        &mut v.widgets.active,
-        &mut v.widgets.open,
-    ] {
-        widget.fg_stroke = Stroke::new(1.0, theme.fg);
-        widget.bg_fill = theme.bg;
-        widget.weak_bg_fill = theme.bg;
-        widget.bg_stroke = Stroke::new(1.0, theme.hair);
-    }
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, theme.fg_dim);
-    v.widgets.noninteractive.bg_fill = theme.sticky_bg;
-    v.widgets.hovered.bg_fill = egui_mods_core::color::blend_opaque(theme.sticky_bg, theme.hover);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, theme.accent);
-    v.widgets.active.bg_fill =
-        egui_mods_core::color::blend_opaque(theme.sticky_bg, theme.selection);
-    v.widgets.active.bg_stroke = Stroke::new(1.0, theme.accent);
-    v.widgets.open.bg_stroke = Stroke::new(1.0, theme.accent);
 }
 
 impl ListingTheme {
@@ -143,8 +99,6 @@ impl ListingTheme {
             fg_dim: Color32::from_gray(140),
             hair: Color32::from_gray(46),
             accent: ACCENT,
-            close: Color32::from_rgb(220, 90, 90),
-            error: Color32::from_rgb(220, 90, 90),
             mark_palette: crate::types::MARK_PALETTE,
             selection: Color32::from_rgba_unmultiplied(88, 156, 240, 64),
             hover: Color32::from_white_alpha(7),
@@ -183,6 +137,15 @@ impl ListingTheme {
             tag_warning: Color32::from_rgb(225, 110, 100),
 
             dim_mix: 0.5,
+            overlay: OverlaySkin {
+                bg: Color32::from_gray(34),
+                border: Color32::from_gray(46),
+                fg_dim: Color32::from_gray(140),
+                field_bg: Color32::from_gray(22),
+                hover_bg: Color32::from_gray(41),
+                accent: ACCENT,
+                ..OverlaySkin::dark()
+            },
             font_family: FontFamily::Monospace,
         }
     }
@@ -195,8 +158,6 @@ impl ListingTheme {
             fg_dim: Color32::from_gray(110),
             hair: Color32::from_gray(222),
             accent: ACCENT,
-            close: Color32::from_rgb(190, 50, 50),
-            error: Color32::from_rgb(190, 50, 50),
             mark_palette: crate::types::MARK_PALETTE,
             selection: Color32::from_rgba_unmultiplied(88, 156, 240, 60),
             hover: Color32::from_black_alpha(7),
@@ -235,6 +196,15 @@ impl ListingTheme {
             tag_warning: Color32::from_rgb(190, 50, 50),
 
             dim_mix: 0.5,
+            overlay: OverlaySkin {
+                bg: Color32::from_gray(240),
+                border: Color32::from_gray(222),
+                fg_dim: Color32::from_gray(110),
+                field_bg: Color32::from_gray(250),
+                hover_bg: Color32::from_gray(232),
+                accent: ACCENT,
+                ..OverlaySkin::light()
+            },
             font_family: FontFamily::Monospace,
         }
     }

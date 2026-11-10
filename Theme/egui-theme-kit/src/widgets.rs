@@ -128,8 +128,7 @@ pub fn listing_theme(p: &ThemePalette) -> egui_listing::ListingTheme {
     t.fg_dim = p.ink_dim.to_color32();
     t.hair = p.hair.to_color32();
     t.accent = p.accent.to_color32();
-    t.close = p.danger.to_color32();
-    t.error = p.danger.to_color32();
+    t.overlay = overlay_skin(p);
     t.selection = p.selection_fill();
     t.hover = p.hover_overlay();
     t.sticky_bg = p.surface.to_color32();
@@ -969,8 +968,8 @@ mod tests {
             };
             assert_eq!(t.mnemonic, preset.mnemonic);
             assert_eq!(t.accent, p.accent.to_color32());
-            assert_eq!(t.close, p.danger.to_color32());
-            assert_eq!(t.error, p.danger.to_color32());
+            assert_eq!(t.overlay, overlay_skin(p));
+            assert_eq!(t.overlay.bg, p.surface.to_color32());
             assert_eq!(t.mark_palette, preset.mark_palette);
         });
     }

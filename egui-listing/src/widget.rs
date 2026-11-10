@@ -908,7 +908,6 @@ fn listing_impl(
     }
     if cfg.context_menu {
         crate::popups::context_menu(
-            ui,
             &base_resp,
             &g,
             source,
@@ -2600,7 +2599,7 @@ fn show_annotation_tooltip(
     // Полный оригинал раскладывается только по явному наведению; idle
     // preview ограничен. Никаких Source callback или новых interactions.
     let mut style = ui.style().as_ref().clone();
-    crate::theme::popup_style(&mut style, theme);
+    theme.overlay.apply(&mut style);
     let mut tooltip = egui::Tooltip::always_open(
         ui.ctx().clone(),
         ui.layer_id(),
@@ -2608,13 +2607,13 @@ fn show_annotation_tooltip(
         egui::PopupAnchor::Pointer,
     );
     // Frame создается до content; локальный Style нужен уже при открытии.
-    tooltip.popup = tooltip.popup.frame(egui::Frame::popup(&style)).style(style);
+    tooltip.popup = tooltip.popup.frame(theme.overlay.frame()).style(style);
     tooltip.show(|ui| {
         ui.set_max_width(460.0);
         ui.label(
             egui::RichText::new(label.as_str())
                 .monospace()
-                .color(theme.fg),
+                .color(theme.overlay.fg),
         );
     });
 }
@@ -2696,14 +2695,14 @@ fn show_tooltip(
     }
     let hint = &state.hint_buf;
     let mut style = ui.style().as_ref().clone();
-    crate::theme::popup_style(&mut style, theme);
+    theme.overlay.apply(&mut style);
     let mut tooltip = egui::Tooltip::always_open(
         ui.ctx().clone(),
         ui.layer_id(),
         id.with("hint"),
         egui::PopupAnchor::Pointer,
     );
-    tooltip.popup = tooltip.popup.frame(egui::Frame::popup(&style)).style(style);
+    tooltip.popup = tooltip.popup.frame(theme.overlay.frame()).style(style);
     tooltip.show(|ui| {
         ui.set_max_width(460.0);
         ui.spacing_mut().item_spacing.y = 3.0;
@@ -2714,7 +2713,7 @@ fn show_tooltip(
                         egui::RichText::new(&l.text)
                             .strong()
                             .monospace()
-                            .color(theme.fg),
+                            .color(theme.overlay.fg),
                     );
                 }
                 HintKind::Text => {
@@ -2724,7 +2723,7 @@ fn show_tooltip(
                     ui.weak(&l.text);
                 }
                 HintKind::Warning => {
-                    ui.colored_label(theme.tag_warning, &l.text);
+                    ui.colored_label(theme.overlay.warn, &l.text);
                 }
             }
         }

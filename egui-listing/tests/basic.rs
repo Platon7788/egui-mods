@@ -6287,3 +6287,84 @@ fn bookmark_slot_defaults_are_alt_goto_and_ctrl_alt_set() {
     rig.frame(&source, &mut state, vec![]);
     assert_eq!(state.cursor_line(), Some(11));
 }
+
+/// Панели и контекстное меню красятся скином `theme.overlay`: фон — `bg`,
+/// текст — `fg`; две панели стоят друг под другом (`CardStack`) у одного края.
+#[test]
+fn panels_and_context_menu_use_overlay_skin() {
+    let source = Fake::new(100, 0x1000);
+    let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+    rig.rig = TestRig::new(rig.size)
+        .sync_modifiers(ModifierSync::FromKeys)
+        .dt(0.1);
+    let bg = egui::Color32::from_rgb(31, 41, 55);
+    let fg = egui::Color32::from_rgb(2, 200, 150);
+    rig.theme.overlay.bg = bg;
+    rig.theme.overlay.fg = fg;
+    let mut state = ListingState::new();
+    rig.frame(&source, &mut state, vec![]);
+    state.bookmark_popup = true;
+    state.mark_list_popup = true;
+    let mut out = FrameOutput::default();
+    for _ in 0..4 {
+        out = rig
+            .frame_out(Id::unique("t"), &source, &mut state, vec![])
+            .1;
+    }
+    // Текст панелей — цвета скина: заголовок (strong) — акцент, пояснение —
+    // `fg_dim`; цвет секции запекается в галлею.
+    let color_of = |out: &FrameOutput, text: &str| {
+        out.find_text(text)
+            .map(|h| h.galley.job.sections[0].format.color)
+    };
+    let skin = rig.theme.overlay.clone();
+    assert_eq!(color_of(&out, "Закладки  (0)"), Some(skin.accent));
+    assert_eq!(color_of(&out, "Маркеры  (0)"), Some(skin.accent));
+    assert_eq!(
+        color_of(&out, "нет закладок — Ctrl+B на строке"),
+        Some(skin.fg_dim)
+    );
+    let mut cards: Vec<egui::Rect> = out
+        .rects_with_fill(bg)
+        .into_iter()
+        .map(|r| r.rect)
+        .filter(|r| r.width() > 300.0)
+        .collect();
+    cards.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    assert_eq!(cards.len(), 2, "две панели в overlay.bg: {cards:?}");
+    assert!((cards[0].right() - cards[1].right()).abs() < 1.0);
+    assert!(
+        cards[1].top() >= cards[0].bottom(),
+        "панели не пересекаются: {cards:?}"
+    );
+    assert!(
+        cards[1].top() - cards[0].bottom() < 30.0,
+        "вторая сразу под первой: {cards:?}"
+    );
+
+    // Контекстное меню — в том же скине.
+    state.close_overlays();
+    rig.frame(&source, &mut state, vec![]);
+    rig.frame(
+        &source,
+        &mut state,
+        ev::right_click(Pos2::new(400.0, 40.0), Modifiers::NONE),
+    );
+    for _ in 0..3 {
+        out = rig
+            .frame_out(Id::unique("t"), &source, &mut state, vec![])
+            .1;
+    }
+    assert!(out.texts().iter().any(|t| t.contains("Перейти к адресу")));
+    assert!(
+        out.rects_with_fill(bg)
+            .iter()
+            .any(|r| r.rect.width() > 100.0),
+        "меню в overlay.bg"
+    );
+    assert_eq!(
+        out.find_text("Перейти к адресу…  Ctrl+G").map(|h| h.color),
+        Some(fg),
+        "текст меню в overlay.fg"
+    );
+}

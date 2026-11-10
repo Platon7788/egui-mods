@@ -186,7 +186,7 @@ crate's default (`TableTheme::default()`, `TabTheme::default()`,
 `Visuals`). Only structural colors are overridden — semantic ones stay
 consistent with each other.
 
-The listing bridge maps popup close/error roles to `palette.danger`. Its six
+The listing bridge fills `ListingTheme::overlay` with the shared `overlay_skin` (feature `listing` enables `overlay`). Its six
 named mark colors stay categorical preset colors; consumers can customize
 `ListingTheme::mark_palette`. Existing marks retain their stored color.
 Tabs, Window and Modal Close roles also follow `palette.danger`; nested

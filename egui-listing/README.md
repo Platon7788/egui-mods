@@ -482,10 +482,13 @@ slots, including reused rows; it is not a count of source builds in the last fra
 
 ## Design decisions / non-goals (v1)
 
-Popup frames, controls and progress inherit the local `ListingTheme`, including
-`close`, `error` and the six-entry `mark_palette`, without changing global styles.
+Popup panels (goto, xrefs, bookmarks, marks, copy-as) are `egui_popup` cards; they, the context menu, the hover hints and
+the progress strip are painted with the shared `ListingTheme::overlay` skin
+(`egui_mods_core::overlay::OverlaySkin`: background, text, `close`, `danger`, `warn`, ...) plus
+the six-entry `mark_palette`, without changing global styles. Panels opened together stack under
+each other (`CardStack`). `egui_theme_kit::widgets::overlay_skin` builds the skin from a palette.
 Editing an existing mark's label preserves its original color across theme changes;
-an explicit swatch selection recolors it. Full theme literals need the new fields.
+an explicit swatch selection recolors it. Full theme literals need the `overlay` field.
 
 Mark pills and tags use a bounded single-line preview in the free code tail.
 Resizing refreshes the preview layout. Full originals remain available on hover,

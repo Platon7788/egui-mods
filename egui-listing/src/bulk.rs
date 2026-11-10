@@ -1205,12 +1205,12 @@ pub(crate) fn show_progress(
         .fixed_pos(g.body.left_top() + egui::vec2(8.0, 8.0))
         .constrain_to(g.body)
         .show(ui.ctx(), |ui| {
-            crate::theme::popup_style(ui.style_mut(), theme);
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
+            theme.overlay.apply(ui.style_mut());
+            theme.overlay.frame().show(ui, |ui| {
                 ui.set_max_width(280.0);
                 if active {
                     ui.colored_label(
-                        theme.fg,
+                        theme.overlay.fg,
                         format!("{name}: {} / {}", status.processed, status.total),
                     );
                     if ui.button("Отменить").clicked() {
@@ -1234,9 +1234,9 @@ pub(crate) fn show_progress(
                         status.outcome,
                         Some(BulkOutcome::Failed(_) | BulkOutcome::Partial(_))
                     ) {
-                        theme.error
+                        theme.overlay.danger
                     } else {
-                        theme.fg_dim
+                        theme.overlay.fg_dim
                     };
                     ui.colored_label(color, text);
                     if ui.button("Закрыть").clicked() {

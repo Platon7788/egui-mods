@@ -5,6 +5,7 @@ use egui_listing::{
     BulkFailure, BulkKind, BulkOutcome, BulkStage, BulkStatus, CopyFormat, KeyMap, LineBuilder,
     ListingConfig, ListingEvents, ListingSource, ListingState, ListingTheme, Mark, listing,
 };
+use egui_mods_core::overlay::OverlaySkin;
 use egui_test_rig::{FrameOutput, ModifierSync, Rig, ev};
 
 struct Source(usize);
@@ -100,9 +101,12 @@ fn popup_close_error_frame_and_context_menu_use_local_roles_without_global_style
     visuals.text_edit_bg_color = Some(Color32::from_rgb(230, 17, 150));
     rig.ctx().set_visuals(visuals.clone());
     let theme = ListingTheme {
-        close: Color32::from_rgb(12, 210, 230),
-        error: Color32::from_rgb(225, 35, 178),
-        sticky_bg: Color32::from_rgb(32, 37, 44),
+        overlay: OverlaySkin {
+            close: Color32::from_rgb(12, 210, 230),
+            danger: Color32::from_rgb(225, 35, 178),
+            bg: Color32::from_rgb(32, 37, 44),
+            ..OverlaySkin::dark()
+        },
         ..ListingTheme::dark()
     };
     let cfg = ListingConfig::default();
@@ -115,10 +119,10 @@ fn popup_close_error_frame_and_context_menu_use_local_roles_without_global_style
     for _ in 0..3 {
         output = frame(&rig, &source, &mut state, &cfg, &theme, vec![]).1;
     }
-    assert!(text_color(&output, "×", theme.close));
-    assert!(text_color(&output, "Invalid address", theme.error));
+    assert!(has_line_color(&output, theme.overlay.close));
+    assert!(text_color(&output, "Invalid address", theme.overlay.danger));
     assert!(text_color(&output, "Foreign UI", foreign));
-    assert!(!output.rects_with_fill(theme.sticky_bg).is_empty());
+    assert!(!output.rects_with_fill(theme.overlay.bg).is_empty());
     assert_eq!(rig.ctx().global_style().visuals, visuals);
     state.close_overlays();
     frame(&rig, &source, &mut state, &cfg, &theme, vec![]);
@@ -134,7 +138,7 @@ fn popup_close_error_frame_and_context_menu_use_local_roles_without_global_style
         output = frame(&rig, &source, &mut state, &cfg, &theme, vec![]).1;
     }
     assert!(output.has_text("Перейти к адресу…  Ctrl+G"));
-    assert!(!output.rects_with_fill(theme.sticky_bg).is_empty());
+    assert!(!output.rects_with_fill(theme.overlay.bg).is_empty());
     assert_eq!(rig.ctx().global_style().visuals, visuals);
 }
 
@@ -351,8 +355,8 @@ fn error_roles_cover_xref_and_bulk_status_and_do_not_invalidate_body_galleys() {
         .find_text("nop")
         .unwrap()
         .galley;
-    theme.close = Color32::from_rgb(23, 228, 111);
-    theme.error = Color32::from_rgb(238, 20, 164);
+    theme.overlay.close = Color32::from_rgb(23, 228, 111);
+    theme.overlay.danger = Color32::from_rgb(238, 20, 164);
     theme.mark_palette[0].1 = Color32::from_rgb(19, 210, 210);
     let after = frame(&rig, &source, &mut state, &cfg, &theme, vec![])
         .1
@@ -371,7 +375,7 @@ fn error_roles_cover_xref_and_bulk_status_and_do_not_invalidate_body_galleys() {
     assert!(
         output
             .find_text("Ошибка: xref failed")
-            .is_some_and(|hit| hit.color == theme.error)
+            .is_some_and(|hit| hit.color == theme.overlay.danger)
     );
     state.close_xrefs();
     state.bulk_status = Some(BulkStatus {
@@ -388,7 +392,7 @@ fn error_roles_cover_xref_and_bulk_status_and_do_not_invalidate_body_galleys() {
     assert!(text_color(
         &output,
         "Слишком большой результат копирования",
-        theme.error
+        theme.overlay.danger
     ));
 }
 
@@ -400,13 +404,15 @@ fn presets_and_pack_bridges_keep_categorical_palette_and_map_new_roles() {
         ListingTheme::ida(),
     ] {
         assert_eq!(theme.mark_palette, egui_listing::MARK_PALETTE);
-        assert_eq!(theme.close.a(), 255);
-        assert_eq!(theme.error.a(), 255);
+        assert_eq!(theme.overlay.close.a(), 255);
+        assert_eq!(theme.overlay.danger.a(), 255);
     }
     for pack in egui_theme_kit::packs() {
         let theme = egui_theme_kit::widgets::listing_theme(&pack.palette);
-        assert_eq!(theme.close, pack.palette.danger.to_color32());
-        assert_eq!(theme.error, pack.palette.danger.to_color32());
+        assert_eq!(
+            theme.overlay,
+            egui_theme_kit::widgets::overlay_skin(&pack.palette)
+        );
         assert_eq!(theme.mark_palette, egui_listing::MARK_PALETTE);
     }
 }
@@ -443,10 +449,12 @@ fn token_and_original_annotation_tooltips_use_local_theme_without_global_changes
     visuals.window_fill = Color32::from_rgb(230, 17, 150);
     rig.ctx().set_visuals(visuals.clone());
     let theme = ListingTheme {
-        fg: Color32::from_rgb(210, 220, 240),
-        fg_dim: Color32::from_rgb(130, 145, 165),
-        tag_warning: Color32::from_rgb(244, 170, 45),
-        sticky_bg: Color32::from_rgb(32, 37, 44),
+        overlay: OverlaySkin {
+            close: Color32::from_rgb(12, 210, 230),
+            danger: Color32::from_rgb(225, 35, 178),
+            bg: Color32::from_rgb(32, 37, 44),
+            ..OverlaySkin::dark()
+        },
         ..ListingTheme::dark()
     };
     let cfg = ListingConfig {
@@ -477,10 +485,10 @@ fn token_and_original_annotation_tooltips_use_local_theme_without_global_changes
     }
     let warning = format!("{} Hint warning", egui_icons::icons::ICON_WARNING.codepoint);
     for (text, color) in [
-        ("Hint title", theme.fg),
-        ("Hint text", theme.fg),
-        ("Hint dim", theme.fg_dim),
-        (warning.as_str(), theme.tag_warning),
+        ("Hint title", theme.overlay.fg),
+        ("Hint text", theme.overlay.fg),
+        ("Hint dim", theme.overlay.fg_dim),
+        (warning.as_str(), theme.overlay.warn),
         ("Foreign UI", foreign),
     ] {
         assert!(
@@ -489,7 +497,7 @@ fn token_and_original_annotation_tooltips_use_local_theme_without_global_changes
             output.text_hits()
         );
     }
-    assert!(!output.rects_with_fill(theme.sticky_bg).is_empty());
+    assert!(!output.rects_with_fill(theme.overlay.bg).is_empty());
     assert_eq!(source.0.get(), 1, "idle не пересобирает hint");
     assert_eq!(rig.ctx().global_style().visuals, visuals);
 
@@ -524,11 +532,19 @@ fn token_and_original_annotation_tooltips_use_local_theme_without_global_changes
         output = frame(&rig, &source, &mut state, &cfg, &theme, vec![]).1;
     }
     assert!(
-        text_color(&output, &original, theme.fg),
+        text_color(&output, &original, theme.overlay.fg),
         "показывается полный оригинал"
     );
-    assert!(!output.rects_with_fill(theme.sticky_bg).is_empty());
+    assert!(!output.rects_with_fill(theme.overlay.bg).is_empty());
     assert!(text_color(&output, "Foreign UI", foreign));
     assert_eq!(source.0.get(), 1, "annotation не запрашивает Source hint");
     assert_eq!(rig.ctx().global_style().visuals, visuals);
+}
+
+/// Крестик заголовка рисуется линиями (не глифом): ищем отрезок цвета `color`.
+fn has_line_color(output: &FrameOutput, color: Color32) -> bool {
+    output
+        .flat()
+        .into_iter()
+        .any(|s| matches!(s, egui::Shape::LineSegment { stroke, .. } if stroke.color == color))
 }

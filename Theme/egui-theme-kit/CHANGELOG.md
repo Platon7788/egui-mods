@@ -2,6 +2,8 @@
 
 ## Не выпущено
 
+- Мост `listing`: `ListingTheme::overlay = overlay_skin(p)`, поля `close`/`error` удалены вместе с полями листинга; фича `listing` включает `overlay`. Из теста `t03_palette_close` убран ряд `listing` (у листинга нет собственной роли Close, есть `overlay.close`).
+
 ### Мост `overlay` (скин оверлеев, 2026-11-10)
 
 - Фича `overlay` (входит в `widgets`, тянет `egui-mods-core`): `widgets::overlay_skin(p)` → `egui_mods_core::overlay::OverlaySkin`. Фон — `surface`, поля — `well`, рамка — `hair`, наведение — `widget_hover_fill` (нейтральный непрозрачный сдвиг), `accent` — `link`, выделение — `selection_fill`/`selection_ink`, скругление — `corner`. `fg`/`fg_dim`/`warn`/`danger` доведены `readable_on` ≥ 4.5:1 на `surface`, `well` и заливке наведения, `close` (от `danger`) ≥ 3:1. Тест `overlay_skin_reads_on_every_pack`.

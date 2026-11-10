@@ -9,7 +9,8 @@
 //!   остаются открытыми при переходах по элементам, закрываются только ×,
 //!   Esc или повторным хоткеем.
 //!
-//! Все — `egui::Area` в `Order::Foreground` у правого верхнего угла body.
+//! Все — `egui_popup::Card` в скине `ListingTheme::overlay` у правого
+//! верхнего угла body, контекстное меню — `egui_popup::context_menu`.
 
 use crate::config::{CopyFormat, ListingConfig};
 use crate::events::ListingEvents;
@@ -19,8 +20,10 @@ use crate::state::{ContextTarget, ListingState};
 use crate::theme::ListingTheme;
 use crate::types::{EditableRole, Xref};
 use crate::widget::Geometry;
-use egui::{Color32, CornerRadius, Id, Key, Order, Pos2, Response, RichText, Ui, Vec2};
+use egui::{Color32, CornerRadius, Id, Key, Pos2, Response, RichText, Ui, Vec2};
+use egui_mods_core::overlay::OverlayMetrics;
 use egui_mods_core::text::{elided_job, line_center_y};
+use egui_popup::{Card, CardStack};
 
 const POPUP_W: f32 = 360.0;
 const POPUP_MARGIN: f32 = 8.0;
@@ -101,20 +104,28 @@ fn parse_number(s: &str) -> Option<u64> {
 
 // ─── Общее ────────────────────────────────────────────────────────────
 
-fn popup_pos(g: &Geometry, y: f32) -> Pos2 {
-    Pos2::new(
-        (g.body.right() - POPUP_W - POPUP_MARGIN).max(g.body.left() + POPUP_MARGIN),
-        y,
-    )
+/// Размеры панелей листинга: ширина 360, отступ и зазор стопки 8.
+fn metrics() -> OverlayMetrics {
+    OverlayMetrics {
+        card_width: POPUP_W,
+        margin: POPUP_MARGIN,
+        gap: POPUP_MARGIN,
+        ..OverlayMetrics::default()
+    }
 }
 
-/// Y для следующей панели — под уже показанной (по её фактическому
-/// прямоугольнику из памяти egui).
-fn next_panel_y(ui: &Ui, area_id: Id, fallback: f32) -> f32 {
-    ui.memory(|m| m.area_rect(area_id))
-        .map_or(fallback + 28.0, |r| r.bottom() + POPUP_MARGIN)
+/// Стопка панелей сверху вниз: верх первой — у верха body.
+fn panel_stack(g: &Geometry) -> CardStack {
+    CardStack::new(g.body.top() + POPUP_MARGIN, metrics())
 }
 
+/// Y следующей панели — под уже показанной (по её фактическому
+/// прямоугольнику из памяти egui; первый кадр — оценка `fallback + 28`).
+fn next_panel_y(ui: &Ui, stack: &CardStack, area_id: Id, fallback: f32) -> f32 {
+    stack.next_y(ui.ctx(), area_id, fallback + 28.0)
+}
+
+/// Карточка в правом верхнем углу body на высоте `y` в скине `theme.overlay`.
 fn popup_area<R>(
     ui: &mut Ui,
     id: Id,
@@ -123,39 +134,16 @@ fn popup_area<R>(
     theme: &ListingTheme,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    egui::Area::new(id)
-        .order(Order::Foreground)
-        .fixed_pos(popup_pos(g, y))
-        .constrain_to(g.body)
-        .show(ui.ctx(), |ui| {
-            crate::theme::popup_style(ui.style_mut(), theme);
-            egui::Frame::popup(ui.style())
-                .show(ui, |ui| {
-                    ui.set_width(POPUP_W - 16.0);
-                    content(ui)
-                })
-                .inner
-        })
+    Card::new(id, &theme.overlay)
+        .metrics(metrics())
+        .region(g.body)
+        .top_right_at(y)
+        .show(ui.ctx(), content)
         .inner
 }
 
 fn header(ui: &mut Ui, theme: &ListingTheme, title: &str) -> bool {
-    let mut close = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(title).strong());
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let r = ui.add(
-                egui::Button::new(RichText::new("×").color(theme.close).size(15.0))
-                    .frame(false)
-                    .min_size(Vec2::splat(18.0)),
-            );
-            if r.clicked() {
-                close = true;
-            }
-        });
-    });
-    ui.separator();
-    close
+    egui_popup::header(ui, &theme.overlay, title, "Закрыть", "")
 }
 
 /// Однострочное превью: управляющие символы не меняют высоту строки.
@@ -190,15 +178,19 @@ fn list_row(
     row_h: f32,
     width: f32,
 ) -> Response {
-    let color = if current { theme.accent } else { theme.fg };
+    let color = if current {
+        theme.overlay.accent
+    } else {
+        theme.overlay.fg
+    };
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(width.max(0.0), row_h), egui::Sense::click());
     if current {
         ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, theme.selection);
+            .rect_filled(rect, CornerRadius::ZERO, theme.overlay.selection_bg);
     } else if response.hovered() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, theme.hover);
+            .rect_filled(rect, CornerRadius::ZERO, theme.overlay.hover_bg);
     }
     paint_list_text(ui, rect, text, color);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
@@ -228,9 +220,9 @@ fn list_delete(ui: &mut Ui, theme: &ListingTheme, row_h: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(18.0, row_h), egui::Sense::click());
     let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
     if response.hovered() {
-        painter.rect_filled(rect, CornerRadius::ZERO, theme.hover);
+        painter.rect_filled(rect, CornerRadius::ZERO, theme.overlay.hover_bg);
     }
-    egui_mods_core::paint::cross(&painter, rect.center(), 3.0, (1.0, theme.close));
+    egui_mods_core::paint::cross(&painter, rect.center(), 3.0, (1.0, theme.overlay.close));
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Удалить закладку")
     });
@@ -250,14 +242,15 @@ pub(crate) fn show_popups(
 ) {
     let esc = ui.input(|i| i.key_pressed(Key::Escape));
     // Панели — стопкой сверху вниз, каждая под предыдущей.
-    let mut y = g.body.top() + POPUP_MARGIN;
+    let stack = panel_stack(g);
+    let mut y = stack.y();
     if state.xrefs_popup().is_some() {
         show_xrefs(ui, id, g, source, theme, state, events, y);
-        y = next_panel_y(ui, id.with("xrefs"), y);
+        y = next_panel_y(ui, &stack, id.with("xrefs"), y);
     }
     if state.bookmark_popup {
         show_bookmarks(ui, id, g, theme, state, y);
-        y = next_panel_y(ui, id.with("bookmarks"), y);
+        y = next_panel_y(ui, &stack, id.with("bookmarks"), y);
     }
     if state.mark_list_popup {
         show_marks_list(ui, id, g, theme, state, y);
@@ -326,7 +319,7 @@ fn show_goto(
                 submit = Some(gp.buffer.clone());
             }
             if let Some(err) = &gp.error {
-                ui.colored_label(theme.error, err);
+                ui.colored_label(theme.overlay.danger, err);
             } else {
                 ui.weak("Enter — перейти, Esc — закрыть");
             }
@@ -405,7 +398,7 @@ fn show_xrefs(
                         Vec2::new(ui.available_width(), row_h),
                         egui::Sense::hover(),
                     );
-                    paint_list_text(ui, rect, &format!("Ошибка: {error}"), theme.error);
+                    paint_list_text(ui, rect, &format!("Ошибка: {error}"), theme.overlay.danger);
                     response.on_hover_text(error);
                 }
                 crate::xref_status::XrefStatus::Stale => {
@@ -427,7 +420,7 @@ fn show_xrefs(
                                 egui_icons::icons::ICON_ARROW_FORWARD.codepoint,
                                 p.to.len()
                             ),
-                            theme.fg_dim,
+                            theme.overlay.fg_dim,
                             row_h,
                         );
                     } else if index == from_header {
@@ -438,7 +431,7 @@ fn show_xrefs(
                                 egui_icons::icons::ICON_ARROW_BACK.codepoint,
                                 p.from.len()
                             ),
-                            theme.fg_dim,
+                            theme.overlay.fg_dim,
                             row_h,
                         );
                     } else {
@@ -460,7 +453,7 @@ fn show_xrefs(
                                 } else {
                                     "   результат пока недоступен"
                                 },
-                                theme.fg_dim,
+                                theme.overlay.fg_dim,
                                 row_h,
                             );
                         } else {
@@ -686,7 +679,7 @@ fn show_mark_popup(
                     ui.painter().rect_stroke(
                         rect,
                         CornerRadius::same(5),
-                        egui::Stroke::new(2.0, theme.fg),
+                        egui::Stroke::new(2.0, theme.overlay.fg),
                         egui::StrokeKind::Inside,
                     );
                     response.on_hover_text("Сохраненный цвет: сохранится при изменении подписи");
@@ -707,7 +700,7 @@ fn show_mark_popup(
                         ui.painter().rect_stroke(
                             rect,
                             CornerRadius::same(5),
-                            egui::Stroke::new(2.0, theme.fg),
+                            egui::Stroke::new(2.0, theme.overlay.fg),
                             egui::StrokeKind::Inside,
                         );
                     }
@@ -754,7 +747,7 @@ fn show_mark_popup(
                 // Снятие разрешено и для публично созданного popup; отсутствие
                 // маркеров — безопасный no-op, полного обхода адресов здесь нет.
                 if ui
-                    .button(RichText::new("Снять").color(theme.close))
+                    .button(RichText::new("Снять").color(theme.overlay.close))
                     .clicked()
                 {
                     remove = true;
@@ -829,7 +822,6 @@ fn show_copy_as(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn context_menu(
-    ui: &mut Ui,
     base: &Response,
     g: &Geometry,
     source: &dyn ListingSource,
@@ -844,96 +836,86 @@ pub(crate) fn context_menu(
         return;
     };
     let info = context_info(state, target);
-    let mut style = ui.style().as_ref().clone();
-    egui::containers::menu::menu_style(&mut style);
-    crate::theme::popup_style(&mut style, theme);
-    egui::Popup::context_menu(base)
-        .frame(egui::Frame::popup(&style))
-        .style(style)
-        .show(|ui| {
-            ui.set_min_width(240.0);
-            match target {
-                ContextTarget::Token { line, token } => {
-                    let info = state.cache.get(line).and_then(|(l, c, _, _)| {
-                        c.token(l, token).map(|t| (t.text.clone(), t.link))
-                    });
-                    if let Some((text, link)) = info {
-                        let preview = crate::annotations::preview(&text);
-                        if let Some(lk) = link {
-                            let label = match lk {
-                                crate::types::LinkTarget::XrefList(_) => "Показать xrefs",
-                                _ => "Перейти",
-                            };
-                            if token_action_button(
-                                ui,
-                                &format!("{label}  "),
-                                &preview,
-                                g.body.width(),
-                            )
+    egui_popup::context_menu(base, &theme.overlay, |ui| {
+        ui.set_min_width(240.0);
+        match target {
+            ContextTarget::Token { line, token } => {
+                let info = state
+                    .cache
+                    .get(line)
+                    .and_then(|(l, c, _, _)| c.token(l, token).map(|t| (t.text.clone(), t.link)));
+                if let Some((text, link)) = info {
+                    let preview = crate::annotations::preview(&text);
+                    if let Some(lk) = link {
+                        let label = match lk {
+                            crate::types::LinkTarget::XrefList(_) => "Показать xrefs",
+                            _ => "Перейти",
+                        };
+                        if token_action_button(ui, &format!("{label}  "), &preview, g.body.width())
                             .clicked()
-                            {
-                                follow(
-                                    lk,
-                                    &text,
-                                    source,
-                                    cfg.selection,
-                                    state,
-                                    events,
-                                    g.rows_fitting,
-                                    n,
-                                );
-                                ui.close();
-                            }
+                        {
+                            follow(
+                                lk,
+                                &text,
+                                source,
+                                cfg.selection,
+                                state,
+                                events,
+                                g.rows_fitting,
+                                n,
+                            );
+                            ui.close();
                         }
-                        if events.edit_interrupted.is_none()
-                            && crate::edit::can_begin_edit(
+                    }
+                    if events.edit_interrupted.is_none()
+                        && crate::edit::can_begin_edit(
+                            source,
+                            cfg,
+                            state,
+                            line,
+                            EditableRole::Label,
+                            Some(token),
+                        )
+                    {
+                        if ui.button("Переименовать…  N").clicked() {
+                            crate::edit::begin_edit(
                                 source,
                                 cfg,
                                 state,
                                 line,
                                 EditableRole::Label,
                                 Some(token),
-                            )
-                        {
-                            if ui.button("Переименовать…  N").clicked() {
-                                crate::edit::begin_edit(
-                                    source,
-                                    cfg,
-                                    state,
-                                    line,
-                                    EditableRole::Label,
-                                    Some(token),
-                                );
-                                ui.close();
-                            }
-                        }
-                        if cfg.copy_to_clipboard
-                            && token_action_button(ui, "Копировать ", &preview, g.body.width())
-                                .clicked()
-                        {
-                            crate::bulk::start_literal_copy(ui, source, cfg, state, events, &text);
+                            );
                             ui.close();
                         }
-                        ui.separator();
                     }
-                    line_items(ui, line, source, cfg, state, events);
+                    if cfg.copy_to_clipboard
+                        && token_action_button(ui, "Копировать ", &preview, g.body.width())
+                            .clicked()
+                    {
+                        crate::bulk::start_literal_copy(ui, source, cfg, state, events, &text);
+                        ui.close();
+                    }
+                    ui.separator();
                 }
-                ContextTarget::Line(line) => {
-                    line_items(ui, line, source, cfg, state, events);
-                }
-                ContextTarget::Empty => {
-                    common_items(ui, state);
-                }
+                line_items(ui, line, source, cfg, state, events);
             }
-            // Пункты хоста — после встроенных; разделитель рисуется только
-            // если замыкание что-то нарисовало.
-            if let Some(extra) = extra.as_mut()
-                && let Some(action) = extra_section(ui, extra, &info)
-            {
-                events.context_action = Some((action, info.clone()));
-                ui.close();
+            ContextTarget::Line(line) => {
+                line_items(ui, line, source, cfg, state, events);
             }
-        });
+            ContextTarget::Empty => {
+                common_items(ui, state);
+            }
+        }
+        // Пункты хоста — после встроенных; разделитель рисуется только
+        // если замыкание что-то нарисовало.
+        if let Some(extra) = extra.as_mut()
+            && let Some(action) = extra_section(ui, extra, &info)
+        {
+            events.context_action = Some((action, info.clone()));
+            ui.close();
+        }
+    });
 }
 
 /// Секция хоста в контекстном меню: замыкание рисует в дочернем `Ui` сразу

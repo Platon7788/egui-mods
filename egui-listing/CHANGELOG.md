@@ -2,6 +2,9 @@
 
 ## Не выпущено
 
+- **Ломающее:** панели goto/xrefs/закладок/маркеров/«копировать как» переведены на `egui_popup::Card` + `header`, контекстное меню — на `egui_popup::context_menu`; своих `popup_pos`/`next_panel_y`/`popup_area`/`header` и `theme::popup_style` больше нет. В `ListingTheme` удалены `close` и `error` (нужны были только оверлеям), добавлено `overlay: egui_mods_core::overlay::OverlaySkin` (`dark()`/`light()` подогнаны под прежние цвета листинга: фон 34/240, рамка `hair`; `ida` — как `light`). Миграция: `theme.close` → `theme.overlay.close`, `theme.error` → `theme.overlay.danger`. `sticky_bg`, `char_selection`, `tag_warning`, `hair` остались — их красит и сама таблица. Мост `egui-theme-kit` собирает скин через `overlay_skin` (фича `listing` включает `overlay`), ошибки/крестик берутся из скина (`close` — `readable_on` от `danger`, а не сам `danger`).
+- Вид оверлеев: ширина карточки 360 pt вместе с рамкой (как раньше), внутренний отступ 8 pt (был 6), зазор стопки 8 pt; крестик «×» нарисован линиями цвета `overlay.close` с подложкой при наведении и кольцом фокуса, подпись для скринридера «Закрыть» (раньше у крестика подписи не было); рамка — `overlay.border` и тень скина; кнопки внутри — по правилу скина (наведение — подложка и акцентный текст); заголовок панели — акцентным цветом (strong-текст скина); строки списков и крестик удаления закладки — в `overlay.fg`/`overlay.hover_bg`/`overlay.selection_bg`/`overlay.close`; ошибки — `overlay.danger`; подсказки-тултипы и плашка прогресса — в том же скине, предупреждение подсказки — `overlay.warn` (было `tag_warning`). Верх второй панели стопки — под фактическим прямоугольником первой, оценка первого кадра прежняя (+28).
+
 ### egui 0.37 (2026-10-17)
 
 - Демо: eframe на wgpu (DX12, `wgpu_no_default_features` + wgpu `dx12`/`wgsl`, как у egui-host) вместо glow — OpenGL из графа примеров убран.
