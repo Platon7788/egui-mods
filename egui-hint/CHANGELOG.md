@@ -2,6 +2,11 @@
 
 ## Не выпущено
 
+### Подсказка по фокусу (2026-11-11)
+
+- **Новое:** `HintOptions::on_focus(bool)` (по умолчанию `false`) — подсказка виджета, пока он в клавиатурном фокусе (фокус получен не нажатием указателя): после `tooltip_delay` стиля, под виджетом (`BOTTOM_START`, запасное — над ним), в той же области, что подсказка по наведению, — наведение и фокус не дают двух подсказок. Гаснет от нажатия указателя, ввода текста и любой клавиши, кроме `Tab`/стрелок, не показывается при открытом попапе egui; возвращается только после нового получения фокуса. Одна отложенная перерисовка на конец задержки, после показа простой без перерисовок. На `HintAt` не влияет. Тесты `tab_focus_shows_hint_after_delay_then_idles`, `focus_hint_is_off_by_default`, `mouse_click_focus_shows_no_hint`, `typing_dismisses_focus_hint_until_next_focus`, `hover_and_focus_give_one_hint`.
+- **Исправлено (ревью этапа 12):** состояние подсказки по фокусу ведётся и пока открыта подсказка по наведению — раньше Tab-фокус, полученный под указателем, не взводился, а ввод под указателем её не гасил (после ухода указателя она возвращалась). Тест `typing_while_hovered_dismisses_focus_hint`.
+
 ### Ревью API (2026-11-11) — ломающие изменения
 
 - **Ломающее:** `HintExt` цепочечный, как `on_hover_ui`: `hint(self, &skin, &Hint) -> Response`, `hint_opts`, `hint_text(self, &skin, impl Into<String>)` (строка собирается только при показе), `hint_ui`, `hint_ui_opts`; прежний результат `Option<InnerResponse<R>>` — у низкоуровневых `show_hint`/`show_hint_ui`. `hint_with`/`hint_with_opts` удалены. `ui.button("Save").hint(..).clicked()` компилируется. Тест `hint_ext_chains_and_keeps_the_response`, `hint_text_shows_text_in_skin_color`.

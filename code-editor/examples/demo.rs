@@ -1,4 +1,11 @@
 //! Демо редактора: темы workspace, языки, маркеры, поиск/замена и read-only.
+//!
+//! Сцена `CODE_EDITOR_SCENE=c-readonly` — просмотрщик C-псевдокода
+//! дизассемблера (`ViewMode::Virtual`, символы, слои, клавиши хоста), см.
+//! `c_view`. `CODE_EDITOR_THEME=<id пака>` выбирает тему (например
+//! `day-rider`), `CODE_EDITOR_SHOT=<файл.png>` снимает кадр и закрывает окно.
+
+mod c_view;
 
 use code_editor::{CodeEditor, Language, LineMarker, MarkerKind, UppercaseMode};
 
@@ -7,6 +14,12 @@ struct Demo {
     theme: egui_theme_kit::ActiveTheme,
     shot: Option<String>,
     frames: usize,
+    /// Сцена `c-readonly` (вместо обычного редактора), если выбрана.
+    c: Option<c_view::CView>,
+    /// Момент, с которого указатель сценария снимка стоит над словом.
+    shot_ready: Option<std::time::Instant>,
+    /// Снимок уже запрошен (сценарий продолжает работать до закрытия окна).
+    shot_requested: bool,
 }
 
 impl Demo {
@@ -21,6 +34,10 @@ impl Demo {
         }]);
         editor.config.breakpoint_clicks = true;
         let mut theme = egui_theme_kit::ActiveTheme::restore(ctx, None);
+        if let Ok(id) = std::env::var("CODE_EDITOR_THEME") {
+            theme.switch_to_id(ctx, &id);
+        }
+        let mut c = None;
         match std::env::var("CODE_EDITOR_SCENE").as_deref() {
             Ok("hex") => {
                 editor.config.language = Language::Hex;
@@ -49,6 +66,9 @@ impl Demo {
                 editor.search.query = "let".into();
                 editor.search.replacement = "const".into();
             }
+            Ok("c-readonly") => {
+                c = Some(c_view::CView::new());
+            }
             Ok("readonly") => {
                 editor.config.read_only = true;
             }
@@ -70,12 +90,76 @@ impl Demo {
             theme,
             shot: std::env::var("CODE_EDITOR_SHOT").ok(),
             frames: 0,
+            c,
+            shot_ready: None,
+            shot_requested: false,
         }
     }
 }
 
+impl Demo {
+    /// Сцена `c-readonly`: просмотрщик, подсказка по клавишам и строка статуса.
+    fn show_c(&mut self, ui: &mut egui::Ui) {
+        let Some(view) = self.c.as_mut() else { return };
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("C pseudocode viewer");
+                self.theme.picker(ui);
+                ui.weak("N next address - X xrefs - ; note - Esc clear - right click menu - Ctrl+F find");
+            });
+            view.editor.config.height = (ui.available_height() - 30.0).max(50.0);
+            let theme = self.theme.widgets().code_editor.clone();
+            view.show(ui, &theme);
+            ui.label(format!("Last event: {}", view.status()));
+        });
+    }
+
+    /// Снимок кадра (`CODE_EDITOR_SHOT`): не раньше 10-го кадра, а в сцене
+    /// `c-readonly` — через секунду после установки указателя над словом
+    /// (подсказке нужна задержка).
+    fn shot_step(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.shot.clone().filter(|_| !self.shot_requested) else {
+            return;
+        };
+        self.frames += 1;
+        let ready = self.c.is_none()
+            || self
+                .shot_ready
+                .is_some_and(|t| t.elapsed().as_secs_f32() >= 1.0);
+        if self.frames >= 10 && ready {
+            self.shot_requested = true;
+            let done = ctx.clone();
+            ctx.request_screenshot(move |image| {
+                match save_png(&path, &image) {
+                    Ok(()) => eprintln!("Screenshot saved: {path}"),
+                    Err(error) => eprintln!("Screenshot failed: {error}"),
+                }
+                done.send_viewport_cmd(egui::ViewportCommand::Close);
+                done.request_repaint();
+            });
+        } else if self.frames > 600 {
+            eprintln!("Screenshot timeout");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        ctx.request_repaint();
+    }
+}
+
 impl eframe::App for Demo {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.shot.is_some()
+            && let Some(view) = self.c.as_mut()
+        {
+            view.shot_script(self.frames, raw_input, &mut self.shot_ready);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.c.is_some() {
+            self.show_c(ui);
+            self.shot_step(ui.ctx());
+            return;
+        }
         self.editor.theme = self.theme.widgets().code_editor.clone();
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("Code editor");
@@ -158,25 +242,7 @@ impl eframe::App for Demo {
                 self.editor.highlight_builds()
             ));
         });
-        if let Some(path) = &self.shot {
-            let ctx = ui.ctx();
-            self.frames += 1;
-            if self.frames == 10 {
-                let (path, done) = (path.clone(), ctx.clone());
-                ctx.request_screenshot(move |image| {
-                    match save_png(&path, &image) {
-                        Ok(()) => eprintln!("Screenshot saved: {path}"),
-                        Err(error) => eprintln!("Screenshot failed: {error}"),
-                    }
-                    done.send_viewport_cmd(egui::ViewportCommand::Close);
-                    done.request_repaint();
-                });
-            } else if self.frames > 180 {
-                eprintln!("Screenshot timeout");
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-            ctx.request_repaint();
-        }
+        self.shot_step(ui.ctx());
     }
 }
 
@@ -197,7 +263,13 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "egui code editor",
         eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default().with_inner_size([1050.0, 700.0]),
+            viewport: egui::ViewportBuilder::default().with_inner_size(
+                if std::env::var("CODE_EDITOR_SCENE").as_deref() == Ok("c-readonly") {
+                    [1050.0, 560.0]
+                } else {
+                    [1050.0, 700.0]
+                },
+            ),
             ..Default::default()
         },
         Box::new(|cc| Ok(Box::new(Demo::new(&cc.egui_ctx)))),

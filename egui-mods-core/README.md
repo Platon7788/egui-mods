@@ -288,6 +288,13 @@ is read through `sanitized()`; `card_width` and `hint_max_width` are **outer** w
 included), `content_width(outer)` / `outer_width(content)` convert between the outer width and
 the content width inside `frame_with`. `OverlaySkin` is `Copy`.
 
+Fallback for code that has no widget theme (a host, an external overlay):
+`OverlaySkin::install(&ctx, skin)` keeps one skin per `Context` in its temporary memory (never
+persisted), `installed(&ctx)` reads it, `current(&ctx)` returns it or `from_style(&ctx.global_style())`,
+`uninstall(&ctx)` removes it. Widgets of this repository never read it implicitly - their only
+source is the `overlay` field of their theme. Do not call these inside `ctx.input(..)` /
+`ctx.memory(..)` closures (the context lock is not re-entrant).
+
 ### `paint` — tiny painters
 
 `cross(painter, center, half, stroke)` — the "close" cross as two diagonals

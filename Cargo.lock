@@ -636,7 +636,9 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-hint",
  "egui-mods-core",
+ "egui-popup",
  "egui-test-rig",
  "egui-theme-kit",
  "png",

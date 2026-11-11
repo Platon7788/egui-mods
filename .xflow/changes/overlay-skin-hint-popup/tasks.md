@@ -1,0 +1,12 @@
+- [x] 1 core: `overlay` (`OverlaySkin`, `OverlayMetrics`, `from_style`, `apply`, `frame`) + тесты
+- [x] 2 kit: мост `overlay_skin(&ThemePalette)` + тест контраста по всем пакам и режимам
+- [x] 3 `egui-popup`: `Popup`, `Card`, `CardStack`, `header`; README/CHANGELOG; тесты, простой без перерисовок
+- [x] 4 hex и listing на `OverlaySkin`/`egui-popup`; удалить дубли (`popup_area`, `popup_style`, `CLOSE_RED`); мосты kit
+- [x] 5 `egui-hint`: `Response::hint`, `HintLine`, кэш по ключу, подавление при drag; README/CHANGELOG; тесты
+- [x] 6 hex `show_tooltip` на `egui-hint`; меню вкладок docking в скине через `OverlaySkin::apply_menu` (не `egui_popup::context_menu`: вкладка выбирается по `context_menu_requested`). Превью `egui-tabs` на hint НЕ переводится: живой масштабированный слой, свои режимы перерисовки (решение по ревью).
+- [x] 7 демо, README/CHANGELOG/MIGRATION, `AGENTS.md` (Layout)
+- [x] 8 финальные гейты `bash scripts/check.sh`, ревью Opus, ff-слияние в master
+- [x] 9 аудит: `Popup::show` не гасит подсказки фона; нажатие в интерактивной подсказке; длинный заголовок `header`; подсказки `egui-listing` на `HintAt`; тесты ComboBox в `Card`, DPI 1,5, будильник задержки; демо (кнопка в интерактивной подсказке, длинный заголовок, живые флажок/ползунок)
+- [x] 10 подсказка `egui-graph` на `egui-hint`: поле `GraphTheme::overlay`, мост kit (ревью API, п. 12)
+- [x] 11 ревью API (design.md «Решения ревью API»): якорь — точка открытия; `CloseReason` и Esc «один слой»; `MenuConfig` вложенных меню; `Card::show_in`; `HintWhen`, `max_text_width`; цепочечный `HintExt`; `HoverDelay`; `Id` ролей; трансформация слоя; одна модель `Hint`; `SkinPopupExt`/`menu_at`/`menu_below`; регрессионные тесты
+- [x] 12 гейт `bash scripts/check.sh` целиком (не запускался: общий диск; прогнаны целевые test/clippy/doc/fmt)

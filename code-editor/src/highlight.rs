@@ -12,7 +12,7 @@
 //! живут в дочерних `Galley` строк, а `Galley::concat` читает из job лишь
 //! текст и параметры переноса. Секции строк в него не копируются.
 
-use crate::{Language, LineState, SyntaxColors, lang::tokenize_line};
+use crate::{Language, LineState, SemanticSpan, SyntaxColors, lang::tokenize_line};
 use egui::{
     Color32, FontId, Galley, TextFormat, Ui,
     text::{LayoutJob, LayoutSection},
@@ -26,6 +26,8 @@ struct Line {
     input: LineState,
     output: LineState,
     invalid: usize,
+    /// Хэш перекрашивающих диапазонов хоста в строке (0 — их нет).
+    span_hash: u64,
     /// Задание, ещё не отправленное в раскладку (свежеразобранная строка).
     pending: Option<LayoutJob>,
     /// Раскладка; её `job` — единственная копия текста строки.
@@ -46,13 +48,30 @@ pub(crate) struct HighlightCache {
     probe: Option<Arc<Galley>>,
     width: f32,
     ppp: f32,
+    /// Ревизия слоя диапазонов хоста, по которой раскрашены строки.
+    spans_rev: u64,
     pub invalid_tokens: usize,
     pub builds: u64,
 }
 
 impl HighlightCache {
+    /// Входное состояние лексера строки `line` по последней раскладке.
+    pub fn line_input(&self, line: usize) -> Option<LineState> {
+        self.lines.get(line).map(|l| l.input)
+    }
+
     pub fn invalidate(&mut self) {
         self.language = None;
+    }
+
+    /// Освободить раскладку и копию текста (переход в путь `Virtual`);
+    /// счётчик сборок сохраняется. Следующий кадр TextEdit разберёт документ
+    /// заново.
+    pub fn release(&mut self) {
+        *self = Self {
+            builds: self.builds,
+            ..Self::default()
+        };
     }
 
     pub fn layout(
@@ -63,6 +82,8 @@ impl HighlightCache {
         colors: &SyntaxColors,
         font: &FontId,
         width: f32,
+        spans: &[SemanticSpan],
+        spans_rev: u64,
     ) -> Arc<Galley> {
         let fonts_changed = self.fonts_changed(ui, font);
         let appearance_changed = self.language.as_ref() != Some(language)
@@ -78,15 +99,22 @@ impl HighlightCache {
             // следующий кадр разберёт документ заново.
             self.language = None;
             if appearance_changed {
-                self.rebuild(text, language, colors, font);
+                self.rebuild(text, language, colors, font, spans);
             } else {
-                self.update(text, language, colors, font);
+                self.update(text, language, colors, font, spans);
             }
             self.invalid_tokens = self.lines.iter().map(|line| line.invalid).sum();
             self.language = Some(language.clone());
             self.colors = Some(colors.clone());
             self.font = Some(font.clone());
             self.builds = self.builds.wrapping_add(1);
+        }
+        // Слой хоста сменился: перекрашиваются только строки, у которых
+        // изменился хэш их диапазонов (лексер заново не нужен — состояние
+        // строки от диапазонов не зависит).
+        if self.spans_rev != spans_rev {
+            self.resync_spans(text, language, colors, font, spans);
+            self.spans_rev = spans_rev;
         }
         let ppp = ui.pixels_per_point();
         let relayout =
@@ -136,21 +164,38 @@ impl HighlightCache {
     }
 
     /// Разобрать документ целиком (первый раз, смена языка, цветов, шрифта).
-    fn rebuild(&mut self, text: &str, language: &Language, colors: &SyntaxColors, font: &FontId) {
+    fn rebuild(
+        &mut self,
+        text: &str,
+        language: &Language,
+        colors: &SyntaxColors,
+        font: &FontId,
+        spans: &[SemanticSpan],
+    ) {
         self.lines.clear();
         let mut state = LineState::Code;
+        let mut start = 0;
         // split сохраняет последнюю пустую строку и не включает '\n'
         // в child galley. Galley::concat восстанавливает разделители.
         for line in text.split('\n') {
-            let entry = prepare_line(line, state, language, colors, font);
+            let line_spans = LineSpans::new(spans, start, line.len());
+            let entry = prepare_line(line, state, language, colors, font, line_spans);
             state = entry.output;
+            start += line.len() + 1;
             self.lines.push(entry);
         }
         self.index_starts();
     }
 
     /// Применить изменение текста при неизменных языке, цветах и шрифте.
-    fn update(&mut self, text: &str, language: &Language, colors: &SyntaxColors, font: &FontId) {
+    fn update(
+        &mut self,
+        text: &str,
+        language: &Language,
+        colors: &SyntaxColors,
+        font: &FontId,
+        spans: &[SemanticSpan],
+    ) {
         let old = self.job.clone();
         let (old, new) = (old.text.as_bytes(), text.as_bytes());
         let prefix = common_prefix(old, new);
@@ -186,11 +231,14 @@ impl HighlightCache {
             0 => LineState::Code,
             _ => self.lines[first - 1].output,
         };
+        let mut at = window_start;
         let entries: Vec<Line> = fresh
             .iter()
             .map(|line| {
-                let entry = prepare_line(line, state, language, colors, font);
+                let line_spans = LineSpans::new(spans, at, line.len());
+                let entry = prepare_line(line, state, language, colors, font, line_spans);
                 state = entry.output;
+                at += line.len() + 1;
                 entry
             })
             .collect();
@@ -204,13 +252,54 @@ impl HighlightCache {
             if line.input == state {
                 break;
             }
-            let entry = prepare_line(&text[start..][..line.len], state, language, colors, font);
+            let line_spans = LineSpans::new(spans, start, line.len);
+            let entry = prepare_line(
+                &text[start..][..line.len],
+                state,
+                language,
+                colors,
+                font,
+                line_spans,
+            );
             state = entry.output;
             start += entry.len + 1;
             self.lines[index] = entry;
             index += 1;
         }
         self.index_starts();
+    }
+
+    /// Перекрасить строки, у которых изменился хэш диапазонов хоста.
+    fn resync_spans(
+        &mut self,
+        text: &str,
+        language: &Language,
+        colors: &SyntaxColors,
+        font: &FontId,
+        spans: &[SemanticSpan],
+    ) {
+        let mut changed = false;
+        for (line, &start) in self.lines.iter_mut().zip(&self.starts) {
+            let line_spans = LineSpans::new(spans, start, line.len);
+            let hash = line_spans.recolor_hash();
+            if hash == line.span_hash {
+                continue;
+            }
+            let (job, _, _) = line_job(
+                &text[start..][..line.len],
+                line.input,
+                language,
+                colors,
+                font,
+                line_spans,
+            );
+            line.pending = Some(job);
+            line.span_hash = hash;
+            changed = true;
+        }
+        if changed {
+            self.galley = None;
+        }
     }
 
     fn index_starts(&mut self) {
@@ -242,7 +331,7 @@ impl HighlightCache {
 }
 
 /// Общий префикс в байтах; сравнение кусками использует memcmp.
-fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+pub(crate) fn common_prefix(a: &[u8], b: &[u8]) -> usize {
     const CHUNK: usize = 1024;
     let limit = a.len().min(b.len());
     let mut i = 0;
@@ -296,7 +385,107 @@ fn prepare_line(
     language: &Language,
     colors: &SyntaxColors,
     font: &FontId,
+    spans: LineSpans<'_>,
 ) -> Line {
+    let (job, output, invalid) = line_job(line, state, language, colors, font, spans);
+    Line {
+        len: line.len(),
+        input: state,
+        output,
+        invalid,
+        span_hash: spans.recolor_hash(),
+        pending: Some(job),
+        galley: None,
+    }
+}
+
+/// Диапазоны хоста, пересекающие одну строку: срез отсортированного слоя
+/// (непересекающиеся, по возрастанию) и байт документа, с которого строка
+/// начинается. Рисуются только диапазоны с `kind` — перекраска поверх
+/// лексера.
+#[derive(Clone, Copy)]
+pub(crate) struct LineSpans<'a> {
+    spans: &'a [SemanticSpan],
+    start: usize,
+    len: usize,
+}
+
+impl<'a> LineSpans<'a> {
+    /// Строка `start..start + len` документа; `all` — весь слой.
+    pub fn new(all: &'a [SemanticSpan], start: usize, len: usize) -> Self {
+        if all.is_empty() {
+            return Self {
+                spans: all,
+                start,
+                len,
+            };
+        }
+        let first = all.partition_point(|s| s.range.end <= start);
+        let last = all.partition_point(|s| s.range.start < start + len);
+        Self {
+            spans: &all[first..last.max(first)],
+            start,
+            len,
+        }
+    }
+
+    /// Перекрашивающие диапазоны в координатах строки, по возрастанию.
+    fn recolors(&self) -> impl Iterator<Item = (std::ops::Range<usize>, crate::TokenKind)> {
+        self.spans.iter().filter_map(|span| {
+            let kind = span.kind?;
+            let a = span.range.start.saturating_sub(self.start);
+            let b = span.range.end.saturating_sub(self.start).min(self.len);
+            (a < b).then_some((a..b, kind))
+        })
+    }
+
+    /// Перекрашивающие диапазоны, пересекающие `from..to` строки: бинарный
+    /// поиск по слою (диапазоны слоя не пересекаются, поэтому концы тоже
+    /// возрастают) — токен не перебирает все диапазоны строки (иначе
+    /// O(токены × диапазоны) на враждебной длинной строке).
+    fn recolors_in(
+        &self,
+        from: usize,
+        to: usize,
+    ) -> impl Iterator<Item = (std::ops::Range<usize>, crate::TokenKind)> {
+        let (from_abs, to_abs) = (self.start + from, self.start + to);
+        let first = self.spans.partition_point(|s| s.range.end <= from_abs);
+        self.spans[first..]
+            .iter()
+            .take_while(move |s| s.range.start < to_abs)
+            .filter_map(|span| {
+                let kind = span.kind?;
+                let a = span.range.start.saturating_sub(self.start);
+                let b = span.range.end.saturating_sub(self.start).min(self.len);
+                (a < b).then_some((a..b, kind))
+            })
+    }
+
+    /// Хэш перекрашивающих диапазонов строки; 0 — их нет.
+    fn recolor_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut any = false;
+        for (range, kind) in self.recolors() {
+            any = true;
+            (range.start, range.end, kind).hash(&mut hasher);
+        }
+        if any { hasher.finish() | 1 } else { 0 }
+    }
+}
+
+/// Задание раскладки одной логической строки (без `\n`) с цветами токенов
+/// лексера, состояние для следующей строки и число отброшенных токенов.
+/// Общее для пути TextEdit (кеш подсветки) и пути `Virtual` (окно строк).
+/// `spans` перекрашивают токены по `kind` диапазонов хоста.
+pub(crate) fn line_job(
+    line: &str,
+    state: LineState,
+    language: &Language,
+    colors: &SyntaxColors,
+    font: &FontId,
+    spans: LineSpans<'_>,
+) -> (LayoutJob, LineState, usize) {
     let (tokens, output) = tokenize_line(line, language, state);
     let mut job = LayoutJob::default();
     let mut invalid = 0;
@@ -305,6 +494,30 @@ fn prepare_line(
         font_id: font.clone(),
         color,
         ..Default::default()
+    };
+    // Текст `from..to` цветом `base`; диапазоны хоста с `kind` перекрашивают
+    // свои части. Диапазон не на границе символа (текст успел измениться
+    // внутри кадра) пропускается.
+    let append = |job: &mut LayoutJob, from: usize, to: usize, base: Color32| {
+        if from == to || spans.spans.is_empty() {
+            job.append(&line[from..to], 0.0, format(base));
+            return;
+        }
+        let mut at = from;
+        for (range, kind) in spans.recolors_in(from, to) {
+            let (a, b) = (range.start.max(from), range.end.min(to));
+            if a >= b || a < at || !line.is_char_boundary(a) || !line.is_char_boundary(b) {
+                continue;
+            }
+            if a > at {
+                job.append(&line[at..a], 0.0, format(base));
+            }
+            job.append(&line[a..b], 0.0, format(colors.color(kind)));
+            at = b;
+        }
+        if at < to {
+            job.append(&line[at..to], 0.0, format(base));
+        }
     };
     for token in tokens {
         let Some(stop) = token.start.checked_add(token.len) else {
@@ -321,32 +534,48 @@ fn prepare_line(
             continue;
         }
         if token.start > end {
-            job.append(&line[end..token.start], 0.0, format(colors.plain));
+            append(&mut job, end, token.start, colors.plain);
         }
-        job.append(
-            &line[token.start..stop],
-            0.0,
-            format(colors.color(token.kind)),
-        );
+        append(&mut job, token.start, stop, colors.color(token.kind));
         end = stop;
     }
     if end < line.len() || line.is_empty() {
-        job.append(&line[end..], 0.0, format(colors.plain));
+        append(&mut job, end, line.len(), colors.plain);
     }
     job.keep_trailing_whitespace = true;
-    Line {
-        len: line.len(),
-        input: state,
-        output,
-        invalid,
-        pending: Some(job),
-        galley: None,
-    }
+    (job, output, invalid)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Ревью этапа 12: выборка диапазонов окна токена бинарным поиском даёт
+    /// ровно пересекающие его диапазоны (оракул — перебор всех).
+    #[test]
+    fn recolors_in_matches_filtering_all_recolors() {
+        use crate::{SemanticSpan, SymbolId, TokenKind};
+        let all = vec![
+            SemanticSpan::styled(2..5, TokenKind::Global),
+            SemanticSpan::symbol(6..8, SymbolId(1)),
+            SemanticSpan::styled(8..9, TokenKind::Local),
+            SemanticSpan::styled(12..30, TokenKind::Import),
+        ];
+        let line = LineSpans::new(&all, 3, 20);
+        for from in 0..20 {
+            for to in from..=20 {
+                let expected: Vec<_> = line
+                    .recolors()
+                    .filter(|(r, _)| r.start < to && r.end > from)
+                    .collect();
+                let got: Vec<_> = line
+                    .recolors_in(from, to)
+                    .filter(|(r, _)| r.start < to && r.end > from)
+                    .collect();
+                assert_eq!(got, expected, "{from}..{to}");
+            }
+        }
+    }
     use egui::text::CCursor;
     use egui_test_rig::Rig;
 
@@ -370,6 +599,8 @@ mod tests {
                         &crate::EditorTheme::dark().syntax,
                         &FontId::monospace(14.0),
                         width,
+                        &[],
+                        0,
                     );
                     let expected = ui.fonts_mut(|f| f.layout_job((*actual.job).clone()));
                     assert_eq!(actual.rows.len(), expected.rows.len());
@@ -395,14 +626,31 @@ mod tests {
         let font = FontId::monospace(14.0);
         let mut previous = None;
         rig.frame(vec![], |ui| {
-            previous =
-                Some(cache.layout(ui, "iiiiiii\nMMM", &Language::Rust, &colors, &font, 100.0));
+            previous = Some(cache.layout(
+                ui,
+                "iiiiiii\nMMM",
+                &Language::Rust,
+                &colors,
+                &font,
+                100.0,
+                &[],
+                0,
+            ));
         });
         let original = previous.take().unwrap();
         rig.frame(vec![], |ui| {
             assert!(Arc::ptr_eq(
                 &original,
-                &cache.layout(ui, "iiiiiii\nMMM", &Language::Rust, &colors, &font, 100.0)
+                &cache.layout(
+                    ui,
+                    "iiiiiii\nMMM",
+                    &Language::Rust,
+                    &colors,
+                    &font,
+                    100.0,
+                    &[],
+                    0
+                )
             ));
         });
         let mut defs = egui::FontDefinitions::default();
@@ -411,7 +659,16 @@ mod tests {
             .insert(egui::FontFamily::Monospace, proportional);
         rig.ctx().set_fonts(defs);
         rig.frame(vec![], |ui| {
-            let actual = cache.layout(ui, "iiiiiii\nMMM", &Language::Rust, &colors, &font, 100.0);
+            let actual = cache.layout(
+                ui,
+                "iiiiiii\nMMM",
+                &Language::Rust,
+                &colors,
+                &font,
+                100.0,
+                &[],
+                0,
+            );
             assert!(!Arc::ptr_eq(&original, &actual));
             let expected = ui.fonts_mut(|f| f.layout_job((*actual.job).clone()));
             assert_eq!(actual.rect, expected.rect);
@@ -422,7 +679,16 @@ mod tests {
         rig.frame(vec![], |ui| {
             assert!(!Arc::ptr_eq(
                 &before_scale,
-                &cache.layout(ui, "iiiiiii\nMMM", &Language::Rust, &colors, &font, 100.0)
+                &cache.layout(
+                    ui,
+                    "iiiiiii\nMMM",
+                    &Language::Rust,
+                    &colors,
+                    &font,
+                    100.0,
+                    &[],
+                    0
+                )
             ));
         });
         let before_options = cache.galley.as_ref().unwrap().clone();
@@ -430,14 +696,32 @@ mod tests {
             style.visuals.text_options.font_hinting = !style.visuals.text_options.font_hinting;
         });
         rig.frame(vec![], |ui| {
-            let actual = cache.layout(ui, "iiiiiii\nMMM", &Language::Rust, &colors, &font, 100.0);
+            let actual = cache.layout(
+                ui,
+                "iiiiiii\nMMM",
+                &Language::Rust,
+                &colors,
+                &font,
+                100.0,
+                &[],
+                0,
+            );
             assert!(!Arc::ptr_eq(&before_options, &actual));
             let expected = ui.fonts_mut(|f| f.layout_job((*actual.job).clone()));
             assert_eq!(actual.rect, expected.rect);
         });
         let other = Rig::new([500.0, 300.0]).warmed_up();
         other.frame(vec![], |ui| {
-            let actual = cache.layout(ui, "iiiiiii\nMMM", &Language::Rust, &colors, &font, 100.0);
+            let actual = cache.layout(
+                ui,
+                "iiiiiii\nMMM",
+                &Language::Rust,
+                &colors,
+                &font,
+                100.0,
+                &[],
+                0,
+            );
             let expected = ui.fonts_mut(|f| f.layout_job((*actual.job).clone()));
             assert_eq!(actual.rect, expected.rect);
         });
@@ -502,13 +786,82 @@ mod tests {
             text.replace_range(start..end, piece);
             let width = if step % 5 == 0 { 90.0 } else { f32::INFINITY };
             rig.frame(vec![], |ui| {
-                let got = incremental.layout(ui, &text, &Language::Rust, &colors, &font, width);
+                let got =
+                    incremental.layout(ui, &text, &Language::Rust, &colors, &font, width, &[], 0);
                 let mut fresh = HighlightCache::default();
-                fresh.layout(ui, &text, &Language::Rust, &colors, &font, width);
+                fresh.layout(ui, &text, &Language::Rust, &colors, &font, width, &[], 0);
                 assert_same_cache(&incremental, &fresh, &format!("step {step}: {text:?}"));
                 assert_eq!(got.text(), text);
             });
         }
+    }
+
+    fn color_of(line: &Line, word: &str) -> Option<Color32> {
+        let job = &line.galley.as_ref().unwrap().job;
+        job.sections
+            .iter()
+            .find(|s| job.text[s.byte_range.start.0..s.byte_range.end.0].contains(word))
+            .map(|s| s.format.color)
+    }
+
+    #[test]
+    fn host_spans_recolor_only_lines_whose_span_hash_changed() {
+        use crate::TokenKind;
+        let rig = Rig::new([500.0, 300.0]).warmed_up();
+        let colors = crate::EditorTheme::dark().syntax;
+        let font = FontId::monospace(14.0);
+        let text = "int a;
+int b;
+int c;
+int d;";
+        let mut cache = HighlightCache::default();
+        let layout = |cache: &mut HighlightCache, spans: &[SemanticSpan], rev: u64| {
+            rig.frame(vec![], |ui| {
+                cache.layout(
+                    ui,
+                    text,
+                    &Language::C,
+                    &colors,
+                    &font,
+                    f32::INFINITY,
+                    spans,
+                    rev,
+                );
+            });
+        };
+        let a = text.find('a').unwrap();
+        let b = text.find('b').unwrap();
+        let first = [SemanticSpan::styled(a..a + 1, TokenKind::Global)];
+        layout(&mut cache, &first, 1);
+        assert_eq!(color_of(&cache.lines[0], "a"), Some(colors.global));
+        assert_eq!(color_of(&cache.lines[1], "b"), Some(colors.plain));
+        let keep: Vec<_> = (0..4)
+            .map(|i| cache.lines[i].galley.clone().unwrap())
+            .collect();
+        // Добавлен диапазон во второй строке: перекладывается только она.
+        let second = [
+            first[0].clone(),
+            SemanticSpan::styled(b..b + 1, TokenKind::Local),
+        ];
+        layout(&mut cache, &second, 2);
+        assert_eq!(color_of(&cache.lines[1], "b"), Some(colors.local));
+        let same = |cache: &HighlightCache, i: usize| {
+            Arc::ptr_eq(&keep[i], cache.lines[i].galley.as_ref().unwrap())
+        };
+        assert!(same(&cache, 0) && !same(&cache, 1) && same(&cache, 2) && same(&cache, 3));
+        assert_eq!(cache.builds, 1, "текст и лексер не трогались");
+        // Тот же слой с новой ревизией ничего не перекладывает.
+        let before = cache.galley.clone().unwrap();
+        layout(&mut cache, &second, 3);
+        assert!(Arc::ptr_eq(&before, cache.galley.as_ref().unwrap()));
+        // Слой убран: перекрашенные строки возвращаются к лексеру.
+        layout(&mut cache, &[], 4);
+        assert_eq!(color_of(&cache.lines[0], "a"), Some(colors.plain));
+        assert_eq!(color_of(&cache.lines[1], "b"), Some(colors.plain));
+        assert!(
+            same(&cache, 2) && same(&cache, 3),
+            "нетронутые строки сохранены"
+        );
     }
 
     struct Counting(std::sync::atomic::AtomicUsize);
@@ -545,7 +898,7 @@ mod tests {
         let tokenized = || syntax.0.load(std::sync::atomic::Ordering::Relaxed);
         let mut first = None;
         rig.frame(vec![], |ui| {
-            first = Some(cache.layout(ui, &text, &language, &colors, &font, f32::INFINITY));
+            first = Some(cache.layout(ui, &text, &language, &colors, &font, f32::INFINITY, &[], 0));
         });
         assert_eq!(tokenized(), 5_001);
         // Объединённый job — носитель текста: секции не копируются построчно.
@@ -554,7 +907,7 @@ mod tests {
         let at = text.len() / 2;
         text.insert(at, 'x');
         rig.frame(vec![], |ui| {
-            let galley = cache.layout(ui, &text, &language, &colors, &font, f32::INFINITY);
+            let galley = cache.layout(ui, &text, &language, &colors, &font, f32::INFINITY, &[], 0);
             assert_eq!(galley.job.sections.len(), 1);
             assert_eq!(galley.text(), text);
         });

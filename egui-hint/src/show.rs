@@ -1,8 +1,8 @@
 //! Показ подсказки: по наведению на виджет и вручную.
 
 use egui::{
-    Context, Id, InnerResponse, LayerId, Order, PopupAnchor, Rect, RectAlign, Response, RichText,
-    Style, Tooltip, Ui,
+    Context, Event, Id, InnerResponse, Key, LayerId, Order, Popup, PopupAnchor, Rect, RectAlign,
+    Response, RichText, Style, Tooltip, Ui,
 };
 use egui_mods_core::overlay::{OverlayMetrics, OverlaySkin};
 use egui_mods_core::sanitize::positive_or;
@@ -38,6 +38,7 @@ pub struct HintOptions {
     suppress_while_pressed: bool,
     interactive: bool,
     when: HintWhen,
+    on_focus: bool,
     metrics: OverlayMetrics,
 }
 
@@ -48,6 +49,7 @@ impl Default for HintOptions {
             suppress_while_pressed: true,
             interactive: false,
             when: HintWhen::Enabled,
+            on_focus: false,
             metrics: OverlayMetrics::default(),
         }
     }
@@ -98,6 +100,22 @@ impl HintOptions {
     /// у выключенного или всегда. На [`HintAt`] не влияет.
     pub fn when(mut self, when: HintWhen) -> Self {
         self.when = when;
+        self
+    }
+
+    /// Показывать подсказку виджета, пока он в **клавиатурном** фокусе
+    /// (фокус получен не нажатием указателя), после задержки стиля
+    /// `tooltip_delay`. Подсказка гаснет от нажатия указателя, ввода текста и
+    /// любой клавиши, кроме `Tab`/стрелок, и не показывается, пока открыт
+    /// попап egui (меню, `ComboBox`); до нового получения фокуса она не
+    /// возвращается. Место — под виджетом (`BOTTOM_START`, запасное — над
+    /// ним), область та же, что у подсказки по наведению: наведение и фокус
+    /// не дают двух подсказок. По умолчанию `false`; на [`HintAt`] не влияет.
+    ///
+    /// Цена — одно чтение `ctx.data` на кадр у виджета в фокусе; без
+    /// перерисовок после показа (одна отложенная — на конец задержки).
+    pub fn on_focus(mut self, on: bool) -> Self {
+        self.on_focus = on;
         self
     }
 
@@ -174,6 +192,80 @@ fn suppressed(ctx: &Context, opts: &HintOptions, owner: Id) -> bool {
         })
     });
     !inside
+}
+
+/// Состояние подсказки по фокусу: хранится в `ctx.data` под `Id` виджета.
+#[derive(Clone, Copy, PartialEq)]
+struct FocusHint {
+    /// Время (секунды `input.time`) получения фокуса.
+    since: f64,
+    /// Фокус с клавиатуры и подсказку ещё не погасили.
+    armed: bool,
+}
+
+/// Событие, гасящее подсказку по фокусу: ввод текста, любая клавиша кроме
+/// навигации `Tab`/стрелок.
+fn dismisses_focus_hint(event: &Event) -> bool {
+    match event {
+        Event::Text(_) | Event::Paste(_) => true,
+        Event::Key { key, pressed, .. } => {
+            *pressed
+                && !matches!(
+                    key,
+                    Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight
+                )
+        }
+        _ => false,
+    }
+}
+
+/// Ведёт состояние фокуса виджета и говорит, пора ли показывать подсказку
+/// по фокусу. Пока идёт задержка — `false` и одна отложенная перерисовка.
+fn focus_hint_ready(response: &Response) -> bool {
+    let ctx = &response.ctx;
+    let key = response.id.with("egui-hint.kbd-focus");
+    if !response.has_focus() {
+        // Нет фокуса — нет и записи (чтение дешёвое, запись только при её наличии).
+        if ctx.data(|d| d.get_temp::<FocusHint>(key).is_some()) {
+            ctx.data_mut(|d| d.remove::<FocusHint>(key));
+        }
+        return false;
+    }
+    let (now, pressed, released, dismissed) = ctx.input(|i| {
+        (
+            i.time,
+            i.pointer.any_pressed(),
+            i.pointer.any_released(),
+            i.events.iter().any(dismisses_focus_hint),
+        )
+    });
+    let prev = ctx.data(|d| d.get_temp::<FocusHint>(key));
+    let gained = response.gained_focus();
+    // Записи нет и фокус не «получен в этом кадре» — он был до включения
+    // `on_focus`: происхождение неизвестно, подсказку не показываем.
+    let mut state = match prev {
+        Some(s) if !gained => s,
+        _ => FocusHint {
+            since: now,
+            armed: gained && !pressed && !released,
+        },
+    };
+    if pressed || dismissed {
+        state.armed = false;
+    }
+    if prev != Some(state) {
+        ctx.data_mut(|d| d.insert_temp(key, state));
+    }
+    if !state.armed || Popup::is_any_open(ctx) {
+        return false;
+    }
+    let delay = positive_or(ctx.global_style().interaction.tooltip_delay, 0.0);
+    let left = state.since + f64::from(delay) - now;
+    if left > 0.0 {
+        ctx.request_repaint_after_secs(left as f32);
+        return false;
+    }
+    true
 }
 
 /// Подсказка по наведению на виджет: расширение `egui::Response`,
@@ -295,13 +387,32 @@ impl HintExt for Response {
         };
         // `should_show_tooltip` сама различает включённый виджет (наведение)
         // и выключенный (указатель в его прямоугольнике).
+        // Состояние подсказки по фокусу ведётся каждый кадр — и пока открыта
+        // подсказка по наведению: иначе фокус, полученный Tab под указателем,
+        // не взводится, а ввод под указателем её не гасит.
+        let ready = opts.on_focus && focus_hint_ready(self);
         let open = state_ok
             && !suppressed(&self.ctx, opts, self.id)
             && Tooltip::should_show_tooltip(self, opts.interactive);
-        if !open {
+        if open {
+            return show_tooltip(Tooltip::for_widget(self), skin, opts, content);
+        }
+        if !ready || !state_ok || suppressed(&self.ctx, opts, self.id) {
             return None;
         }
-        show_tooltip(Tooltip::for_widget(self), skin, opts, content)
+        let anchor = PopupAnchor::from(self);
+        // egui не принимает NaN-прямоугольники (`debug_assert!` в раскладке).
+        if let PopupAnchor::ParentRect(r) = anchor
+            && !r.is_finite()
+        {
+            return None;
+        }
+        let mut tooltip = Tooltip::always_open(self.ctx.clone(), self.layer_id, self.id, anchor);
+        tooltip.popup = tooltip
+            .popup
+            .align(RectAlign::BOTTOM_START)
+            .align_alternatives(&[RectAlign::TOP_START]);
+        show_tooltip(tooltip, skin, opts, content)
     }
 }
 

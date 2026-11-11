@@ -1,8 +1,8 @@
-//! Подписи панели поиска, не привязанные к языку документа.
+//! Подписи панели поиска и контекстного меню, не привязанные к языку документа.
 
 use std::borrow::Cow;
 
-/// Подписи панели поиска. Статические строки задаются через
+/// Подписи панели поиска и встроенных пунктов контекстного меню. Статические строки задаются через
 /// `Cow::Borrowed`/`.into()`, локализация во время работы — через
 /// `Cow::Owned(String)`.
 #[derive(Clone, Debug)]
@@ -27,6 +27,12 @@ pub struct EditorLabels {
     pub close: Cow<'static, str>,
     /// Подсказка к счётчику, когда результаты ограничены.
     pub limited: Cow<'static, str>,
+    /// Пункт контекстного меню: скопировать выделение.
+    pub copy: Cow<'static, str>,
+    /// Пункт контекстного меню: скопировать строку под указателем.
+    pub copy_line: Cow<'static, str>,
+    /// Пункт контекстного меню: выделить весь документ.
+    pub select_all: Cow<'static, str>,
 }
 
 impl Default for EditorLabels {
@@ -42,6 +48,9 @@ impl Default for EditorLabels {
             replace_all: "Replace all".into(),
             close: "Close".into(),
             limited: "Displayed matches and navigation are limited. Replace all processes the entire document.".into(),
+            copy: "Copy".into(),
+            copy_line: "Copy line".into(),
+            select_all: "Select all".into(),
         }
     }
 }
@@ -62,6 +71,9 @@ impl EditorLabels {
             close: "Закрыть".into(),
             limited: "Отображение и навигация ограничены. Замена всех обрабатывает весь документ."
                 .into(),
+            copy: "Копировать".into(),
+            copy_line: "Копировать строку".into(),
+            select_all: "Выделить всё".into(),
         }
     }
 }

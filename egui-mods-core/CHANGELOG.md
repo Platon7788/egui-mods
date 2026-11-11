@@ -2,6 +2,11 @@
 
 ## Не выпущено
 
+### Скин оверлея в памяти `Context` (2026-11-11)
+
+- **Новое:** `OverlaySkin` реализует `Eq` (чисел с плавающей точкой в нём нет: тень epaint — целые) — темы с полем скина (`EditorTheme` в `code-editor`) остаются `Eq`.
+- **Новое:** `OverlaySkin::install(&ctx, skin)` / `uninstall` / `installed` / `current` — запасной путь для кода без доступа к теме виджета (хост, внешние оверлеи): один скин на `Context` в его временной памяти (между запусками не сохраняется), `current` без установки — `from_style(&ctx.global_style())`. Виджеты репозитория ctx-скин неявно не читают: их источник — поле `overlay` темы. Нельзя звать внутри замыканий `ctx.input`/`ctx.memory` (повторный захват блокировки). Тесты `ctx_install_roundtrip_current_and_uninstall`, `ctx_skin_is_per_context`, `ctx_skin_does_not_touch_widget_style`.
+
 ### Ревью API оверлеев (2026-11-11)
 
 - `OverlaySkin` — `Copy` (все поля — значения): скин захватывают в замыкания стиля без `clone`. Клиппи `clone_on_copy` у потребителей: `skin.clone()` → `*skin`/`skin`.

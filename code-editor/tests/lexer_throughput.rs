@@ -27,6 +27,12 @@ fn corpus(language: &Language) -> &'static str {
              \x20   let v: Vec<u8> = vec![0x1F, 0b1010, 1_000, 3.14e-2]; println!(\"{}\", r#\"raw\"#);\n\
              }\n"
         }
+        Language::C => {
+            "#include <stdio.h>\n#define MAX(a, b) ((a) > (b) ? (a) : (b)) \\\n  /* m */\n\
+             // comment\nstatic int __fastcall f(_QWORD *a1, unsigned int n) {\n\
+             \x20 char c = 'x'; const char *s = \"a\\n\";\n  if (n > 0x10) goto out;\n\
+             \x20 a1[0] = g(n) << 2; /* block */\nout:\n  return 1.5e3 > n ? 0 : -1;\n}\n"
+        }
         Language::Lua => {
             "-- comment\nlocal t = { a = 1, b = \"two\", [3] = 0xFF }\n\
              function f(x, ...) if x ~= nil and #t > 0 then return x .. 'ok' end end\n\

@@ -31,8 +31,9 @@ use crate::sanitize::{non_negative_or, positive_or};
 /// Цвета, тень и скругление оверлея.
 ///
 /// `Copy`: все поля — значения (цвета, тень, числа), скин передают и
-/// захватывают в замыкания стиля без клонов.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// захватывают в замыкания стиля без клонов. `Eq`: чисел с плавающей точкой
+/// нет (тень epaint — целые), темы с полем скина остаются `Eq`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OverlaySkin {
     /// Фон панели.
     pub bg: Color32,
@@ -234,6 +235,44 @@ impl OverlaySkin {
         }
     }
 
+    /// Постоянный `Id` роли: под ним скин лежит в памяти контекста.
+    fn ctx_key() -> egui::Id {
+        egui::Id::unique("egui-mods-core.overlay-skin")
+    }
+
+    /// Кладёт скин в память `Context` (временную: между запусками не
+    /// сохраняется). Один скин на `Context` — для всех его вьюпортов.
+    ///
+    /// Это запасной путь для кода, у которого нет доступа к теме виджета
+    /// (хост, внешние оверлеи): виджеты репозитория ctx-скин **неявно не
+    /// читают**, их единственный источник — поле `overlay` их темы.
+    ///
+    /// Не вызывать внутри замыканий `ctx.input(..)`/`ctx.memory(..)`:
+    /// доступ к `ctx.data` берёт ту же блокировку контекста повторно.
+    pub fn install(ctx: &egui::Context, skin: OverlaySkin) {
+        ctx.data_mut(|d| d.insert_temp(Self::ctx_key(), skin));
+    }
+
+    /// Убирает скин, положенный [`install`](Self::install). Без установленного
+    /// скина ничего не делает.
+    pub fn uninstall(ctx: &egui::Context) {
+        ctx.data_mut(|d| d.remove::<OverlaySkin>(Self::ctx_key()));
+    }
+
+    /// Установленный скин, если есть. Те же ограничения по блокировке, что у
+    /// [`install`](Self::install).
+    #[must_use]
+    pub fn installed(ctx: &egui::Context) -> Option<OverlaySkin> {
+        ctx.data(|d| d.get_temp::<OverlaySkin>(Self::ctx_key()))
+    }
+
+    /// Установленный скин или [`from_style`](Self::from_style) по текущему
+    /// глобальному стилю контекста.
+    #[must_use]
+    pub fn current(ctx: &egui::Context) -> OverlaySkin {
+        Self::installed(ctx).unwrap_or_else(|| Self::from_style(&ctx.global_style()))
+    }
+
     /// Фон нажатой кнопки: `bg`, чуть темнее покоя и наведения.
     fn active_bg(&self) -> Color32 {
         mix_toward(self.bg, Color32::BLACK, 0.12)
@@ -416,6 +455,49 @@ mod tests {
                 assert!(contrast_ratio(c, skin.hover_bg) >= 3.0);
             }
         }
+    }
+
+    #[test]
+    fn ctx_install_roundtrip_current_and_uninstall() {
+        let ctx = egui::Context::default();
+        assert_eq!(OverlaySkin::installed(&ctx), None);
+        // Без установки `current` — скин из глобального стиля.
+        assert_eq!(
+            OverlaySkin::current(&ctx),
+            OverlaySkin::from_style(&ctx.global_style())
+        );
+        let mut skin = OverlaySkin::light();
+        skin.corner = 3;
+        OverlaySkin::install(&ctx, skin);
+        assert_eq!(OverlaySkin::installed(&ctx), Some(skin));
+        assert_eq!(OverlaySkin::current(&ctx), skin);
+        // Повторная установка заменяет.
+        OverlaySkin::install(&ctx, OverlaySkin::dark());
+        assert_eq!(OverlaySkin::current(&ctx), OverlaySkin::dark());
+        OverlaySkin::uninstall(&ctx);
+        assert_eq!(OverlaySkin::installed(&ctx), None);
+        // Повторное снятие безвредно.
+        OverlaySkin::uninstall(&ctx);
+    }
+
+    #[test]
+    fn ctx_skin_is_per_context() {
+        let a = egui::Context::default();
+        let b = egui::Context::default();
+        OverlaySkin::install(&a, OverlaySkin::light());
+        assert_eq!(OverlaySkin::installed(&b), None);
+        OverlaySkin::install(&b, OverlaySkin::dark());
+        OverlaySkin::uninstall(&a);
+        assert_eq!(OverlaySkin::installed(&b), Some(OverlaySkin::dark()));
+    }
+
+    #[test]
+    fn ctx_skin_does_not_touch_widget_style() {
+        // Установка не красит глобальный стиль: виджеты ctx-скин не читают.
+        let ctx = egui::Context::default();
+        let before = ctx.global_style();
+        OverlaySkin::install(&ctx, OverlaySkin::light());
+        assert_eq!(*ctx.global_style(), *before);
     }
 
     #[test]

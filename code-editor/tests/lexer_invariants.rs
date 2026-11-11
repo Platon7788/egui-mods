@@ -45,6 +45,12 @@ const FRAGMENTS: &[&str] = &[
     "]==]",
     "--[=[",
     "\\z",
+    "#include <",
+    "#define A \\",
+    "// \\",
+    "L\"",
+    "goto",
+    "...",
     "$$",
     "<<EOF",
     "@@ -1 +1 @@",
@@ -176,6 +182,21 @@ fn documents_that_end_cleanly_return_to_code() {
         (Language::Diff, vec!["@@ -1 +1 @@", "-a", "+b", "--- c"]),
         (Language::Xml, vec!["<?xml", "?>", "<a/>"]),
         (Language::Asm, vec!["/* c", "*/ ret"]),
+        (
+            Language::C,
+            vec![
+                "#define A(x) \\",
+                "  ((x) + 1) /* a",
+                "b */ \\",
+                "  + 2",
+                "// c \\",
+                "  more",
+                "s = \"a\\",
+                "b\";",
+                "/* c",
+                "*/ int x;",
+            ],
+        ),
     ] {
         let mut state = LineState::Code;
         for line in &lines {

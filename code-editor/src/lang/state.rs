@@ -71,7 +71,7 @@ pub(crate) enum State {
     #[default]
     Code,
     /// Вложенный блочный комментарий (глубина ≥ 1): Rust, RON, Rhai; для
-    /// JSON, SQL, ASM, XML, Markdown — всегда 1.
+    /// C, JSON, SQL, ASM, XML, Markdown — всегда 1.
     BlockComment(usize),
     /// Raw string Rust/RON: тело до `"` и `hashes` решёток.
     RawString {
@@ -135,7 +135,8 @@ pub(crate) enum State {
         old: usize,
         new: usize,
     },
-    /// Продолжение закавыченного фрагмента на следующих строках (SQL `'...'`).
+    /// Продолжение закавыченного фрагмента на следующих строках (SQL `'...'`,
+    /// C: строка или символ с `\` в конце строки).
     Quoted {
         quote: u8,
     },
@@ -154,6 +155,14 @@ pub(crate) enum State {
     DockerCont {
         quote: u8,
         from: bool,
+    },
+    /// C: `//`-комментарий продолжается на следующей строке через `\`.
+    CLineComment,
+    /// C: директива препроцессора продолжается на следующей строке через
+    /// `\`; `block_comment` — внутри блочного комментария, начатого в
+    /// директиве (после его конца директива ещё не закончилась).
+    CDirective {
+        block_comment: bool,
     },
     /// Dockerfile: тело heredoc до строки-терминатора.
     DockerHeredoc {

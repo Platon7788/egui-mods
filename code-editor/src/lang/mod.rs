@@ -1,4 +1,4 @@
-//! Языки и лексеры редактора: 15 встроенных, простой текст и пользовательские.
+//! Языки и лексеры редактора: 16 встроенных, простой текст и пользовательские.
 //!
 //! Встроенный язык — каталог с `mod.rs` (структура, лексер) и `tests.rs`.
 //! Лексер — функция `fn(line, State) -> (Vec<Token>, State)`: результат
@@ -36,6 +36,7 @@ macro_rules! builtin_syntax {
 }
 
 pub mod asm;
+pub mod c;
 mod common;
 pub mod diff;
 pub mod dockerfile;
@@ -95,7 +96,11 @@ pub trait SyntaxDefinition: Send + Sync {
 macro_rules! languages {
     ($($(#[$meta:meta])* $variant:ident => $definition:expr,)*) => {
         /// Язык подсветки: встроенный, простой текст или пользовательский.
+        ///
+        /// Перечисление `#[non_exhaustive]`: встроенные языки добавляются, поэтому
+        /// внешний `match` должен иметь ветку `_`.
         #[derive(Clone, Default)]
+        #[non_exhaustive]
         pub enum Language {
             $($(#[$meta])* $variant,)*
             /// Пользовательский лексер; равенство — по идентичности `Arc`.
@@ -133,6 +138,8 @@ languages! {
     /// Rust.
     #[default]
     Rust => rust::RustLang,
+    /// C (C11) с расширениями псевдокода декомпиляторов.
+    C => c::CLang,
     /// Lua 5.4/5.5.
     Lua => lua::LuaLang,
     /// TOML.
@@ -187,6 +194,7 @@ impl Language {
         let ext = ext.strip_prefix('.').unwrap_or(ext).to_ascii_lowercase();
         Some(match ext.as_str() {
             "rs" => Language::Rust,
+            "c" | "h" => Language::C,
             "lua" => Language::Lua,
             "toml" => Language::Toml,
             "ron" => Language::Ron,

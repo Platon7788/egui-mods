@@ -4,6 +4,13 @@ A code editor for egui 0.37 built around `TextEdit`. It retains egui's
 input, selection, clipboard, IME and undo machinery, adding syntax highlighting,
 a fixed gutter, markers, navigation, and literal find/replace.
 
+![C pseudocode in a Virtual read-only view: symbol links, occurrences, current-address marker, address column, inline notes, hint](docs/assets/c-readonly.png)
+
+The shot above is `CODE_EDITOR_SCENE=c-readonly` (see "Demo and checks"): decompiler
+pseudocode in `ViewMode::Virtual` with host-recoloured symbols, a hover hint, occurrence
+highlight, a `▶` current-address marker (`MarkerKind::Custom`), an address column in the
+gutter, inline notes and a selection.
+
 The complete text viewport accepts clicks and typing, including blank space
 to the right and below a short or empty document.
 
@@ -20,13 +27,21 @@ editor.config.language = Language::Rust;
 Use a stable, unique salt for each editor inside its UI scope. Persist the
 `CodeEditor` object between frames; `text()` borrows the current document
 without allocating. `set_text()` loads a new document and resets cursor,
-undo, markers, search and scroll. `mark_saved()` establishes an exact saved
-baseline; undo back to that text clears the modified flag.
+undo, markers, search and scroll. `load_text(text, LoadOptions)` and
+`replace_text_keep_view(text)` load a new snapshot of the same document while
+keeping the chosen view state (scroll, cursor by line/column, search,
+markers) and re-highlight only the lines that differ. `mark_saved()`
+establishes an exact saved baseline; undo back to that text clears the
+modified flag.
 
 ## Features
 
-- Rust, Lua, Rhai, RON, JSON, TOML, SQL, YAML, XML/HTML, Markdown, x86 assembly,
-  INI, Hex, Diff and Dockerfile, plus plain text.
+- Rust, C, Lua, Rhai, RON, JSON, TOML, SQL, YAML, XML/HTML, Markdown, x86 assembly,
+  INI, Hex, Diff and Dockerfile, plus plain text. `Language` is `#[non_exhaustive]`.
+- C (`.c`, `.h`): C11 keywords and types, decompiler pseudocode extensions (`__int64`, `_DWORD`,
+  `__fastcall`, ...), all number forms, string/char prefixes, `//`, `/* */`, preprocessor
+  directives with `\` continuation, `Function` (identifier before `(`) and `Label` (`goto x`, `x:`)
+  heuristics. Linear, CRLF = LF; see the module docs of `lang::c` for the limits.
 - Stateful `SyntaxDefinition` for custom languages; multiline state propagates
   across lines. Invalid, overlapping, overflowing or non-UTF-8-boundary token
   ranges are skipped and counted in `EditorOutput::invalid_tokens`.
@@ -35,6 +50,122 @@ baseline; undo back to that text clears the modified flag.
   the carried line state converges), so the per-edit highlight cost follows the
   number of changed lines, not the document size. Mutable custom highlighters
   must call `invalidate_highlighting()`.
+- Screen geometry of the visible lines (`geometry()` -> `EditorGeometry`):
+  `pos_to_offset(Pos2)` (the byte a click would put the cursor at),
+  `offset_to_rect(byte)` (character rectangle; zero-width at a line end),
+  `range_rects`, `line_rect`, `line_at_y`, `visible_lines`, `text_clip`. It is
+  a snapshot of the last `show` built from the existing layout (no extra
+  layout work); non-finite points, the gutter, lines outside the viewport and
+  offsets past the document return `None`.
+- Host semantic layer (`set_spans(Vec<SemanticSpan>)`, off while empty): byte
+  ranges of the document with an optional `SymbolId` (what is under the
+  pointer), an optional `TokenKind` recolor on top of the lexer (so a C panel
+  can mark imports, globals, locals and params from decompiler data) and a
+  `link` flag. Ranges are sorted and validated (empty, outside the document,
+  inside a UTF-8 character and overlapping ranges are dropped and counted in
+  `EditorOutput::invalid_spans`); any text edit, `set_text` or `load_text`
+  clears the layer (`EditorOutput::spans_cleared`) and the host re-supplies it
+  by `revision()`. Both paths report `hovered_symbol`/`hovered_offset` (the
+  character under the pointer), `symbol_clicked`, and `symbol_activated`
+  (double-click on a link without selecting the word, or Enter with the caret
+  in a link in read-only mode); a link shows the hand cursor and an underline
+  (`EditorConfig::symbol_underline`, default on hover, colour
+  `EditorTheme::symbol_link`). `show_with(ui, salt, &mut hooks)` adds
+  `EditorHooks::symbol_hint` (a hint after `hint_delay`, built once per symbol
+  and cached; the id is a role, not content) and `EditorHooks::context_menu`
+  (right click, `EditorConfig::context_menu`; `EditorOutput::context` is
+  reported either way). Hints and the menu use `EditorTheme::overlay`
+  (`OverlaySkin`) through `egui-hint` and `egui-popup`; gutter marker hints
+  use it too.
+- Built-in context menu (`EditorConfig::context_menu`, off by default): "Copy"
+  (enabled with a selection), "Copy line" (the line under the pointer, without
+  its line break) and "Select all", then a separator and the host items from
+  `EditorHooks::context_menu` (`EditorHooks::has_context_menu` returns `false`
+  for hooks that add none, so the menu does not end with a separator). The
+  labels come from `EditorLabels::copy/copy_line/select_all` (English by
+  default, `EditorLabels::russian()`). A right click never changes the
+  selection, so "Copy" works on what was selected. The menu also opens from
+  the keyboard at the caret (Menu key or Shift+F10), which is the only way to
+  reach it without a mouse in read-only mode.
+- Host keys (`EditorConfig::host_keys`, empty by default): the listed
+  shortcuts are absorbed before `TextEdit` or the viewer and reported in
+  `EditorOutput::host_keys` as `HostKey { shortcut, cursor, offset, symbol }`
+  (the caret position and the symbol under the caret at the start of the
+  frame). They apply only while the editor has focus. Order: Esc closes an
+  open search bar, then host keys (the most modifiers win, so Shift+N beats
+  N), then the built-ins (Enter activation of a link, Ctrl+F/Ctrl+H/F3) - the
+  host wins over them. Esc and Tab can be reserved: the editor sets the
+  widget's focus filter, so egui neither drops nor moves focus (on the very
+  first focused frame the editor takes focus back). A reserved shortcut
+  without `ctrl`/`command`/`alt` also removes the `Event::Text` that follows
+  it in the frame (matched by position, so it works for any keyboard layout).
+  Guarantee: in read-only mode (both paths) keys the host did not reserve are
+  left alone - letters and their `Text` are visible in `ctx.input` after
+  `show`. Contract: in editable mode a reserved letter stops being typed;
+  reserve `ctrl`/`command`/`alt` combinations there.
+- Gutter line selection (`EditorConfig::gutter_line_select`, off by default):
+  a click on a line number selects the whole line with its line break,
+  Shift-click extends from the anchor line, dragging over the gutter selects
+  a range (clamped to the visible lines, no autoscroll), and the editor gets
+  focus. Copying such a selection copies whole lines. With
+  `breakpoint_clicks` the left 14 px strip stays the breakpoint toggle and
+  the rest of the gutter selects.
+- Virtualized read-only view: `EditorConfig::view = ViewMode::Virtual`
+  together with `read_only = true` lays out and paints only the visible lines
+  (one galley per line, an evicting window) and lexes only up to the last
+  visible line (sparse state checkpoints). A 4 MiB C document opens in ~12 ms
+  with ~4 MiB of memory beyond the text instead of ~1.2 s and ~340 MiB on the
+  `TextEdit` path. Selection and navigation match the read-only `TextEdit`
+  path (tested against it as an oracle): click, Shift-click, drag with
+  autoscroll past the edges, double-click (word) and triple-click (line),
+  word/line drag, arrows with the remembered x, Ctrl+arrows, Home/End,
+  Ctrl+Home/End, Ctrl+A, plus PageUp/PageDown (with Shift to extend).
+  Copy (`Event::Copy`, also raw Ctrl+C / Ctrl+Insert) copies the original
+  bytes of the selection, including a selection of the whole document, with
+  one copy into the clipboard. The search bar, F3/Shift+F3 and match
+  highlights work; on a large document the search runs in 512 KiB portions
+  per frame (a spinner shows while it runs, `SearchState::in_progress()`),
+  and a "find next" requested meanwhile is applied when the pass ends. Line
+  numbers, markers, `scroll_to_line`, `geometry()` and `hint_text` work.
+  Differences from `TextEdit`: Tab and Esc move/surrender focus (they are not
+  captured), the caret does not blink (no repaints while idle, focused or
+  not), screen readers get a read-only `Document` node with one `Label` node
+  per visible line (up to 1024 characters) but no caret or selection, word
+  wrap is ignored, and a single very long line is still laid out whole.
+- Occurrence highlight (`EditorConfig::highlight_occurrences`, off by
+  default; colour `EditorTheme::occurrence`): the host symbol (or, without
+  one, the identifier word) under the pointer — and under the caret while the
+  editor is focused and nothing is selected — is marked in the visible lines
+  only (whole words, case-sensitive, at most 2048 per frame; the result is
+  cached by key, document revision, layer revision and visible lines).
+  Keywords, strings, comments and numbers are not keys; the match itself is
+  textual, so the same word inside a string is marked too. Both paths.
+- Host decorations, all paint-only and empty by default (the frame is
+  bit-identical to before while they are empty): `set_line_highlights`
+  (`LineHighlight { line, color }`, full text width, every wrapped row),
+  `set_range_highlights` (`RangeHighlight { range, color }` in document bytes;
+  validated like spans, overlaps allowed and drawn in order; cleared by edits
+  and by `set_text`/`load_text`), `MarkerKind::Custom { glyph, color }` (a
+  glyph, at most 13 pt, in the marker strip; a control or whitespace `char`
+  becomes a dot; the hint is the marker message through the skin),
+  `set_inline_suffix` (`InlineText { line, text, color }`: text after the last
+  row of a line, not in the document — search, copy, caret and `text()` never
+  see it, it is not exposed to screen readers, and the scroll width grows to
+  fit the visible inline text, except with `word_wrap`) and `set_gutter_labels`
+  (`GutterLabel { line, text }` in a column left of the line numbers; its
+  width is the longest label or `gutter_label_min_chars`, so it does not jump
+  while scrolling). Text is sanitized (first line, control characters become
+  `U+FFFD`, 256 / 32 characters then `…`). Layers bottom to top: background,
+  host line backgrounds, current line, host ranges, search matches,
+  occurrences, selection, text, inline text, link underlines,
+  `EditorHooks::paint_overlay(&Painter, &EditorGeometry)` (clipped to the text
+  area, called once per frame in both paths, above the caret). Layers are
+  indexed (binary search / block maxima), so a million-line layer costs the
+  visible window per frame, not the document.
+- Scrolling without moving the cursor: `scroll_to_line(line, LineAlign::{Top,
+  Center, IfNeeded})`, `reveal_line(line)`; cursor, selection, focus and the
+  horizontal scroll stay. `set_cursor(line, column)` and `select_range(bytes)`
+  move the cursor without scrolling.
 - Logical line numbers remain aligned with wrapped visual rows. The gutter
   stays fixed during horizontal scrolling; only visible gutter rows are drawn.
 - Error, warning and breakpoint markers with tooltips. Breakpoint clicks are
@@ -103,8 +234,11 @@ baseline; undo back to that text clears the modified flag.
   also for a one-line document), clamped to the height the parent offers minus
   the 14 px frame. It is not an upper bound the editor shrinks below.
 - `Token` and `TokenKind` are re-exported at the crate root; `EditError`,
-  `MarkerKind` and `KeyboardLayoutStatus` are `#[non_exhaustive]` (external
-  `match` needs a wildcard arm). `CodeEditor` and `EditorOutput` implement
+  `MarkerKind`, `KeyboardLayoutStatus`, `Language`, `LineAlign`, `ViewMode`,
+  `Activation` and `UnderlineMode` are `#[non_exhaustive]` (external `match`
+  needs a wildcard arm); `EditorOutput`, `LoadOptions`, `SymbolEvent`,
+  `ContextTarget` and `HostKey` are `#[non_exhaustive]` structs (read the
+  fields, build `LoadOptions` with its methods). `CodeEditor` and `EditorOutput` implement
   `Debug` (the editor never prints the document text).
 
 Markers use zero-based line numbers, not persistent text anchors. The host
@@ -113,10 +247,16 @@ or grapheme clusters. Programmatic `goto()` clamps out-of-range positions.
 
 ## API
 
-- Document: `text()`, `set_text()`, `edit()`, `mark_saved()`, `is_modified()`,
+- Document: `text()`, `set_text()`, `load_text(text, LoadOptions::new()
+  .keep_scroll(..).keep_cursor(..).keep_search(..).keep_line_layers(..))`,
+  `replace_text_keep_view()` (= `LoadOptions::keep_view()`), `edit()`,
+  `mark_saved()`, `is_modified()`,
   `line_count()`, `revision()` (grows on every text change; a key for external
   caches), `highlight_builds()` (highlight rebuild counter, for idle diagnostics).
-- Navigation and markers: `cursor()` (line, column), `goto(line, column)`,
+- Navigation and markers: `cursor()` (line, column), `goto(line, column)`
+  (cursor + scroll to center), `set_cursor(line, column)` and
+  `select_range(bytes)` (no scroll), `scroll_to_line(line, LineAlign)`,
+  `reveal_line(line)`, `visible_line_range()`, `geometry()`,
   `selected_text()`, `set_markers(Vec<LineMarker { line, kind, message }>)`,
   `markers()`.
 - Search: `editor.search` (`SearchState`: `query`, `replacement`, `options`,
@@ -125,17 +265,62 @@ or grapheme clusters. Programmatic `goto()` clamps out-of-range positions.
   `replace_current()`, `replace_all()`, `refresh_search()` (recompute without
   a UI pass). `EditorConfig::search_enabled` (default `true`) turns the
   shortcuts and the built-in search bar on or off.
+- Symbols: `set_spans()` (returns the dropped count), `spans()`,
+  `spans_revision()`, `span_at(byte)`, `symbol_at_cursor()`, `show_with()` with
+  `EditorHooks { symbol_hint(symbol, range, &mut Hint) -> bool,
+  context_menu(ui, &ContextTarget) }` (`()` = no hooks). `SymbolEvent {
+  symbol, range, modifiers, via: Activation }`, `ContextTarget { pos,
+  offset, line, symbol, selection, in_gutter }`. `EditorConfig`:
+  `symbol_underline` (`UnderlineMode`), `activate_on_double_click` (default
+  `true`; on the `TextEdit` path the word may flash for one frame before the
+  selection is restored), `hint_delay` (default 0.4 s), `context_menu`.
+- Layers: `set_line_highlights()` / `line_highlights()`,
+  `set_range_highlights()` (returns the dropped count) / `range_highlights()`,
+  `set_inline_suffix()`, `set_gutter_labels()` / `gutter_labels()`,
+  `MarkerKind::Custom { glyph, color }`, `EditorHooks::paint_overlay`.
+  `EditorConfig`: `highlight_occurrences`, `gutter_label_min_chars` (≤ 32).
+  `EditorTheme`: `occurrence`, `inline_text`, `gutter_label`. After changing a
+  layer outside an event-driven frame, ask egui for a repaint.
 - Breakpoints: `EditorConfig::breakpoint_clicks` (default `false`); a gutter
   click is reported in `EditorOutput::breakpoint_clicked`.
+- Keys and selection: `EditorConfig::host_keys: Vec<egui::KeyboardShortcut>`,
+  `EditorOutput::host_keys: Vec<HostKey>` (`#[non_exhaustive]`),
+  `EditorConfig::gutter_line_select`, `EditorHooks::has_context_menu`,
+  `EditorLabels::{copy, copy_line, select_all}`.
 - `EditorOutput`: `response`, `changed`, `cursor`, `text_rect`, `gutter_rect`,
   `visible_rows: Vec<GutterRow { line, continuation, rect }>`,
-  `breakpoint_clicked`, `invalid_tokens`, `edit_refused`.
+  `visible_lines` (visible logical lines), `view` (the path actually used:
+  `ViewMode::TextEdit` or `ViewMode::Virtual`),
+  `breakpoint_clicked`, `invalid_tokens`, `edit_refused`, `hovered_symbol`,
+  `hovered_offset` (only while the span layer is non-empty), `symbol_clicked`,
+  `symbol_activated`, `context` (a right click or Menu/Shift+F10), `invalid_spans`,
+  `spans_cleared`, `host_keys`. `changed` is
+  also set in the first frame after `set_text`/`load_text`.
 - Languages: `Language::builtins()` (menu order, without `Custom`), `name()`,
   `from_extension("rs")` (with or without the dot, case-insensitive),
   `from_path(..)` (also recognizes `Dockerfile`); `lang::tokenize_line(line,
   &language, state)` tokenizes one line outside the widget.
-- Presets: `EditorTheme::dark()` (default) / `light()`, `EditorLabels::russian()`
+- Theme bridge: `egui_theme_kit::widgets::code_editor_theme(&palette)` (feature
+  `code-editor`) fills the overlay skin, `occurrence`, `symbol_link`, `inline_text`,
+  `gutter_label` and `syntax.dim` from the palette and lifts every token class to 4.5:1 on
+  the pack background and on the occurrence / current-line tints (tested for all packs).
+- Presets: `EditorTheme::dark()` (default) / `light()` (including `symbol_link`
+  and `overlay`; `EditorTheme` stays `Eq`), `EditorLabels::russian()`
   (English by default).
+
+### Breaking changes (unreleased)
+
+- `Language` gained `C` and is `#[non_exhaustive]`; `TokenKind` gained
+  `Function`, `Import`, `Global`, `Local`, `Param`, `Preprocessor`, `Label`, `Dim`.
+- New public fields: struct literals of `SyntaxColors`, `EditorTheme`,
+  `EditorConfig` and `EditorLabels` need `..preset` / `..Default::default()`
+  (presets and the kit bridge are unaffected).
+- `EditorOutput` is `#[non_exhaustive]`; `symbol_clicked` / `symbol_activated`
+  carry a `SymbolEvent` (read `.symbol`), host keys arrive as
+  `host_keys: Vec<HostKey>` (read `.shortcut`).
+- Marker hints are drawn by `egui-hint` in the `EditorTheme::overlay` skin;
+  `egui-hint` and `egui-popup` are new (path) dependencies.
+- `set_inline_suffix` takes plain text (`InlineText`), not a `LayoutJob`.
 
 ## Boundaries
 
@@ -144,8 +329,9 @@ their original bytes. Enter uses the native TextEdit LF behavior, so editing
 a CRLF file can introduce LF. File encoding and explicit line-ending conversion
 belong to the application; no conversion or data truncation happens silently.
 
-This is not a virtualized large-file editor: the entire document has layout
-geometry and TextEdit uses full-string undo snapshots. Unchanged frames reuse
+Outside `ViewMode::Virtual` this is not a virtualized large-file editor: the
+entire document has layout geometry and TextEdit uses full-string undo
+snapshots. Unchanged frames reuse
 the completed layout; a small egui font-cache probe detects when font/atlas
 changes require new geometry. Edits reuse unchanged lines' tokens and layouts,
 including shifted suffixes after line insertion/deletion; only the window of
@@ -155,10 +341,13 @@ assembling the combined `Galley` (`Galley::concat`, one `Arc` clone per row),
 the line index rebuild, and egui's own `TextEdit` work (it copies the text for
 its undo feed and keeps up to 100 full-text undo snapshots; a programmatic
 edit also clones that history because egui exposes it only by value). Initial
-layout of a large document remains expensive. A saved baseline is also retained
-for exact dirty-state tracking. The search result cap is not a total RAM or
-frame-time limit. Use `egui-listing` for large read-only views and measure real
-editing workloads. A release harness for a ~1 MB / 24,000-line document
+layout of a large document remains expensive. An editable document also retains
+a saved baseline for exact dirty-state tracking (a read-only one does not; the
+copy is made before the first edit after `read_only` is turned off). The search result cap is not a total RAM or
+frame-time limit. For large read-only views use `ViewMode::Virtual` (see
+"Virtual: замер" in [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) for the
+release measurements and its limits: `f32` scrolling is exact up to ~10^6
+lines, rows have a fixed height) and measure real editing workloads. A release harness for a ~1 MB / 24,000-line document
 (`cargo test -p code-editor --release --test performance -- --ignored
 --nocapture megabyte`) measured, before -> after the 2026-10-12 core audit:
 cold first frame 1659 -> 731 ms, idle frame 2.06 -> 1.07 ms, keystroke frame
@@ -215,7 +404,11 @@ let mut editor = CodeEditor::new("local x = 1");
 editor.config.language = Language::Custom(Arc::new(LuaLang));
 ```
 
-`TokenKind` selects configurable `SyntaxColors` fields. Custom parsers requiring
+`TokenKind` selects configurable `SyntaxColors` fields. Besides the syntax classes it has
+`Function`, `Import`, `Global`, `Local`, `Param`, `Preprocessor`, `Label` and `Dim`
+(`SyntaxColors::function/import/global/local/param/preprocessor/label/dim`); the presets take
+their values from `egui_listing::ListingTheme` so a C pane matches a listing, and `dim` keeps
+>= 3:1 contrast to the background. Custom parsers requiring
 a richer state can intern immutable states behind their own `SyntaxDefinition`
 and use the u64 as a handle; the application owns that cache and its retention.
 Invalid callback ranges are counted and ignored. Callback panics are not caught.
@@ -233,7 +426,13 @@ cargo test -p code-editor
 bash scripts/check.sh
 ```
 
-The demo supports `CODE_EDITOR_SCENE=dark|light|wrap|search|readonly|empty|scroll|lua|hex`.
+The demo supports `CODE_EDITOR_SCENE=dark|light|wrap|search|readonly|empty|scroll|lua|hex|c-readonly`.
+`c-readonly` is a decompiler-style C viewer: `ViewMode::Virtual`, `Function`/`Import`/
+`Global`/`Local`/`Param` recolouring through the span layer, hover hint and underline,
+occurrence highlight, a `▶` current-address marker with a line tint, an address column
+and inline notes, host keys (`N` next address, `X` xrefs, `;` toggle a note, `Esc` clear)
+with the last event in the status line, the context menu, copy and search.
+`CODE_EDITOR_THEME=<pack id>` (for example `day-rider`) picks a theme pack.
 Set `CODE_EDITOR_SHOT=<png-path>` to capture a native screenshot and exit.
 Continuous repaint in this capture mode is deliberate and confined to the demo.
 

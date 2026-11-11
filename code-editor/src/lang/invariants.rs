@@ -68,6 +68,15 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
             skip_ws: false,
         },
         State::Code,
+        State::CLineComment,
+        State::CDirective {
+            block_comment: true,
+        },
+        State::CDirective {
+            block_comment: false,
+        },
+        State::Quoted { quote: b'"' },
+        State::Quoted { quote: b'\'' },
         State::BlockComment(0),
         State::BlockComment(usize::from(u16::MAX)),
         State::Triple { quote: b'"' },
@@ -121,6 +130,15 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
         "]==]",
         "--[=[",
         "\\z",
+        "#include <",
+        "#define A \\",
+        "// \\",
+        "L\"",
+        "u8'",
+        "goto",
+        "...",
+        "0x1p",
+        "\\\\",
     ];
     let mut seed = 0x1b87_9524_9af0_53c1_u64;
     for language in Language::builtins() {

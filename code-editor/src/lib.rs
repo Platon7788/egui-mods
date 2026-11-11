@@ -13,6 +13,10 @@
 //! 1 МБ — `cargo test -p code-editor --release --test performance --
 //! --ignored --nocapture megabyte`.
 //!
+//! Большой документ только для чтения — [`ViewMode::Virtual`]
+//! ([`EditorConfig::view`]): раскладываются только видимые строки, копии
+//! текста и undo нет; замер — `virtual_readonly_megabytes` в том же файле.
+//!
 //! # Токены
 //!
 //! [`Token`] и [`TokenKind`] доступны в корне крейта для собственных
@@ -28,24 +32,38 @@
 
 mod buffer;
 mod casing;
+mod geometry;
+mod gutter;
 mod hex_input;
 mod highlight;
+mod host_keys;
 mod keyboard;
 mod labels;
 pub mod lang;
+mod layers;
+mod occurrences;
 pub mod search;
+mod spans;
 mod theme;
 pub mod token;
+mod viewer;
 mod widget;
 
 pub use casing::UppercaseMode;
+pub use geometry::EditorGeometry;
+pub use host_keys::HostKey;
 pub use keyboard::KeyboardLayoutStatus;
 pub use labels::EditorLabels;
 pub use lang::{Language, LineState, SyntaxDefinition};
+pub use layers::{GutterLabel, InlineText, LineHighlight, RangeHighlight};
 pub use search::{SearchOptions, SearchState};
+pub use spans::{
+    Activation, ContextTarget, EditorHooks, Hint, SemanticSpan, SymbolEvent, SymbolId,
+    UnderlineMode,
+};
 pub use theme::{EditorTheme, SyntaxColors};
 pub use token::{Token, TokenKind};
-pub use widget::{EditorOutput, GutterRow};
+pub use widget::{EditorOutput, GutterRow, ViewMode};
 
 use egui::text::{CCursor, CCursorRange};
 use std::ops::Range;
@@ -105,6 +123,83 @@ pub struct EditorConfig {
     /// Держать гаттер под маркеры (24 px) и без номеров строк и маркеров,
     /// чтобы первый маркер не сдвигал текст. По умолчанию выключено.
     pub reserve_marker_gutter: bool,
+    /// Путь отрисовки. [`ViewMode::Virtual`] действует только вместе с
+    /// [`EditorConfig::read_only`] (иначе — `TextEdit`, см.
+    /// [`EditorOutput::view`]): раскладываются только видимые строки, поэтому
+    /// документ в мегабайты открывается за миллисекунды и не держит раскладку
+    /// целиком. Выделение мышью и клавиатурой, копирование, поиск и
+    /// `hint_text` — как у TextEdit только для чтения (плюс PageUp/PageDown и
+    /// автопрокрутка при drag); поиск по большому документу идёт порциями по
+    /// кадрам ([`SearchState::in_progress`]). Отличия от TextEdit: Tab и Esc
+    /// не захватываются (переход и снятие фокуса), каретка не мигает (простой
+    /// без перерисовок), диктору отдаются узел документа и текст видимых
+    /// строк (до 1024 символов на строку) без каретки и выделения. Ограничения `Virtual`: перенос строк
+    /// ([`EditorConfig::word_wrap`]) не поддерживается; строка рисуется в ряд
+    /// фиксированной высоты (символ запасного шрифта выше ряда обрезается);
+    /// прокрутка — `f32`, точна до ~10⁶ строк; длинная строка раскладывается
+    /// целиком (одна строка в мегабайт стоит как раньше). Переход обратно в
+    /// `TextEdit` (снятие `read_only` или смена режима) стоит одной полной
+    /// раскладки документа. По умолчанию `TextEdit`.
+    pub view: ViewMode,
+    /// Подчёркивание ссылок-символов ([`SemanticSpan::link`]) цветом
+    /// [`EditorTheme::symbol_link`]. По умолчанию — под указателем.
+    pub symbol_underline: UnderlineMode,
+    /// Двойной клик по ссылке-символу даёт
+    /// [`EditorOutput::symbol_activated`](crate::EditorOutput::symbol_activated)
+    /// и **не** выделяет слово. Действует только при непустом слое
+    /// диапазонов. В пути `TextEdit` слово успевает выделиться на кадр
+    /// нажатия (его выделяет сам `TextEdit`), выделение тут же отменяется и
+    /// кадр перерисовывается — возможна одна кадровая вспышка. В
+    /// [`ViewMode::Virtual`] выделения нет вовсе. По умолчанию `true`.
+    pub activate_on_double_click: bool,
+    /// Задержка подсказки символа под указателем, секунды. Нечисловая и
+    /// отрицательная — задержка стиля egui (`tooltip_delay`). По умолчанию
+    /// 0.4.
+    pub hint_delay: f32,
+    /// Подсвечивать вхождения слова или символа под указателем (а в фокусе
+    /// без выделения — под кареткой) в видимых строках цветом
+    /// [`EditorTheme::occurrence`]. Ключ: символ слоя
+    /// [`CodeEditor::set_spans`], иначе слово идентификатора (лексер не
+    /// закрасил его особым классом или закрасил как функцию, тип, метку и
+    /// т. п.; ключевые слова, строки, комментарии и числа не подходят);
+    /// указатель приоритетнее каретки, каретка — только в фокусе и без
+    /// выделения. Совпадения ищутся по тексту (целые слова, с учётом
+    /// регистра), в том числе в строках и комментариях. Работает в обоих
+    /// путях, считает только видимые строки (не более 2048 вхождений на
+    /// кадр). По умолчанию выключено.
+    pub highlight_occurrences: bool,
+    /// Минимальная ширина колонки меток слева от номеров
+    /// ([`CodeEditor::set_gutter_labels`]) в символах (не больше 32): колонка
+    /// не меняет ширину, когда метки приходят позже. 0 и нет меток — колонки
+    /// нет. По умолчанию 0.
+    pub gutter_label_min_chars: usize,
+    /// Контекстное меню по правому клику (в скине
+    /// [`EditorTheme::overlay`]): содержимое — [`EditorHooks::context_menu`].
+    /// Событие [`EditorOutput::context`](crate::EditorOutput::context)
+    /// приходит и при `false`. По умолчанию выключено.
+    pub context_menu: bool,
+    /// Сочетания клавиш, зарезервированные хостом: редактор поглощает их до
+    /// `TextEdit`/просмотрщика (они не печатаются, не двигают каретку, не
+    /// снимают и не уводят фокус — Esc и Tab тоже; резервация Ctrl+Tab или
+    /// Shift+Esc обычные Tab и Esc не отнимает) и отдаёт хосту в
+    /// [`EditorOutput::host_keys`] с позицией каретки и символом под ней.
+    /// Действуют, только пока у редактора фокус. Побеждают встроенные
+    /// клавиши (кроме Esc, закрывающего панель поиска); при совпадении
+    /// выигрывает сочетание с большим числом модификаторов. В режиме только
+    /// чтения нерезервированные буквы остаются видны в `ctx.input` после
+    /// `show`; в редактируемом режиме зарезервированная буква перестаёт
+    /// печататься — резервируйте сочетания с `ctrl`/`command`/`alt`. Пусто
+    /// по умолчанию (кадр не читает клавиш).
+    pub host_keys: Vec<egui::KeyboardShortcut>,
+    /// Клик по номеру (метке) строки в gutter выделяет строку целиком
+    /// вместе с переводом строки, Shift-клик — диапазон строк от якоря, перетаскивание
+    /// по gutter — диапазон до строки под указателем (в видимых строках,
+    /// без автопрокрутки); фокус переходит редактору. Копирование такого
+    /// выделения даёт строки целиком. Вместе с
+    /// [`EditorConfig::breakpoint_clicks`]: переключение точки останова —
+    /// только полоса маркеров (левые 14 точек), выделение — остальное
+    /// gutter. По умолчанию выключено.
+    pub gutter_line_select: bool,
 }
 
 impl Default for EditorConfig {
@@ -128,6 +223,15 @@ impl Default for EditorConfig {
             hint_text: None,
             max_len: None,
             reserve_marker_gutter: false,
+            view: ViewMode::TextEdit,
+            symbol_underline: UnderlineMode::Hover,
+            activate_on_double_click: true,
+            hint_delay: 0.4,
+            highlight_occurrences: false,
+            gutter_label_min_chars: 0,
+            context_menu: false,
+            host_keys: Vec::new(),
+            gutter_line_select: false,
         }
     }
 }
@@ -143,6 +247,17 @@ pub enum MarkerKind {
     Warning,
     /// Точка останова (цвет [`EditorTheme::breakpoint`]).
     Breakpoint,
+    /// Свой знак хоста (например «▶» у строки текущего адреса). Глиф
+    /// рисуется моноширинным шрифтом не крупнее 13 pt по центру полосы
+    /// маркеров, цветом `color` (цвет — данные хоста, не тема); управляющий
+    /// или пробельный символ рисуется точкой этого цвета. Подсказка — `message`
+    /// маркера, как у остальных видов.
+    Custom {
+        /// Знак в полосе маркеров.
+        glyph: char,
+        /// Цвет знака.
+        color: egui::Color32,
+    },
 }
 
 /// Доменная проверка правки без зависимости редактора от формата документа.
@@ -187,6 +302,105 @@ pub struct LineMarker {
     pub message: String,
 }
 
+/// Куда поставить строку при [`CodeEditor::scroll_to_line`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LineAlign {
+    /// Верх строки — к верху видимой области.
+    Top,
+    /// Середина строки — к середине видимой области.
+    Center,
+    /// Только если строка видна не целиком: минимальная прокрутка, чтобы
+    /// она стала видна (строка выше области — к верху, ниже — к низу).
+    IfNeeded,
+}
+
+/// Что сохранить при замене документа [`CodeEditor::load_text`]. По
+/// умолчанию ([`LoadOptions::new`]) не сохраняется ничего — как
+/// [`CodeEditor::set_text`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LoadOptions {
+    keep_scroll: bool,
+    keep_cursor: bool,
+    keep_search: bool,
+    keep_line_layers: bool,
+}
+
+impl LoadOptions {
+    /// Ничего не сохранять.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Сохранить всё: прокрутку, каретку, поиск и построчные слои.
+    #[must_use]
+    pub fn keep_view() -> Self {
+        Self {
+            keep_scroll: true,
+            keep_cursor: true,
+            keep_search: true,
+            keep_line_layers: true,
+        }
+    }
+    /// Не сбрасывать смещение прокрутки (egui сам ограничит его, если новый
+    /// документ короче). Каретка тогда переводится без прокрутки к ней.
+    #[must_use]
+    pub fn keep_scroll(mut self, on: bool) -> Self {
+        self.keep_scroll = on;
+        self
+    }
+    /// Перенести каретку и выделение по (строка, колонка) с ограничением
+    /// числом строк и длиной строки; иначе каретка в начале документа.
+    #[must_use]
+    pub fn keep_cursor(mut self, on: bool) -> Self {
+        self.keep_cursor = on;
+        self
+    }
+    /// Сохранить панель поиска: открыта ли, строку замены, запрос и
+    /// параметры; совпадения пересчитываются по новому тексту.
+    #[must_use]
+    pub fn keep_search(mut self, on: bool) -> Self {
+        self.keep_search = on;
+        self
+    }
+    /// Сохранить построчные слои (маркеры, фоны строк, метки gutter,
+    /// inline-текст); строки за концом нового документа не рисуются. Слои
+    /// по байтам (диапазоны, фон диапазонов) очищаются всегда.
+    #[must_use]
+    pub fn keep_line_layers(mut self, on: bool) -> Self {
+        self.keep_line_layers = on;
+        self
+    }
+}
+
+/// Последний сохранённый документ для [`CodeEditor::is_modified`].
+enum Saved {
+    /// Копия текста на момент сохранения.
+    Text(String),
+    /// Совпадает с текущим текстом. В режиме только чтения копию не держим:
+    /// документ не меняется, а копия создаётся перед первой правкой после
+    /// снятия [`EditorConfig::read_only`].
+    SameAsText,
+}
+
+impl Saved {
+    fn of(text: &str, read_only: bool) -> Self {
+        if read_only {
+            Self::SameAsText
+        } else {
+            Self::Text(text.to_owned())
+        }
+    }
+}
+
+/// Отложенная до `show` прокрутка к строке.
+#[derive(Clone, Copy)]
+struct ScrollRequest {
+    line: usize,
+    align: LineAlign,
+}
+
 #[derive(Clone)]
 pub(crate) struct Snapshot {
     pub text: String,
@@ -207,18 +421,41 @@ pub struct CodeEditor {
     pub labels: EditorLabels,
     text: String,
     admission: Option<std::sync::Arc<dyn EditAdmission>>,
-    saved: String,
+    saved: Saved,
     modified: bool,
     revision: u64,
     line_bytes: Vec<usize>,
     line_chars: Vec<usize>,
+    /// Символов во всём документе (считается вместе с индексом строк).
+    total_chars: usize,
     cursor: CCursorRange,
+    /// Программная каретка для TextEdit; `reveal` — прокрутить к ней.
     pending_cursor: Option<CCursorRange>,
+    reveal_cursor: bool,
+    pending_scroll: Option<ScrollRequest>,
     pending_edit: Option<Snapshot>,
-    reset: bool,
+    /// Документ заменён после прошлого `show` (`EditorOutput::changed`).
+    replaced: bool,
+    /// Сбросить состояние TextEdit (undo, выделение) при следующем `show`.
+    reset_state: bool,
+    /// Сбросить смещение прокрутки при следующем `show`.
+    reset_scroll: bool,
     markers: Vec<LineMarker>,
+    /// Фоны, inline-текст и метки gutter хоста.
+    layers: layers::Layers,
+    /// Кеш подсветки вхождений.
+    occurrences: occurrences::Occurrences,
+    /// Слой диапазонов хоста: отсортирован, без пересечений.
+    spans: Vec<SemanticSpan>,
+    /// Ревизия слоя (перекраска, подсказки).
+    spans_rev: u64,
+    links: spans::LinkState,
+    gutter_select: gutter::GutterSelect,
     cache: highlight::HighlightCache,
     rows: widget::RowMap,
+    /// Состояние пути [`ViewMode::Virtual`]: фронт лексера и окно строк.
+    viewer: viewer::VirtualView,
+    geometry: EditorGeometry,
     keyboard: keyboard::Registration,
     ime_composing: bool,
     ime_last_pass: Option<(egui::Id, u64)>,
@@ -258,19 +495,32 @@ impl CodeEditor {
             search: SearchState::default(),
             labels: EditorLabels::default(),
             admission: None,
-            saved: text.clone(),
+            saved: Saved::Text(text.clone()),
             text,
             modified: false,
             revision: 0,
             line_bytes: Vec::new(),
             line_chars: Vec::new(),
+            total_chars: 0,
             cursor: CCursorRange::one(CCursor::new(0)),
             pending_cursor: None,
+            reveal_cursor: false,
+            pending_scroll: None,
             pending_edit: None,
-            reset: true,
+            replaced: false,
+            reset_state: true,
+            reset_scroll: true,
             markers: Vec::new(),
+            layers: Default::default(),
+            occurrences: Default::default(),
+            spans: Vec::new(),
+            spans_rev: 0,
+            links: Default::default(),
+            gutter_select: Default::default(),
             cache: Default::default(),
             rows: Default::default(),
+            viewer: Default::default(),
+            geometry: EditorGeometry::default(),
             keyboard: Default::default(),
             ime_composing: false,
             ime_last_pass: None,
@@ -365,33 +615,115 @@ impl CodeEditor {
     }
 
     /// Полностью заменить документ; сбрасывает undo/выделение/прокрутку при `show`.
-    /// Маркеры старого документа и поиск очищаются.
+    /// Маркеры старого документа и поиск очищаются, подсветка строится
+    /// заново. Сохранить вид — [`CodeEditor::load_text`].
     pub fn set_text(&mut self, text: impl Into<String>) {
-        self.text = text.into();
-        self.saved = self.text.clone();
+        self.replace_document(text.into(), LoadOptions::new());
+        self.cache = Default::default();
+        self.rows = Default::default();
+        self.viewer.reset();
+    }
+
+    /// Заменить документ, сохранив выбранное в `opts`.
+    ///
+    /// Документ новый: undo очищен, он считается сохранённым
+    /// (`is_modified() == false`), [`CodeEditor::revision`] растёт, снимок
+    /// [`CodeEditor::geometry`] очищен до следующего `show`. Подсветка не
+    /// сбрасывается: в пути TextEdit следующий кадр перелексирует и разложит
+    /// только строки, отличные от прежнего документа (общий префикс и
+    /// суффикс переиспользуются); в `Virtual` лексер откатывается к первой
+    /// изменённой строке, окно видимых строк раскладывается заново. С [`LoadOptions::new`] в остальном — как
+    /// [`CodeEditor::set_text`].
+    pub fn load_text(&mut self, text: impl Into<String>, opts: LoadOptions) {
+        self.replace_document(text.into(), opts);
+    }
+
+    /// Новый снимок того же документа: [`CodeEditor::load_text`] с
+    /// [`LoadOptions::keep_view`] — прокрутка, каретка (по строке и колонке),
+    /// поиск и построчные слои (маркеры, фон строк, метки gutter, inline)
+    /// сохраняются; байтовые слои (`spans`, диапазоны) очищаются.
+    pub fn replace_text_keep_view(&mut self, text: impl Into<String>) {
+        self.replace_document(text.into(), LoadOptions::keep_view());
+    }
+
+    fn replace_document(&mut self, text: String, opts: LoadOptions) {
+        let ends = opts.keep_cursor.then(|| {
+            [self.cursor.secondary, self.cursor.primary]
+                .map(|end| self.line_column(end.index.into()))
+        });
+        let previous = std::mem::replace(&mut self.text, text);
+        self.saved = Saved::of(&self.text, self.config.read_only);
         self.modified = false;
         self.revision = self.revision.wrapping_add(1);
         self.index_lines();
-        self.cursor = CCursorRange::one(CCursor::new(0));
+        // Путь `Virtual`: лексер откатывается к первой изменённой строке.
+        if self.viewer.has_lexed() {
+            let prefix = highlight::common_prefix(previous.as_bytes(), self.text.as_bytes());
+            let line = self.line_bytes.partition_point(|&start| start <= prefix) - 1;
+            self.viewer.text_replaced(self.revision, line);
+        }
+        drop(previous);
+        self.cursor = match ends {
+            Some([secondary, primary]) => CCursorRange::two(
+                CCursor::new(self.clamped_char(secondary)),
+                CCursor::new(self.clamped_char(primary)),
+            ),
+            None => CCursorRange::one(CCursor::new(0)),
+        };
         self.pending_cursor = Some(self.cursor);
+        // С сохранённой прокруткой каретка переносится без прокрутки к ней.
+        self.reveal_cursor = !opts.keep_scroll;
         self.pending_edit = None;
-        self.reset = true;
+        self.replaced = true;
+        self.reset_state = true;
+        // Сброс прокрутки, заказанный прежней заменой до `show`, остаётся.
+        self.reset_scroll |= !opts.keep_scroll;
         self.ime_composing = false;
         self.ime_last_pass = None;
-        self.markers.clear();
-        self.search = SearchState::default();
-        self.cache = Default::default();
-        self.rows = Default::default();
+        if !opts.keep_line_layers {
+            self.markers.clear();
+        }
+        // Байты диапазонов хоста устарели, построчные слои — по опции.
+        self.layers.document_replaced(opts.keep_line_layers);
+        self.search = if opts.keep_search {
+            SearchState {
+                open: self.search.open,
+                show_replace: self.search.show_replace,
+                query: std::mem::take(&mut self.search.query),
+                replacement: std::mem::take(&mut self.search.replacement),
+                options: self.search.options,
+                max_matches: self.search.max_matches,
+                ..SearchState::default()
+            }
+        } else {
+            SearchState::default()
+        };
+        self.geometry.clear(self.text.len());
+        // Байты слоя диапазонов устарели.
+        self.clear_spans();
     }
 
     /// Отметить текущий документ сохранённым; undo остаётся доступен.
     pub fn mark_saved(&mut self) {
-        self.saved.clone_from(&self.text);
+        match (&mut self.saved, self.config.read_only) {
+            (_, true) => self.saved = Saved::SameAsText,
+            (Saved::Text(saved), false) => saved.clone_from(&self.text),
+            (Saved::SameAsText, false) => self.saved = Saved::Text(self.text.clone()),
+        }
         self.modified = false;
+    }
+
+    /// Создать копию сохранённого текста, отложенную в режиме только чтения:
+    /// вызывается до первой возможной правки после снятия `read_only`.
+    fn ensure_saved_copy(&mut self) {
+        if !self.config.read_only && matches!(self.saved, Saved::SameAsText) {
+            self.saved = Saved::Text(self.text.clone());
+        }
     }
     /// Вызвать после изменения внутреннего состояния Custom SyntaxDefinition.
     pub fn invalidate_highlighting(&mut self) {
         self.cache.invalidate();
+        self.viewer.reset();
     }
     /// Заменить маркеры; сортировка позволяет обходить только видимые строки.
     pub fn set_markers(&mut self, mut markers: Vec<LineMarker>) {
@@ -448,7 +780,76 @@ impl CodeEditor {
     /// Позиция курсора: строка и колонка в Unicode scalar, от нуля.
     #[must_use]
     pub fn cursor(&self) -> (usize, usize) {
-        let char_index: usize = self.cursor.primary.index.into();
+        self.line_column(self.cursor.primary.index.into())
+    }
+
+    /// Перейти к строке/колонке; выход за границы безопасно ограничивается.
+    /// Каретка ставится и прокручивается в центр; отменяет ещё не
+    /// применённую [`CodeEditor::scroll_to_line`].
+    pub fn goto(&mut self, line: usize, column: usize) {
+        let cursor = CCursorRange::one(CCursor::new(self.clamped_char((line, column))));
+        self.navigate(cursor, true);
+        self.pending_scroll = None;
+    }
+
+    /// Поставить каретку на строку/колонку (Unicode scalar, от нуля) без
+    /// прокрутки и без смены фокуса; выход за границы ограничивается, как у
+    /// [`CodeEditor::goto`]. Применяется при следующем `show`.
+    pub fn set_cursor(&mut self, line: usize, column: usize) {
+        let cursor = CCursorRange::one(CCursor::new(self.clamped_char((line, column))));
+        self.navigate(cursor, false);
+    }
+
+    /// Выделить байтовый диапазон документа без прокрутки и без смены
+    /// фокуса; каретка — в `range.end`.
+    ///
+    /// # Errors
+    ///
+    /// [`EditError::InvalidRange`] — диапазон обратный, выходит за документ
+    /// или начинается/кончается внутри UTF-8 символа; выделение не меняется.
+    pub fn select_range(&mut self, range: Range<usize>) -> Result<(), EditError> {
+        if self.text.get(range.clone()).is_none() {
+            return Err(EditError::InvalidRange);
+        }
+        self.select_bytes_with(range, false);
+        Ok(())
+    }
+
+    /// Прокрутить при следующем `show` так, чтобы строка `line` встала по
+    /// `align`; каретка, выделение и фокус не меняются, горизонтальная
+    /// прокрутка тоже. Строка за концом документа — последняя. Из
+    /// нескольких вызовов до `show` действует последний;
+    /// [`CodeEditor::goto`] после вызова его отменяет. Прокрутка плавная,
+    /// как у прочей прокрутки egui (`Style::scroll_animation`).
+    pub fn scroll_to_line(&mut self, line: usize, align: LineAlign) {
+        self.pending_scroll = Some(ScrollRequest { line, align });
+    }
+
+    /// Показать строку, только если она видна не целиком:
+    /// [`CodeEditor::scroll_to_line`] с [`LineAlign::IfNeeded`].
+    pub fn reveal_line(&mut self, line: usize) {
+        self.scroll_to_line(line, LineAlign::IfNeeded);
+    }
+
+    /// Видимые логические строки последнего `show` (как
+    /// [`EditorGeometry::visible_lines`]); пусто до первого кадра и после
+    /// смены документа.
+    #[must_use]
+    #[doc(alias = "first_visible_line")]
+    pub fn visible_line_range(&self) -> Range<usize> {
+        self.geometry.visible_lines()
+    }
+
+    /// Снимок геометрии видимых строк последнего `show`: hit-test
+    /// ([`EditorGeometry::pos_to_offset`]) и прямоугольники символов для
+    /// рисования поверх текста.
+    #[must_use]
+    pub fn geometry(&self) -> &EditorGeometry {
+        &self.geometry
+    }
+
+    /// Строка и колонка (Unicode scalar) символа `char_index` документа.
+    fn line_column(&self, char_index: usize) -> (usize, usize) {
         let line = self
             .line_chars
             .partition_point(|&start| start <= char_index)
@@ -456,8 +857,17 @@ impl CodeEditor {
         (line, char_index.saturating_sub(self.line_chars[line]))
     }
 
-    /// Перейти к строке/колонке; выход за границы безопасно ограничивается.
-    pub fn goto(&mut self, line: usize, column: usize) {
+    /// Программная каретка: в TextEdit при следующем `show`; `reveal` —
+    /// прокрутить к ней (в центр).
+    fn navigate(&mut self, cursor: CCursorRange, reveal: bool) {
+        self.cursor = cursor;
+        self.pending_cursor = Some(cursor);
+        self.reveal_cursor = reveal;
+    }
+
+    /// Индекс символа по строке/колонке с ограничением числом строк и
+    /// длиной содержимого строки (без хвостовых `\r`/`\n`).
+    fn clamped_char(&self, (line, column): (usize, usize)) -> usize {
         let line = line.min(self.line_count() - 1);
         let start = self.line_bytes[line];
         let end = self
@@ -469,9 +879,7 @@ impl CodeEditor {
             .trim_end_matches(['\r', '\n'])
             .chars()
             .count();
-        let cursor = CCursorRange::one(CCursor::new(self.line_chars[line] + column.min(count)));
-        self.cursor = cursor;
-        self.pending_cursor = Some(cursor);
+        self.line_chars[line] + column.min(count)
     }
 
     /// Выделенный текст без копирования; пустая строка при пустом выделении.
@@ -601,6 +1009,9 @@ impl CodeEditor {
             .map_or(self.text.len(), |(offset, _)| start + offset)
     }
     fn select_bytes(&mut self, range: Range<usize>) {
+        self.select_bytes_with(range, true);
+    }
+    fn select_bytes_with(&mut self, range: Range<usize>, reveal: bool) {
         let line = self
             .line_bytes
             .partition_point(|&start| start <= range.start)
@@ -610,11 +1021,10 @@ impl CodeEditor {
                 .chars()
                 .count();
         let b = a + self.text[range].chars().count();
-        let cursor = CCursorRange::two(CCursor::new(a), CCursor::new(b));
-        self.cursor = cursor;
-        self.pending_cursor = Some(cursor);
+        self.navigate(CCursorRange::two(CCursor::new(a), CCursor::new(b)), reveal);
     }
     fn begin_edit(&mut self) {
+        self.ensure_saved_copy();
         if self.pending_edit.is_none() {
             self.pending_edit = Some(Snapshot {
                 text: self.text.clone(),
@@ -624,8 +1034,14 @@ impl CodeEditor {
     }
     fn changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        self.modified = self.text != self.saved;
+        self.modified = match &self.saved {
+            Saved::Text(saved) => self.text != *saved,
+            Saved::SameAsText => false,
+        };
         self.index_lines();
+        // Диапазоны хоста привязаны к байтам прежнего текста.
+        self.clear_spans();
+        self.layers.text_edited();
     }
     /// Перестроить индекс строк. Поиск `\n` и подсчёт символов идут по
     /// срезам (memchr и быстрый `chars().count()`), без декодирования каждого
@@ -643,5 +1059,6 @@ impl CodeEditor {
             self.line_bytes.push(byte);
             self.line_chars.push(chars);
         }
+        self.total_chars = chars + self.text[byte..].chars().count();
     }
 }

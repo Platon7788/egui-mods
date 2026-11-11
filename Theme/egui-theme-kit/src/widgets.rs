@@ -111,6 +111,58 @@ pub fn code_editor_theme(p: &ThemePalette) -> code_editor::EditorTheme {
     t.error = p.danger.to_color32();
     t.warning = p.warn.to_color32();
     t.breakpoint = p.danger.to_color32();
+    t.overlay = overlay_skin(p);
+    // Подложки слоёв — полупрозрачный акцент (вхождения), чернила (строка
+    // каретки) и warn (поиск): текст под ними сохраняет контраст, см. тест.
+    let occurrence = p.accent.alpha(if p.is_dark { 48 } else { 40 });
+    let current_line = p.ink.alpha(if p.is_dark { 12 } else { 8 });
+    let search_match = p.warn.alpha(if p.is_dark { 65 } else { 60 });
+    t.occurrence = occurrence.to_color32();
+    t.current_line = current_line.to_color32();
+    t.search_match = search_match.to_color32();
+    // Классы токенов остаются оттенками пресета (семантика синтаксиса), но
+    // подтянуты до 4.5:1 на фоне и на подложках вхождений и строки каретки
+    // (поиск — только `plain`, ниже; иначе тёплая подложка искажает тона) — иначе на фоне
+    // пака (особенно светлом) часть классов не читается. `dim` — приглушённый
+    // текст пака (≥ 3:1), не обязан быть читаемым как основной.
+    let opq = |c: egui::Color32| egui_theme::Rgba8::rgb(c.r(), c.g(), c.b());
+    let bgs = [
+        p.ground,
+        occurrence.over(p.ground),
+        current_line.over(p.ground),
+    ];
+    let s = &mut t.syntax;
+    for c in [
+        &mut s.keyword,
+        &mut s.type_name,
+        &mut s.string,
+        &mut s.number,
+        &mut s.comment,
+        &mut s.attribute,
+        &mut s.operator,
+        &mut s.punctuation,
+        &mut s.function,
+        &mut s.import,
+        &mut s.global,
+        &mut s.local,
+        &mut s.param,
+        &mut s.preprocessor,
+        &mut s.label,
+    ] {
+        *c = egui_theme::readable_on(opq(*c), &bgs, 4.5).to_color32();
+    }
+    s.dim = egui_theme::readable_on(p.muted, &[p.ground], 3.0).to_color32();
+    t.symbol_link = egui_theme::readable_on(p.link(), &bgs, 4.5).to_color32();
+    // Inline-текст и метки gutter — приглушённые, но читаемые (≥ 4.5:1) на
+    // своём фоне; метка слегка подкрашена акцентом, чтобы отличаться от
+    // номеров строк.
+    t.inline_text = egui_theme::readable_on(p.ink_dim, &bgs, 4.5).to_color32();
+    t.gutter_label = egui_theme::readable_on(
+        opq(egui_theme::mix(p.ink_dim, p.accent, 0.35)),
+        &[p.well],
+        4.5,
+    )
+    .to_color32();
     t
 }
 
@@ -912,6 +964,111 @@ mod tests {
             assert_eq!(theme.syntax.plain, pack.palette.ink.to_color32());
             assert_eq!(theme.selection, pack.palette.selection_fill());
             assert_eq!(theme.error, pack.palette.danger.to_color32());
+        }
+    }
+
+    /// Контраст и различимость цветов редактора по всем пакам.
+    #[cfg(all(feature = "code-editor", feature = "packs"))]
+    #[test]
+    fn editor_bridge_colors_are_readable_and_distinct_in_every_pack() {
+        let rgb = |c: egui::Color32| egui_theme::Rgba8::rgb(c.r(), c.g(), c.b());
+        // Полупрозрачный цвет темы (хранится премультиплицированным) поверх фона.
+        let over = |c: egui::Color32, bg: egui_theme::Rgba8| {
+            let [r, g, b, a] = c.to_srgba_unmultiplied();
+            egui_theme::Rgba8(r, g, b, a).over(bg)
+        };
+        let ratio = |a, b| egui_theme::contrast_ratio(a, b);
+        for pack in crate::packs() {
+            let p = &pack.palette;
+            let t = code_editor_theme(p);
+            let name = pack.id;
+            let ground = p.ground;
+            let well = p.well;
+            assert_eq!(t.overlay, overlay_skin(p), "{name}: overlay");
+            // Фоны, на которых лежит текст: чистый и под каждой подложкой слоя.
+            let backs = [
+                ("ground", ground),
+                ("occurrence", over(t.occurrence, ground)),
+                ("current_line", over(t.current_line, ground)),
+                ("search_match", over(t.search_match, ground)),
+            ];
+            for (what, back) in backs {
+                if what == "search_match" {
+                    continue;
+                }
+                let classes = [
+                    ("plain", t.syntax.plain),
+                    ("keyword", t.syntax.keyword),
+                    ("type_name", t.syntax.type_name),
+                    ("string", t.syntax.string),
+                    ("number", t.syntax.number),
+                    ("comment", t.syntax.comment),
+                    ("attribute", t.syntax.attribute),
+                    ("operator", t.syntax.operator),
+                    ("punctuation", t.syntax.punctuation),
+                    ("function", t.syntax.function),
+                    ("import", t.syntax.import),
+                    ("global", t.syntax.global),
+                    ("local", t.syntax.local),
+                    ("param", t.syntax.param),
+                    ("preprocessor", t.syntax.preprocessor),
+                    ("label", t.syntax.label),
+                ];
+                for (class, c) in classes {
+                    let r = ratio(rgb(c), back);
+                    assert!(r >= 4.5, "{name}: {class} on {what} = {r:.2}");
+                }
+            }
+            // Подложка найденного: основной текст читается.
+            let found = ratio(rgb(t.syntax.plain), over(t.search_match, ground));
+            assert!(found >= 4.5, "{name}: plain on search_match = {found:.2}");
+            let dim = ratio(rgb(t.syntax.dim), ground);
+            assert!(dim >= 3.0, "{name}: dim = {dim:.2}");
+            for (what, c, back) in [
+                ("symbol_link", t.symbol_link, ground),
+                (
+                    "symbol_link/occurrence",
+                    t.symbol_link,
+                    over(t.occurrence, ground),
+                ),
+                ("inline_text", t.inline_text, ground),
+                (
+                    "inline_text/current_line",
+                    t.inline_text,
+                    over(t.current_line, ground),
+                ),
+                ("gutter_label", t.gutter_label, well),
+                ("gutter_text", t.gutter_text, well),
+            ] {
+                let r = ratio(rgb(c), back);
+                assert!(r >= 4.5, "{name}: {what} = {r:.2}");
+            }
+            // Подложка вхождений заметна на фоне, но не перекрывает текст.
+            let seen = ratio(over(t.occurrence, ground), ground);
+            assert!(seen > 1.0, "{name}: occurrence invisible");
+            // Классы токенов различимы попарно: евклидова разность в RGB.
+            let s = &t.syntax;
+            let distinct = [
+                ("function", s.function),
+                ("import", s.import),
+                ("global", s.global),
+                ("local", s.local),
+                ("param", s.param),
+                ("preprocessor", s.preprocessor),
+                ("label", s.label),
+                ("plain", s.plain),
+                ("dim", s.dim),
+            ];
+            for (i, (an, a)) in distinct.iter().enumerate() {
+                for (bn, b) in &distinct[i + 1..] {
+                    let d = |x: u8, y: u8| f32::from(x.abs_diff(y)).powi(2);
+                    let dist = (d(a.r(), b.r()) + d(a.g(), b.g()) + d(a.b(), b.b())).sqrt();
+                    assert!(
+                        dist >= 24.0,
+                        "{name}: {an} {a:?} ~ {bn} {b:?} (distance {dist:.1})"
+                    );
+                }
+            }
         }
     }
 

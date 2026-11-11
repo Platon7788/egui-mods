@@ -122,6 +122,12 @@ built without any pack feature.
 
 The optional `code-editor` feature adds `widgets::code_editor_theme(p)` and
 `WidgetThemes::code_editor` for `code-editor`. It is also part of `widgets`.
+The bridge fills the editor's overlay skin (`overlay_skin`), the layer colors
+(`occurrence`, `symbol_link`, `inline_text`, `gutter_label`, `current_line`,
+`search_match`) and `syntax.dim` from the palette. Token class colors keep the
+preset hues but are lifted to 4.5:1 on the pack background and on the
+occurrence / current-line tints, so every class stays readable in every pack.
+The feature also enables `overlay`.
 
 ```rust
 use egui_theme_kit::widgets;

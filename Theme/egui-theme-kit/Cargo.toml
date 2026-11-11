@@ -56,7 +56,7 @@ canvas = [
 ]
 
 hex = ["dep:egui-hex", "overlay"]
-code-editor = ["dep:code-editor"]
+code-editor = ["dep:code-editor", "overlay"]
 listing = ["dep:egui-listing", "overlay"]
 graph = ["dep:egui-graph", "overlay"]
 vtable = ["dep:egui-vtable"]

@@ -34,7 +34,22 @@ pub struct SearchState {
     pub(crate) truncated: bool,
     pub(crate) current: Option<usize>,
     pub(crate) key: Option<SearchKey>,
+    /// Незаконченный проход по документу (путь `Virtual` ищет порциями).
+    pub(crate) scan: Option<Scan>,
     pub(crate) focus_input: bool,
+}
+
+/// Позиция незаконченного прохода поиска.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Scan {
+    /// Байт, с которого продолжить поиск (граница символа).
+    from: usize,
+    /// Символов документа до байта `counted` (для `char_matches`).
+    counted: usize,
+    counted_chars: usize,
+    /// Документ целиком ASCII: выбор способа сравнения без учёта регистра
+    /// делается один раз на проход.
+    ascii: bool,
 }
 
 /// Для чего посчитан кеш результатов. Длина текста защищает от состояния,
@@ -62,6 +77,7 @@ impl Default for SearchState {
             truncated: false,
             current: None,
             key: None,
+            scan: None,
             focus_input: false,
         }
     }
@@ -78,41 +94,114 @@ impl SearchState {
     pub fn truncated(&self) -> bool {
         self.truncated
     }
-    pub(crate) fn refresh(&mut self, text: &str, revision: u64) {
+    /// Поиск ещё идёт: результаты текущего запроса неполны (путь
+    /// [`crate::ViewMode::Virtual`] просматривает большой документ порциями
+    /// по кадрам). Путь TextEdit и [`crate::CodeEditor::refresh_search`]
+    /// ищут сразу целиком — у них всегда `false`.
+    #[must_use]
+    pub fn in_progress(&self) -> bool {
+        self.scan.is_some()
+    }
+
+    /// Результаты посчитаны полностью для этого документа и запроса.
+    pub(crate) fn ready(&self, text: &str, revision: u64) -> bool {
+        self.scan.is_none() && self.key_matches(text, revision)
+    }
+
+    fn key_matches(&self, text: &str, revision: u64) -> bool {
         let limit = self.max_matches.max(1);
-        if self.key.as_ref().is_some_and(|key| {
+        self.key.as_ref().is_some_and(|key| {
             key.revision == revision
                 && key.len == text.len()
                 && key.query == self.query
                 && key.options == self.options
                 && key.limit == limit
-        }) {
-            return;
+        })
+    }
+
+    /// Найти всё сразу.
+    pub(crate) fn refresh(&mut self, text: &str, revision: u64) {
+        self.step(text, revision, usize::MAX);
+    }
+
+    /// Продвинуть поиск не больше чем на `budget` байт документа (новый
+    /// запрос или документ начинает проход заново). `true` — результаты
+    /// полны. Порции дают те же совпадения, что один проход: окно порции
+    /// продлевается на наибольшую длину совпадения, а принимаются только
+    /// совпадения, начинающиеся в ней.
+    pub(crate) fn step(&mut self, text: &str, revision: u64, budget: usize) -> bool {
+        if !self.key_matches(text, revision) {
+            self.matches.clear();
+            self.char_matches.clear();
+            self.truncated = false;
+            self.current = None;
+            self.key = Some(SearchKey {
+                revision,
+                len: text.len(),
+                query: self.query.clone(),
+                options: self.options,
+                limit: self.max_matches.max(1),
+            });
+            self.scan = (!self.query.is_empty()).then(|| Scan {
+                from: 0,
+                counted: 0,
+                counted_chars: 0,
+                ascii: text.is_ascii(),
+            });
         }
-        self.matches.clear();
-        visit_matches(text, &self.query, self.options, |range| {
-            self.matches.push(range);
-            self.matches.len() <= limit
-        });
-        self.truncated = self.matches.len() > limit;
-        self.matches.truncate(limit);
-        self.char_matches.clear();
-        let (mut byte, mut chars) = (0, 0);
-        for range in &self.matches {
-            chars += text[byte..range.start].chars().count();
-            let start = chars;
-            chars += text[range.clone()].chars().count();
-            self.char_matches.push(start..chars);
-            byte = range.end;
+        let Some(mut scan) = self.scan else {
+            return true;
+        };
+        let limit = self.max_matches.max(1);
+        let end = scan.from.saturating_add(budget.max(1));
+        let end = if end >= text.len() {
+            text.len()
+        } else {
+            text.ceil_char_boundary(end)
+        };
+        let query = Query::new(&self.query, self.options, scan.ascii);
+        let matches = &mut self.matches;
+        let char_matches = &mut self.char_matches;
+        let mut full = false;
+        let next = visit_range(
+            text,
+            &query,
+            self.options.whole_word,
+            scan.from,
+            end,
+            |range| {
+                if matches.len() == limit {
+                    full = true;
+                    return false;
+                }
+                scan.counted_chars += text[scan.counted..range.start].chars().count();
+                let start = scan.counted_chars;
+                scan.counted_chars += text[range.clone()].chars().count();
+                scan.counted = range.end;
+                char_matches.push(start..scan.counted_chars);
+                matches.push(range);
+                true
+            },
+        );
+        self.truncated = full;
+        match next {
+            Some(from) if from < text.len() && !full => {
+                // Счёт символов догоняет порцию сразу: иначе кадр, нашедший
+                // первое совпадение далеко за прежними порциями, считал бы
+                // символы всего пропущенного куска разом (O(документ)).
+                if from > scan.counted && text.is_char_boundary(from) {
+                    scan.counted_chars += text[scan.counted..from].chars().count();
+                    scan.counted = from;
+                }
+                scan.from = from;
+                self.scan = Some(scan);
+                false
+            }
+            _ => {
+                self.scan = None;
+                true
+            }
         }
-        self.current = None;
-        self.key = Some(SearchKey {
-            revision,
-            len: text.len(),
-            query: self.query.clone(),
-            options: self.options,
-            limit,
-        });
     }
 }
 
@@ -215,6 +304,83 @@ fn find_from(text: &str, from: usize, query: &Query) -> Option<Range<usize>> {
     }
 }
 
+impl<'a> Query<'a> {
+    /// `ascii_text` — весь документ ASCII (иначе сравнение без регистра идёт
+    /// по Unicode: `K` Кельвина в нижнем регистре — ASCII `k`).
+    fn new(query: &'a str, options: SearchOptions, ascii_text: bool) -> Self {
+        if options.case_sensitive {
+            Query::Exact(query)
+        } else if ascii_text && query.is_ascii() {
+            let needle = query.to_ascii_lowercase().into_bytes();
+            let fail = kmp_table(&needle);
+            Query::Ascii(needle, fail)
+        } else {
+            let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+            let fail = kmp_table(&needle);
+            Query::Folded(needle, fail)
+        }
+    }
+
+    /// Наибольшая длина совпадения в байтах текста: у сравнения по
+    /// lowercase каждый символ запроса берётся не больше чем из одного
+    /// исходного символа (до 4 байт).
+    fn max_len(&self) -> usize {
+        match self {
+            Query::Exact(query) => query.len(),
+            Query::Ascii(needle, _) => needle.len(),
+            Query::Folded(needle, _) => needle.len().saturating_mul(4),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.max_len() == 0
+    }
+}
+
+/// Обойти неперекрывающиеся совпадения, начинающиеся в `from..end`
+/// (границы символов), в том же порядке и с теми же решениями, что и
+/// проход по всему тексту. Возвращает байт, с которого продолжить, или
+/// `None`, если посетитель остановил поиск.
+///
+/// Окно поиска — `from..end + наибольшая длина совпадения`: совпадение,
+/// начатое в порции, целиком в окне, поэтому первое найденное в окне — то
+/// же, что первое во всём тексте. Совпадения с началом за `end` не
+/// принимаются (их найдёт следующая порция). Границы слова проверяются по
+/// всему тексту.
+fn visit_range(
+    text: &str,
+    query: &Query,
+    whole_word: bool,
+    mut from: usize,
+    end: usize,
+    mut visit: impl FnMut(Range<usize>) -> bool,
+) -> Option<usize> {
+    if query.is_empty() {
+        return Some(text.len());
+    }
+    let window = end.saturating_add(query.max_len());
+    let window = if window >= text.len() {
+        text.len()
+    } else {
+        text.ceil_char_boundary(window)
+    };
+    let hay = &text[..window];
+    while let Some(range) = find_from(hay, from, query) {
+        if range.start >= end {
+            break;
+        }
+        if !whole_word || boundaries(text, &range) {
+            from = range.end;
+            if !visit(range) {
+                return None;
+            }
+        } else {
+            from = range.start + text[range.start..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    Some(from.max(end))
+}
+
 /// Обойти неперекрывающиеся совпадения. `false` от посетителя останавливает поиск.
 ///
 /// Совпадение, отклонённое границей слова, не скрывает перекрывающее его
@@ -224,33 +390,10 @@ pub(crate) fn visit_matches(
     text: &str,
     query: &str,
     options: SearchOptions,
-    mut visit: impl FnMut(Range<usize>) -> bool,
+    visit: impl FnMut(Range<usize>) -> bool,
 ) {
-    if query.is_empty() {
-        return;
-    }
-    let prepared = if options.case_sensitive {
-        Query::Exact(query)
-    } else if text.is_ascii() && query.is_ascii() {
-        let needle = query.to_ascii_lowercase().into_bytes();
-        let fail = kmp_table(&needle);
-        Query::Ascii(needle, fail)
-    } else {
-        let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-        let fail = kmp_table(&needle);
-        Query::Folded(needle, fail)
-    };
-    let mut from = 0;
-    while let Some(range) = find_from(text, from, &prepared) {
-        if !options.whole_word || boundaries(text, &range) {
-            from = range.end;
-            if !visit(range) {
-                break;
-            }
-        } else {
-            from = range.start + text[range.start..].chars().next().map_or(1, char::len_utf8);
-        }
-    }
+    let prepared = Query::new(query, options, text.is_ascii());
+    visit_range(text, &prepared, options.whole_word, 0, text.len(), visit);
 }
 
 /// Заменить все совпадения одним проходом, без списка всех диапазонов.
@@ -390,6 +533,57 @@ mod tests {
             replace_all("xxx", "x", "y", state.options),
             ("yyy".into(), 3)
         );
+    }
+
+    #[test]
+    fn search_in_portions_matches_one_pass_for_every_budget() {
+        // Совпадения на границах порций, расширения символов (İ, ẞ, K
+        // Кельвина), границы слов и предел числа результатов.
+        let text = "İx ab ẞsS ab_ab \u{212A}k aab\r\nAB ab\nабв ab-ab ab".repeat(7);
+        for (query, case_sensitive, whole_word) in [
+            ("ab", false, false),
+            ("ab", true, true),
+            ("i\u{307}x", false, false),
+            ("ss", false, false),
+            ("k", false, false),
+            ("ab-ab", false, true),
+            ("абв", false, false),
+            ("\r\nab", true, false),
+        ] {
+            for max_matches in [3, 10_000] {
+                let mut oracle = SearchState {
+                    query: query.into(),
+                    options: SearchOptions {
+                        case_sensitive,
+                        whole_word,
+                    },
+                    max_matches,
+                    ..Default::default()
+                };
+                let mut chunked = oracle.clone();
+                oracle.refresh(&text, 1);
+                assert!(!oracle.in_progress());
+                for budget in [1, 2, 3, 5, 7, 16, 61] {
+                    chunked.key = None;
+                    let mut steps = 0;
+                    while !chunked.step(&text, 1, budget) {
+                        steps += 1;
+                        assert!(chunked.in_progress());
+                        // Счёт символов не отстаёт от прохода (ревью этапа 12):
+                        // иначе одна порция могла бы считать весь документ.
+                        let scan = chunked.scan.unwrap();
+                        assert!(scan.counted >= scan.from, "{query:?} {budget}");
+                        assert!(steps <= text.len());
+                    }
+                    let label = format!("{query:?} {case_sensitive} {whole_word} {budget}");
+                    assert_eq!(chunked.matches, oracle.matches, "{label}");
+                    assert_eq!(chunked.char_matches, oracle.char_matches, "{label}");
+                    assert_eq!(chunked.truncated, oracle.truncated, "{label}");
+                    assert!(chunked.ready(&text, 1));
+                    assert!(!chunked.ready(&text, 2), "другая ревизия");
+                }
+            }
+        }
     }
 
     /// Прежний наивный поиск без учёта регистра: эталон для KMP.

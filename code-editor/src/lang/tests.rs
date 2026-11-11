@@ -27,6 +27,7 @@ fn builtin_names_are_stable_and_agree_with_definitions() {
     for (lang, name) in [
         (Language::None, "Plain Text"),
         (Language::Rust, "Rust"),
+        (Language::C, "C"),
         (Language::Lua, "Lua"),
         (Language::Ron, "RON"),
         (Language::Rhai, "Rhai"),
@@ -50,7 +51,7 @@ fn builtin_names_are_stable_and_agree_with_definitions() {
 #[test]
 fn builtins_are_unique_and_exclude_custom() {
     let all = Language::builtins();
-    assert_eq!(all.len(), 16);
+    assert_eq!(all.len(), 17);
     for (i, a) in all.iter().enumerate() {
         assert!(!matches!(a, Language::Custom(_)));
         for b in &all[i + 1..] {
@@ -96,6 +97,11 @@ fn custom_and_unknown_states_are_treated_as_code_by_builtins() {
 fn from_extension_mapping() {
     assert_eq!(Language::from_extension("rs"), Some(Language::Rust));
     assert_eq!(Language::from_extension(".RS"), Some(Language::Rust));
+    assert_eq!(Language::from_extension("c"), Some(Language::C));
+    assert_eq!(Language::from_extension("H"), Some(Language::C));
+    assert_eq!(Language::from_extension(".h"), Some(Language::C));
+    assert_eq!(Language::from_path("src/main.c"), Some(Language::C));
+    assert_eq!(Language::from_path("include/a.H"), Some(Language::C));
     assert_eq!(Language::from_extension("toml"), Some(Language::Toml));
     assert_eq!(Language::from_extension("jsonc"), Some(Language::Json));
     assert_eq!(Language::from_extension("json5"), Some(Language::Json));
@@ -196,6 +202,12 @@ const SAMPLES: &[&str] = &[
     "<!DOCTYPE html [",
     "--[==[ long",
     "]==] after",
+    "#define A(x) \\",
+    "#include <a.h> /* open",
+    "// comment \\",
+    "s = L\"wide \\",
+    "c = u8'\\'",
+    "out: goto out; 0x1p-3 0o7 ... <<= ->",
 ];
 
 fn states() -> Vec<State> {
@@ -257,6 +269,13 @@ fn states() -> Vec<State> {
         },
         State::Quoted { quote: b'\'' },
         State::Quoted { quote: b'"' },
+        State::CLineComment,
+        State::CDirective {
+            block_comment: false,
+        },
+        State::CDirective {
+            block_comment: true,
+        },
         State::Continuation,
         State::Triple { quote: b'"' },
         State::Triple { quote: b'\'' },
@@ -379,6 +398,7 @@ fn languages_without_block_comments_do_not_carry_them() {
 fn languages_with_block_comments_carry_unterminated_ones() {
     for lang in [
         Language::Rust,
+        Language::C,
         Language::Ron,
         Language::Rhai,
         Language::Json,

@@ -104,6 +104,11 @@ let hint = cache.get_or_build(offset, || Hint::new().text(format!("{offset:#x}")
   and the 1 px stroke); the last of the two calls wins.
 - `when(HintWhen)` - `Enabled` (default, like `on_hover_ui`), `Disabled` (explain why a widget is
   unavailable, like `on_disabled_hover_ui`) or `Always`. Ignored by `HintAt`.
+- `on_focus(bool)` - also show the hint while the widget has **keyboard** focus (focus not gained by a
+  pointer press) after the style's `tooltip_delay`, below the widget (`BOTTOM_START`, fallback above);
+  same tooltip area as hover, so hover + focus never give two hints. Typing, any key except
+  `Tab`/arrows or a pointer press dismisses it until focus is gained again; not shown while an egui
+  popup is open. Default `false`; ignored by `HintAt`.
 - `suppress_while_pressed(bool)` - no hint while any pointer button is down; default `true`.
 - `interactive(bool)` - the pointer may enter the hint to select/copy text or press a button in
   it; default `false`. A press that starts inside an open interactive hint does not hide it

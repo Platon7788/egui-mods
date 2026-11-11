@@ -1555,3 +1555,60 @@ fn admission_refusal_undo_matches_native_selection_history_oracle() {
         "refused edit must preserve the native undo sequence, including cursor-only snapshots"
     );
 }
+
+#[test]
+fn every_token_class_has_its_own_syntax_color_and_dim_is_readable() {
+    use code_editor::EditorTheme;
+    use egui_mods_core::color::contrast_ratio;
+
+    for theme in [EditorTheme::dark(), EditorTheme::light()] {
+        let s = &theme.syntax;
+        for (kind, color) in [
+            (TokenKind::Function, s.function),
+            (TokenKind::Import, s.import),
+            (TokenKind::Global, s.global),
+            (TokenKind::Local, s.local),
+            (TokenKind::Param, s.param),
+            (TokenKind::Preprocessor, s.preprocessor),
+            (TokenKind::Label, s.label),
+            (TokenKind::Dim, s.dim),
+        ] {
+            assert_eq!(s.color(kind), color, "{kind:?}");
+            assert_ne!(color, s.plain, "{kind:?} неотличим от обычного текста");
+        }
+        // Классы листинга-близнеца различимы между собой (кроме функции и
+        // глобала у светлого пресета: у листинга это один цвет).
+        let distinct = [s.import, s.local, s.param, s.preprocessor, s.label, s.dim];
+        for (i, a) in distinct.iter().enumerate() {
+            for b in &distinct[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        assert!(
+            contrast_ratio(s.dim, theme.background) >= 3.0,
+            "dim на фоне: {}",
+            contrast_ratio(s.dim, theme.background)
+        );
+        // Приглушённый текст остаётся приглушённым: слабее обычного.
+        assert!(
+            contrast_ratio(s.dim, theme.background) < contrast_ratio(s.plain, theme.background)
+        );
+    }
+}
+
+#[test]
+fn c_language_highlights_and_matches_extensions() {
+    assert_eq!(Language::from_extension("c"), Some(Language::C));
+    assert_eq!(Language::from_extension("h"), Some(Language::C));
+    let (tokens, _) =
+        code_editor::lang::tokenize_line("#include <a.h> // x", &Language::C, LineState::Code);
+    let kinds: Vec<_> = tokens.iter().map(|t| t.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            TokenKind::Preprocessor,
+            TokenKind::String,
+            TokenKind::Comment
+        ]
+    );
+}

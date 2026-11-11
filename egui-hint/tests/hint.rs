@@ -871,3 +871,166 @@ fn hover_delay_waits_once_then_idles_and_honours_grace() {
     assert!(!ready && delay.key().is_none());
     let _ = wake;
 }
+
+// --- `HintOptions::on_focus`: подсказка по клавиатурному фокусу ---
+
+/// Два виджета `Sense::click` (Tab переводит фокус на первый) с подсказкой на первом.
+fn focus_frame(
+    rig: &Rig,
+    events: Vec<Event>,
+    skin: &OverlaySkin,
+    on_focus: bool,
+    rect: &Cell<Rect>,
+) -> FrameOutput {
+    let opts = HintOptions::new().on_focus(on_focus);
+    let h = hint();
+    rig.frame(events, |ui| {
+        let (r, first) = ui.allocate_exact_size(vec2(120.0, 40.0), Sense::click());
+        rect.set(r);
+        first.hint_opts(skin, &opts, &h);
+        let _ = ui.allocate_exact_size(vec2(120.0, 40.0), Sense::click());
+    })
+}
+
+/// Кадры без ввода, пока подсказка не покажется (не более `max`); `Some(кадров)`.
+fn wait_shown(
+    rig: &Rig,
+    skin: &OverlaySkin,
+    on_focus: bool,
+    rect: &Cell<Rect>,
+    max: usize,
+) -> Option<usize> {
+    (0..max).find(|_| shown(&focus_frame(rig, vec![], skin, on_focus, rect)))
+}
+
+fn focus_rig(skin: &OverlaySkin, rect: &Cell<Rect>) -> Rig {
+    let rig = rig();
+    for _ in 0..2 {
+        let _ = focus_frame(&rig, vec![], skin, true, rect);
+    }
+    rig
+}
+
+#[test]
+fn tab_focus_shows_hint_after_delay_then_idles() {
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    let rig = focus_rig(&skin, &rect);
+    let out = focus_frame(&rig, ev::key(egui::Key::Tab, NONE), &skin, true, &rect);
+    assert!(!shown(&out), "подсказка раньше задержки");
+    assert!(
+        out.repaint_delay() < Duration::MAX,
+        "нет будильника задержки"
+    );
+    let frames = wait_shown(&rig, &skin, true, &rect, 40).expect("подсказка не появилась");
+    assert!(frames >= 2, "слишком рано: кадр {frames}");
+    // Ниже виджета.
+    let hit = focus_frame(&rig, vec![], &skin, true, &rect);
+    let tip = hit.find_text("Tip title").expect("подсказка видна");
+    assert!(
+        tip.pos.y >= rect.get().bottom(),
+        "подсказка не под виджетом"
+    );
+    // Простой: после показа нет перерисовок.
+    let mut out = FrameOutput::default();
+    for _ in 0..12 {
+        out = focus_frame(&rig, vec![], &skin, true, &rect);
+    }
+    assert!(shown(&out));
+    assert_eq!(out.repaint_delay(), Duration::MAX);
+}
+
+#[test]
+fn focus_hint_is_off_by_default() {
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    let rig = focus_rig(&skin, &rect);
+    let _ = focus_frame(&rig, ev::key(egui::Key::Tab, NONE), &skin, false, &rect);
+    assert_eq!(wait_shown(&rig, &skin, false, &rect, 30), None);
+}
+
+#[test]
+fn mouse_click_focus_shows_no_hint() {
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    let rig = focus_rig(&skin, &rect);
+    let c = rect.get().center();
+    let _ = focus_frame(&rig, moved(c), &skin, true, &rect);
+    let _ = focus_frame(&rig, ev::click(c, NONE), &skin, true, &rect);
+    // Курсор уходит: остаётся только фокус, полученный нажатием.
+    let _ = focus_frame(&rig, vec![Event::PointerGone], &skin, true, &rect);
+    assert_eq!(wait_shown(&rig, &skin, true, &rect, 30), None);
+}
+
+#[test]
+fn typing_dismisses_focus_hint_until_next_focus() {
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    let rig = focus_rig(&skin, &rect);
+    // Ввод до задержки гасит.
+    let _ = focus_frame(&rig, ev::key(egui::Key::Tab, NONE), &skin, true, &rect);
+    let _ = focus_frame(&rig, ev::text("a"), &skin, true, &rect);
+    assert_eq!(wait_shown(&rig, &skin, true, &rect, 30), None);
+    // Новое получение фокуса возвращает подсказку; Tab и Shift+Tab не гасят.
+    let shift = egui::Modifiers::SHIFT;
+    let _ = focus_frame(&rig, ev::key(egui::Key::Tab, NONE), &skin, true, &rect);
+    let _ = focus_frame(&rig, ev::key(egui::Key::Tab, shift), &skin, true, &rect);
+    let _ = focus_frame(&rig, ev::key(egui::Key::Tab, NONE), &skin, true, &rect);
+    let _ = focus_frame(&rig, ev::key(egui::Key::Tab, shift), &skin, true, &rect);
+    assert!(wait_shown(&rig, &skin, true, &rect, 40).is_some());
+    // Показанную подсказку гасит ввод текста.
+    let out = focus_frame(&rig, ev::text("b"), &skin, true, &rect);
+    assert!(!shown(&out));
+    assert_eq!(wait_shown(&rig, &skin, true, &rect, 10), None);
+}
+
+#[test]
+fn hover_and_focus_give_one_hint() {
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    let rig = focus_rig(&skin, &rect);
+    let _ = focus_frame(&rig, ev::key(egui::Key::Tab, NONE), &skin, true, &rect);
+    let _ = focus_frame(&rig, moved(rect.get().center()), &skin, true, &rect);
+    let mut count = 0;
+    for _ in 0..40 {
+        let out = focus_frame(&rig, vec![], &skin, true, &rect);
+        count = out
+            .texts()
+            .iter()
+            .filter(|t| t.as_str() == "Tip title")
+            .count();
+        if count > 0 {
+            break;
+        }
+    }
+    assert_eq!(count, 1);
+    for _ in 0..8 {
+        let out = focus_frame(&rig, vec![], &skin, true, &rect);
+        assert_eq!(
+            out.texts()
+                .iter()
+                .filter(|t| t.as_str() == "Tip title")
+                .count(),
+            1
+        );
+    }
+}
+
+/// Ревью этапа 12: состояние фокуса ведётся и пока открыта подсказка по
+/// наведению — ввод при наведённом указателе гасит подсказку по фокусу, и
+/// после ухода указателя она не возвращается.
+#[test]
+fn typing_while_hovered_dismisses_focus_hint() {
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    let rig = focus_rig(&skin, &rect);
+    let _ = focus_frame(&rig, ev::key(egui::Key::Tab, NONE), &skin, true, &rect);
+    let _ = focus_frame(&rig, moved(rect.get().center()), &skin, true, &rect);
+    assert!(
+        wait_shown(&rig, &skin, true, &rect, 40).is_some(),
+        "наведение"
+    );
+    let _ = focus_frame(&rig, ev::text("a"), &skin, true, &rect);
+    let _ = focus_frame(&rig, vec![Event::PointerGone], &skin, true, &rect);
+    assert_eq!(wait_shown(&rig, &skin, true, &rect, 30), None);
+}

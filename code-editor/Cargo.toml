@@ -12,6 +12,8 @@ publish.workspace = true
 [dependencies]
 egui.workspace = true
 egui-mods-core = { path = "../egui-mods-core" }
+egui-hint = { path = "../egui-hint" }
+egui-popup = { path = "../egui-popup" }
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
