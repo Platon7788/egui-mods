@@ -2,9 +2,10 @@
 
 use egui::{
     Align, Align2, CornerRadius, CursorIcon, EventFilter, Id, Key, LayerId, Layout, Margin,
-    Modifiers, Order, PointerButton, Popup, PopupAnchor, PopupKind, Pos2, Rect, Sense,
-    SetOpenCommand, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    Modifiers, Order, PointerButton, Popup, PopupAnchor, Pos2, Rect, Sense, SetOpenCommand, Stroke,
+    StrokeKind, Ui, UiBuilder, Vec2,
 };
+use egui_popup::SkinPopupExt as _;
 use egui_tabs::{TabAction, TabControlConfig, TabId, TabItem};
 use egui_window::{WindowPanel, WindowState};
 
@@ -892,18 +893,13 @@ fn context_menu<T: TabItem, V: DockViewer<T> + ?Sized>(
     let pctx = panel_ctx(pid, gid, floating, body, env);
     let is_max = env.maximized == Some(gid);
     let labels = &env.cfg.labels;
-    let skin = &env.theme.overlay;
-    let owned = skin.clone();
     let shown = Popup::new(
         popup_id,
         ctx.clone(),
         PopupAnchor::PointerFixed,
         gui.layer_id(),
     )
-    .kind(PopupKind::Menu)
-    .layout(Layout::top_down_justified(Align::Min))
-    .frame(skin.frame())
-    .style(move |s: &mut egui::Style| owned.apply_menu(s))
+    .skin_menu(&env.theme.overlay)
     .open_memory(requested.map(|_| SetOpenCommand::Bool(true)))
     .show(|ui| {
         // Свои пункты вьюера — перед встроенными; разделитель только если

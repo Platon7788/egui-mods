@@ -2,6 +2,17 @@
 
 ## Не выпущено
 
+### Ревью API (2026-11-11) — ломающие изменения
+
+- **Ломающее:** `HintExt` цепочечный, как `on_hover_ui`: `hint(self, &skin, &Hint) -> Response`, `hint_opts`, `hint_text(self, &skin, impl Into<String>)` (строка собирается только при показе), `hint_ui`, `hint_ui_opts`; прежний результат `Option<InnerResponse<R>>` — у низкоуровневых `show_hint`/`show_hint_ui`. `hint_with`/`hint_with_opts` удалены. `ui.button("Save").hint(..).clicked()` компилируется. Тест `hint_ext_chains_and_keeps_the_response`, `hint_text_shows_text_in_skin_color`.
+- **Ломающее:** `Hint` — переиспользуемый буфер: методы добавления берут `&mut self` и возвращают `&mut Self` (`title`/`text`/`dim`/`warning`/`kbd`/`push(HintKind, ..)`), `clear()` (строки; шрифт и префикс остаются), `take()` (забрать по значению из цепочки), поле `lines` открыто. `monospace(bool)` заменён на `font(HintFont::{Proportional, MonoTitle, Mono})`. Префикс `warning_prefix` приписывается строке `Warning` при сборке (`push`), а не `format!` в каждом кадре показа; действует на строки, добавленные после вызова. `HintKind`, `HintLine`, `HintFont` — `#[non_exhaustive]`. Эти типы реэкспортируют `egui-hex`, `egui-listing` и `egui-graph` вместо своих копий. Тесты `hint_buffer_clear_keeps_font_and_prefix`, `mono_title_font_only_affects_the_title`.
+- **Новое:** `HintOptions::when(HintWhen::{Enabled, Disabled, Always})` — подсказка выключенного виджета (по умолчанию `Enabled`, как раньше). Тест `hint_when_controls_enabled_and_disabled_widgets`. Закрывает п. 17 `VECTRE-FEEDBACK.md`.
+- **Новое:** `HintOptions::max_text_width` (ширина текста; наружная = текст + отступ и обводка скина) рядом с наружной `max_width`. Тест `max_text_width_adds_the_frame`.
+- **Новое:** `HoverDelay<K>` — задержка наведения по ключу для `HintAt` (по умолчанию `style.interaction.tooltip_delay`, своя — `with_delay`/`set_delay`; смена ключа в пределах `tooltip_grace_time` после последней подсказки egui — без задержки; в ожидании ровно одна `request_repaint_after`). На нём `egui-hex`, `egui-listing`, `egui-graph`. Тест `hover_delay_waits_once_then_idles_and_honours_grace`.
+- Исправлено: `HintAt::rect` в слое с трансформацией (превью, круговое меню) ставил подсказку по локальным координатам — теперь применяется `layer_transform_to_global`. Тест `hint_at_rect_applies_the_layer_transform`.
+- **Новое:** `HintCache::get`/`insert`. Тест `hint_cache_get_and_insert`. `#[must_use]` на `HintAt`, `HintOptions`, `Hint::new`.
+- Документация: `id` у `HintAt::pointer`/`rect` — роль, не содержимое (egui не освобождает слои подсказок).
+
 - Исправлено: у интерактивной подсказки (`interactive(true)`) с включённым по умолчанию `suppress_while_pressed` нажатие внутри неё прятало подсказку — кнопку или ссылку в ней нельзя было нажать, текст — выделить. Теперь нажатие, начатое внутри открытой интерактивной подсказки, её не прячет; нажатие снаружи прячет, как раньше (`HintExt` и `HintAt`). Тест `button_inside_interactive_hint_is_clickable`.
 - Тест `delayed_hint_wakes_by_timer_not_every_frame`: ожидание задержки будит отложенным `request_repaint_after`, а не перерисовкой каждого кадра.
 - Второй потребитель — `egui-listing` (подсказки токенов и аннотаций через `HintAt::show_with`). README: превью вкладок `egui-tabs` на подсказки не переводится (живой масштабированный слой со своими режимами перерисовки).

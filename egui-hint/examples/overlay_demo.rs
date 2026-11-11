@@ -12,9 +12,9 @@
 use std::sync::Arc;
 
 use egui::{Id, Pos2, Rect, RectAlign, Sense, vec2};
-use egui_hint::{Hint, HintAt, HintCache, HintExt, HintOptions};
+use egui_hint::{Hint, HintAt, HintCache, HintExt, HintFont, HintOptions, HintWhen, HoverDelay};
 use egui_mods_core::overlay::{OverlayMetrics, OverlaySkin};
-use egui_popup::{Card, CardStack, Popup, PopupAnchor, context_menu, header};
+use egui_popup::{Card, CardStack, Popup, PopupCloseBehavior, context_menu, header, menu_below};
 use egui_theme_kit::{ThemePack, widgets::overlay_skin};
 
 /// Число целей подсказок: пять кнопок и область `HintAt`.
@@ -36,8 +36,10 @@ struct App {
     /// Состояние флажка и ползунка панели (живёт между кадрами).
     flag: bool,
     level: f32,
+    choice: u8,
     cards_open: [bool; 3],
     cache: HintCache<usize>,
+    cell_delay: HoverDelay<usize>,
     /// Прямоугольники целей прошлого кадра (для сцен снимка).
     targets: [Rect; TARGETS],
     menu_target: Rect,
@@ -60,8 +62,10 @@ impl App {
             outside_click: false,
             flag: true,
             level: 0.4,
+            choice: 0,
             cards_open: [false; 3],
             cache: HintCache::new(),
+            cell_delay: HoverDelay::new(),
             targets: [Rect::NOTHING; TARGETS],
             menu_target: Rect::NOTHING,
             injected: None,
@@ -163,28 +167,39 @@ impl App {
     }
 
     fn hints_section(&mut self, ui: &mut egui::Ui) {
-        let skin = self.skin.clone();
+        let skin = self.skin;
         ui.heading("Подсказки (egui-hint)");
         let full = Hint::new()
+            .warning_prefix("!")
             .title("Сохранить")
             .text("Записывает файл на диск")
             .dim("Сохранено 2 мин назад")
             .warning("Есть несохранённые изменения")
             .kbd("Ctrl+S")
-            .warning_prefix("!");
-        let dim = Hint::new().title("Заголовок").dim("Приглушённая строка");
+            .take();
+        let dim = Hint::new()
+            .title("Заголовок")
+            .dim("Приглушённая строка")
+            .take();
         let warn = Hint::new()
             .warning("Действие необратимо")
-            .text("Подтвердите в панели");
-        let kbd = Hint::new().text("Сочетания").kbd("Ctrl+Shift+P").kbd("F5");
+            .text("Подтвердите в панели")
+            .take();
+        let kbd = Hint::new()
+            .text("Сочетания")
+            .kbd("Ctrl+Shift+P")
+            .kbd("F5")
+            .take();
         let mono = Hint::new()
-            .monospace(true)
+            .font(HintFont::MonoTitle)
             .title("0x7FF6_1000")
-            .text("mov rax, [rbp-0x20]")
-            .dim("sub_7FF61000+0x14");
+            .text("моноширинный только заголовок")
+            .dim("sub_7FF61000+0x14")
+            .take();
         let sel = Hint::new()
             .title("Выделяемая подсказка")
-            .text("Зайдите курсором в подсказку и выделите текст мышью или нажмите кнопку");
+            .text("Зайдите курсором в подсказку и выделите текст мышью или нажмите кнопку")
+            .take();
         let plain = HintOptions::default();
         ui.horizontal_wrapped(|ui| {
             let items: [(&str, &Hint); 5] = [
@@ -195,19 +210,30 @@ impl App {
                 ("Моно", &mono),
             ];
             for (i, (label, hint)) in items.into_iter().enumerate() {
-                let r = ui.button(label);
+                // Подсказка цепочкой: ответ кнопки остаётся у вызывающего.
+                let r = ui.button(label).hint_opts(&skin, &plain, hint);
                 self.targets[i] = r.rect;
-                r.hint_opts(&skin, &plain, hint);
             }
-            let r = ui.button("interactive");
             let status = &mut self.status;
-            r.hint_with_opts(&skin, &HintOptions::new().interactive(true), |ui| {
-                sel.show(ui, &skin);
-                // Нажатие внутри интерактивной подсказки её не прячет.
-                if ui.button("Кнопка в подсказке").clicked() {
-                    *status = "подсказка: нажата кнопка".into();
-                }
-            });
+            let _ = ui.button("interactive").hint_ui_opts(
+                &skin,
+                &HintOptions::new().interactive(true),
+                |ui| {
+                    sel.show(ui, &skin);
+                    // Нажатие внутри интерактивной подсказки её не прячет.
+                    if ui.button("Кнопка в подсказке").clicked() {
+                        *status = "подсказка: нажата кнопка".into();
+                    }
+                },
+            );
+            // Выключенный виджет объясняет, почему он недоступен.
+            let _ = ui
+                .add_enabled(false, egui::Button::new("недоступно"))
+                .hint_opts(
+                    &skin,
+                    &HintOptions::new().when(HintWhen::Disabled),
+                    Hint::new().text("Сначала откройте файл"),
+                );
         });
         ui.add_space(6.0);
         ui.label("Область HintAt::pointer + HintCache (ключ кэша — номер ячейки):");
@@ -235,12 +261,17 @@ impl App {
                 hovered = Some(i);
             }
         }
-        if let Some(i) = hovered {
+        // Задержка по ячейке с «grace time» egui; `Id` подсказки — роль, а
+        // не номер ячейки (слои egui не освобождаются).
+        if self.cell_delay.update(ui.ctx(), hovered)
+            && let Some(i) = hovered
+        {
             let hint = self.cache.get_or_build(i, || {
                 Hint::new()
-                    .monospace(true)
+                    .font(HintFont::Mono)
                     .title(format!("Ячейка {i}"))
                     .dim(format!("смещение 0x{:X}", i * 0x10))
+                    .take()
             });
             HintAt::pointer(Id::unique("cell_hint")).show(ui.ctx(), ui.layer_id(), &skin, hint);
         }
@@ -255,36 +286,57 @@ impl App {
             }
             ui.checkbox(&mut self.outside_click, "закрывать кликом снаружи");
             ui.label("Esc и крестик закрывают всегда.");
-            if self.popup_open {
-                let skin = self.skin.clone();
-                let (flag, level) = (&mut self.flag, &mut self.level);
-                let out = Popup::new(Id::unique("params"), &skin)
-                    .anchor(PopupAnchor::ParentRect(btn.rect))
-                    .align(RectAlign::BOTTOM_START)
-                    .gap(4.0)
-                    .title("Параметры")
-                    .close_texts("Закрыть", "Закрыть (Esc)")
-                    .dismiss_on_outside_click(self.outside_click)
-                    .show(ui.ctx(), |ui| {
-                        ui.label("Обычная строка текста панели");
-                        ui.label(egui::RichText::new("Приглушённая строка").color(skin.fg_dim));
-                        ui.checkbox(flag, "Флажок");
-                        ui.add(egui::Slider::new(level, 0.0..=1.0));
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            let _ = ui.button("Применить");
-                            let _ = ui.button("Сброс");
+            let skin = self.skin;
+            let (flag, level, choice) = (&mut self.flag, &mut self.level, &mut self.choice);
+            // Флаг «открыто» — у панели: закрытие сбрасывает его само.
+            let out = Popup::for_response(&btn, &skin)
+                .align(RectAlign::BOTTOM_START)
+                .gap(4.0)
+                .title("Параметры")
+                .close_texts("Закрыть", "Закрыть (Esc)")
+                .dismiss_on_outside_click(self.outside_click)
+                .open(&mut self.popup_open)
+                .show(ui.ctx(), |ui| {
+                    ui.label("Обычная строка текста панели");
+                    ui.label(egui::RichText::new("Приглушённая строка").color(skin.fg_dim));
+                    ui.checkbox(flag, "Флажок");
+                    ui.add(egui::Slider::new(level, 0.0..=1.0));
+                    // Esc при открытом списке закрывает только список.
+                    egui::ComboBox::from_id_salt("params-combo")
+                        .selected_text(format!("вариант {choice}"))
+                        .show_ui(ui, |ui| {
+                            for i in 0..3u8 {
+                                ui.selectable_value(choice, i, format!("вариант {i}"));
+                            }
                         });
+                    // Подменю egui: пункты без рамок, выбор закрывает цепочку.
+                    ui.menu_button("Ещё", |ui| {
+                        let _ = ui.button("Пункт подменю");
                     });
-                if out.is_some_and(|o| o.closed) {
-                    self.popup_open = false;
-                }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        let _ = ui.button("Применить");
+                        let _ = ui.button("Сброс");
+                    });
+                });
+            if let Some(reason) = out.and_then(|o| o.reason) {
+                self.status = format!("панель закрыта: {reason:?}");
             }
         });
     }
 
     fn menu_section(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Контекстное меню (egui_popup::context_menu)");
+        ui.heading("Меню (egui_popup::context_menu, menu_below)");
+        let skin = self.skin;
+        let chip = ui.button("Сортировка ▾");
+        let status = &mut self.status;
+        menu_below(&chip, PopupCloseBehavior::CloseOnClick, &skin, |ui| {
+            for name in ["по имени", "по адресу"] {
+                if ui.button(name).clicked() {
+                    *status = format!("сортировка: {name}");
+                }
+            }
+        });
         let (rect, resp) = ui.allocate_exact_size(vec2(360.0, 56.0), Sense::click());
         self.menu_target = rect;
         ui.painter().rect_filled(rect, 4.0, self.skin.field_bg);
@@ -295,7 +347,7 @@ impl App {
             egui::FontId::proportional(14.0),
             self.skin.fg_dim,
         );
-        let skin = self.skin.clone();
+        let skin = self.skin;
         context_menu(&resp, &skin, |ui| {
             if ui.button("Копировать").clicked() {
                 self.status = "меню: Копировать".into();
@@ -314,7 +366,7 @@ impl App {
     }
 
     fn cards(&mut self, ctx: &egui::Context, region: Rect) {
-        let skin = self.skin.clone();
+        let skin = self.skin;
         let mut stack = CardStack::new(region.top() + 8.0, OverlayMetrics::default());
         for i in 0..3 {
             if !self.cards_open[i] {

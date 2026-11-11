@@ -362,6 +362,18 @@ Alt+↑/↓, detection and hints, search across frames and F3, overlays, overvie
 history, Auto bpr, source version change, atlas recreation, a `u64::MAX` source, undo + typing
 in one frame, column-aware paste, copy/paste limits, AccessKit.
 
+## Migration: hint model and cards (API review)
+
+- `egui_hex::{Hint, HintKind, HintLine}` are now re-exports of `egui_hint`'s types: the same
+  `&mut` builders (`title`, `text`, `dim`, `warning`, `push`, `clear`) and the public `lines`
+  field, plus `kbd` and `font`. `HintKind` / `HintLine` are `#[non_exhaustive]`: matches need a
+  `_` arm, `HintLine { .. }` literals are replaced by `Hint::push`. The hint draws `Title` and
+  `Text` monospace (`HintFont::Mono`) with the warning icon prepended when a line is pushed.
+- The cell hint waits for `HexConfig::tooltip_delay` (0.4 s, like the listing and the graph;
+  previously it popped up at once), with egui's grace time when moving between cells.
+- Overlay cards (goto, search, copy-as, bookmarks) use `Card::show_in`: a sublayer of the widget's
+  layer instead of `Order::Foreground`, so they no longer cover floating windows above the view.
+
 ## Migration: overlay skin
 
 `HexTheme::overlay_bg`, `overlay_fg` and `tooltip_warning` were replaced by one field,
@@ -389,7 +401,9 @@ Fill it from a palette with `egui_theme_kit::widgets::hex_theme(&palette)` (feat
 - Swapping the source for one with the same length and version goes unnoticed by the window —
   bump `version()`.
 - The inspector is built from standard egui widgets and paints its own `theme.bg` background;
-  overlay panels (goto, search, copy-as, bookmarks) are `egui_popup` cards and the hover hint is an `egui_hint` hint, painted with the
+  overlay panels (goto, search, copy-as, bookmarks) are `egui_popup` cards (sublayers of the
+  widget's layer, `Card::show_in`) and the hover hint is an `egui_hint` hint (after
+  `HexConfig::tooltip_delay`), painted with the
   shared `theme.overlay` skin (`OverlaySkin`; `egui_theme_kit::widgets::overlay_skin` builds it
   from a palette), so colors do not depend on the host's `egui::Visuals`.
 - The inspector never widens its container: long values (u64, GUID, FILETIME) are elided with

@@ -308,67 +308,10 @@ pub struct LineTag {
     pub kind: TagKind,
 }
 
-/// Класс строки подсказки (тултипа).
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
-pub enum HintKind {
-    /// Заголовок (ярче).
-    Title,
-    /// Обычный текст.
-    Text,
-    /// Приглушённый (роль регистра, дельта перехода).
-    Dim,
-    /// Предупреждение (gotcha, anti-RE).
-    Warning,
-}
-
-/// Одна строка тултипа.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HintLine {
-    pub kind: HintKind,
-    pub text: String,
-}
-
-/// Подсказка по токену/строке — рисуется виджетом при задержке
-/// наведения. Буфер переиспользуется между показами.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Hint {
-    pub lines: Vec<HintLine>,
-}
-
-impl Hint {
-    pub fn clear(&mut self) {
-        self.lines.clear();
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
-    }
-
-    pub fn push(&mut self, kind: HintKind, text: impl Into<String>) -> &mut Self {
-        self.lines.push(HintLine {
-            kind,
-            text: text.into(),
-        });
-        self
-    }
-
-    pub fn title(&mut self, text: impl Into<String>) -> &mut Self {
-        self.push(HintKind::Title, text)
-    }
-
-    pub fn text(&mut self, text: impl Into<String>) -> &mut Self {
-        self.push(HintKind::Text, text)
-    }
-
-    pub fn dim(&mut self, text: impl Into<String>) -> &mut Self {
-        self.push(HintKind::Dim, text)
-    }
-
-    pub fn warning(&mut self, text: impl Into<String>) -> &mut Self {
-        self.push(HintKind::Warning, text)
-    }
-}
+/// Подсказка по токену/строке — общая модель `egui-hint` (буфер
+/// переиспользуется между показами; рисуется виджетом при задержке
+/// наведения).
+pub use egui_hint::{Hint, HintKind, HintLine};
 
 /// Контекст строки для тегов/подсказок: соседи по видимому окну
 /// (детекторы идиом смотрят на prev/next).

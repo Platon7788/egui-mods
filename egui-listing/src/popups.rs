@@ -138,7 +138,7 @@ fn popup_area<R>(
         .metrics(metrics())
         .region(g.body)
         .top_right_at(y)
-        .show(ui.ctx(), content)
+        .show_in(ui, content)
         .inner
 }
 

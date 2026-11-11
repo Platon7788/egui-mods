@@ -29,7 +29,10 @@ use crate::color::{blend_opaque, mix_toward, with_alpha};
 use crate::sanitize::{non_negative_or, positive_or};
 
 /// Цвета, тень и скругление оверлея.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// `Copy`: все поля — значения (цвета, тень, числа), скин передают и
+/// захватывают в замыкания стиля без клонов.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OverlaySkin {
     /// Фон панели.
     pub bg: Color32,
@@ -71,9 +74,9 @@ pub struct OverlayMetrics {
     pub padding: f32,
     /// Зазор между панелями стека.
     pub gap: f32,
-    /// Ширина карточки (панели ввода).
+    /// Наружная ширина карточки (панели ввода) вместе с рамкой.
     pub card_width: f32,
-    /// Максимальная ширина подсказки.
+    /// Наружная максимальная ширина подсказки вместе с рамкой.
     pub hint_max_width: f32,
     /// Отступ от края региона.
     pub margin: f32,
@@ -105,6 +108,37 @@ impl OverlayMetrics {
             hint_max_width: positive_or(self.hint_max_width, d.hint_max_width),
             margin: non_negative_or(self.margin, d.margin),
         }
+    }
+
+    /// Ширина содержимого внутри рамки [`OverlaySkin::frame_with`] при
+    /// наружной ширине `outer`: минус отступ `padding` и обводка 1 px с
+    /// каждой стороны. Не меньше нуля; нефинитное `outer` → `0`.
+    ///
+    /// ```
+    /// use egui_mods_core::overlay::OverlayMetrics;
+    ///
+    /// let m = OverlayMetrics::default(); // padding 8
+    /// assert_eq!(m.content_width(100.0), 100.0 - 2.0 * (8.0 + 1.0));
+    /// assert_eq!(m.outer_width(m.content_width(100.0)), 100.0);
+    /// ```
+    #[must_use]
+    pub fn content_width(&self, outer: f32) -> f32 {
+        non_negative_or(outer - self.frame_extra(), 0.0)
+    }
+
+    /// Наружная ширина панели с содержимым ширины `content` — обратное к
+    /// [`OverlayMetrics::content_width`]. Нефинитное или отрицательное
+    /// `content` → только рамка.
+    #[must_use]
+    pub fn outer_width(&self, content: f32) -> f32 {
+        non_negative_or(content, 0.0) + self.frame_extra()
+    }
+
+    /// Рамка по горизонтали: отступ (целые точки, как у `Margin`) и обводка
+    /// 1 px с двух сторон.
+    fn frame_extra(&self) -> f32 {
+        let pad = self.sanitized().padding.round().clamp(0.0, 127.0);
+        2.0 * (pad + 1.0)
     }
 }
 

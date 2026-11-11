@@ -191,3 +191,84 @@ fn wrapped_character_selection_emits_only_viewport_rectangles_without_truncation
         }
     }
 }
+
+struct TwoComments;
+
+impl ListingSource for TwoComments {
+    fn line_count(&self) -> usize {
+        2
+    }
+    fn version(&self) -> u64 {
+        1
+    }
+    fn find_by_address(&self, address: u64) -> Option<usize> {
+        [0x1000, 0x1004].iter().position(|&a| a == address)
+    }
+    fn build_line(&self, index: usize, out: &mut LineBuilder<'_>) {
+        out.address(0x1000 + 4 * index as u64)
+            .kind(LineKind::Comment)
+            .comment("short");
+    }
+}
+
+/// `Id` подсказки аннотации — роль, а не (строка, тег): egui не освобождает
+/// слои, и прежний `Id` из номера строки заводил новый слой подсказки на
+/// каждую наведённую строку.
+#[test]
+fn annotation_tooltips_of_different_lines_share_one_layer() {
+    let rig = Rig::new([540.0, 260.0]).dt(0.1);
+    let config = ListingConfig {
+        tooltip_delay: 0.2,
+        ..ListingConfig::default()
+    };
+    let mut state = ListingState::new();
+    let color = egui::Color32::from_rgb(21, 183, 153);
+    for addr in [0x1000, 0x1004] {
+        state.marks.set(
+            addr,
+            Mark {
+                color,
+                label: format!("mark {addr:X}").into(),
+            },
+        );
+    }
+    let run = |state: &mut ListingState, events: Vec<Event>| {
+        rig.frame(events, |ui| {
+            listing(
+                ui,
+                Id::unique("two-annotations"),
+                &TwoComments,
+                &config,
+                &ListingTheme::dark(),
+                &KeyMap::default(),
+                state,
+            );
+        })
+    };
+    let mut output = FrameOutput::default();
+    for _ in 0..5 {
+        output = run(&mut state, vec![]);
+    }
+    let mut edges: Vec<Pos2> = output
+        .rects_with_fill(color)
+        .into_iter()
+        .filter(|shape| shape.rect.width() == 3.0)
+        .map(|shape| shape.rect.center())
+        .collect();
+    edges.sort_by(|a, b| a.y.total_cmp(&b.y));
+    assert_eq!(edges.len(), 2, "две полосы маркеров");
+    for (edge, label) in edges.iter().zip(["mark 1000", "mark 1004"]) {
+        let _ = run(&mut state, vec![Event::PointerMoved(*edge)]);
+        let mut seen = false;
+        for _ in 0..6 {
+            seen |= run(&mut state, vec![]).has_text(label);
+        }
+        assert!(seen, "подсказка {label}");
+    }
+    let tooltip_layers = rig.ctx().memory(|m| {
+        m.layer_ids()
+            .filter(|l| l.order == egui::Order::Tooltip)
+            .count()
+    });
+    assert_eq!(tooltip_layers, 1, "слой подсказки на каждую строку");
+}

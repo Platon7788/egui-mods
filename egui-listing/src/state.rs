@@ -910,8 +910,10 @@ pub struct ListingState {
     /// Ширина самой длинной код-части в кадре — предел `scroll_x`.
     pub(crate) max_code_w: f32,
     /// Наведение для подсказки: (строка, токен, время начала).
-    pub(crate) hover_track: Option<(usize, TokenRef, f64)>,
-    pub(crate) annotation_hover_track: Option<(usize, bool, f64)>,
+    /// Задержка подсказки токена: ключ — (строка, токен).
+    pub(crate) hover_track: egui_hint::HoverDelay<(usize, TokenRef)>,
+    /// Задержка подсказки аннотации: ключ — (строка, тег ли).
+    pub(crate) annotation_hover_track: egui_hint::HoverDelay<(usize, bool)>,
     /// Для какой пары (строка, токен) собран `hint_buf`.
     pub(crate) hint_for: Option<(usize, TokenRef)>,
     pub(crate) hint_buf: Hint,
@@ -1005,8 +1007,8 @@ impl ListingState {
             packed_intervals: Vec::new(),
             packed_lane_limit: None,
             max_code_w: 0.0,
-            hover_track: None,
-            annotation_hover_track: None,
+            hover_track: egui_hint::HoverDelay::new(),
+            annotation_hover_track: egui_hint::HoverDelay::new(),
             hint_for: None,
             hint_buf: Hint::default(),
         }
@@ -2212,7 +2214,8 @@ mod tests {
         state.last_line_count = 100;
         state.tail_fit = Some((3, 90.0));
         state.hint_for = Some((4, TokenRef::Comment));
-        state.hover_track = Some((4, TokenRef::Comment, 1.0));
+        let ctx = egui::Context::default();
+        state.hover_track.update(&ctx, Some((4, TokenRef::Comment)));
         state.semantic_gen = 5;
         #[cfg(feature = "knowledge")]
         {
@@ -2234,7 +2237,7 @@ mod tests {
         assert_eq!(state.last_line_count, 0);
         assert!(state.tail_fit.is_none());
         assert!(state.hint_for.is_none());
-        assert!(state.hover_track.is_none());
+        assert!(state.hover_track.key().is_none());
         assert_eq!(state.semantic_gen, 0);
         #[cfg(feature = "knowledge")]
         assert!(state.knowledge_seen.is_none());

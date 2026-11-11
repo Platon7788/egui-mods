@@ -4,7 +4,7 @@
 use egui::{Id, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::config::GraphConfig;
-use crate::events::{ContextTarget, GraphEvents, HintKind};
+use crate::events::{ContextTarget, GraphEvents};
 use crate::gesture::{self, Drag, OwnedDrag};
 use crate::graph::Graph;
 use crate::ids::NodeId;
@@ -623,29 +623,20 @@ pub(crate) fn show_tooltip<N>(
 ) {
     let any_input = ui.input(|i| i.pointer.any_down() || !i.keys_down.is_empty());
     if !cfg.tooltips || state.drag.is_some() || any_input {
-        state.hover_track = None;
+        state.hover_track.reset();
         state.hint_for = None;
         return;
     }
     let Some(node_id) = state.hovered else {
-        state.hover_track = None;
+        state.hover_track.reset();
         state.hint_for = None;
         return;
     };
     let line = state.hovered_line.map(|(_, l)| l);
-    let now = ui.input(|i| i.time);
-    let since = match state.hover_track {
-        Some((n, l, s)) if n == node_id && l == line => s,
-        _ => {
-            state.hover_track = Some((node_id, line, now));
-            now
-        }
-    };
-    let delay = f64::from(cfg.tooltip_delay);
-    let elapsed = egui_mods_core::sanitize::non_negative_or(now - since, 0.0);
-    if elapsed < delay {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));
+    // Задержка из конфига (уже зажата в `0..=60`), «grace time» egui и одна
+    // отложенная перерисовка — `HoverDelay`.
+    state.hover_track.set_delay(cfg.tooltip_delay);
+    if !state.hover_track.update(ui.ctx(), Some((node_id, line))) {
         return;
     }
     let hint_key = (
@@ -657,55 +648,24 @@ pub(crate) fn show_tooltip<N>(
     );
     if state.hint_for != Some(hint_key) {
         state.hint_for = Some(hint_key);
-        state.hint_buf.clear();
+        // Моноширинный только заголовок, значок предупреждения — один раз
+        // при сборке (`Hint::push`), а не `format!` в каждом кадре показа.
+        state
+            .hint_buf
+            .clear()
+            .font(egui_hint::HintFont::MonoTitle)
+            .warning_prefix(egui_icons::icons::ICON_WARNING.codepoint);
         if let Some(node) = graph.node(node_id) {
             view.hint(node, line, &mut state.hint_buf);
-        }
-        // Значок предупреждения — один раз при сборке (как в листинге), а не
-        // `format!` в каждом кадре показа.
-        for l in &mut state.hint_buf.lines {
-            if l.kind == HintKind::Warning {
-                l.text.insert(0, ' ');
-                l.text
-                    .insert_str(0, egui_icons::icons::ICON_WARNING.codepoint);
-            }
         }
     }
     if state.hint_buf.is_empty() {
         return;
     }
-    let hint = &state.hint_buf;
-    egui::Tooltip::always_open(
-        ui.ctx().clone(),
-        ui.layer_id(),
-        id.with("hint"),
-        egui::PopupAnchor::Pointer,
-    )
-    .show(|ui| {
-        ui.set_max_width(460.0);
-        ui.spacing_mut().item_spacing.y = 3.0;
-        for l in &hint.lines {
-            match l.kind {
-                HintKind::Title => {
-                    ui.label(
-                        egui::RichText::new(&l.text)
-                            .strong()
-                            .monospace()
-                            .color(theme.title),
-                    );
-                }
-                HintKind::Text => {
-                    ui.label(&l.text);
-                }
-                HintKind::Dim => {
-                    ui.weak(&l.text);
-                }
-                HintKind::Warning => {
-                    ui.colored_label(theme.tooltip_warning, &l.text);
-                }
-            }
-        }
-    });
+    // Рамка, стиль и цвета — скин `theme.overlay` (только на `Ui` подсказки).
+    egui_hint::HintAt::pointer(id.with("hint"))
+        .max_text_width(460.0)
+        .show(ui.ctx(), ui.layer_id(), &theme.overlay, &state.hint_buf);
 }
 
 /// Курсор во время активного изменения масштаба колесом или пинчем.

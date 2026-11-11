@@ -3,12 +3,11 @@
 //! `egui_theme_kit::widgets::graph_theme`.
 
 use egui_listing::{
-    CodeText, Hint as ListingHint, HintKind as LHintKind, Line, ListingConfig, ListingTheme,
-    compose_code, gap_color, token_color, token_underline,
+    CodeText, Line, ListingConfig, ListingTheme, compose_code, gap_color, token_color,
+    token_underline,
 };
 
 use crate::body::{Body, FontKind, NO_DATA};
-use crate::events::{Hint, HintKind};
 
 impl Body {
     /// Добавить строку листинга: код-часть по `compose_code` (паддинг
@@ -55,22 +54,6 @@ impl Body {
         if cursor < text.len() {
             lb.mono(&text[cursor..], gap);
         }
-    }
-}
-
-impl From<&ListingHint> for Hint {
-    fn from(h: &ListingHint) -> Self {
-        let mut out = Hint::default();
-        for l in &h.lines {
-            let kind = match l.kind {
-                LHintKind::Title => HintKind::Title,
-                LHintKind::Text => HintKind::Text,
-                LHintKind::Dim => HintKind::Dim,
-                LHintKind::Warning => HintKind::Warning,
-            };
-            out.push(kind, l.text.clone());
-        }
-        out
     }
 }
 
@@ -234,13 +217,5 @@ mod tests {
             token_color(&line, TokenRef::Mnemonic, &theme, &cfg)
         );
         assert_ne!(mn.color, theme.color_for(TokenClass::Mnemonic), "приглушён");
-    }
-
-    #[test]
-    fn listing_hint_converts_kinds() {
-        let mut lh = ListingHint::default();
-        lh.push(LHintKind::Warning, "w");
-        let h: Hint = (&lh).into();
-        assert_eq!(h.lines[0].kind, HintKind::Warning);
     }
 }

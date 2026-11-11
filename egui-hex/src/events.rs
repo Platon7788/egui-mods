@@ -137,53 +137,6 @@ pub struct InspectorEvents {
     pub copied: bool,
 }
 
-/// Вид строки подсказки.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum HintKind {
-    Title,
-    Text,
-    Dim,
-    Warning,
-}
-
-/// Одна строка подсказки.
-#[derive(Clone, Debug)]
-pub struct HintLine {
-    pub kind: HintKind,
-    pub text: String,
-}
-
-/// Подсказка при наведении (стандартные строки + `HexView::hint`).
-#[derive(Clone, Debug, Default)]
-pub struct Hint {
-    pub lines: Vec<HintLine>,
-}
-
-impl Hint {
-    pub fn clear(&mut self) {
-        self.lines.clear();
-    }
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.lines.is_empty()
-    }
-    pub fn push(&mut self, kind: HintKind, text: impl Into<String>) -> &mut Self {
-        self.lines.push(HintLine {
-            kind,
-            text: text.into(),
-        });
-        self
-    }
-    pub fn title(&mut self, text: impl Into<String>) -> &mut Self {
-        self.push(HintKind::Title, text)
-    }
-    pub fn text(&mut self, text: impl Into<String>) -> &mut Self {
-        self.push(HintKind::Text, text)
-    }
-    pub fn dim(&mut self, text: impl Into<String>) -> &mut Self {
-        self.push(HintKind::Dim, text)
-    }
-    pub fn warning(&mut self, text: impl Into<String>) -> &mut Self {
-        self.push(HintKind::Warning, text)
-    }
-}
+/// Подсказка при наведении (стандартные строки + `HexView::hint`) — общая
+/// модель `egui-hint`.
+pub use egui_hint::{Hint, HintKind, HintLine};

@@ -1,6 +1,7 @@
 //! Тема: цвета узлов, рёбер, подсветки, миникарты; шрифты.
 
 use egui::{Color32, FontFamily, FontId};
+use egui_mods_core::overlay::OverlaySkin;
 
 use crate::graph::{EdgeKind, NodeKind};
 
@@ -55,7 +56,10 @@ pub struct GraphTheme {
     pub overlay_bg: Color32,
     pub overlay_fg: Color32,
     pub focus_ring: Color32,
-    pub tooltip_warning: Color32,
+    /// Скин подсказки узла (`egui-hint`): фон, текст, предупреждение,
+    /// рамка. Заполняет мост `egui_theme_kit::widgets::graph_theme` из
+    /// `overlay_skin`.
+    pub overlay: OverlaySkin,
     /// Семейство для `FontKind::Mono/Bold`.
     pub font_mono: FontFamily,
     /// Семейство для `FontKind::Ui`.
@@ -129,7 +133,7 @@ impl GraphTheme {
             overlay_bg: Color32::from_rgba_unmultiplied(16, 18, 24, 200),
             overlay_fg: Color32::from_rgb(176, 200, 232),
             focus_ring: Color32::from_rgba_unmultiplied(88, 156, 240, 120),
-            tooltip_warning: ORANGE,
+            overlay: OverlaySkin::dark(),
             font_mono: FontFamily::Monospace,
             font_ui: FontFamily::Proportional,
             font_bold: None,
@@ -192,7 +196,7 @@ impl GraphTheme {
             overlay_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 220),
             overlay_fg: Color32::from_rgb(50, 70, 110),
             focus_ring: Color32::from_rgba_unmultiplied(60, 120, 220, 120),
-            tooltip_warning: Color32::from_rgb(210, 140, 30),
+            overlay: OverlaySkin::light(),
             font_mono: FontFamily::Monospace,
             font_ui: FontFamily::Proportional,
             font_bold: None,

@@ -590,6 +590,41 @@ fn tooltip_appears_after_delay() {
     }
 }
 
+/// Подсказка узла — `egui-hint` в скине `GraphTheme::overlay`: фон
+/// `overlay.bg`, заголовок `overlay.fg` (моноширинный), предупреждение
+/// `overlay.warn`; прежде — голый `egui::Tooltip` в `Visuals` приложения.
+#[test]
+fn tooltip_uses_the_overlay_skin() {
+    let (g, ids) = small();
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.theme.overlay.bg = egui::Color32::from_rgb(12, 34, 56);
+    rig.theme.overlay.fg = egui::Color32::from_rgb(240, 230, 220);
+    rig.theme.overlay.warn = egui::Color32::from_rgb(250, 150, 20);
+    let skin = rig.theme.overlay;
+    let mut st = GraphState::new();
+    rig.frame_with(&g, &Hints, &mut st, vec![]);
+    let p = center_of(&st, ids[2]);
+    rig.frame_with(&g, &Hints, &mut st, vec![Event::PointerMoved(p)]);
+    // Задержка наведения и плавное появление подсказки egui.
+    let mut f = rig.frame_with(&g, &Hints, &mut st, vec![]);
+    for _ in 0..80 {
+        f = rig.frame_with(&g, &Hints, &mut st, vec![]);
+    }
+    assert!(!f.rects_with_fill(skin.bg).is_empty(), "фон не overlay.bg");
+    let format_of = |needle: &str| {
+        f.flat().into_iter().find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                t.galley.job.sections.first().map(|s| s.format.clone())
+            }
+            _ => None,
+        })
+    };
+    let title = format_of("узел c").expect("заголовок");
+    assert_eq!(title.color, skin.fg);
+    assert_eq!(title.font_id.family, egui::FontFamily::Monospace);
+    assert_eq!(format_of("осторожно").map(|f| f.color), Some(skin.warn));
+}
+
 // ─── Миникарта ─────────────────────────────────────────────────────────
 
 #[test]

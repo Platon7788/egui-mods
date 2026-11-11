@@ -4,7 +4,8 @@ use egui::{Frame, Margin, RichText, Ui};
 use egui_mods_core::overlay::OverlaySkin;
 
 /// Вид строки подсказки.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum HintKind {
     /// Заголовок: жирный, цвет `skin.fg`.
     Title,
@@ -20,94 +21,132 @@ pub enum HintKind {
     Kbd,
 }
 
-/// Строка подсказки.
+/// Шрифт строк подсказки.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum HintFont {
+    /// Пропорциональный у всех строк (кроме `Kbd`). По умолчанию.
+    #[default]
+    Proportional,
+    /// Моноширинный только заголовок (`Title`): имя токена или узла, ниже —
+    /// слова.
+    MonoTitle,
+    /// Моноширинные `Title` и `Text` (`Dim` и `Warning` меняют только цвет).
+    Mono,
+}
+
+/// Строка подсказки. Собирают её методы [`Hint`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HintLine {
     /// Вид строки.
     pub kind: HintKind,
-    /// Текст строки.
+    /// Текст строки (у `Warning` — уже с префиксом).
     pub text: String,
 }
 
 /// Содержимое подсказки: строки по порядку сверху вниз.
 ///
-/// Это данные: их можно собрать заранее и держать в [`HintCache`].
+/// Это данные и переиспользуемый буфер: методы добавления берут `&mut self`
+/// (как `std::process::Command`), поэтому подсказку можно собрать цепочкой
+/// во временном значении, заполнить из колбэка (`fn hint(.., out: &mut
+/// Hint)`) и держать в [`HintCache`]; [`Hint::clear`] очищает строки, не
+/// трогая шрифт и префикс.
 ///
 /// ```
-/// use egui_hint::Hint;
+/// use egui_hint::{Hint, HintKind};
 ///
-/// let hint = Hint::new().title("Save").text("Writes the file").kbd("Ctrl+S");
+/// let mut hint = Hint::new();
+/// hint.title("Save").text("Writes the file").kbd("Ctrl+S");
 /// assert_eq!(hint.lines().len(), 3);
-/// assert!(!hint.is_empty());
+/// hint.clear();
+/// hint.push(HintKind::Dim, "offset 0x10");
+/// assert_eq!(hint.lines[0].text, "offset 0x10");
 /// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hint {
-    lines: Vec<HintLine>,
-    monospace: bool,
+    /// Строки по порядку. Поле открыто для чтения и правки на месте; новые
+    /// строки — через [`Hint::push`] и синонимы (префикс предупреждений).
+    pub lines: Vec<HintLine>,
+    font: HintFont,
     warning_prefix: String,
 }
 
 impl Hint {
     /// Пустая подсказка.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    fn push(mut self, kind: HintKind, text: impl Into<String>) -> Self {
-        self.lines.push(HintLine {
-            kind,
-            text: text.into(),
-        });
+    /// Очистить строки (буфер остаётся). Шрифт и префикс сохраняются.
+    pub fn clear(&mut self) -> &mut Self {
+        self.lines.clear();
+        self
+    }
+
+    /// Добавить строку вида `kind`. Строке `Warning` префикс
+    /// [`Hint::warning_prefix`] приписывается здесь, один раз при сборке, а
+    /// не в каждом кадре показа.
+    pub fn push(&mut self, kind: HintKind, text: impl Into<String>) -> &mut Self {
+        let mut text = text.into();
+        if kind == HintKind::Warning && !self.warning_prefix.is_empty() {
+            text.insert(0, ' ');
+            text.insert_str(0, &self.warning_prefix);
+        }
+        self.lines.push(HintLine { kind, text });
         self
     }
 
     /// Добавить заголовок.
-    #[must_use]
-    pub fn title(self, text: impl Into<String>) -> Self {
+    pub fn title(&mut self, text: impl Into<String>) -> &mut Self {
         self.push(HintKind::Title, text)
     }
 
     /// Добавить обычную строку.
-    #[must_use]
-    pub fn text(self, text: impl Into<String>) -> Self {
+    pub fn text(&mut self, text: impl Into<String>) -> &mut Self {
         self.push(HintKind::Text, text)
     }
 
     /// Добавить приглушённую строку.
-    #[must_use]
-    pub fn dim(self, text: impl Into<String>) -> Self {
+    pub fn dim(&mut self, text: impl Into<String>) -> &mut Self {
         self.push(HintKind::Dim, text)
     }
 
     /// Добавить предупреждение.
-    #[must_use]
-    pub fn warning(self, text: impl Into<String>) -> Self {
+    pub fn warning(&mut self, text: impl Into<String>) -> &mut Self {
         self.push(HintKind::Warning, text)
     }
 
     /// Добавить сочетание клавиш.
-    #[must_use]
-    pub fn kbd(self, text: impl Into<String>) -> Self {
+    pub fn kbd(&mut self, text: impl Into<String>) -> &mut Self {
         self.push(HintKind::Kbd, text)
     }
 
-    /// Моноширинный шрифт для `Title` и `Text` (`Dim` и `Warning` меняют
-    /// только цвет; у `Kbd` шрифт всегда моноширинный). По умолчанию `false`.
-    #[must_use]
-    pub fn monospace(mut self, on: bool) -> Self {
-        self.monospace = on;
+    /// Шрифт строк. По умолчанию [`HintFont::Proportional`].
+    pub fn font(&mut self, font: HintFont) -> &mut Self {
+        self.font = font;
         self
     }
 
-    /// Префикс строк `Warning` (глиф значка, который передаёт вызывающий:
-    /// крейт значков не тянет). Пустой — только цвет `skin.warn`.
-    #[must_use]
-    pub fn warning_prefix(mut self, prefix: impl Into<String>) -> Self {
+    /// Префикс строк `Warning`, добавляемых **после** вызова (глиф значка,
+    /// который передаёт вызывающий: крейт значков не тянет), через пробел.
+    /// Пустой — только цвет `skin.warn`.
+    pub fn warning_prefix(&mut self, prefix: impl Into<String>) -> &mut Self {
         self.warning_prefix = prefix.into();
         self
     }
 
+    /// Забрать подсказку по значению, оставив на месте пустую (как
+    /// `Option::take`): конец цепочки во временном значении, когда нужна
+    /// своя `Hint` — `let hint = Hint::new().title("Save").kbd("Ctrl+S").take();`.
+    #[must_use]
+    pub fn take(&mut self) -> Hint {
+        std::mem::take(self)
+    }
+
     /// Нет ни одной строки: такую подсказку не показывают.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.lines.is_empty()
     }
@@ -119,19 +158,21 @@ impl Hint {
 
     /// Рисует строки в `ui` цветами скина.
     pub fn show(&self, ui: &mut Ui, skin: &OverlaySkin) {
+        let mono_title = self.font != HintFont::Proportional;
+        let mono_text = self.font == HintFont::Mono;
         for line in &self.lines {
-            let text = &line.text;
+            let text = line.text.as_str();
             match line.kind {
                 HintKind::Title => {
                     let mut t = RichText::new(text).strong().color(skin.fg);
-                    if self.monospace {
+                    if mono_title {
                         t = t.monospace();
                     }
                     ui.label(t);
                 }
                 HintKind::Text => {
                     let mut t = RichText::new(text).color(skin.fg);
-                    if self.monospace {
+                    if mono_text {
                         t = t.monospace();
                     }
                     ui.label(t);
@@ -140,12 +181,7 @@ impl Hint {
                     ui.label(RichText::new(text).color(skin.fg_dim));
                 }
                 HintKind::Warning => {
-                    let s = if self.warning_prefix.is_empty() {
-                        text.clone()
-                    } else {
-                        format!("{} {text}", self.warning_prefix)
-                    };
-                    ui.label(RichText::new(s).color(skin.warn));
+                    ui.label(RichText::new(text).color(skin.warn));
                 }
                 HintKind::Kbd => {
                     // `Frame` рисует обводку внутрь своего rect.
@@ -175,10 +211,13 @@ impl Hint {
 /// for _ in 0..3 {
 ///     cache.get_or_build(7, || {
 ///         built += 1;
-///         Hint::new().text("seven")
+///         let mut h = Hint::new();
+///         h.text("seven");
+///         h
 ///     });
 /// }
 /// assert_eq!(built, 1);
+/// assert!(cache.get(&7).is_some() && cache.get(&8).is_none());
 /// ```
 #[derive(Clone, Debug)]
 pub struct HintCache<K: PartialEq> {
@@ -193,8 +232,19 @@ impl<K: PartialEq> Default for HintCache<K> {
 
 impl<K: PartialEq> HintCache<K> {
     /// Пустой кэш.
+    #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Подсказка для `key`, если она в кэше.
+    pub fn get(&self, key: &K) -> Option<&Hint> {
+        self.slot.as_ref().filter(|(k, _)| k == key).map(|(_, h)| h)
+    }
+
+    /// Положить подсказку для `key` (прежняя вытесняется).
+    pub fn insert(&mut self, key: K, hint: Hint) -> &Hint {
+        &self.slot.insert((key, hint)).1
     }
 
     /// Подсказка для `key`; `build` вызывается, только если кэш пуст или

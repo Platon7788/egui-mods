@@ -2,6 +2,8 @@
 
 ## Не выпущено
 
+- **Ломающее (ревью API оверлеев, 2026-11-11):** подсказка узла — `egui-hint` (`HintAt` + `HoverDelay`, grace time egui) в скине нового поля `GraphTheme::overlay: OverlaySkin` вместо голого `egui::Tooltip` в `Visuals` приложения; `GraphTheme::tooltip_warning` удалено (→ `overlay.warn`), заголовок — `overlay.fg` (моноширинный). `Hint`, `HintKind`, `HintLine` — реэкспорт `egui_hint`; `From<&egui_listing::Hint> for Hint` удалён (тот же тип). Новая зависимость `egui-hint`. Тест `tooltip_uses_the_overlay_skin`.
+
 - Подсказка узла: значок перед строками `Warning` добавляется один раз при сборке подсказки (по ключу), а не `format!` в каждом кадре показа (как в `egui-listing`). Вид прежний; тест `tooltip_appears_after_delay` проверяет строку предупреждения со значком.
 
 ### egui 0.37 (2026-10-17)

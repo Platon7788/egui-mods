@@ -129,7 +129,9 @@ Events `GraphEvents`: `clicked`, `double_clicked`, `activated`, `line_clicked`, 
 
 - `grid: GridStyle` (`Dots` by default, `Lines`, `None`) with `grid_step` (24 graph units);
 - `stats_overlay` (off) — statistics pill in a corner;
-- `tooltips` (on), `tooltip_delay` (0.4 s) — `GraphView::hint` tooltips;
+- `tooltips` (on), `tooltip_delay` (0.4 s) — `GraphView::hint` tooltips, drawn by `egui-hint`
+  in the `GraphTheme::overlay` skin (monospace title, warning icon) with egui's grace time when
+  moving between nodes;
 - `fit_on_change` (off) — fit on the first layout and every version change; `fit_padding` (24 px);
 - `tab_navigation` (on) — Tab/Shift+Tab through nodes;
 - `edge_labels` (off) — `T`/`F` labels on conditional edges;
@@ -271,7 +273,8 @@ egui-graph = { path = "../egui-custom-mods/egui-graph", features = ["listing"] }
 `Body::push_listing_line(&line, &listing_theme, &listing_cfg, &mut scratch)` — a listing line with the
 mnemonic/comment padding from `compose_code`, colors exactly as the listing paints them
 (`egui_listing::token_color` / `gap_color`; a token the listing underlines is bold in the node), token
-highlight keys, and `NO_DATA` as `data` for lines without an address; `From<&egui_listing::Hint> for Hint`. Theming from a palette goes through
+highlight keys, and `NO_DATA` as `data` for lines without an address; `egui_listing::Hint` and
+`egui_graph::Hint` are the same type (`egui_hint::Hint`), no conversion needed. Theming from a palette goes through
 `egui_theme_kit::widgets::graph_theme`.
 
 ## Demo
@@ -326,3 +329,13 @@ truncation of long lines, faux-bold bodies, hit-test at zoom < 1/3, SVG validity
   `from_port/to_port`) is already compatible.
 - `Shape::Path` requires a `Vec<Pos2>` — one allocation per visible edge per frame (the rest of the
   frame is allocation-free).
+
+## Migration: hint skin (API review)
+
+- `GraphTheme::tooltip_warning` was removed; the node hint uses
+  `GraphTheme::overlay: egui_mods_core::overlay::OverlaySkin` (`tooltip_warning` -> `overlay.warn`;
+  the title is `overlay.fg` instead of `title`). `egui_theme_kit::widgets::graph_theme` fills it
+  from `overlay_skin(&palette)` (feature `graph` now enables `overlay`). A full `GraphTheme { .. }`
+  literal must name `overlay`; `dark()` / `light()` carry one.
+- `egui_graph::{Hint, HintKind, HintLine}` are re-exports of `egui_hint`'s types
+  (`#[non_exhaustive]` kinds and lines); `From<&egui_listing::Hint> for Hint` is gone (same type).

@@ -429,3 +429,20 @@ Generic format_bytes и байтовые форматы экспорта сох�
 на другой editable symbol той же строки; без наведения fallback выбирает первый
 editable symbol. Перепроверка уже открытого черновика при изменении разрешений
 или данных реализована в T13, включая сохранение прерванного ввода.
+
+## Hint model and overlay cards (API review, unreleased)
+
+- `egui_listing::{Hint, HintKind, HintLine}` are re-exports of `egui_hint`'s types. Kept as is:
+  the public `lines` field and the `&mut` builders `title` / `text` / `dim` / `warning` / `push` /
+  `clear`, so `ListingSource::hint(.., out: &mut Hint)` implementations compile unchanged.
+  New: `kbd`, `font(HintFont)`, `warning_prefix`, `take`.
+- `HintKind` / `HintLine` are `#[non_exhaustive]` and `HintKind` gained `Kbd`: exhaustive matches
+  need a `_` arm, `HintLine { .. }` literals become `Hint::push`.
+- The widget sets `HintFont::MonoTitle` and the warning icon prefix before calling
+  `ListingSource::hint`; a source may override the font (`out.font(HintFont::Proportional)` for
+  a word title). Warning lines carry the icon in `lines[i].text`.
+- Token and annotation hints use `egui_hint::HoverDelay` (`ListingConfig::tooltip_delay`, egui's
+  grace time when moving between tokens; a non-finite delay falls back to egui's style delay)
+  and one role `Id` for the annotation hint (previously one egui layer per hovered line).
+- Overlay cards use `Card::show_in`: a sublayer of the listing's layer instead of
+  `Order::Foreground`.

@@ -39,6 +39,7 @@ fn hint() -> Hint {
         .dim("Tip dim")
         .warning("Tip warning")
         .kbd("Ctrl+K")
+        .take()
 }
 
 fn moved(pos: Pos2) -> Vec<Event> {
@@ -227,7 +228,7 @@ fn kbd_is_a_key_cap_inside_its_rect() {
 fn warning_prefix_is_prepended() {
     let rig = rig();
     let skin = skin();
-    let h = Hint::new().warning("careful").warning_prefix("!");
+    let h = Hint::new().warning_prefix("!").warning("careful").take();
     let (out, _) = open_at_pointer(&rig, &skin, &h, pos2(300.0, 200.0), None);
     assert!(out.has_text("! careful"), "{:?}", out.texts());
 }
@@ -239,7 +240,7 @@ fn cache_builds_once_per_key() {
     for key in [1, 1, 1, 2, 2, 1] {
         let h = cache.get_or_build(key, || {
             built += 1;
-            Hint::new().text(format!("k{key}"))
+            Hint::new().text(format!("k{key}")).take()
         });
         assert_eq!(h.lines()[0].text, format!("k{key}"));
     }
@@ -287,7 +288,7 @@ fn open_hint_requests_no_repaint_when_idle() {
 #[test]
 fn width_is_limited_by_max_width() {
     let long = "word ".repeat(200);
-    let h = Hint::new().title("Tip title").text(long);
+    let h = Hint::new().title("Tip title").text(long).take();
     for (w, limit) in [(None, 460.0), (Some(200.0), 200.0)] {
         let rig = rig();
         let skin = skin();
@@ -385,7 +386,7 @@ fn stays_open_after_entering_hint(opts: &HintOptions) -> bool {
         rig.frame(events, |ui| {
             let (r, resp) = ui.allocate_exact_size(vec2(120.0, 40.0), Sense::click());
             rect.set(r);
-            if let Some(out) = resp.hint_opts(&skin, opts, &h) {
+            if let Some(out) = resp.show_hint(&skin, opts, &h) {
                 hint_rect.set(out.response.rect);
             }
         })
@@ -491,7 +492,7 @@ fn button_inside_interactive_hint_is_clickable() {
         rig.frame(events, |ui| {
             let (r, resp) = ui.allocate_exact_size(vec2(120.0, 40.0), Sense::click());
             rect.set(r);
-            resp.hint_with_opts(&skin, &opts, |ui| {
+            let _ = resp.show_hint_ui(&skin, &opts, |ui| {
                 ui.label("Tip title");
                 let b = ui.button("Act");
                 btn.set(b.rect);
@@ -592,4 +593,281 @@ fn hint_lines_are_in_the_accesskit_tree() {
     for text in ["Tip title", "Tip text", "Ctrl+K"] {
         assert!(has(text), "нет «{text}» в дереве AccessKit");
     }
+}
+
+// ─── Решения ревью API ──────────────────────────────────────────────────
+
+/// Подсказка выключенного виджета: по умолчанию (`Enabled`) её нет,
+/// `Disabled` и `Always` — есть; `Disabled` у включённого — нет.
+#[test]
+fn hint_when_controls_enabled_and_disabled_widgets() {
+    use egui_hint::HintWhen;
+    let run = |enabled: bool, when: HintWhen| {
+        let rig = rig();
+        let skin = skin();
+        let h = hint();
+        let rect = Cell::new(Rect::NOTHING);
+        let opts = HintOptions::new().when(when);
+        let scene = |ui: &mut egui::Ui| {
+            let r = ui.add_enabled(enabled, egui::Button::new("btn"));
+            rect.set(r.rect);
+            let _ = r.hint_opts(&skin, &opts, &h);
+        };
+        for _ in 0..2 {
+            let _ = rig.frame(vec![], scene);
+        }
+        let _ = rig.frame(moved(rect.get().center()), scene);
+        let mut any = false;
+        for _ in 0..12 {
+            any |= shown(&rig.frame(vec![], scene));
+        }
+        any
+    };
+    assert!(run(true, HintWhen::Enabled));
+    assert!(
+        !run(false, HintWhen::Enabled),
+        "выключенный: по умолчанию без подсказки"
+    );
+    assert!(run(false, HintWhen::Disabled), "выключенный: Disabled");
+    assert!(run(false, HintWhen::Always), "выключенный: Always");
+    assert!(!run(true, HintWhen::Disabled), "включённый: Disabled");
+}
+
+/// `HintExt` цепочечный: ответ виджета возвращается дальше — клик по
+/// кнопке с подсказкой виден вызывающему.
+#[test]
+fn hint_ext_chains_and_keeps_the_response() {
+    let rig = rig();
+    let skin = skin();
+    let clicks = Cell::new(0);
+    let rect = Cell::new(Rect::NOTHING);
+    let scene = |ui: &mut egui::Ui| {
+        let r = ui
+            .button("Save")
+            .hint(&skin, Hint::new().title("Save").kbd("Ctrl+S"));
+        rect.set(r.rect);
+        if ui.button("Open").hint_text(&skin, "Open a file").clicked() || r.clicked() {
+            clicks.set(clicks.get() + 1);
+        }
+    };
+    for _ in 0..2 {
+        let _ = rig.frame(vec![], scene);
+    }
+    let _ = rig.frame(ev::click(rect.get().center(), NONE), scene);
+    assert_eq!(clicks.get(), 1);
+}
+
+/// `hint_text` показывает текст цветом `skin.fg`.
+#[test]
+fn hint_text_shows_text_in_skin_color() {
+    let rig = rig();
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    let scene = |ui: &mut egui::Ui| {
+        let (r, resp) = ui.allocate_exact_size(vec2(120.0, 40.0), Sense::click());
+        rect.set(r);
+        let _ = resp.hint_text(&skin, "plain tip");
+    };
+    for _ in 0..2 {
+        let _ = rig.frame(vec![], scene);
+    }
+    let _ = rig.frame(moved(rect.get().center()), scene);
+    // Подсказка egui появляется плавно: ждём полной непрозрачности.
+    let mut out = FrameOutput::default();
+    for _ in 0..30 {
+        out = rig.frame(vec![], scene);
+    }
+    assert_eq!(out.find_text("plain tip").map(|t| t.color), Some(skin.fg));
+}
+
+/// `max_text_width` — ширина текста: наружная = текст + отступ и обводка
+/// скина (`OverlayMetrics::outer_width`); ширины подсказки согласованы.
+#[test]
+fn max_text_width_adds_the_frame() {
+    let long = "word ".repeat(200);
+    let h = Hint::new().text(long).take();
+    let rig = rig();
+    let skin = skin();
+    let m = OverlayMetrics::default();
+    let rect = Cell::new(Rect::NOTHING);
+    for _ in 0..3 {
+        let _ = rig.frame(vec![], |ui| {
+            if let Some(r) = HintAt::rect(
+                Id::unique("tw"),
+                Rect::from_min_size(pos2(50.0, 50.0), vec2(10.0, 10.0)),
+                RectAlign::BOTTOM_START,
+            )
+            .max_text_width(300.0)
+            .show(ui.ctx(), ui.layer_id(), &skin, &h)
+            {
+                rect.set(r.response.rect);
+            }
+        });
+    }
+    // Текст переносится по словам: ширина не больше предела, но заметно
+    // больше 300 — к ширине текста прибавлена рамка (у `max_width(300)`
+    // наружная была бы ≤ 300).
+    let w = rect.get().width();
+    let outer = m.outer_width(300.0);
+    assert!(w <= outer + 0.5 && w > 300.5, "{w} вне (300, {outer}]");
+}
+
+/// `HintAt::rect` в слое с трансформацией: прямоугольник — в координатах
+/// слоя, подсказка — у его экранного образа.
+#[test]
+fn hint_at_rect_applies_the_layer_transform() {
+    let rig = rig();
+    let skin = skin();
+    let h = hint();
+    let area = Id::unique("hint-moved-layer");
+    rig.ctx().set_transform_layer(
+        egui::LayerId::new(egui::Order::Middle, area),
+        egui::emath::TSTransform::from_translation(vec2(200.0, 100.0)),
+    );
+    let rect = Cell::new(Rect::NOTHING);
+    for _ in 0..3 {
+        let _ = rig.frame(vec![], |ui| {
+            egui::Area::new(area)
+                .order(egui::Order::Middle)
+                .fixed_pos(Pos2::ZERO)
+                .show(ui.ctx(), |ui| {
+                    let anchor = Rect::from_min_size(pos2(10.0, 10.0), vec2(50.0, 20.0));
+                    if let Some(r) = HintAt::rect(Id::unique("tr"), anchor, RectAlign::BOTTOM_START)
+                        .show(ui.ctx(), ui.layer_id(), &skin, &h)
+                    {
+                        rect.set(r.response.rect);
+                    }
+                });
+        });
+    }
+    let r = rect.get();
+    // Нижний край экранного якоря — y = 130, левый — x = 210 (+ зазор 4).
+    assert!((r.left() - 210.0).abs() < 1.0, "{r:?}");
+    assert!(r.top() >= 130.0 && r.top() < 140.0, "{r:?}");
+}
+
+/// Буфер: `clear` очищает строки, шрифт и префикс остаются; префикс
+/// приписывается при сборке (`push`), а не при показе.
+#[test]
+fn hint_buffer_clear_keeps_font_and_prefix() {
+    use egui_hint::{HintFont, HintKind};
+    let mut h = Hint::new();
+    h.font(HintFont::MonoTitle).warning_prefix("!").warning("a");
+    assert_eq!(h.lines[0].text, "! a");
+    h.clear();
+    assert!(h.is_empty());
+    h.push(HintKind::Warning, "b").text("c");
+    assert_eq!(h.lines[0].text, "! b");
+    assert_eq!(h.lines[1].text, "c");
+    let owned = h.take();
+    assert!(h.is_empty() && owned.lines().len() == 2);
+}
+
+/// `HintFont::MonoTitle` — моноширинный только заголовок.
+#[test]
+fn mono_title_font_only_affects_the_title() {
+    let rig = rig();
+    let skin = skin();
+    let h = Hint::new()
+        .font(egui_hint::HintFont::MonoTitle)
+        .title("Tip title")
+        .text("Tip text")
+        .take();
+    let p = pos2(300.0, 200.0);
+    let _ = rig.frame(moved(p), |_| {});
+    let mut out = FrameOutput::default();
+    for _ in 0..3 {
+        out = rig.frame(vec![], |ui| {
+            let _ = HintAt::pointer(Id::unique("mono")).show(ui.ctx(), ui.layer_id(), &skin, &h);
+        });
+    }
+    let family = |needle: &str| {
+        out.flat().into_iter().find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == needle => t
+                .galley
+                .job
+                .sections
+                .first()
+                .map(|s| s.format.font_id.family.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(family("Tip title"), Some(egui::FontFamily::Monospace));
+    assert_eq!(family("Tip text"), Some(egui::FontFamily::Proportional));
+}
+
+/// `HintCache::get`/`insert`.
+#[test]
+fn hint_cache_get_and_insert() {
+    let mut cache = HintCache::<u8>::new();
+    assert!(cache.get(&1).is_none());
+    let _ = cache.insert(1, Hint::new().text("one").take());
+    assert_eq!(cache.get(&1).map(|h| h.lines[0].text.as_str()), Some("one"));
+    assert!(cache.get(&2).is_none());
+    let _ = cache.insert(2, Hint::new().text("two").take());
+    assert!(cache.get(&1).is_none(), "вытеснена прежняя");
+}
+
+/// `HoverDelay`: до задержки — не готово и одна отложенная перерисовка на
+/// остаток; после — готово и в простое перерисовок нет; смена ключа сразу
+/// после показанной подсказки — без задержки (grace time egui).
+#[test]
+fn hover_delay_waits_once_then_idles_and_honours_grace() {
+    use egui_hint::HoverDelay;
+    let rig = rig();
+    let skin = skin();
+    let h = hint();
+    let mut delay = HoverDelay::<u8>::new().with_delay(0.5);
+    let key = Cell::new(Some(1u8));
+    let frame = |delay: &mut HoverDelay<u8>| {
+        let ready = Cell::new(false);
+        let out = rig.frame(vec![], |ui| {
+            let r = delay.update(ui.ctx(), key.get());
+            ready.set(r);
+            if r {
+                let _ = HintAt::pointer(Id::unique("hd")).show(ui.ctx(), ui.layer_id(), &skin, &h);
+            }
+        });
+        (ready.get(), out.repaint_delay())
+    };
+    // Указатель в окне, ввод улёгся.
+    let _ = rig.frame(moved(pos2(300.0, 200.0)), |_| {});
+    let _ = rig.frame(vec![], |_| {});
+    // dt = 0.1: первый кадр — отсчёт, будильник ≈ 0.5 с.
+    let (ready, wake) = frame(&mut delay);
+    assert!(!ready);
+    assert!(
+        (wake.as_secs_f64() - 0.5).abs() < 0.05,
+        "будильник {wake:?} вместо остатка задержки"
+    );
+    let mut became = None;
+    for i in 0..10 {
+        let (ready, _) = frame(&mut delay);
+        if ready {
+            became = Some(i);
+            break;
+        }
+    }
+    assert!(became.is_some(), "подсказка так и не готова");
+    // Готова и показана: в простое без перерисовок (кроме ввода `moved`).
+    let mut idle = Duration::ZERO;
+    for _ in 0..4 {
+        let ready = Cell::new(false);
+        let out = rig.frame(vec![], |ui| {
+            ready.set(delay.update(ui.ctx(), key.get()));
+            let _ = HintAt::pointer(Id::unique("hd")).show(ui.ctx(), ui.layer_id(), &skin, &h);
+        });
+        assert!(ready.get());
+        idle = out.repaint_delay();
+    }
+    assert_eq!(idle, Duration::MAX, "готовая подсказка просит перерисовок");
+    // Другой ключ сразу после показа — без задержки.
+    key.set(Some(2));
+    let (ready, _) = frame(&mut delay);
+    assert!(ready, "grace time: новая подсказка без задержки");
+    // Ничего не наведено — сброс.
+    key.set(None);
+    let (ready, wake) = frame(&mut delay);
+    assert!(!ready && delay.key().is_none());
+    let _ = wake;
 }

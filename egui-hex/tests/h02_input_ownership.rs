@@ -227,9 +227,11 @@ fn h02_search_chrome_focus_owns_f3_after_pointer_submit() {
         .ctx()
         .read_response(owner)
         .expect("actual chrome response");
+    // Карточка поиска — подслой слоя виджета (`Card::show_in`): тот же
+    // `Order`, что у фона, а не `Foreground` поверх чужих окон.
     assert_eq!(
         response.layer_id,
-        egui::LayerId::new(egui::Order::Foreground, Id::unique("hex").with("search"))
+        egui::LayerId::new(egui::Order::Background, Id::unique("hex").with("search"))
     );
     rig.frame(&source, &mut state, key(Key::F3, Modifiers::NONE));
     rig.frame(&source, &mut state, vec![]);

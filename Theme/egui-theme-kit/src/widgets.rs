@@ -168,7 +168,7 @@ pub fn graph_theme(p: &ThemePalette) -> egui_graph::GraphTheme {
     t.overlay_bg = p.surface.to_color32();
     t.overlay_fg = p.ink_dim.to_color32();
     t.focus_ring = p.accent.to_color32();
-    t.tooltip_warning = p.warn.to_color32();
+    t.overlay = overlay_skin(p);
     t.entry = p.ok.to_color32();
     t.exit = p.danger.to_color32();
     t.block = p.accent.to_color32();
@@ -983,6 +983,8 @@ mod tests {
             assert_eq!(t.bg, p.ground.to_color32());
             assert_eq!(t.node_bg, p.surface.to_color32());
             assert_eq!(t.entry, p.ok.to_color32());
+            // Подсказка узла — общий скин оверлеев.
+            assert_eq!(t.overlay, overlay_skin(p));
         });
     }
 

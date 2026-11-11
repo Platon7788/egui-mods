@@ -12,6 +12,8 @@ publish.workspace      = true
 [dependencies]
 egui.workspace   = true
 egui-mods-core   = { path = "../egui-mods-core" }
+# Меню вкладки в скине оверлеев (`SkinPopupExt::skin_menu`).
+egui-popup       = { path = "../egui-popup" }
 egui-tabs        = { path = "../egui-tabs" }
 egui-window      = { path = "../egui-window" }
 serde            = { version = "1.0.229", features = ["derive"], optional = true }

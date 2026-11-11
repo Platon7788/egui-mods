@@ -232,6 +232,8 @@ pub struct HexState {
     pub(crate) text_scratch: Vec<(usize, char, bool, bool)>,
     /// Подсказка при наведении — строится при смене ключа, а не каждый кадр.
     pub(crate) tooltip: egui_hint::HintCache<TooltipKey>,
+    /// Задержка подсказки по наведённой ячейке.
+    pub(crate) hover_delay: egui_hint::HoverDelay<u64>,
     // ── Кадр ─────────────────────────────────────────────────────────
     pub(crate) pending: Option<Pending>,
     /// Запрошенное из кода копирование: исполняется виджетом в следующем кадре.
@@ -349,6 +351,7 @@ impl HexState {
             fmt: String::with_capacity(64),
             text_scratch: Vec::new(),
             tooltip: egui_hint::HintCache::new(),
+            hover_delay: egui_hint::HoverDelay::new(),
             pending: None,
             pending_copy: None,
             rowmap: None,

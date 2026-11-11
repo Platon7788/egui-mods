@@ -889,3 +889,474 @@ fn geometry_holds_at_fractional_pixels_per_point() {
     assert!((card.width() - m.card_width).abs() < 0.5, "{card:?}");
     assert!((popup.width() - m.card_width).abs() < 0.5, "{popup:?}");
 }
+
+// ─── Решения ревью API ──────────────────────────────────────────────────
+
+/// Панель без явного якоря стоит в точке открытия: указатель уходит к
+/// крестику — панель не едет за ним; указатель покидает окно — панель на
+/// месте (прежде якорь `Pointer` вёл панель за курсором, а без курсора
+/// панели не было).
+#[test]
+fn popup_default_anchor_stays_at_the_open_point() {
+    let rig = rig();
+    let skin = skin();
+    let rect = Cell::new(None::<Rect>);
+    let scene = |ui: &mut egui::Ui| {
+        let out = Popup::new(Id::unique("fixed"), &skin)
+            .title("T")
+            .show(ui.ctx(), |ui| ui.label("body"));
+        rect.set(out.map(|o| o.response.rect));
+    };
+    let _ = rig.frame(vec![egui::Event::PointerMoved(pos2(200.0, 150.0))], scene);
+    for _ in 0..3 {
+        let _ = rig.frame(vec![], scene);
+    }
+    let opened = rect.get().expect("панель открыта");
+    let _ = rig.frame(vec![egui::Event::PointerMoved(pos2(500.0, 400.0))], scene);
+    let _ = rig.frame(vec![], scene);
+    assert_eq!(rect.get(), Some(opened), "панель поехала за указателем");
+    let _ = rig.frame(vec![egui::Event::PointerGone], scene);
+    let _ = rig.frame(vec![], scene);
+    assert_eq!(rect.get(), Some(opened), "без указателя панель пропала");
+}
+
+/// Явный `PointerFixed` у `egui::Popup` читает память попапов, которую
+/// заполняет только `open_memory`; у `egui_popup::Popup` точка своя —
+/// панель показывается у точки открытия.
+#[test]
+fn popup_pointer_fixed_anchor_is_shown() {
+    let rig = rig();
+    let skin = skin();
+    let rect = Cell::new(None::<Rect>);
+    let scene = |ui: &mut egui::Ui| {
+        let out = Popup::new(Id::unique("pf"), &skin)
+            .anchor(PopupAnchor::PointerFixed)
+            .show_in(ui, |ui| ui.label("body"));
+        rect.set(out.map(|o| o.response.rect));
+    };
+    let p = pos2(250.0, 120.0);
+    let _ = rig.frame(vec![egui::Event::PointerMoved(p)], scene);
+    for _ in 0..2 {
+        let _ = rig.frame(vec![], scene);
+    }
+    let r = rect.get().expect("PointerFixed: панели нет");
+    assert!(
+        (r.left() - p.x).abs() < 1.0 && (r.top() - p.y).abs() < 1.0,
+        "{r:?}"
+    );
+}
+
+/// `open(&mut bool)`: закрытая панель не показывается, закрытие крестиком
+/// сбрасывает флаг и сообщает причину.
+#[test]
+fn popup_open_flag_is_reset_on_close_with_reason() {
+    let rig = rig();
+    let skin = skin();
+    let anchor = Rect::from_min_size(pos2(300.0, 200.0), vec2(80.0, 20.0));
+    let mut open = true;
+    let frame = |rig: &Rig, open: &mut bool, ev: Vec<egui::Event>| {
+        let last = Cell::new((None, Rect::NOTHING));
+        let _ = rig.frame(ev, |ui| {
+            let out = Popup::new(Id::unique("flag"), &skin)
+                .anchor(anchor)
+                .title("T")
+                .open(open)
+                .show(ui.ctx(), |ui| ui.label("body"));
+            last.set(out.map_or((None, Rect::NOTHING), |o| (o.reason, o.response.rect)));
+        });
+        last.get()
+    };
+    for _ in 0..3 {
+        frame(&rig, &mut open, vec![]);
+    }
+    let (_, r) = frame(&rig, &mut open, vec![]);
+    let p = close_center(r);
+    frame(&rig, &mut open, ev::press(p, NONE));
+    let (reason, _) = frame(&rig, &mut open, ev::release(p, NONE));
+    assert_eq!(reason, Some(egui_popup::CloseReason::CloseButton));
+    assert!(!open, "флаг не сброшен");
+    let (reason, r) = frame(&rig, &mut open, vec![]);
+    assert_eq!(
+        (reason, r),
+        (None, Rect::NOTHING),
+        "закрытая панель показана"
+    );
+}
+
+type Reason = Option<egui_popup::CloseReason>;
+
+/// Сцена: панель с `ComboBox` внутри; `combo` — прямоугольник кнопки списка.
+/// `Some(reason)` — панель показана.
+fn combo_popup_scene(
+    rig: &Rig,
+    outside: bool,
+    combo: &Cell<Rect>,
+    ev: Vec<egui::Event>,
+) -> (Option<Reason>, FrameOutput) {
+    let skin = skin();
+    let anchor = Rect::from_min_size(pos2(100.0, 100.0), vec2(80.0, 20.0));
+    let res = Cell::new(None);
+    let out = rig.frame(ev, |ui| {
+        let out = Popup::new(Id::unique("combo-popup"), &skin)
+            .anchor(anchor)
+            .title("T")
+            .dismiss_on_outside_click(outside)
+            .show(ui.ctx(), |ui| {
+                ui.label("popup body");
+                let mut v = 0u8;
+                let r = egui::ComboBox::from_id_salt("pc")
+                    .selected_text("pick")
+                    .show_ui(ui, |ui| {
+                        for i in 0..3u8 {
+                            ui.selectable_value(&mut v, i, format!("choice {i}"));
+                        }
+                    });
+                combo.set(r.response.rect);
+            });
+        res.set(out.map(|o| o.reason));
+    });
+    (res.get(), out)
+}
+
+fn open_combo(rig: &Rig, outside: bool, combo: &Cell<Rect>) {
+    for _ in 0..3 {
+        let _ = combo_popup_scene(rig, outside, combo, vec![]);
+    }
+    let c = combo.get().center();
+    let _ = combo_popup_scene(rig, outside, combo, ev::press(c, NONE));
+    let _ = combo_popup_scene(rig, outside, combo, ev::release(c, NONE));
+    let (_, out) = combo_popup_scene(rig, outside, combo, vec![]);
+    let (_, out2) = combo_popup_scene(rig, outside, combo, vec![]);
+    assert!(
+        out.has_text("choice 1") || out2.has_text("choice 1"),
+        "список не открылся"
+    );
+}
+
+/// Один Esc — один слой: при открытом `ComboBox` внутри панели Esc
+/// закрывает только список, панель остаётся; следующий Esc закрывает
+/// панель с причиной `Escape`.
+#[test]
+fn escape_with_open_combo_closes_only_the_combo() {
+    let rig = rig();
+    let combo = Cell::new(Rect::NOTHING);
+    open_combo(&rig, false, &combo);
+    let (reason, _) = combo_popup_scene(&rig, false, &combo, ev::key(Key::Escape, NONE));
+    assert_eq!(reason, Some(None), "Esc закрыл панель вместе со списком");
+    let (reason, out) = combo_popup_scene(&rig, false, &combo, vec![]);
+    assert_eq!(reason, Some(None));
+    assert!(!out.has_text("choice 1"), "список не закрылся");
+    let (reason, _) = combo_popup_scene(&rig, false, &combo, ev::key(Key::Escape, NONE));
+    assert_eq!(reason, Some(Some(egui_popup::CloseReason::Escape)));
+}
+
+/// Выбор пункта открытого `ComboBox` (клик вне прямоугольника панели) не
+/// закрывает панель с `dismiss_on_outside_click`.
+#[test]
+fn picking_a_combo_item_does_not_dismiss_the_popup() {
+    let rig = rig();
+    let combo = Cell::new(Rect::NOTHING);
+    open_combo(&rig, true, &combo);
+    let (_, out) = combo_popup_scene(&rig, true, &combo, vec![]);
+    let item = out.find_text("choice 2").expect("список открыт");
+    let p = item.pos + item.galley.size() / 2.0;
+    let (r1, _) = combo_popup_scene(&rig, true, &combo, ev::press(p, NONE));
+    let (r2, _) = combo_popup_scene(&rig, true, &combo, ev::release(p, NONE));
+    assert_eq!((r1, r2), (Some(None), Some(None)), "панель закрылась");
+}
+
+/// Две открытые панели: Esc закрывает только верхнюю, даже когда она
+/// нарисована второй (первая не должна забрать Esc).
+#[test]
+fn escape_closes_only_the_top_popup() {
+    let rig = rig();
+    let skin = skin();
+    let scene = |rig: &Rig, ev: Vec<egui::Event>| {
+        let reasons = Cell::new((None, None));
+        let _ = rig.frame(ev, |ui| {
+            let a = Popup::new(Id::unique("first"), &skin)
+                .anchor(pos2(100.0, 100.0))
+                .title("A")
+                .show(ui.ctx(), |ui| ui.label("a"));
+            let b = Popup::new(Id::unique("second"), &skin)
+                .anchor(pos2(150.0, 150.0))
+                .title("B")
+                .show(ui.ctx(), |ui| ui.label("b"));
+            reasons.set((a.and_then(|o| o.reason), b.and_then(|o| o.reason)));
+        });
+        reasons.get()
+    };
+    for _ in 0..3 {
+        scene(&rig, vec![]);
+    }
+    // B открыта позже — она сверху, хотя A рисуется первой.
+    let (a, b) = scene(&rig, ev::key(Key::Escape, NONE));
+    assert_eq!(a, None, "Esc забрала нижняя (A)");
+    assert_eq!(
+        b,
+        Some(egui_popup::CloseReason::Escape),
+        "верхняя (B) не закрылась"
+    );
+}
+
+/// Модалка над панелью: Esc — её, панель остаётся.
+#[test]
+fn escape_belongs_to_the_modal_above_the_popup() {
+    let rig = rig();
+    let skin = skin();
+    let scene = |rig: &Rig, ev: Vec<egui::Event>| {
+        let state = Cell::new((None, false));
+        let _ = rig.frame(ev, |ui| {
+            let p = Popup::new(Id::unique("under-modal"), &skin)
+                .anchor(pos2(100.0, 100.0))
+                .title("P")
+                .show(ui.ctx(), |ui| ui.label("p"));
+            let m = egui::Modal::new(Id::unique("modal")).show(ui.ctx(), |ui| ui.label("modal"));
+            state.set((p.and_then(|o| o.reason), m.should_close()));
+        });
+        state.get()
+    };
+    for _ in 0..3 {
+        scene(&rig, vec![]);
+    }
+    let (reason, modal_closed) = scene(&rig, ev::key(Key::Escape, NONE));
+    assert!(modal_closed, "модалка не получила Esc");
+    assert_eq!(reason, None, "Esc закрыл панель под модалкой");
+}
+
+/// `close_on_escape(false)`: Esc не закрывает.
+#[test]
+fn close_on_escape_can_be_disabled() {
+    let rig = rig();
+    let skin = skin();
+    let reason = Cell::new(Some(None));
+    let scene = |ui: &mut egui::Ui| {
+        let out = Popup::new(Id::unique("no-esc"), &skin)
+            .anchor(pos2(100.0, 100.0))
+            .close_on_escape(false)
+            .show(ui.ctx(), |ui| ui.label("p"));
+        reason.set(out.map(|o| o.reason));
+    };
+    for _ in 0..3 {
+        let _ = rig.frame(vec![], scene);
+    }
+    let _ = rig.frame(ev::key(Key::Escape, NONE), scene);
+    assert_eq!(reason.get(), Some(None));
+}
+
+/// `ui.menu_button` внутри панели — подменю egui в стиле меню скина
+/// (пункты без рамок), выбор пункта закрывает подменю и панель (`Ui`);
+/// прежде конфиг меню панели (`IgnoreClicks`, `apply`) наследовался.
+#[test]
+fn menu_button_inside_popup_uses_menu_style_and_closes_on_item() {
+    let rig = rig();
+    let skin = skin();
+    let more = Cell::new(Rect::NOTHING);
+    let frameless = Cell::new(None);
+    let reason = Cell::new(None);
+    let scene = |ui: &mut egui::Ui| {
+        let out = Popup::new(Id::unique("menu-in-popup"), &skin)
+            .anchor(pos2(100.0, 100.0))
+            .width(200.0)
+            .show(ui.ctx(), |ui| {
+                let r = ui.menu_button("More", |ui| {
+                    let w = &ui.style().visuals.widgets;
+                    frameless.set(Some(
+                        w.inactive.bg_stroke == egui::Stroke::NONE
+                            && w.hovered.bg_stroke == egui::Stroke::NONE,
+                    ));
+                    let _ = ui.button("Item");
+                });
+                more.set(r.response.rect);
+            });
+        reason.set(out.and_then(|o| o.reason));
+    };
+    for _ in 0..3 {
+        let _ = rig.frame(vec![], scene);
+    }
+    let _ = rig.frame(vec![egui::Event::PointerMoved(more.get().center())], scene);
+    let mut out = FrameOutput::default();
+    for _ in 0..3 {
+        out = rig.frame(vec![], scene);
+    }
+    assert_eq!(frameless.get(), Some(true), "пункты подменю с рамкой");
+    let item = out.find_text("Item").expect("подменю открыто");
+    let p = item.pos + item.galley.size() / 2.0;
+    let _ = rig.frame(vec![egui::Event::PointerMoved(p)], scene);
+    let _ = rig.frame(ev::press(p, NONE), scene);
+    let _ = rig.frame(ev::release(p, NONE), scene);
+    assert_eq!(reason.get(), Some(egui_popup::CloseReason::Ui));
+}
+
+/// Якорь `show_in` — в координатах слоя `ui`: трансформация слоя
+/// (масштаб/сдвиг превью) переводит его в экранные.
+#[test]
+fn show_in_applies_the_layer_transform_to_the_anchor() {
+    let rig = rig();
+    let skin = skin();
+    let area = Id::unique("moved-layer");
+    rig.ctx().set_transform_layer(
+        egui::LayerId::new(egui::Order::Middle, area),
+        egui::emath::TSTransform::from_translation(vec2(200.0, 100.0)),
+    );
+    let rect = Cell::new(Rect::NOTHING);
+    for _ in 0..3 {
+        let _ = rig.frame(vec![], |ui| {
+            egui::Area::new(area)
+                .order(egui::Order::Middle)
+                .fixed_pos(Pos2::ZERO)
+                .show(ui.ctx(), |ui| {
+                    let anchor = Rect::from_min_size(pos2(10.0, 10.0), vec2(50.0, 20.0));
+                    let out = Popup::new(Id::unique("tp"), &skin)
+                        .anchor(anchor)
+                        .align(egui::RectAlign::BOTTOM_START)
+                        .show_in(ui, |ui| ui.label("x"));
+                    rect.set(out.map_or(Rect::NOTHING, |o| o.response.rect));
+                });
+        });
+    }
+    let r = rect.get();
+    assert!(
+        (r.left() - 210.0).abs() < 1.0 && (r.top() - 130.0).abs() < 1.0,
+        "{r:?}"
+    );
+}
+
+/// `Card::show_in` в «окне» (`Order::Middle`): карточка над своим окном, но
+/// под окном, лежащим выше; прежде `Order::Foreground` ставил её поверх
+/// всех окон.
+#[test]
+fn card_show_in_stays_between_its_window_and_the_window_above() {
+    let rig = rig();
+    let skin = skin();
+    let (low, high) = (Id::unique("win-low"), Id::unique("win-high"));
+    let card = Id::unique("card-in-window");
+    let window = |ui: &egui::Ui, id: Id, pos: Pos2, add_card: bool| {
+        egui::Area::new(id)
+            .order(egui::Order::Middle)
+            .fixed_pos(pos)
+            .show(ui.ctx(), |ui| {
+                ui.set_min_size(vec2(300.0, 200.0));
+                if add_card {
+                    let region = ui.max_rect();
+                    let _ = Card::new(card, &skin)
+                        .region(region)
+                        .show_in(ui, |ui| ui.label("card"));
+                }
+            });
+    };
+    for i in 0..4 {
+        let _ = rig.frame(vec![], |ui| {
+            window(ui, low, pos2(50.0, 50.0), true);
+            window(ui, high, pos2(200.0, 100.0), false);
+        });
+        if i == 0 {
+            rig.ctx()
+                .move_to_top(egui::LayerId::new(egui::Order::Middle, high));
+        }
+    }
+    let order: Vec<_> = rig.ctx().memory(|m| m.layer_ids().collect());
+    let at = |id: Id| order.iter().position(|l| l.id == id).expect("слой есть");
+    let card_layer = order[at(card)];
+    assert_eq!(card_layer.order, egui::Order::Middle, "порядок родителя");
+    assert!(at(low) < at(card) && at(card) < at(high), "{order:?}");
+}
+
+/// Меню у точки: открывается командой, стоит в точке открытия (дальше
+/// `pos` не важен), рамка и цвета скина, выбор пункта закрывает.
+#[test]
+fn menu_at_opens_on_command_and_keeps_its_point() {
+    let rig = rig();
+    let skin = skin();
+    let item = Cell::new(Rect::NOTHING);
+    let step = |rig: &Rig, ev: Vec<egui::Event>, cmd: Option<egui::SetOpenCommand>, pos: Pos2| {
+        let shown = Cell::new(None);
+        let out = rig.frame(ev, |ui| {
+            let r = egui_popup::menu_at(
+                ui,
+                Id::unique("cell-menu"),
+                pos,
+                cmd,
+                egui::PopupCloseBehavior::CloseOnClick,
+                &skin,
+                |ui| item.set(ui.button("menu item").rect),
+            );
+            shown.set(r.map(|r| r.response.rect));
+        });
+        (shown.get(), out)
+    };
+    let open = Some(egui::SetOpenCommand::Bool(true));
+    let _ = step(&rig, vec![], open, pos2(120.0, 80.0));
+    let mut last = (None, FrameOutput::default());
+    for _ in 0..3 {
+        last = step(&rig, vec![], None, pos2(600.0, 500.0));
+    }
+    let r = last.0.expect("меню открыто");
+    assert!(
+        (r.left() - 120.0).abs() < 1.0 && (r.top() - 80.0).abs() < 1.0,
+        "{r:?}"
+    );
+    assert!(
+        !last.1.rects_with_fill(skin.bg).is_empty(),
+        "рамка не скина"
+    );
+    let p = item.get().center();
+    let _ = step(&rig, ev::press(p, NONE), None, p);
+    let _ = step(&rig, ev::release(p, NONE), None, p);
+    let (after, _) = step(&rig, vec![], None, p);
+    assert_eq!(after, None, "пункт не закрыл меню");
+}
+
+/// Выпадающее под кнопкой: клик открывает, пункты без рамок, скин.
+#[test]
+fn menu_below_opens_under_the_button_in_skin() {
+    let rig = rig();
+    let skin = skin();
+    let btn = Cell::new(Rect::NOTHING);
+    let menu = Cell::new(None::<Rect>);
+    let frameless = Cell::new(false);
+    let scene = |ui: &mut egui::Ui| {
+        let b = ui.button("chip");
+        btn.set(b.rect);
+        let r = egui_popup::menu_below(&b, egui::PopupCloseBehavior::CloseOnClick, &skin, |ui| {
+            frameless.set(ui.style().visuals.widgets.inactive.bg_stroke == egui::Stroke::NONE);
+            ui.label("entry");
+        });
+        menu.set(r.map(|r| r.response.rect));
+    };
+    let _ = rig.frame(vec![], scene);
+    let c = btn.get().center();
+    let _ = rig.frame(ev::click(c, NONE), scene);
+    let mut out = FrameOutput::default();
+    for _ in 0..2 {
+        out = rig.frame(vec![], scene);
+    }
+    let m = menu.get().expect("меню открыто");
+    assert!(m.top() >= btn.get().bottom() - 0.5, "{m:?} {:?}", btn.get());
+    assert!(frameless.get());
+    assert_eq!(out.find_text("entry").map(|h| h.color), Some(skin.fg));
+}
+
+/// Заголовок панели — её имя в дереве доступности.
+#[test]
+fn popup_title_is_its_accessible_name() {
+    let rig = Rig::new(SCREEN).dt(0.1).warmed_up().with_accesskit();
+    let skin = skin();
+    let mut out = FrameOutput::default();
+    for _ in 0..4 {
+        out = rig.frame(vec![], |ui| {
+            let _ = Popup::new(Id::unique("named"), &skin)
+                .anchor(pos2(100.0, 100.0))
+                .title("Details panel")
+                .show(ui.ctx(), |ui| ui.label("body"));
+        });
+    }
+    let update = out.accesskit_update().expect("AccessKit включён");
+    assert!(
+        update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Details panel")),
+        "у панели нет имени"
+    );
+}

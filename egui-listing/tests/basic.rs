@@ -6317,7 +6317,7 @@ fn panels_and_context_menu_use_overlay_skin() {
         out.find_text(text)
             .map(|h| h.galley.job.sections[0].format.color)
     };
-    let skin = rig.theme.overlay.clone();
+    let skin = rig.theme.overlay;
     assert_eq!(color_of(&out, "Закладки  (0)"), Some(skin.accent));
     assert_eq!(color_of(&out, "Маркеры  (0)"), Some(skin.accent));
     assert_eq!(

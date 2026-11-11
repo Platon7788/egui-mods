@@ -2287,7 +2287,7 @@ fn tab_menu_uses_overlay_skin() {
     skin.bg = egui::Color32::from_rgb(11, 22, 33);
     skin.fg = egui::Color32::from_rgb(201, 211, 221);
     skin.border = egui::Color32::from_rgb(77, 66, 55);
-    h.theme.overlay = skin.clone();
+    h.theme.overlay = skin;
     let mut v = Rec {
         add_item: true,
         ..Rec::default()

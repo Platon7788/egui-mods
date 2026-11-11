@@ -966,6 +966,11 @@ pub struct HexConfig {
     /// и [`crate::HexSource::readable_end`]; источник без `readable_end`
     /// считается сплошным (сжатие ничего не меняет).
     pub collapse_holes: bool,
+    /// Задержка подсказки при наведении на ячейку, секунды (как у
+    /// листинга и графа). Смена ячейки сразу после показанной подсказки —
+    /// без задержки («grace time» egui). Читается через
+    /// [`HexConfig::tooltip_delay_secs`].
+    pub tooltip_delay: f32,
 }
 
 impl Default for HexConfig {
@@ -1011,6 +1016,7 @@ impl Default for HexConfig {
             paste_limit: 16 * 1024 * 1024,
             refresh_originals: false,
             collapse_holes: false,
+            tooltip_delay: 0.4,
         }
     }
 }
@@ -1036,6 +1042,12 @@ impl HexConfig {
     #[must_use]
     pub fn overview_width_px(&self) -> f32 {
         clamp_or(self.overview_width, 8.0, 512.0, 28.0)
+    }
+
+    /// Задержка подсказки: не число/бесконечность — 0,4 с; иначе `0..=60` с.
+    #[must_use]
+    pub fn tooltip_delay_secs(&self) -> f32 {
+        clamp_or(self.tooltip_delay, 0.0, 60.0, 0.4)
     }
 
     /// Правка данных возможна только в `Hex/u8`.

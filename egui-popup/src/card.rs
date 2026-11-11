@@ -1,6 +1,7 @@
 //! `Card` — панель в углу региона и `CardStack` — их вертикальная раскладка.
 
-use egui::{Area, Context, Id, InnerResponse, Order, Pos2, Rect, Ui};
+use egui::emath::TSTransform;
+use egui::{Area, Context, Id, InnerResponse, LayerId, Order, Pos2, Rect, Ui};
 use egui_mods_core::overlay::{OverlayMetrics, OverlaySkin};
 
 /// Позиция карточки: правый верхний угол `region` с отступом `margin` на
@@ -18,9 +19,15 @@ fn sane_rect(rect: Option<Rect>) -> Option<Rect> {
     rect.filter(|r| r.is_finite() && r.width() >= 0.0 && r.height() >= 0.0)
 }
 
-/// Панель в углу региона на `egui::Area` (`Order::Foreground`, фиксированная
-/// позиция). В отличие от [`crate::Popup`] ограничивается **заданным
-/// прямоугольником**, а не экраном: у `egui::Popup` нет `constrain_to`.
+/// Панель в углу региона на `egui::Area` (фиксированная позиция). В отличие
+/// от [`crate::Popup`] ограничивается **заданным прямоугольником**, а не
+/// экраном: у `egui::Popup` нет `constrain_to`.
+///
+/// Показ:
+/// - [`Card::show_in`] — над слоем родителя `ui` (его `Order`, подслой
+///   egui): карточка в плавающем окне не ложится поверх других окон;
+/// - [`Card::show`] — `Order::Foreground`, поверх всего (в том числе чужих
+///   окон).
 ///
 /// Ширина панели (с рамкой) — [`OverlayMetrics::card_width`], цвета — скин.
 /// Скин красит только `Ui` внутри панели, `Style` контекста не меняется.
@@ -36,7 +43,7 @@ fn sane_rect(rect: Option<Rect>) -> Option<Rect> {
 /// Card::new(Id::unique("goto"), &skin)
 ///     .region(region)
 ///     .top_right_at(region.top() + 8.0)
-///     .show(ui.ctx(), |ui| {
+///     .show_in(ui, |ui| {
 ///         ui.label("Go to address");
 ///     });
 /// # });
@@ -55,7 +62,8 @@ pub struct Card<'a> {
 }
 
 impl<'a> Card<'a> {
-    /// Карточка с `id` слоя `egui::Area` и скином.
+    /// Карточка с `id` слоя `egui::Area` и скином. `id` — **роль** карточки
+    /// («поиск», «переход»), а не содержимое: egui не освобождает слои.
     pub fn new(id: Id, skin: &'a OverlaySkin) -> Self {
         Self {
             id,
@@ -77,7 +85,8 @@ impl<'a> Card<'a> {
     }
 
     /// Регион, в углу которого стоит карточка. По умолчанию — весь экран
-    /// (`ctx.content_rect()`).
+    /// (`ctx.content_rect()`) у [`Card::show`] и видимая часть родителя
+    /// (`ui.clip_rect()`) у [`Card::show_in`].
     pub fn region(mut self, region: Rect) -> Self {
         self.region = Some(region);
         self
@@ -110,15 +119,55 @@ impl<'a> Card<'a> {
         self
     }
 
-    /// Показать карточку. Возвращает результат содержимого и ответ области
+    /// Показать карточку поверх всего (`Order::Foreground`). Координаты —
+    /// глобальные. Возвращает результат содержимого и ответ области
     /// (`response.rect` — фактический прямоугольник).
     ///
     /// Нефинитные или вывернутые `region`/`constrain_to` заменяются
     /// умолчаниями (экран и регион), нефинитные `pos`/`y` — углом региона:
     /// egui не принимает NaN-прямоугольники.
     pub fn show<R>(self, ctx: &Context, content: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+        let region = ctx.content_rect();
+        self.show_on(
+            ctx,
+            Order::Foreground,
+            region,
+            TSTransform::IDENTITY,
+            content,
+        )
+    }
+
+    /// Показать карточку над слоем `ui`: её `Area` — того же `Order`, что
+    /// родитель, и подслой egui (`Context::set_sublayer`) — стоит сразу над
+    /// ним, но не выше окон, лежащих над родителем. Координаты — слоя `ui`
+    /// (его трансформация учитывается). Остальное — как у [`Card::show`].
+    pub fn show_in<R>(self, ui: &Ui, content: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+        let ctx = ui.ctx();
+        let parent = ui.layer_id();
+        // egui поддерживает один уровень подслоёв: у карточки внутри
+        // карточки родитель — корневой слой.
+        let root = ctx
+            .memory(|m| m.areas().parent_layer(parent))
+            .unwrap_or(parent);
+        ctx.set_sublayer(root, LayerId::new(root.order, self.id));
+        let to_global = ctx
+            .layer_transform_to_global(parent)
+            .unwrap_or(TSTransform::IDENTITY);
+        self.show_on(ctx, root.order, ui.clip_rect(), to_global, content)
+    }
+
+    fn show_on<R>(
+        self,
+        ctx: &Context,
+        order: Order,
+        default_region: Rect,
+        to_global: TSTransform,
+        content: impl FnOnce(&mut Ui) -> R,
+    ) -> InnerResponse<R> {
         let m = self.metrics.sanitized();
-        let region = sane_rect(self.region).unwrap_or_else(|| ctx.content_rect());
+        let region = sane_rect(self.region)
+            .or(sane_rect(Some(default_region)))
+            .unwrap_or_else(|| ctx.content_rect());
         let y = self
             .y
             .filter(|y| y.is_finite())
@@ -127,17 +176,17 @@ impl<'a> Card<'a> {
             .pos
             .filter(|p| p.is_finite())
             .unwrap_or_else(|| corner_pos(region, m.card_width, m.margin, y));
+        let constrain = sane_rect(self.constrain_to).unwrap_or(region);
+        let (pos, constrain) = (to_global * pos, to_global * constrain);
         let skin = self.skin;
         let frame = skin.frame_with(&m);
-        // Ширина внутри рамки: наружная — ровно `card_width` (отступы и
-        // обводка 1 px с двух сторон).
-        let pad = m.padding.round().clamp(0.0, 127.0);
-        let inner_w = (m.card_width - 2.0 * (pad + 1.0)).max(0.0);
+        // Ширина внутри рамки: наружная — ровно `card_width`.
+        let inner_w = m.content_width(m.card_width);
         Area::new(self.id)
             .enabled(self.enabled)
-            .order(Order::Foreground)
+            .order(order)
             .fixed_pos(pos)
-            .constrain_to(sane_rect(self.constrain_to).unwrap_or(region))
+            .constrain_to(constrain)
             .show(ctx, |ui| {
                 skin.apply(ui.style_mut());
                 frame
@@ -162,10 +211,10 @@ impl<'a> Card<'a> {
 /// let skin = OverlaySkin::dark();
 /// let region = ui.max_rect();
 /// let mut stack = CardStack::new(region.top() + 8.0, Default::default());
-/// stack.push(ui.ctx(), Card::new(Id::unique("a"), &skin).region(region), |ui| {
+/// stack.push_in(ui, Card::new(Id::unique("a"), &skin).region(region), |ui| {
 ///     ui.label("first");
 /// });
-/// stack.push(ui.ctx(), Card::new(Id::unique("b"), &skin).region(region), |ui| {
+/// stack.push_in(ui, Card::new(Id::unique("b"), &skin).region(region), |ui| {
 ///     ui.label("second");
 /// });
 /// # });
@@ -204,8 +253,33 @@ impl CardStack {
             .metrics(self.metrics)
             .top_right_at(self.y)
             .show(ctx, content);
-        self.y = out.response.rect.bottom() + self.metrics.gap;
+        self.advance(TSTransform::IDENTITY, out.response.rect);
         out
+    }
+
+    /// То же через [`Card::show_in`]: над слоем `ui`.
+    pub fn push_in<R>(
+        &mut self,
+        ui: &Ui,
+        card: Card<'_>,
+        content: impl FnOnce(&mut Ui) -> R,
+    ) -> InnerResponse<R> {
+        let out = card
+            .metrics(self.metrics)
+            .top_right_at(self.y)
+            .show_in(ui, content);
+        let from_global = ui
+            .ctx()
+            .layer_transform_from_global(ui.layer_id())
+            .unwrap_or(TSTransform::IDENTITY);
+        self.advance(from_global, out.response.rect);
+        out
+    }
+
+    /// Сдвинуть стек под карточку `card` (прямоугольник слоя карточки —
+    /// глобальный; `from_global` переводит его в координаты стека).
+    fn advance(&mut self, from_global: TSTransform, card: Rect) {
+        self.y = (from_global * card).bottom() + self.metrics.gap;
     }
 
     /// Верх карточки под областью `last_area_id`, показанной раньше (по её

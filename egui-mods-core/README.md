@@ -284,7 +284,9 @@ idempotent). Button states: hover = `hover_bg` + accent text, no accent fill,
 slightly darker + accent text + a 1 px accent ring inside the rect, never an
 accent fill. `frame()` / `frame_with(&OverlayMetrics)` give the panel frame.
 `OverlayMetrics` (`padding`, `gap`, `card_width`, `hint_max_width`, `margin`)
-is read through `sanitized()`.
+is read through `sanitized()`; `card_width` and `hint_max_width` are **outer** widths (frame
+included), `content_width(outer)` / `outer_width(content)` convert between the outer width and
+the content width inside `frame_with`. `OverlaySkin` is `Copy`.
 
 ### `paint` — tiny painters
 

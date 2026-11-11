@@ -17,6 +17,8 @@ emath.workspace    = true
 egui-mods-core     = { path = "../egui-mods-core" }
 # Значок предупреждения в подсказке (во встроенных шрифтах egui 0.37 нет «⚠»).
 egui-icons         = { path = "../egui-icons" }
+# Подсказка узла в скине оверлеев (`GraphTheme::overlay`).
+egui-hint          = { path = "../egui-hint" }
 foldhash.workspace = true
 smol_str.workspace = true
 smallvec.workspace = true

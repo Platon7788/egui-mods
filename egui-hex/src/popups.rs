@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 
 use crate::config::{CopyFormat, Endian, HexLabels, TextEncoding, fill};
 use crate::detect::DetKind;
-use crate::events::{HexEvents, HintKind};
+use crate::events::{HexEvents, Hint};
 use crate::goto::{GotoEnv, eval_goto, parse_number};
 use crate::input::{FrameCtx, copy_selection, search_step};
 use crate::layout::{Geometry, Hit};
@@ -25,7 +25,8 @@ use crate::theme::{ByteCategory, HexTheme};
 // ─── Общее ────────────────────────────────────────────────────────────
 
 /// Карточка overlay в правом верхнем углу body в скине `theme.overlay`: не
-/// зависит от `egui::Visuals` потребителя. Ввод — только при включённом `ui` и
+/// зависит от `egui::Visuals` потребителя; над слоем виджета, но не выше
+/// чужих окон (`Card::show_in`). Ввод — только при включённом `ui` и
 /// фокусе окна; от краёв `outer` карточка не выходит.
 fn popup_area<R>(
     ui: &mut Ui,
@@ -38,7 +39,7 @@ fn popup_area<R>(
         .region(g.body)
         .constrain_to(g.outer)
         .enabled(ui.is_enabled() && ui.input(|i| i.focused))
-        .show(ui.ctx(), content)
+        .show_in(ui, content)
         .inner
 }
 
@@ -660,11 +661,15 @@ fn show_bookmarks(
 // ─── Подсказка ────────────────────────────────────────────────────────
 
 /// Строки подсказки по байту: стандартные + хук потребителя.
-fn build_hint(ctx: &FrameCtx<'_>, state: &HexState, offset: u64) -> crate::events::Hint {
+fn build_hint(ctx: &FrameCtx<'_>, state: &HexState, offset: u64) -> Hint {
     let t = &ctx.cfg.texts;
     let addr = ctx.addr(offset);
     let byte = state.byte_at(ctx.source, offset);
-    let mut hint = crate::events::Hint::default();
+    let mut hint = Hint::new();
+    // Моноширинные заголовок и строки; значок предупреждения приписывается
+    // при сборке (во встроенных шрифтах egui 0.37 нет «⚠»).
+    hint.font(egui_hint::HintFont::Mono)
+        .warning_prefix(egui_icons::icons::ICON_WARNING.codepoint);
     // Стандартные строки.
     let d = ctx.g.addr_digits;
     let mut title = format!("0x{addr:0d$X}");
@@ -733,37 +738,28 @@ fn build_hint(ctx: &FrameCtx<'_>, state: &HexState, offset: u64) -> crate::event
     hint
 }
 
-/// Наружная максимальная ширина подсказки: прежние 460 px ширины текста +
-/// рамка скина (`padding` 8 + обводка 1 px с каждой стороны).
-const HINT_MAX_WIDTH: f32 = 460.0 + 2.0 * (8.0 + 1.0);
-
-/// Данные подсказки hex (`HexView::hint`) → содержимое `egui-hint`.
-fn to_overlay_hint(hint: &crate::events::Hint) -> egui_hint::Hint {
-    let mut out = egui_hint::Hint::new()
-        .monospace(true)
-        .warning_prefix(egui_icons::icons::ICON_WARNING.codepoint.to_string());
-    for l in &hint.lines {
-        out = match l.kind {
-            HintKind::Title => out.title(l.text.as_str()),
-            HintKind::Text => out.text(l.text.as_str()),
-            HintKind::Dim => out.dim(l.text.as_str()),
-            HintKind::Warning => out.warning(l.text.as_str()),
-        };
-    }
-    out
-}
+/// Ширина текста подсказки (без рамки скина).
+const HINT_TEXT_WIDTH: f32 = 460.0;
 
 fn show_tooltip(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState) {
     let any_down = ui.input(|i| i.pointer.any_down());
     if any_down || state.drag.is_some() {
+        state.hover_delay.reset();
         return;
     }
-    let Some(Hit::Cell {
-        offset,
-        exact: true,
-        ..
-    }) = state.hover
-    else {
+    let hovered = match state.hover {
+        Some(Hit::Cell {
+            offset,
+            exact: true,
+            ..
+        }) => Some(offset),
+        _ => None,
+    };
+    state.hover_delay.set_delay(ctx.cfg.tooltip_delay_secs());
+    if !state.hover_delay.update(ui.ctx(), hovered) {
+        return;
+    }
+    let Some(offset) = hovered else {
         return;
     };
     let (window, detect) = state.piece_stamp(offset);
@@ -779,9 +775,9 @@ fn show_tooltip(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState) {
     // Строки подсказки собираются при смене ключа, а не каждый кадр
     // наведения (форматирование и хук `HexView::hint` — аллокации).
     let mut cache = std::mem::take(&mut state.tooltip);
-    let hint = cache.get_or_build(key, || to_overlay_hint(&build_hint(ctx, state, offset)));
+    let hint = cache.get_or_build(key, || build_hint(ctx, state, offset));
     egui_hint::HintAt::pointer(id.with("hint"))
-        .max_width(HINT_MAX_WIDTH)
+        .max_text_width(HINT_TEXT_WIDTH)
         .show(ui.ctx(), ui.layer_id(), &ctx.theme.overlay, hint);
     state.tooltip = cache;
 }

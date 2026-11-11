@@ -397,6 +397,8 @@ fn tooltip_follows_label_changes_without_moving_the_pointer() {
     let mut rig = Rig::new(Vec2::new(W, H));
     rig.regions
         .add(Region::new(0x20..0x30, Color32::RED, "greeting").kind(RegionKind::String));
+    // Без задержки наведения: тест о ключе кэша подсказки, а не о задержке.
+    rig.cfg.tooltip_delay = 0.0;
     let mut st = HexState::new();
     rig.idle(&src, &mut st, 2);
     let p = data_cell_center(&st, 0x22);

@@ -626,6 +626,8 @@ fn detect_strings_pointers_and_hint() {
     }
     rig.regions
         .add(Region::new(0x20..0x30, Color32::RED, "greeting").kind(RegionKind::String));
+    // Без задержки наведения: тест о строках подсказки.
+    rig.cfg.tooltip_delay = 0.0;
     let p = data_cell_center(&st, 0x22);
     rig.frame_with(&src, &V, &mut st, vec![Event::PointerMoved(p)]);
     let f = rig.frame_with(&src, &V, &mut st, vec![Event::PointerMoved(p)]);
@@ -1877,7 +1879,8 @@ fn hover_hint_uses_overlay_skin_and_caches_lines() {
     // Подсказка egui появляется плавно: ждём полной непрозрачности.
     let p = data_cell_center(&st, 0x22);
     let mut f = frame(&mut st, vec![Event::PointerMoved(p)]);
-    for _ in 0..30 {
+    // Задержка наведения 0,4 с (24 кадра по 1/60) и плавное появление.
+    for _ in 0..60 {
         f = frame(&mut st, vec![Event::PointerMoved(p)]);
     }
     assert!(
@@ -1906,4 +1909,42 @@ fn hover_hint_uses_overlay_skin_and_caches_lines() {
     frame(&mut st, vec![Event::PointerMoved(q)]);
     frame(&mut st, vec![Event::PointerMoved(q)]);
     assert!(v.0.get() > calls);
+}
+
+/// Подсказка ячейки ждёт `HexConfig::tooltip_delay` (как листинг и граф;
+/// прежде появлялась сразу); нечисловая задержка — умолчание 0,4 с.
+/// Простой ожидания (одна отложенная перерисовка) — тест `HoverDelay` в
+/// `egui-hint`.
+#[test]
+fn hover_hint_waits_for_the_tooltip_delay() {
+    let src = gen_bytes(4096, 7);
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, vec![]);
+    let skin = &rig.theme.overlay;
+    let p = data_cell_center(&st, 0x22);
+    rig.frame(&src, &mut st, vec![Event::PointerMoved(p)]);
+    // 1/60 с на кадр: пять кадров — меньше 0,4 с.
+    for _ in 0..5 {
+        let f = rig.frame(&src, &mut st, vec![]);
+        assert!(
+            !f.rects().iter().any(|r| r.fill == skin.bg),
+            "подсказка раньше задержки"
+        );
+    }
+    let mut seen = false;
+    for _ in 0..40 {
+        seen |= rig
+            .frame(&src, &mut st, vec![])
+            .rects()
+            .iter()
+            .any(|r| r.fill == skin.bg);
+    }
+    assert!(seen, "подсказка не появилась после задержки");
+    let cfg = HexConfig {
+        tooltip_delay: f32::NAN,
+        ..HexConfig::default()
+    };
+    assert_eq!(cfg.tooltip_delay_secs(), 0.4);
 }

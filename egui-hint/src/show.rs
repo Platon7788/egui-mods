@@ -1,29 +1,53 @@
 //! Показ подсказки: по наведению на виджет и вручную.
 
 use egui::{
-    Context, Id, InnerResponse, LayerId, Order, PopupAnchor, Rect, RectAlign, Response, Style,
-    Tooltip, Ui,
+    Context, Id, InnerResponse, LayerId, Order, PopupAnchor, Rect, RectAlign, Response, RichText,
+    Style, Tooltip, Ui,
 };
 use egui_mods_core::overlay::{OverlayMetrics, OverlaySkin};
 use egui_mods_core::sanitize::positive_or;
 
 use crate::hint::Hint;
 
+/// Когда показывать подсказку виджета ([`HintExt`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HintWhen {
+    /// Только у включённого виджета (как `on_hover_ui` egui). По умолчанию.
+    #[default]
+    Enabled,
+    /// Только у выключенного: объяснить, почему он недоступен (как
+    /// `on_disabled_hover_ui`).
+    Disabled,
+    /// У включённого и у выключенного.
+    Always,
+}
+
+/// Ширина подсказки: наружная (с рамкой) или текста.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Width {
+    Outer(f32),
+    Text(f32),
+}
+
 /// Опции показа подсказки.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[must_use]
 pub struct HintOptions {
-    max_width: Option<f32>,
+    width: Option<Width>,
     suppress_while_pressed: bool,
     interactive: bool,
+    when: HintWhen,
     metrics: OverlayMetrics,
 }
 
 impl Default for HintOptions {
     fn default() -> Self {
         Self {
-            max_width: None,
+            width: None,
             suppress_while_pressed: true,
             interactive: false,
+            when: HintWhen::Enabled,
             metrics: OverlayMetrics::default(),
         }
     }
@@ -35,19 +59,28 @@ impl HintOptions {
         Self::default()
     }
 
-    /// Наружная максимальная ширина подсказки (с рамкой). По умолчанию
-    /// `OverlayMetrics::hint_max_width`; нефинитное или неположительное
-    /// значение заменяется ею.
-    #[must_use]
+    /// Наружная максимальная ширина подсказки (с рамкой), как у
+    /// `OverlayMetrics::hint_max_width`, `Popup::width` и `card_width`: все
+    /// ширины оверлеев наружные. По умолчанию `hint_max_width`; нефинитное
+    /// или неположительное значение заменяется им. Перекрывает
+    /// [`HintOptions::max_text_width`].
     pub fn max_width(mut self, width: f32) -> Self {
-        self.max_width = Some(width);
+        self.width = Some(Width::Outer(width));
+        self
+    }
+
+    /// Максимальная ширина **текста** (внутри рамки): наружная получается
+    /// прибавлением отступа и обводки скина (`OverlayMetrics::outer_width`).
+    /// Нефинитное или неположительное значение — умолчание
+    /// `hint_max_width`. Перекрывает [`HintOptions::max_width`].
+    pub fn max_text_width(mut self, width: f32) -> Self {
+        self.width = Some(Width::Text(width));
         self
     }
 
     /// Не показывать, пока зажата любая кнопка указателя. По умолчанию
     /// `true`. У интерактивной подсказки ([`HintOptions::interactive`])
     /// нажатие внутри неё самой подсказку не прячет.
-    #[must_use]
     pub fn suppress_while_pressed(mut self, on: bool) -> Self {
         self.suppress_while_pressed = on;
         self
@@ -56,17 +89,33 @@ impl HintOptions {
     /// Можно ли навести курсор внутрь подсказки (выделить и скопировать
     /// текст, нажать виджеты содержимого): подсказка не закрывается, пока
     /// курсор над ней или на пути к ней. По умолчанию `false`.
-    #[must_use]
     pub fn interactive(mut self, on: bool) -> Self {
         self.interactive = on;
         self
     }
 
+    /// Когда показывать подсказку виджета: у включённого (по умолчанию),
+    /// у выключенного или всегда. На [`HintAt`] не влияет.
+    pub fn when(mut self, when: HintWhen) -> Self {
+        self.when = when;
+        self
+    }
+
     /// Размеры (рамка — `padding`, ширина — `hint_max_width`).
-    #[must_use]
     pub fn metrics(mut self, metrics: OverlayMetrics) -> Self {
         self.metrics = metrics;
         self
+    }
+
+    /// Наружная ширина подсказки после санации.
+    fn outer_width(&self) -> f32 {
+        let m = self.metrics.sanitized();
+        match self.width {
+            None => m.hint_max_width,
+            Some(Width::Outer(w)) => positive_or(w, m.hint_max_width),
+            Some(Width::Text(w)) if w.is_finite() && w > 0.0 => m.outer_width(w),
+            Some(Width::Text(_)) => m.hint_max_width,
+        }
     }
 }
 
@@ -78,11 +127,9 @@ fn show_tooltip<R>(
     content: impl FnOnce(&mut Ui) -> R,
 ) -> Option<InnerResponse<R>> {
     let m = opts.metrics.sanitized();
-    let outer = positive_or(opts.max_width.unwrap_or(m.hint_max_width), m.hint_max_width);
-    // Рамка: отступ + обводка 1 px с каждой стороны.
-    let pad = m.padding.round().clamp(0.0, 127.0);
-    let inner = (outer - 2.0 * (pad + 1.0)).max(1.0);
-    let owned = skin.clone();
+    let outer = opts.outer_width();
+    let inner = m.content_width(outer).max(1.0);
+    let owned = *skin;
     let interactive = opts.interactive;
     tooltip.popup = tooltip
         .popup
@@ -129,7 +176,8 @@ fn suppressed(ctx: &Context, opts: &HintOptions, owner: Id) -> bool {
     !inside
 }
 
-/// Подсказка по наведению на виджет: расширение `egui::Response`.
+/// Подсказка по наведению на виджет: расширение `egui::Response`,
+/// цепочечное, как `on_hover_ui` egui.
 ///
 /// Задержку и «одна подсказка на слой» ведёт сам egui
 /// (`style.interaction.tooltip_delay`, `egui::Tooltip::should_show_tooltip`);
@@ -141,31 +189,49 @@ fn suppressed(ctx: &Context, opts: &HintOptions, owner: Id) -> bool {
 ///
 /// # egui::__run_test_ui(|ui| {
 /// let skin = OverlaySkin::from_style(ui.style());
-/// let hint = Hint::new().title("Save").kbd("Ctrl+S");
-/// ui.button("Save").hint(&skin, &hint);
+/// if ui
+///     .button("Save")
+///     .hint(&skin, Hint::new().title("Save").kbd("Ctrl+S"))
+///     .clicked()
+/// {
+///     // сохранить
+/// }
+/// ui.button("Open").hint_text(&skin, "Open a file");
 /// # });
 /// ```
-pub trait HintExt {
-    /// Подсказка по наведению; пустая подсказка не показывается.
-    fn hint(&self, skin: &OverlaySkin, hint: &Hint) -> Option<InnerResponse<()>>;
+pub trait HintExt: Sized {
+    /// Подсказка-данные по наведению; пустая подсказка не показывается.
+    fn hint(self, skin: &OverlaySkin, hint: &Hint) -> Self;
 
     /// То же с опциями.
-    fn hint_opts(
+    fn hint_opts(self, skin: &OverlaySkin, opts: &HintOptions, hint: &Hint) -> Self;
+
+    /// Подсказка-текст (цвет `skin.fg`). Строка собирается, только когда
+    /// подсказка показана.
+    fn hint_text(self, skin: &OverlaySkin, text: impl Into<String>) -> Self;
+
+    /// Подсказка с произвольным содержимым (скин уже на `Ui`).
+    fn hint_ui(self, skin: &OverlaySkin, content: impl FnOnce(&mut Ui)) -> Self;
+
+    /// То же с опциями.
+    fn hint_ui_opts(
+        self,
+        skin: &OverlaySkin,
+        opts: &HintOptions,
+        content: impl FnOnce(&mut Ui),
+    ) -> Self;
+
+    /// Низкоуровневый показ подсказки-данных: ответ области подсказки,
+    /// `None` — не показана.
+    fn show_hint(
         &self,
         skin: &OverlaySkin,
         opts: &HintOptions,
         hint: &Hint,
     ) -> Option<InnerResponse<()>>;
 
-    /// Подсказка с произвольным содержимым (скин уже на `Ui`).
-    fn hint_with<R>(
-        &self,
-        skin: &OverlaySkin,
-        content: impl FnOnce(&mut Ui) -> R,
-    ) -> Option<InnerResponse<R>>;
-
-    /// То же с опциями.
-    fn hint_with_opts<R>(
+    /// Низкоуровневый показ произвольного содержимого с его результатом.
+    fn show_hint_ui<R>(
         &self,
         skin: &OverlaySkin,
         opts: &HintOptions,
@@ -174,11 +240,37 @@ pub trait HintExt {
 }
 
 impl HintExt for Response {
-    fn hint(&self, skin: &OverlaySkin, hint: &Hint) -> Option<InnerResponse<()>> {
+    fn hint(self, skin: &OverlaySkin, hint: &Hint) -> Self {
         self.hint_opts(skin, &HintOptions::default(), hint)
     }
 
-    fn hint_opts(
+    fn hint_opts(self, skin: &OverlaySkin, opts: &HintOptions, hint: &Hint) -> Self {
+        let _ = self.show_hint(skin, opts, hint);
+        self
+    }
+
+    fn hint_text(self, skin: &OverlaySkin, text: impl Into<String>) -> Self {
+        let _ = self.show_hint_ui(skin, &HintOptions::default(), |ui| {
+            ui.label(RichText::new(text).color(skin.fg));
+        });
+        self
+    }
+
+    fn hint_ui(self, skin: &OverlaySkin, content: impl FnOnce(&mut Ui)) -> Self {
+        self.hint_ui_opts(skin, &HintOptions::default(), content)
+    }
+
+    fn hint_ui_opts(
+        self,
+        skin: &OverlaySkin,
+        opts: &HintOptions,
+        content: impl FnOnce(&mut Ui),
+    ) -> Self {
+        let _ = self.show_hint_ui(skin, opts, content);
+        self
+    }
+
+    fn show_hint(
         &self,
         skin: &OverlaySkin,
         opts: &HintOptions,
@@ -187,29 +279,29 @@ impl HintExt for Response {
         if hint.is_empty() {
             return None;
         }
-        self.hint_with_opts(skin, opts, |ui| hint.show(ui, skin))
+        self.show_hint_ui(skin, opts, |ui| hint.show(ui, skin))
     }
 
-    fn hint_with<R>(
-        &self,
-        skin: &OverlaySkin,
-        content: impl FnOnce(&mut Ui) -> R,
-    ) -> Option<InnerResponse<R>> {
-        self.hint_with_opts(skin, &HintOptions::default(), content)
-    }
-
-    fn hint_with_opts<R>(
+    fn show_hint_ui<R>(
         &self,
         skin: &OverlaySkin,
         opts: &HintOptions,
         content: impl FnOnce(&mut Ui) -> R,
     ) -> Option<InnerResponse<R>> {
-        let open = self.enabled()
+        let state_ok = match opts.when {
+            HintWhen::Enabled => self.enabled(),
+            HintWhen::Disabled => !self.enabled(),
+            HintWhen::Always => true,
+        };
+        // `should_show_tooltip` сама различает включённый виджет (наведение)
+        // и выключенный (указатель в его прямоугольнике).
+        let open = state_ok
             && !suppressed(&self.ctx, opts, self.id)
             && Tooltip::should_show_tooltip(self, opts.interactive);
-        let mut tooltip = Tooltip::for_widget(self);
-        tooltip.popup = tooltip.popup.open(open);
-        show_tooltip(tooltip, skin, opts, content)
+        if !open {
+            return None;
+        }
+        show_tooltip(Tooltip::for_widget(self), skin, opts, content)
     }
 }
 
@@ -224,11 +316,13 @@ impl HintExt for Response {
 ///
 /// # egui::__run_test_ui(|ui| {
 /// let skin = OverlaySkin::from_style(ui.style());
-/// let hint = Hint::new().title("Cell").dim("offset 0x10");
-/// HintAt::pointer(egui::Id::unique("cell")).show(ui.ctx(), ui.layer_id(), &skin, &hint);
+/// let mut hint = Hint::new();
+/// hint.title("Cell").dim("offset 0x10");
+/// HintAt::pointer(egui::Id::unique("cell-hint")).show(ui.ctx(), ui.layer_id(), &skin, &hint);
 /// # });
 /// ```
 #[derive(Clone, Copy, Debug)]
+#[must_use = "вызовите `.show(…)`"]
 pub struct HintAt {
     id: Id,
     anchor: PopupAnchor,
@@ -238,6 +332,11 @@ pub struct HintAt {
 
 impl HintAt {
     /// Подсказка у указателя; нет указателя — нет подсказки.
+    ///
+    /// `id` — **роль** подсказки («подсказка ячейки»), а не содержимое
+    /// (адрес, номер строки): по нему egui заводит слой подсказки и не
+    /// освобождает его, `Id` из данных копил бы слои без предела. Смену
+    /// содержимого ведёт кэш ([`crate::HintCache`]) или [`crate::HoverDelay`].
     pub fn pointer(id: Id) -> Self {
         Self {
             id,
@@ -247,8 +346,10 @@ impl HintAt {
         }
     }
 
-    /// Подсказка у прямоугольника `rect` на стороне `align`; у нефинитного
-    /// `rect` подсказки нет.
+    /// Подсказка у прямоугольника `rect` (в координатах слоя владельца,
+    /// трансформация слоя учитывается) на стороне `align`; у нефинитного
+    /// `rect` подсказки нет. `id` — роль, не содержимое (см.
+    /// [`HintAt::pointer`]).
     pub fn rect(id: Id, rect: Rect, align: RectAlign) -> Self {
         Self {
             id,
@@ -259,35 +360,36 @@ impl HintAt {
     }
 
     /// Все опции разом.
-    #[must_use]
     pub fn options(mut self, options: HintOptions) -> Self {
         self.options = options;
         self
     }
 
     /// См. [`HintOptions::max_width`].
-    #[must_use]
     pub fn max_width(mut self, width: f32) -> Self {
         self.options = self.options.max_width(width);
         self
     }
 
+    /// См. [`HintOptions::max_text_width`].
+    pub fn max_text_width(mut self, width: f32) -> Self {
+        self.options = self.options.max_text_width(width);
+        self
+    }
+
     /// См. [`HintOptions::suppress_while_pressed`].
-    #[must_use]
     pub fn suppress_while_pressed(mut self, on: bool) -> Self {
         self.options = self.options.suppress_while_pressed(on);
         self
     }
 
     /// См. [`HintOptions::interactive`].
-    #[must_use]
     pub fn interactive(mut self, on: bool) -> Self {
         self.options = self.options.interactive(on);
         self
     }
 
     /// См. [`HintOptions::metrics`].
-    #[must_use]
     pub fn metrics(mut self, metrics: OverlayMetrics) -> Self {
         self.options = self.options.metrics(metrics);
         self
@@ -319,13 +421,22 @@ impl HintAt {
         if suppressed(ctx, &self.options, self.id) {
             return None;
         }
+        // `egui::Tooltip` ждёт якорь в глобальных координатах, а
+        // прямоугольник задан в координатах слоя владельца (масштаб превью,
+        // круговое меню).
+        let anchor = match self.anchor {
+            PopupAnchor::ParentRect(r) => PopupAnchor::ParentRect(
+                ctx.layer_transform_to_global(layer_id).map_or(r, |t| t * r),
+            ),
+            other => other,
+        };
         // egui не принимает NaN-прямоугольники (`debug_assert!` в раскладке).
-        if let PopupAnchor::ParentRect(r) = self.anchor
+        if let PopupAnchor::ParentRect(r) = anchor
             && !r.is_finite()
         {
             return None;
         }
-        let mut tooltip = Tooltip::always_open(ctx.clone(), layer_id, self.id, self.anchor);
+        let mut tooltip = Tooltip::always_open(ctx.clone(), layer_id, self.id, anchor);
         if let Some(a) = self.align {
             tooltip.popup = tooltip.popup.align(a);
         }

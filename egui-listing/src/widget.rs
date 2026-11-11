@@ -18,7 +18,7 @@ use crate::source::ListingSource;
 use crate::state::GalleyKeys;
 use crate::state::{LineAnchor, ListingState, PendingGoto, SelRun};
 use crate::theme::ListingTheme;
-use crate::types::{HintKind, Line, LineContext, LineKind, LineMark, TagKind};
+use crate::types::{Line, LineContext, LineKind, LineMark, TagKind};
 use crate::xref::assign_lanes_into;
 use egui::epaint::Galley;
 use egui::epaint::text::{LayoutJob, TextFormat};
@@ -900,10 +900,10 @@ fn listing_impl(
     crate::edit::show_editor(ui, id, &g, scroll_y, source, cfg, theme, state, &mut events);
     crate::popups::show_popups(ui, id, &g, source, cfg, theme, state, &mut events);
     if annotation_hover.is_some() {
-        state.hover_track = None;
+        state.hover_track.reset();
         show_annotation_tooltip(ui, id, cfg, theme, state, annotation_hover);
     } else {
-        state.annotation_hover_track = None;
+        state.annotation_hover_track.reset();
         show_tooltip(ui, id, source, cfg, theme, state, &events);
     }
     if cfg.context_menu {
@@ -2575,31 +2575,24 @@ fn show_annotation_tooltip(
         || state.drag_anchor.is_some()
         || ui.input(|input| input.pointer.any_down() || !input.keys_down.is_empty())
     {
-        state.annotation_hover_track = None;
+        state.annotation_hover_track.reset();
         return;
     }
     let Some((line, tag, label)) = hovered else {
         return;
     };
-    let now = ui.input(|input| input.time);
-    let since = match state.annotation_hover_track {
-        Some((previous, was_tag, since)) if previous == line && was_tag == tag => since,
-        _ => {
-            state.annotation_hover_track = Some((line, tag, now));
-            now
-        }
-    };
-    let elapsed = non_negative_or(now - since, 0.0);
-    let delay = f64::from(cfg.tooltip_delay);
-    if elapsed < delay {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));
+    state.annotation_hover_track.set_delay(cfg.tooltip_delay);
+    if !state
+        .annotation_hover_track
+        .update(ui.ctx(), Some((line, tag)))
+    {
         return;
     }
     // Полный оригинал раскладывается только по явному наведению; idle
     // preview ограничен. Никаких Source callback или новых interactions.
-    egui_hint::HintAt::pointer(id.with(("annotation-hint", line, tag)))
-        .max_width(HINT_MAX_WIDTH)
+    // `Id` — роль подсказки, а не (строка, тег): egui не освобождает слои.
+    egui_hint::HintAt::pointer(id.with("annotation-hint"))
+        .max_text_width(HINT_TEXT_WIDTH)
         .show_with(ui.ctx(), ui.layer_id(), &theme.overlay, |ui| {
             ui.label(
                 egui::RichText::new(label.as_str())
@@ -2609,9 +2602,8 @@ fn show_annotation_tooltip(
         });
 }
 
-/// Наружная максимальная ширина подсказок: прежние 460 pt текста + рамка
-/// скина (`padding` 8 + обводка 1 px с каждой стороны).
-const HINT_MAX_WIDTH: f32 = 460.0 + 2.0 * (8.0 + 1.0);
+/// Ширина текста подсказок (без рамки скина).
+const HINT_TEXT_WIDTH: f32 = 460.0;
 
 /// Подсказка при задержке наведения на токен: строки от источника
 /// (`ListingSource::hint`) и, с фичей `knowledge`, от семантического
@@ -2628,29 +2620,18 @@ fn show_tooltip(
 ) {
     let any_input = ui.input(|i| i.pointer.any_down() || !i.keys_down.is_empty());
     if !cfg.tooltips || state.overlay_open() || state.drag_anchor.is_some() || any_input {
-        state.hover_track = None;
+        state.hover_track.reset();
         return;
     }
-    let Some((line, tr)) = events.hovered_token else {
-        state.hover_track = None;
-        return;
-    };
-    let now = ui.input(|i| i.time);
-    let since = match state.hover_track {
-        Some((l, t, s)) if l == line && t == tr => s,
-        _ => {
-            state.hover_track = Some((line, tr, now));
-            now
-        }
-    };
-    // NaN/∞/отрицательная задержка — не паника `Duration::from_secs_f64`.
-    let delay = non_negative_or(f64::from(cfg.tooltip_delay), 0.4);
-    let elapsed = non_negative_or(now - since, 0.0);
-    if elapsed < delay {
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));
+    // NaN/∞/отрицательная задержка — задержка стиля egui (`HoverDelay`).
+    state.hover_track.set_delay(cfg.tooltip_delay);
+    let hovered = events.hovered_token;
+    if !state.hover_track.update(ui.ctx(), hovered) {
         return;
     }
+    let Some((line, tr)) = hovered else {
+        return;
+    };
     // Кэш подсказки — по (строка, токен); смена версии и семантического
     // конфига сбрасывает `hint_for` (см. шаг 2 `listing`).
     if state.hint_for != Some((line, tr)) {
@@ -2660,7 +2641,12 @@ fn show_tooltip(
         state.hint_for = Some((line, tr));
         let cache = &state.cache;
         let hint = &mut state.hint_buf;
-        hint.clear();
+        // Моноширинный только заголовок (имя токена), значок предупреждения
+        // — один раз при сборке (`Hint::push`), а не `format!` в каждом
+        // кадре показа (во встроенных шрифтах egui 0.37 нет «⚠»).
+        hint.clear()
+            .font(egui_hint::HintFont::MonoTitle)
+            .warning_prefix(egui_icons::icons::ICON_WARNING.codepoint);
         let l = &cache.lines[k];
         let ctx = LineContext {
             index: line,
@@ -2674,49 +2660,14 @@ fn show_tooltip(
         if let Some(kn) = cfg.knowledge.as_ref().filter(|_| l.kind != LineKind::Text) {
             kn.hint(&ctx, hint);
         }
-        // Значок предупреждения — один раз при сборке, а не `format!` в
-        // каждом кадре показа.
-        for l in &mut hint.lines {
-            if l.kind == HintKind::Warning {
-                // Только для показа (во встроенных шрифтах egui 0.37 нет «⚠»).
-                l.text.insert(0, ' ');
-                l.text
-                    .insert_str(0, egui_icons::icons::ICON_WARNING.codepoint);
-            }
-        }
     }
     if state.hint_buf.is_empty() {
         return;
     }
-    let hint = &state.hint_buf;
-    // Рамка, стиль скина (только на `Ui` подсказки, без клона `Style` в
-    // каждом кадре) и ширина — `egui-hint`; строки рисует листинг: у него
-    // свой вид (моноширинный только заголовок).
+    // Рамка, стиль скина (только на `Ui` подсказки) и строки — `egui-hint`.
     egui_hint::HintAt::pointer(id.with("hint"))
-        .max_width(HINT_MAX_WIDTH)
-        .show_with(ui.ctx(), ui.layer_id(), &theme.overlay, |ui| {
-            for l in &hint.lines {
-                match l.kind {
-                    HintKind::Title => {
-                        ui.label(
-                            egui::RichText::new(&l.text)
-                                .strong()
-                                .monospace()
-                                .color(theme.overlay.fg),
-                        );
-                    }
-                    HintKind::Text => {
-                        ui.label(&l.text);
-                    }
-                    HintKind::Dim => {
-                        ui.weak(&l.text);
-                    }
-                    HintKind::Warning => {
-                        ui.colored_label(theme.overlay.warn, &l.text);
-                    }
-                }
-            }
-        });
+        .max_text_width(HINT_TEXT_WIDTH)
+        .show(ui.ctx(), ui.layer_id(), &theme.overlay, &state.hint_buf);
 }
 
 fn draw_progress(

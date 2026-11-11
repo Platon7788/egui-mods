@@ -345,7 +345,8 @@ pub struct GraphState {
     pub(crate) last_time: Option<f64>,
     pub(crate) drag: Option<OwnedDrag>,
     pub(crate) marquee: Option<Rect>,
-    pub(crate) hover_track: Option<(NodeId, Option<usize>, f64)>,
+    /// Задержка подсказки: ключ — (узел, строка).
+    pub(crate) hover_track: egui_hint::HoverDelay<(NodeId, Option<usize>)>,
     pub(crate) hint_for: Option<(u64, u64, u64, NodeId, Option<usize>)>,
     pub(crate) hint_buf: Hint,
     pub(crate) stats: GraphStats,
@@ -427,7 +428,7 @@ impl GraphState {
             last_time: None,
             drag: None,
             marquee: None,
-            hover_track: None,
+            hover_track: egui_hint::HoverDelay::new(),
             hint_for: None,
             hint_buf: Hint::default(),
             stats: GraphStats::default(),
