@@ -1007,6 +1007,7 @@ dependencies = [
  "disasm-knowledge",
  "eframe",
  "egui",
+ "egui-hint",
  "egui-icons",
  "egui-mods-core",
  "egui-popup",

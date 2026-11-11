@@ -1,7 +1,8 @@
 //! Показ подсказки: по наведению на виджет и вручную.
 
 use egui::{
-    Context, Id, InnerResponse, LayerId, PopupAnchor, Rect, RectAlign, Response, Style, Tooltip, Ui,
+    Context, Id, InnerResponse, LayerId, Order, PopupAnchor, Rect, RectAlign, Response, Style,
+    Tooltip, Ui,
 };
 use egui_mods_core::overlay::{OverlayMetrics, OverlaySkin};
 use egui_mods_core::sanitize::positive_or;
@@ -44,7 +45,8 @@ impl HintOptions {
     }
 
     /// Не показывать, пока зажата любая кнопка указателя. По умолчанию
-    /// `true`.
+    /// `true`. У интерактивной подсказки ([`HintOptions::interactive`])
+    /// нажатие внутри неё самой подсказку не прячет.
     #[must_use]
     pub fn suppress_while_pressed(mut self, on: bool) -> Self {
         self.suppress_while_pressed = on;
@@ -99,8 +101,32 @@ fn show_tooltip<R>(
     })
 }
 
-fn pressed(ctx: &Context) -> bool {
-    ctx.input(|i| i.pointer.any_down())
+/// Прятать ли подсказку из-за зажатой кнопки указателя. `owner` — `Id`
+/// владельца подсказки (виджета или [`HintAt`]).
+///
+/// Нажатие, начатое внутри открытой **интерактивной** подсказки, её не
+/// прячет: иначе кнопку или ссылку в ней не нажать, а текст не выделить —
+/// подсказка исчезала бы на нажатии, и отпускание приходилось бы в пустоту.
+fn suppressed(ctx: &Context, opts: &HintOptions, owner: Id) -> bool {
+    if !opts.suppress_while_pressed {
+        return false;
+    }
+    let (down, origin) = ctx.input(|i| (i.pointer.any_down(), i.pointer.press_origin()));
+    if !down {
+        return false;
+    }
+    if !opts.interactive {
+        return true;
+    }
+    let area = Tooltip::next_tooltip_id(ctx, owner);
+    let inside = origin.is_some_and(|o| {
+        ctx.memory(|m| {
+            m.areas()
+                .visible_last_frame(&LayerId::new(Order::Tooltip, area))
+                && m.area_rect(area).is_some_and(|r| r.contains(o))
+        })
+    });
+    !inside
 }
 
 /// Подсказка по наведению на виджет: расширение `egui::Response`.
@@ -179,7 +205,7 @@ impl HintExt for Response {
         content: impl FnOnce(&mut Ui) -> R,
     ) -> Option<InnerResponse<R>> {
         let open = self.enabled()
-            && !(opts.suppress_while_pressed && pressed(&self.ctx))
+            && !suppressed(&self.ctx, opts, self.id)
             && Tooltip::should_show_tooltip(self, opts.interactive);
         let mut tooltip = Tooltip::for_widget(self);
         tooltip.popup = tooltip.popup.open(open);
@@ -290,7 +316,7 @@ impl HintAt {
         skin: &OverlaySkin,
         content: impl FnOnce(&mut Ui) -> R,
     ) -> Option<InnerResponse<R>> {
-        if self.options.suppress_while_pressed && pressed(ctx) {
+        if suppressed(ctx, &self.options, self.id) {
             return None;
         }
         // egui не принимает NaN-прямоугольники (`debug_assert!` в раскладке).

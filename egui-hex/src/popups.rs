@@ -86,7 +86,10 @@ pub(crate) fn show_overlays(
         && ui.input(|i| i.focused)
         && ui.memory(|m| m.allows_interaction(ui.layer_id()))
         && (ui.memory(|m| m.has_focus(owner)) || !ui.ctx().text_edit_focused());
-    let esc = state.overlay_open() && allowed && take_plain_key(ui, Key::Escape);
+    // Открытый список `ComboBox` (или другое всплывающее окно egui) первый
+    // Esc закрывает сам; панель — следующим Esc, а не вместе со списком.
+    let popup_open = egui::Popup::is_any_open(ui.ctx());
+    let esc = state.overlay_open() && allowed && !popup_open && take_plain_key(ui, Key::Escape);
     if state.goto_popup.is_some() {
         show_goto(ui, id, ctx, state, events, esc);
     } else if state.search_popup.is_some() {

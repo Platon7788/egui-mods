@@ -1,6 +1,6 @@
 //! Заголовок панели с крестиком «закрыть».
 
-use egui::{RichText, Role, Sense, Ui, Vec2, WidgetInfo};
+use egui::{Label, RichText, Role, Sense, Ui, Vec2, WidgetInfo};
 use egui_mods_core::chrome::focus_ring;
 use egui_mods_core::overlay::OverlaySkin;
 use egui_mods_core::paint::cross;
@@ -11,7 +11,8 @@ const CLOSE_SIDE: f32 = 18.0;
 const CLOSE_HALF: f32 = 4.0;
 
 /// Заголовок панели: жирный `title` слева, крестик справа, под ним
-/// разделитель. Возвращает `true`, когда панель нужно закрыть (клик или
+/// разделитель. Не помещающийся заголовок обрезается многоточием (полный
+/// текст — во всплывающей подсказке), крестик остаётся внутри панели. Возвращает `true`, когда панель нужно закрыть (клик или
 /// Enter/Space по крестику с клавиатуры).
 ///
 /// - `close_label` — подпись кнопки для скринридера (`WidgetInfo` роли
@@ -41,7 +42,13 @@ pub fn header(
 ) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).strong());
+        // Длинный заголовок обрезается «…» (полный текст — в подсказке
+        // egui при наведении), а не выталкивает крестик за край панели.
+        let room = ui.available_width() - CLOSE_SIDE - ui.spacing().item_spacing.x;
+        ui.scope(|ui| {
+            ui.set_max_width(room.max(0.0));
+            ui.add(Label::new(RichText::new(title).strong()).truncate());
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let (rect, r) = ui.allocate_exact_size(Vec2::splat(CLOSE_SIDE), Sense::click());
             r.widget_info(|| WidgetInfo::labeled(Role::Button, true, close_label));

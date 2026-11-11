@@ -16,6 +16,9 @@ emath.workspace           = true
 egui-mods-core            = { path = "../egui-mods-core" }
 egui-icons                = { path = "../egui-icons" }
 egui-popup                = { path = "../egui-popup" }
+# Показ подсказок токенов и аннотаций в скине `ListingTheme::overlay`
+# (рамка, стиль, ширина — общие с egui-hex); зависит только от egui и core.
+egui-hint                 = { path = "../egui-hint" }
 foldhash.workspace        = true
 smol_str.workspace        = true
 smallvec.workspace        = true

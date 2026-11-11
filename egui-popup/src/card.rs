@@ -41,6 +41,7 @@ fn sane_rect(rect: Option<Rect>) -> Option<Rect> {
 ///     });
 /// # });
 /// ```
+#[derive(Debug)]
 #[must_use = "вызовите `.show(ctx, …)`"]
 pub struct Card<'a> {
     id: Id,
@@ -190,7 +191,9 @@ impl CardStack {
     }
 
     /// Показать карточку на текущей высоте и сдвинуть стек под неё (по
-    /// фактическому прямоугольнику этого кадра).
+    /// фактическому прямоугольнику этого кадра). Размеры карточки — размеры
+    /// стека: её собственные [`Card::metrics`] и [`Card::top_right_at`]
+    /// заменяются.
     pub fn push<R>(
         &mut self,
         ctx: &Context,

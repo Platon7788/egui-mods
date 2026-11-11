@@ -705,3 +705,187 @@ fn disabled_card_ignores_close_click() {
     let _ = frame(ev::release(p, NONE));
     assert!(!closed.get(), "выключенная карточка закрылась");
 }
+
+/// Длинный заголовок обрезается, а не выталкивает крестик: ширина карточки
+/// прежняя, крестик внутри неё, текст заголовка не заходит на кнопку.
+#[test]
+fn header_long_title_keeps_close_button_inside() {
+    let rig = rig();
+    let skin = skin();
+    let long = "Very long panel title ".repeat(20);
+    let rect = Cell::new(Rect::NOTHING);
+    let closed = Cell::new(false);
+    let scene = |ui: &mut egui::Ui| {
+        let out = Card::new(Id::unique("long"), &skin)
+            .region(region())
+            .show(ui.ctx(), |ui| {
+                if header(ui, &skin, &long, "Close", "") {
+                    closed.set(true);
+                }
+            });
+        rect.set(out.response.rect);
+    };
+    let mut out = FrameOutput::default();
+    for _ in 0..4 {
+        out = rig.frame(vec![], scene);
+    }
+    let card = rect.get();
+    assert_eq!(card.width(), OverlayMetrics::default().card_width);
+    let segs = diagonals(&out);
+    assert_eq!(segs.len(), 2, "крестик — две диагонали");
+    assert!(
+        segs.iter().flatten().all(|p| inside(card, *p)),
+        "крестик вне карточки {card:?}: {segs:?}"
+    );
+    let cross_left = segs
+        .iter()
+        .flatten()
+        .map(|p| p.x)
+        .fold(f32::INFINITY, f32::min);
+    let (pos, title) = out
+        .galleys()
+        .into_iter()
+        .find(|(_, g)| g.text().starts_with("Very long"))
+        .expect("заголовок");
+    let title_right = pos.x + title.size().x;
+    assert!(title_right <= cross_left, "{title_right} > {cross_left}");
+    assert!(title.elided, "заголовок не обрезан");
+    // Крестик по-прежнему нажимается.
+    let p = close_center(card);
+    let _ = rig.frame(ev::press(p, NONE), scene);
+    let _ = rig.frame(ev::release(p, NONE), scene);
+    assert!(closed.get());
+}
+
+/// Сцена: фоновый виджет с подсказкой egui и открытая `Popup` (через
+/// `show` или `show_in`). `true` — подсказка фона появилась.
+fn background_tip_shown_with_popup(show_in: bool) -> bool {
+    let rig = rig();
+    let skin = skin();
+    let anchor = Rect::from_min_size(pos2(300.0, 200.0), vec2(80.0, 20.0));
+    let widget = Cell::new(Rect::NOTHING);
+    let scene = |ui: &mut egui::Ui| {
+        let (r, resp) = ui.allocate_exact_size(vec2(120.0, 30.0), egui::Sense::click());
+        widget.set(r);
+        resp.on_hover_text("background tip");
+        let popup = Popup::new(Id::unique("bg"), &skin)
+            .anchor(PopupAnchor::ParentRect(anchor))
+            .title("T");
+        let _ = if show_in {
+            popup.show_in(ui, |ui| ui.label("popup body"))
+        } else {
+            popup.show(ui.ctx(), |ui| ui.label("popup body"))
+        };
+    };
+    for _ in 0..3 {
+        let _ = rig.frame(vec![], scene);
+    }
+    let _ = rig.frame(
+        vec![egui::Event::PointerMoved(widget.get().center())],
+        scene,
+    );
+    let mut any = false;
+    for _ in 0..20 {
+        any |= rig.frame(vec![], scene).has_text("background tip");
+    }
+    any
+}
+
+/// `egui::Popup` прячет подсказки слоя-родителя. Постоянная `Popup::show`
+/// не должна гасить подсказки приложения, `show_in` — гасит, как меню.
+#[test]
+fn popup_show_keeps_background_hints_show_in_hides_them() {
+    assert!(
+        background_tip_shown_with_popup(false),
+        "Popup::show погасила подсказки фона"
+    );
+    assert!(
+        !background_tip_shown_with_popup(true),
+        "Popup::show_in должна прятать подсказки своего слоя"
+    );
+}
+
+/// `ComboBox` внутри карточки: открывается поверх неё, выбор пункта
+/// закрывает список и меняет значение, карточка остаётся.
+#[test]
+fn combo_box_inside_card_opens_selects_and_closes() {
+    let rig = rig();
+    let skin = skin();
+    let value = Cell::new(0u8);
+    let combo = Cell::new(Rect::NOTHING);
+    let scene = |ui: &mut egui::Ui| {
+        Card::new(Id::unique("combo-card"), &skin)
+            .region(region())
+            .show(ui.ctx(), |ui| {
+                ui.label("card body");
+                let mut v = value.get();
+                let r = egui::ComboBox::from_id_salt("combo")
+                    .selected_text(format!("item {v}"))
+                    .show_ui(ui, |ui| {
+                        for i in 0..3u8 {
+                            ui.selectable_value(&mut v, i, format!("choice {i}"));
+                        }
+                    });
+                combo.set(r.response.rect);
+                value.set(v);
+            });
+    };
+    for _ in 0..3 {
+        let _ = rig.frame(vec![], scene);
+    }
+    let c = combo.get().center();
+    let _ = rig.frame(ev::press(c, NONE), scene);
+    let _ = rig.frame(ev::release(c, NONE), scene);
+    let mut out = FrameOutput::default();
+    for _ in 0..2 {
+        out = rig.frame(vec![], scene);
+    }
+    let item = out.find_text("choice 2").expect("список ComboBox открыт");
+    let p = item.pos + item.galley.size() / 2.0;
+    let _ = rig.frame(ev::press(p, NONE), scene);
+    let _ = rig.frame(ev::release(p, NONE), scene);
+    let mut out = FrameOutput::default();
+    for _ in 0..2 {
+        out = rig.frame(vec![], scene);
+    }
+    assert_eq!(value.get(), 2, "выбор не применился");
+    assert!(!out.has_text("choice 0"), "список не закрылся");
+    assert!(out.has_text("card body"), "карточка пропала");
+    assert!(out.has_text("item 2"));
+}
+
+/// При `pixels_per_point` ≠ 1 карточка и панель с заголовком сохраняют
+/// ширину в точках и остаются в регионе/на экране.
+#[test]
+fn geometry_holds_at_fractional_pixels_per_point() {
+    let rig = rig();
+    rig.ctx().set_pixels_per_point(1.5);
+    let skin = skin();
+    let m = OverlayMetrics::default();
+    let anchor = Rect::from_min_size(pos2(100.0, 100.0), vec2(80.0, 20.0));
+    let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
+    let mut ppp = 0.0;
+    for _ in 0..4 {
+        let out = rig.frame(vec![], |ui| {
+            let screen = ui.ctx().content_rect();
+            let region = Rect::from_min_size(screen.min, screen.size() * 0.9);
+            let card = Card::new(Id::unique("dpi-card"), &skin)
+                .region(region)
+                .show(ui.ctx(), |ui| {
+                    header(ui, &skin, "Title", "Close", "");
+                });
+            let popup = Popup::new(Id::unique("dpi-popup"), &skin)
+                .anchor(PopupAnchor::ParentRect(anchor))
+                .title("T")
+                .show(ui.ctx(), |ui| ui.label("x"))
+                .map_or(Rect::NOTHING, |o| o.response.rect);
+            assert!(region.contains_rect(card.response.rect));
+            rects.set((card.response.rect, popup));
+        });
+        ppp = out.pixels_per_point;
+    }
+    assert_eq!(ppp, 1.5);
+    let (card, popup) = rects.get();
+    assert!((card.width() - m.card_width).abs() < 0.5, "{card:?}");
+    assert!((popup.width() - m.card_width).abs() < 0.5, "{popup:?}");
+}

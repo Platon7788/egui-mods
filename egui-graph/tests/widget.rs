@@ -559,6 +559,7 @@ impl GraphView<u64> for Hints {
         if let Some(l) = line {
             out.text(format!("строка {l}"));
         }
+        out.warning("осторожно");
         true
     }
 }
@@ -580,6 +581,13 @@ fn tooltip_appears_after_delay() {
         }
     }
     assert!(seen, "tooltip показан");
+    // Значок перед предупреждением добавляется один раз при сборке
+    // подсказки, а не в каждом кадре показа (и не дважды).
+    let warn = format!("{} осторожно", egui_icons::icons::ICON_WARNING.codepoint);
+    for _ in 0..3 {
+        let f = rig.frame_with(&g, &Hints, &mut st, vec![]);
+        assert!(f.texts().contains(&warn), "{:?}", f.texts());
+    }
 }
 
 // ─── Миникарта ─────────────────────────────────────────────────────────

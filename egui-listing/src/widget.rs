@@ -2598,25 +2598,20 @@ fn show_annotation_tooltip(
     }
     // Полный оригинал раскладывается только по явному наведению; idle
     // preview ограничен. Никаких Source callback или новых interactions.
-    let mut style = ui.style().as_ref().clone();
-    theme.overlay.apply(&mut style);
-    let mut tooltip = egui::Tooltip::always_open(
-        ui.ctx().clone(),
-        ui.layer_id(),
-        id.with(("annotation-hint", line, tag)),
-        egui::PopupAnchor::Pointer,
-    );
-    // Frame создается до content; локальный Style нужен уже при открытии.
-    tooltip.popup = tooltip.popup.frame(theme.overlay.frame()).style(style);
-    tooltip.show(|ui| {
-        ui.set_max_width(460.0);
-        ui.label(
-            egui::RichText::new(label.as_str())
-                .monospace()
-                .color(theme.overlay.fg),
-        );
-    });
+    egui_hint::HintAt::pointer(id.with(("annotation-hint", line, tag)))
+        .max_width(HINT_MAX_WIDTH)
+        .show_with(ui.ctx(), ui.layer_id(), &theme.overlay, |ui| {
+            ui.label(
+                egui::RichText::new(label.as_str())
+                    .monospace()
+                    .color(theme.overlay.fg),
+            );
+        });
 }
+
+/// Наружная максимальная ширина подсказок: прежние 460 pt текста + рамка
+/// скина (`padding` 8 + обводка 1 px с каждой стороны).
+const HINT_MAX_WIDTH: f32 = 460.0 + 2.0 * (8.0 + 1.0);
 
 /// Подсказка при задержке наведения на токен: строки от источника
 /// (`ListingSource::hint`) и, с фичей `knowledge`, от семантического
@@ -2694,40 +2689,34 @@ fn show_tooltip(
         return;
     }
     let hint = &state.hint_buf;
-    let mut style = ui.style().as_ref().clone();
-    theme.overlay.apply(&mut style);
-    let mut tooltip = egui::Tooltip::always_open(
-        ui.ctx().clone(),
-        ui.layer_id(),
-        id.with("hint"),
-        egui::PopupAnchor::Pointer,
-    );
-    tooltip.popup = tooltip.popup.frame(theme.overlay.frame()).style(style);
-    tooltip.show(|ui| {
-        ui.set_max_width(460.0);
-        ui.spacing_mut().item_spacing.y = 3.0;
-        for l in &hint.lines {
-            match l.kind {
-                HintKind::Title => {
-                    ui.label(
-                        egui::RichText::new(&l.text)
-                            .strong()
-                            .monospace()
-                            .color(theme.overlay.fg),
-                    );
-                }
-                HintKind::Text => {
-                    ui.label(&l.text);
-                }
-                HintKind::Dim => {
-                    ui.weak(&l.text);
-                }
-                HintKind::Warning => {
-                    ui.colored_label(theme.overlay.warn, &l.text);
+    // Рамка, стиль скина (только на `Ui` подсказки, без клона `Style` в
+    // каждом кадре) и ширина — `egui-hint`; строки рисует листинг: у него
+    // свой вид (моноширинный только заголовок).
+    egui_hint::HintAt::pointer(id.with("hint"))
+        .max_width(HINT_MAX_WIDTH)
+        .show_with(ui.ctx(), ui.layer_id(), &theme.overlay, |ui| {
+            for l in &hint.lines {
+                match l.kind {
+                    HintKind::Title => {
+                        ui.label(
+                            egui::RichText::new(&l.text)
+                                .strong()
+                                .monospace()
+                                .color(theme.overlay.fg),
+                        );
+                    }
+                    HintKind::Text => {
+                        ui.label(&l.text);
+                    }
+                    HintKind::Dim => {
+                        ui.weak(&l.text);
+                    }
+                    HintKind::Warning => {
+                        ui.colored_label(theme.overlay.warn, &l.text);
+                    }
                 }
             }
-        }
-    });
+        });
 }
 
 fn draw_progress(

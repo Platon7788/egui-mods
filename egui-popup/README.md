@@ -66,8 +66,14 @@ frame (`OverlaySkin::frame_with`); the context `Style` is never changed.
   reports it, the caller stops calling `show`.
 - A click outside does **not** close it by default (unlike `egui::Popup`);
   opt in with `dismiss_on_outside_click(true)`. Clicks inside never close it.
+- `Popup::show` does not tie the panel to any application layer, so hover hints of the widgets
+  below keep working while a persistent panel is open. `Popup::show_in(ui)` ties it to `ui`'s
+  layer like an egui menu or `ComboBox`: egui then hides that layer's hints while it is open
+  (use it for short-lived panels opened by a click).
 - `Card` has no closing logic of its own: `header` returns `true` for the
   cross, the application decides.
+- `header` truncates a title that does not fit with "…" (egui shows the full text on hover); the
+  cross always stays inside the panel.
 - `header` cross: colour `skin.close`; hover is a `hover_bg` backing inside the
   button rect (no accent fill); keyboard focus is a 1 px inside ring; the
   button carries `WidgetInfo` (`Role::Button`, `close_label`) for screen

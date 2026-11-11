@@ -475,3 +475,121 @@ fn disabled_widget_shows_no_hint() {
     }
     assert!(!any, "подсказка у выключенного виджета");
 }
+
+/// Кнопка внутри интерактивной подсказки нажимается: нажатие, начатое в
+/// самой подсказке, не прячет её, хотя `suppress_while_pressed` включено
+/// по умолчанию. Нажатие вне подсказки по-прежнему прячет.
+#[test]
+fn button_inside_interactive_hint_is_clickable() {
+    let rig = rig();
+    let skin = skin();
+    let opts = HintOptions::new().interactive(true);
+    let rect = Cell::new(Rect::NOTHING);
+    let btn = Cell::new(Rect::NOTHING);
+    let clicks = Cell::new(0);
+    let frame = |events: Vec<Event>| {
+        rig.frame(events, |ui| {
+            let (r, resp) = ui.allocate_exact_size(vec2(120.0, 40.0), Sense::click());
+            rect.set(r);
+            resp.hint_with_opts(&skin, &opts, |ui| {
+                ui.label("Tip title");
+                let b = ui.button("Act");
+                btn.set(b.rect);
+                if b.clicked() {
+                    clicks.set(clicks.get() + 1);
+                }
+            });
+        })
+    };
+    for _ in 0..2 {
+        let _ = frame(vec![]);
+    }
+    let _ = frame(moved(rect.get().center()));
+    let mut open = false;
+    for _ in 0..20 {
+        open = shown(&frame(vec![]));
+        if open {
+            break;
+        }
+    }
+    assert!(open, "подсказка не появилась");
+    let target = btn.get().center();
+    for _ in 0..3 {
+        assert!(shown(&frame(moved(target))), "подсказка закрылась на пути");
+    }
+    let pressed = frame(ev::press(target, NONE));
+    assert!(shown(&pressed), "нажатие внутри подсказки спрятало её");
+    let _ = frame(ev::release(target, NONE));
+    assert_eq!(clicks.get(), 1, "кнопка в подсказке не нажалась");
+
+    // Нажатие снаружи (на сам виджет) — подсказка прячется.
+    let w = rect.get().center();
+    let _ = frame(moved(w));
+    let out = frame(ev::press(w, NONE));
+    assert!(!shown(&out), "нажатие вне подсказки её не спрятало");
+}
+
+/// Задержка подсказки будит таймером (`request_repaint_after` на остаток
+/// задержки), а не перерисовкой каждого кадра: пока курсор неподвижен над
+/// виджетом, кадров «перерисуй сразу» не больше пары (затухание скорости
+/// указателя у egui), дальше — один отложенный будильник и простой.
+#[test]
+fn delayed_hint_wakes_by_timer_not_every_frame() {
+    let rig = rig();
+    let skin = skin();
+    let rect = Cell::new(Rect::NOTHING);
+    layout(&rig, &skin, &rect);
+    let opts = HintOptions::default();
+    let h = hint();
+    let delay = rig.ctx().global_style().interaction.tooltip_delay;
+    let _ = widget_frame(&rig, moved(rect.get().center()), &skin, &opts, &h, &rect);
+    let mut immediate = 0;
+    let mut timer = false;
+    let mut appeared = false;
+    for _ in 0..20 {
+        let out = widget_frame(&rig, vec![], &skin, &opts, &h, &rect);
+        if shown(&out) {
+            // Первый кадр показа — проход измерения `Area` (egui просит
+            // ещё кадр); простой после него проверяет
+            // `widget_hint_requests_no_repaint_once_open_and_idle`.
+            appeared = true;
+            break;
+        }
+        let d = out.repaint_delay();
+        if d == Duration::ZERO {
+            immediate += 1;
+        } else {
+            assert!(d <= Duration::from_secs_f32(delay), "будильник {d:?}");
+            timer = true;
+        }
+    }
+    assert!(appeared, "подсказка не появилась");
+    assert!(timer, "нет отложенного будильника задержки");
+    assert!(immediate <= 2, "{immediate} кадров немедленной перерисовки");
+}
+
+/// Текст подсказки попадает в дерево AccessKit (скринридер читает её
+/// строки: подсказка — обычные метки egui в своём слое).
+#[test]
+fn hint_lines_are_in_the_accesskit_tree() {
+    let rig = Rig::new(SCREEN).dt(0.1).warmed_up().with_accesskit();
+    let skin = skin();
+    let h = hint();
+    let _ = rig.frame(moved(pos2(300.0, 200.0)), |_| {});
+    let mut out = FrameOutput::default();
+    for _ in 0..4 {
+        out = rig.frame(vec![], |ui| {
+            HintAt::pointer(Id::unique("a11y")).show(ui.ctx(), ui.layer_id(), &skin, &h);
+        });
+    }
+    let update = out.accesskit_update().expect("AccessKit включён");
+    let has = |text: &str| {
+        update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some(text) || n.value() == Some(text))
+    };
+    for text in ["Tip title", "Tip text", "Ctrl+K"] {
+        assert!(has(text), "нет «{text}» в дереве AccessKit");
+    }
+}

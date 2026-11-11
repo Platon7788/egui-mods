@@ -29,7 +29,7 @@ alone.
 | | `response.hint(&skin, &hint)` | `HintAt::pointer(id)` / `HintAt::rect(id, rect, align)` |
 |---|---|---|
 | Opens when | the widget is hovered, after `style.interaction.tooltip_delay` (egui's own logic: one tooltip per layer, grace time, hidden while a popup is open) | whenever you call `.show(..)` ("always open") |
-| Use for | buttons, labels, any widget | hover decided by you (a table cell, a hex byte, a tab preview) |
+| Use for | buttons, labels, any widget | hover decided by you (a table cell, a hex byte, a listing token) |
 | Content | `Hint`, or `hint_with(&skin, ui_closure)` | `Hint`, or `show_with(..)` |
 
 ```rust
@@ -67,7 +67,9 @@ let hint = cache.get_or_build(offset, || Hint::new().text(format!("{offset:#x}")
 
 - `max_width(w)` - outer width limit incl. frame; default `OverlayMetrics::hint_max_width` (460).
 - `suppress_while_pressed(bool)` - no hint while any pointer button is down; default `true`.
-- `interactive(bool)` - the pointer may enter the hint to select/copy text; default `false`.
+- `interactive(bool)` - the pointer may enter the hint to select/copy text or press a button
+  in it; default `false`. A press that starts inside an open interactive hint does not hide it
+  (`suppress_while_pressed` only reacts to presses outside).
 - `metrics(OverlayMetrics)` - frame padding and default width.
 
 Use `hint_opts` / `hint_with_opts` on a `Response` to pass options.
@@ -99,3 +101,8 @@ OVERLAY_DEMO_PACK=<pack id>` (the `hint:N` and `menu` scenes inject real pointer
   `HintAt::rect` with a non-finite rect shows nothing.
 - egui runs an invisible sizing pass when a hint opens, so its first frame
   paints nothing.
+- Users in the workspace: `egui-hex` (byte hint, `Hint` + `HintCache`) and `egui-listing`
+  (token and annotation hints through `HintAt::show_with`: the listing keeps its own line look).
+- Not covered on purpose: `egui-tabs` tab previews are a live, scaled copy of the tab body on
+  their own `Order::Tooltip` layer with their own repaint modes, not a hint; they stay in
+  `egui-tabs`.

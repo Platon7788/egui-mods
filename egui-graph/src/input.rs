@@ -661,6 +661,15 @@ pub(crate) fn show_tooltip<N>(
         if let Some(node) = graph.node(node_id) {
             view.hint(node, line, &mut state.hint_buf);
         }
+        // Значок предупреждения — один раз при сборке (как в листинге), а не
+        // `format!` в каждом кадре показа.
+        for l in &mut state.hint_buf.lines {
+            if l.kind == HintKind::Warning {
+                l.text.insert(0, ' ');
+                l.text
+                    .insert_str(0, egui_icons::icons::ICON_WARNING.codepoint);
+            }
+        }
     }
     if state.hint_buf.is_empty() {
         return;
@@ -692,10 +701,7 @@ pub(crate) fn show_tooltip<N>(
                     ui.weak(&l.text);
                 }
                 HintKind::Warning => {
-                    ui.colored_label(
-                        theme.tooltip_warning,
-                        format!("{} {}", egui_icons::icons::ICON_WARNING.codepoint, l.text),
-                    );
+                    ui.colored_label(theme.tooltip_warning, &l.text);
                 }
             }
         }

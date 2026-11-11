@@ -33,6 +33,9 @@ struct App {
     skin: OverlaySkin,
     popup_open: bool,
     outside_click: bool,
+    /// Состояние флажка и ползунка панели (живёт между кадрами).
+    flag: bool,
+    level: f32,
     cards_open: [bool; 3],
     cache: HintCache<usize>,
     /// Прямоугольники целей прошлого кадра (для сцен снимка).
@@ -55,6 +58,8 @@ impl App {
             skin: overlay_skin(&pack.palette),
             popup_open: false,
             outside_click: false,
+            flag: true,
+            level: 0.4,
             cards_open: [false; 3],
             cache: HintCache::new(),
             targets: [Rect::NOTHING; TARGETS],
@@ -179,7 +184,7 @@ impl App {
             .dim("sub_7FF61000+0x14");
         let sel = Hint::new()
             .title("Выделяемая подсказка")
-            .text("Зайдите курсором в подсказку и выделите текст мышью");
+            .text("Зайдите курсором в подсказку и выделите текст мышью или нажмите кнопку");
         let plain = HintOptions::default();
         ui.horizontal_wrapped(|ui| {
             let items: [(&str, &Hint); 5] = [
@@ -195,7 +200,14 @@ impl App {
                 r.hint_opts(&skin, &plain, hint);
             }
             let r = ui.button("interactive");
-            r.hint_opts(&skin, &HintOptions::new().interactive(true), &sel);
+            let status = &mut self.status;
+            r.hint_with_opts(&skin, &HintOptions::new().interactive(true), |ui| {
+                sel.show(ui, &skin);
+                // Нажатие внутри интерактивной подсказки её не прячет.
+                if ui.button("Кнопка в подсказке").clicked() {
+                    *status = "подсказка: нажата кнопка".into();
+                }
+            });
         });
         ui.add_space(6.0);
         ui.label("Область HintAt::pointer + HintCache (ключ кэша — номер ячейки):");
@@ -245,6 +257,7 @@ impl App {
             ui.label("Esc и крестик закрывают всегда.");
             if self.popup_open {
                 let skin = self.skin.clone();
+                let (flag, level) = (&mut self.flag, &mut self.level);
                 let out = Popup::new(Id::unique("params"), &skin)
                     .anchor(PopupAnchor::ParentRect(btn.rect))
                     .align(RectAlign::BOTTOM_START)
@@ -255,10 +268,8 @@ impl App {
                     .show(ui.ctx(), |ui| {
                         ui.label("Обычная строка текста панели");
                         ui.label(egui::RichText::new("Приглушённая строка").color(skin.fg_dim));
-                        let mut on = true;
-                        ui.checkbox(&mut on, "Флажок");
-                        let mut v = 0.4;
-                        ui.add(egui::Slider::new(&mut v, 0.0..=1.0));
+                        ui.checkbox(flag, "Флажок");
+                        ui.add(egui::Slider::new(level, 0.0..=1.0));
                         ui.separator();
                         ui.horizontal(|ui| {
                             let _ = ui.button("Применить");
@@ -311,14 +322,14 @@ impl App {
             }
             let id = Id::unique("card").with(i);
             let mut close = false;
+            // Третья — с длинным заголовком: он обрезается «…», крестик на месте.
+            let title = if i == 2 {
+                "Карточка 3 с очень длинным заголовком, который не помещается в ширину".to_owned()
+            } else {
+                format!("Карточка {}", i + 1)
+            };
             stack.push(ctx, Card::new(id, &skin).region(region), |ui| {
-                close = header(
-                    ui,
-                    &skin,
-                    &format!("Карточка {}", i + 1),
-                    "Закрыть",
-                    "Закрыть",
-                );
+                close = header(ui, &skin, &title, "Закрыть", "Закрыть");
                 ui.label("Строка содержимого карточки");
                 if i == 1 {
                     ui.label(egui::RichText::new("Приглушённая строка").color(skin.fg_dim));

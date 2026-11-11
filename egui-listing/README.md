@@ -484,7 +484,8 @@ slots, including reused rows; it is not a count of source builds in the last fra
 
 Popup panels (goto, xrefs, bookmarks, marks, copy-as) are `egui_popup` cards; they, the context menu, the hover hints and
 the progress strip are painted with the shared `ListingTheme::overlay` skin
-(`egui_mods_core::overlay::OverlaySkin`: background, text, `close`, `danger`, `warn`, ...) plus
+(`egui_mods_core::overlay::OverlaySkin`: background, text, `close`, `danger`, `warn`, ...; hover hints
+are shown with `egui_hint::HintAt`) plus
 the six-entry `mark_palette`, without changing global styles. Panels opened together stack under
 each other (`CardStack`). `egui_theme_kit::widgets::overlay_skin` builds the skin from a palette.
 Editing an existing mark's label preserves its original color across theme changes;

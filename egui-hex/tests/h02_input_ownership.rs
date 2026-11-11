@@ -235,3 +235,54 @@ fn h02_search_chrome_focus_owns_f3_after_pointer_submit() {
     rig.frame(&source, &mut state, vec![]);
     assert_eq!(state.cursor_offset(), 1);
 }
+
+/// Esc при открытом списке `ComboBox` в панели поиска закрывает сначала
+/// только список (как везде в egui), панель — следующим Esc.
+#[test]
+fn h02_escape_closes_open_combo_before_the_overlay() {
+    use egui_test_rig::ev;
+    let (rig, mut state, source) = focused();
+    state.request_search(Some("12"));
+    rig.idle(&source, &mut state, 2);
+    // Режим «Текст» — у него список кодировок.
+    let f = rig.frame(&source, &mut state, vec![]);
+    let (_, mode) = f
+        .text_positions()
+        .into_iter()
+        // Первым идёт заголовок текстовой колонки; переключатель — в панели.
+        .rfind(|(t, _)| t == "Текст" || t == "Text")
+        .expect("переключатель режима «Текст»");
+    rig.frame(
+        &source,
+        &mut state,
+        ev::click(mode + egui::vec2(4.0, 4.0), Modifiers::NONE),
+    );
+    rig.idle(&source, &mut state, 2);
+    let labels = ["ASCII", "Latin-1", "UTF-8", "UTF-16LE"];
+    let f = rig.frame(&source, &mut state, vec![]);
+    let (_, pos) = f
+        .text_positions()
+        .into_iter()
+        .find(|(t, _)| labels.contains(&t.as_str()))
+        .expect("кнопка кодировки в панели поиска");
+    rig.frame(
+        &source,
+        &mut state,
+        ev::click(pos + egui::vec2(4.0, 4.0), Modifiers::NONE),
+    );
+    rig.idle(&source, &mut state, 2);
+    let list_open = |f: &common::Frame| labels.iter().all(|l| f.has_text(l));
+    assert!(
+        list_open(&rig.frame(&source, &mut state, vec![])),
+        "список кодировок не открылся"
+    );
+    rig.frame(&source, &mut state, key(Key::Escape, Modifiers::NONE));
+    let f = rig.frame(&source, &mut state, vec![]);
+    assert!(
+        state.overlay_open(),
+        "первый Esc закрыл панель вместе со списком"
+    );
+    assert!(!list_open(&f), "первый Esc не закрыл список");
+    rig.frame(&source, &mut state, key(Key::Escape, Modifiers::NONE));
+    assert!(!state.overlay_open(), "второй Esc не закрыл панель");
+}

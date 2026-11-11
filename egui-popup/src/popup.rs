@@ -1,7 +1,8 @@
 //! `Popup` — тонкая обёртка над `egui::Popup` в едином скине.
 
 use egui::{
-    Context, Id, InnerResponse, LayerId, PopupAnchor, PopupCloseBehavior, RectAlign, Response, Ui,
+    Context, Id, InnerResponse, LayerId, Order, PopupAnchor, PopupCloseBehavior, RectAlign,
+    Response, Ui,
 };
 use egui_mods_core::overlay::{OverlayMetrics, OverlaySkin};
 use egui_mods_core::sanitize::{non_negative_or, positive_or};
@@ -54,6 +55,7 @@ pub struct PopupOutput<R> {
 /// }
 /// # });
 /// ```
+#[derive(Debug)]
 #[must_use = "вызовите `.show(…)`"]
 pub struct Popup<'a> {
     id: Id,
@@ -152,16 +154,27 @@ impl<'a> Popup<'a> {
 
     /// Показать панель поверх всего. `None` — якорь — указатель, а его нет,
     /// или якорь нефинитный (NaN/∞ в прямоугольнике или позиции).
+    ///
+    /// Панель не привязана ни к какому слою приложения: подсказки виджетов
+    /// под ней показываются как обычно. (`egui::Popup` регистрирует себя
+    /// открытым на слое-родителе, и egui прячет все подсказки этого слоя —
+    /// для постоянной панели на фоновом слое это погасило бы подсказки всего
+    /// приложения.) Поведение меню — [`Popup::show_in`].
     pub fn show<R>(
         self,
         ctx: &Context,
         content: impl FnOnce(&mut Ui) -> R,
     ) -> Option<PopupOutput<R>> {
-        self.show_on(ctx, LayerId::background(), content)
+        // Собственный слой-«родитель», на котором нет виджетов: отметка
+        // открытой панели никому не мешает.
+        let parent = LayerId::new(Order::Foreground, self.id.with("egui-popup.parent"));
+        self.show_on(ctx, parent, content)
     }
 
-    /// То же, но панель — потомок слоя `ui` (для закрытия вложенных
-    /// всплывающих панелей этого слоя).
+    /// То же, но панель привязана к слою `ui`, как меню и `ComboBox` egui:
+    /// пока она открыта, egui прячет подсказки виджетов этого слоя (чтобы
+    /// подсказка фона не легла поверх панели). Для временной панели «по
+    /// клику»; постоянной — [`Popup::show`].
     pub fn show_in<R>(self, ui: &Ui, content: impl FnOnce(&mut Ui) -> R) -> Option<PopupOutput<R>> {
         self.show_on(ui.ctx(), ui.layer_id(), content)
     }
