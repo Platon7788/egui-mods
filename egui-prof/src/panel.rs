@@ -135,7 +135,6 @@ impl Repaint {
 
     /// Свежие настройки кадра.
     fn update(&self, ui: &Ui, config: &ProfConfig, paused: bool) {
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let every_ns = (config.sanitized().repaint_interval_secs() * 1e9) as u64;
         self.every_ns.store(every_ns, Ordering::Relaxed);
         self.paused.store(paused, Ordering::Relaxed);
@@ -273,7 +272,6 @@ impl ProfPanel {
     ///
     /// Возвращает, поддерживает ли источник скрытие: без коллектора —
     /// `false`, ничего не делается.
-    #[allow(clippy::must_use_candidate)]
     pub fn set_visible(&mut self, visible: bool) -> bool {
         match &self.source {
             Source::Live(live, repaint) => {
@@ -594,7 +592,6 @@ impl ProfPanel {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw(
     ui: &mut Ui,
     id: Id,

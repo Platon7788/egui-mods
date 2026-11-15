@@ -173,8 +173,10 @@ fn match_item(
 }
 
 #[cfg(test)]
-// Ожидаемые диапазоны подсветки — массивы `Range`, а не диапазоны чисел.
-#[allow(clippy::single_range_in_vec_init)]
+#[allow(
+    clippy::single_range_in_vec_init,
+    reason = "ожидаемые значения — массивы `Range`"
+)]
 mod tests {
     use super::*;
     use crate::model::NavId;

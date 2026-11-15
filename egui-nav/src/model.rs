@@ -553,7 +553,6 @@ impl<'a, A> Walker<'a, '_, A> {
     /// Кладёт узел (путь пока пустой) и входит в него: путь растёт на
     /// `label`. Путь узлу отдаёт [`Walker::leave`] после обхода детей.
     /// Возвращает индекс узла.
-    #[allow(clippy::too_many_arguments)]
     fn enter(
         &mut self,
         explicit: Option<&NavId>,

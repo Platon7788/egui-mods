@@ -409,7 +409,6 @@ pub(crate) fn inner_edge(poly: &Poly, hub: Pos2) -> usize {
 /// `fill` — от конца ребра к началу, концы прямые. Обход формы по часовой у
 /// внутренней хорды идёт против часовой вокруг хаба, поэтому заполнение
 /// растёт по часовой вокруг хаба — от луча `b0` к `b1`, как `gfl` макета.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn edge_gauge(
     path: &mut Path,
     mesh: &mut Mesh,

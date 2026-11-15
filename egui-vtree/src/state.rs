@@ -1395,7 +1395,6 @@ impl TreeState {
 impl FlatCache {
     /// Обычный вид: DFS от корней по флагам раскрытия арены. O(видимых +
     /// сортировка братьев раскрытых узлов).
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn rebuild_plain<C: ?Sized, T: TreeNodeCtx<C>>(
         &mut self,
         arena: &TreeArena<T>,
@@ -1623,7 +1622,6 @@ impl FlatCache {
     /// маски — нет) и строковый фильтр (если он не пуст). Предки совпадений
     /// раскрыты автоматически (кроме свёрнутых пользователем в фильтре).
     /// O(всех узлов) на пересборку.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn rebuild_filtered<C: ?Sized, T: TreeNodeCtx<C>>(
         &mut self,
         arena: &TreeArena<T>,
@@ -1743,7 +1741,6 @@ fn block_end(rows: &[ViewRow], pos: usize) -> usize {
 /// глубине `depth` дописываются в `out`. Рекурсия падала на реальных
 /// данных — цепочках PE-импортов, глубоких иерархиях ФС. `visited` —
 /// счётчик обойдённых узлов (для тестов сложности).
-#[allow(clippy::too_many_arguments)]
 fn dfs_plain<C: ?Sized, T: TreeNodeCtx<C>>(
     stack: &mut Vec<(NodeId, usize)>,
     siblings: &mut Vec<NodeId>,
@@ -1799,7 +1796,6 @@ fn dfs_plain<C: ?Sized, T: TreeNodeCtx<C>>(
 /// Положить братьев на стек обхода (в обратном порядке — `pop` идёт с
 /// конца), отсортировав по `sort` устойчиво и отбросив не прошедших
 /// `keep`. `scratch` — переиспользуемый буфер.
-#[allow(clippy::too_many_arguments)]
 fn push_siblings<C: ?Sized, T: TreeNodeCtx<C>>(
     stack: &mut Vec<(NodeId, usize)>,
     scratch: &mut Vec<NodeId>,

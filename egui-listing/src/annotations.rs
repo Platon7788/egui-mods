@@ -28,7 +28,6 @@ pub(crate) fn preview(text: &str) -> String {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint(
     painter: &egui::Painter,
     g: &Geometry,

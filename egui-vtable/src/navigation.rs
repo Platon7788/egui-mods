@@ -72,7 +72,6 @@ pub(crate) fn select_all(state: &mut TableState, view: ViewRef<'_>) -> bool {
 
 // ─── Клавиатура ────────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_keyboard<
     C: ?Sized,
     R: TableRowCtx<C>,

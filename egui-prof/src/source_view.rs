@@ -1715,7 +1715,6 @@ fn jump_of(v: &SourceView, pos: &SourcePos, map_version: u64) -> Option<SourceJu
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn hot_ui(
     ui: &mut Ui,
     id: Id,
@@ -1825,7 +1824,6 @@ pub(crate) fn counted_text(theme: &ProfTheme, c: &Counted) -> String {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn frames_ui(
     ui: &mut Ui,
     id: Id,
@@ -1910,7 +1908,6 @@ fn sync_counts(v: &mut SourceView, file: &Arc<str>) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn source_ui(
     ui: &mut Ui,
     id: Id,

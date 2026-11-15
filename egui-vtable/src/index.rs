@@ -237,7 +237,6 @@ impl IndexCache {
     /// Пересобрать при необходимости и вернуть актуальное отображение.
     /// `sort_external` — сортировка по этой колонке «внешняя»: индекс
     /// остаётся в порядке источника.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ensure<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
         &mut self,
         rows: &S,

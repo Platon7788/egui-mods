@@ -298,7 +298,6 @@ fn emit_validated_edit(ed: EditContext, events: &mut ListingEvents) -> bool {
 }
 
 /// Нарисовать редактор, обработать Enter/Esc.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn show_editor(
     ui: &mut Ui,
     id: Id,

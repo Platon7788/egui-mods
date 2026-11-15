@@ -23,7 +23,6 @@ use egui::{CornerRadius, DragAndDrop, Id, Pos2, Rect, Sense, Ui, Vec2};
 use egui_mods_core::{MultiSelection, clipper::VisibleRange, sanitize::finite_or};
 
 /// Общая реализация `virtual_table[_with]` над любым `TableSource`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn show<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
     ui: &mut Ui,
     id: Id,
@@ -131,7 +130,6 @@ pub(crate) fn show<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> 
 }
 
 /// Кадр таблицы при вынутом отображении `view`.
-#[allow(clippy::too_many_arguments)]
 fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
     ui: &mut Ui,
     id: Id,
@@ -462,7 +460,6 @@ fn remap_by_keys<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + 
 
 // ─── Тело таблицы ──────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
     ui: &mut Ui,
     id: Id,
@@ -948,7 +945,6 @@ fn is_own_row<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
 /// место при `accepts_drop_empty == false` (курсор `NoDrop`, отметка
 /// «нельзя», ни `drop_allowed()`, ни `dropped`). Общий хвост разбора — в
 /// [`dnd::resolve_drop`].
-#[allow(clippy::too_many_arguments)]
 fn drop_target<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
     ui: &Ui,
     id: Id,

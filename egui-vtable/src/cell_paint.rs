@@ -39,7 +39,6 @@ fn rich_job(text: &str, spans: &[CellTextSpan], font: &FontId, width: f32) -> La
 /// диапазоны применяются только к Text; copy/edit сохраняют каноническую строку.
 /// `allow_auto_tooltip = false` заменяет автоматическую подсказку custom UI.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn draw_cell_spans_with_tooltip(
     ui: &Ui,
     painter: &Painter,
@@ -107,7 +106,6 @@ pub fn draw_cell_spans_with_tooltip(
 /// Статичная шкала. Неизвестное значение — пунктир, неверное — крест.
 /// Глиф заполняет track не более 256 повторений; обе части подписи имеют один galley.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn draw_meter(
     painter: &Painter,
     rect: Rect,

@@ -252,7 +252,6 @@ pub fn virtual_tree<T: TreeNode>(
 
 /// То же, что [`virtual_tree`], но узлы реализуют [`TreeNodeCtx<C>`] и
 /// получают `ctx` в каждый метод (пара к `egui_vtable::virtual_table_with`).
-#[allow(clippy::too_many_arguments)]
 pub fn virtual_tree_with<C: ?Sized, T: TreeNodeCtx<C>>(
     ui: &mut Ui,
     id: Id,
@@ -349,7 +348,6 @@ fn prune_dead<T>(arena: &TreeArena<T>, state: &mut TreeState, events: &mut TreeE
     state.scroll_to = dead(state.scroll_to);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     ui: &mut Ui,
     id: Id,
@@ -575,7 +573,6 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
 // Тело: строки видимого диапазона. Возвращает узел, у которого просили
 /// переключить раскрытие (применяется после цикла — арена не меняется
 /// посреди отрисовки), и узел, с которого началось перетаскивание.
-#[allow(clippy::too_many_arguments)]
 fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
     ui: &mut Ui,
     id: Id,
@@ -1058,7 +1055,6 @@ fn is_dragged<C: ?Sized, T: TreeNodeCtx<C>>(
 /// `accepts_children`; нельзя сбросить на свой перетаскиваемый узел и его
 /// потомков (цикл) и на узел с `accepts_drop == false`. Общий хвост разбора —
 /// в [`dnd::resolve_drop`].
-#[allow(clippy::too_many_arguments)]
 fn drop_target<C: ?Sized, T: TreeNodeCtx<C>>(
     ui: &Ui,
     id: Id,

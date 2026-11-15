@@ -341,7 +341,6 @@ fn place(rect: Rect, fs: &FrameSet, cfg: &ProfConfig, st: &mut ProfState) {
     fb.prev_end = end;
 }
 
-#[allow(clippy::too_many_lines)]
 pub(crate) fn show(
     ui: &mut Ui,
     id: Id,

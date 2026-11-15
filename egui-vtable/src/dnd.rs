@@ -440,7 +440,6 @@ pub fn probe_drop(
 /// указатель в срезанном углу цели не даёт (общее правило таблицы и дерева).
 #[doc(hidden)]
 #[must_use]
-#[allow(clippy::too_many_arguments)]
 pub fn probe_drop_rounded(
     ui: &Ui,
     body: Rect,
@@ -478,7 +477,6 @@ pub struct DropResolution {
 /// начало линии «между». События (`drop_allowed()`, `dropped`, …) выставляет
 /// вызывающий по [`DropResolution`], потому что их типы у виджетов свои.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn resolve_drop(
     ui: &Ui,
     id: Id,
@@ -623,7 +621,6 @@ pub(crate) const DRAG_LABEL_PAD: Vec2 = Vec2::new(6.0, 3.0);
 ///
 /// Низкоуровневый вариант; цвета и шрифт темы таблицы подставляет
 /// [`TableTheme::paint_drag_label`].
-#[allow(clippy::too_many_arguments)]
 pub fn paint_drag_label(
     ctx: &egui::Context,
     id: Id,

@@ -44,7 +44,6 @@ pub(crate) fn row_start(row: u64, bpr: usize) -> u64 {
 ///
 /// Не паникует: пустой источник, нулевая площадь, смещения за границей,
 /// источник длиной `u64::MAX`, NaN/∞ в конфиге — всё обрабатывается.
-#[allow(clippy::too_many_arguments)]
 pub fn hex_view(
     ui: &mut Ui,
     id: Id,
@@ -689,7 +688,6 @@ pub(crate) fn scroll_to_row(state: &mut HexState, cfg: &HexConfig, target: Scrol
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_pending(
     p: Pending,
     g: &Geometry,

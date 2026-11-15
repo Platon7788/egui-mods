@@ -1920,7 +1920,6 @@ impl<T: TabItem> TabControl<T> {
     /// хитов (z-порядок не нужен — перекрытия нет), разделители, общая
     /// рамка, кольцо фокуса вокруг активного, полоса-акцент (если включена)
     /// и разделитель по низу ленты. `true` — есть пульсирующие точки.
-    #[allow(clippy::too_many_arguments)]
     fn paint_segmented(
         &mut self,
         ui: &Ui,
@@ -2049,7 +2048,6 @@ impl<T: TabItem> TabControl<T> {
 
     /// Нарисовать вкладки, полосы и разделители. `true`, если на экране
     /// пульсирующие точки (нужна периодическая перерисовка).
-    #[allow(clippy::too_many_arguments)]
     fn paint(
         &mut self,
         ui: &Ui,
@@ -2358,7 +2356,6 @@ fn pulse_alpha(time: f64) -> f32 {
 }
 
 /// Нарисовать одну вкладку. `true` — нарисована пульсирующая точка.
-#[allow(clippy::too_many_arguments)]
 fn draw_tab<T: TabItem>(
     painter: &egui::Painter,
     content: &egui::Painter,

@@ -20,7 +20,6 @@ const HEAD_LEN: f32 = 5.0;
 /// Полувысота наконечника.
 const HEAD_HALF_H: f32 = 3.0;
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_arrows(
     painter: &egui::Painter,
     g: &Geometry,

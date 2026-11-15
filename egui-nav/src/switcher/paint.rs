@@ -60,7 +60,6 @@ pub(super) fn recent_row_id(base: Id, id: &NavId) -> Id {
 
 /// Строка пункта: отклик, рисунок, узел AccessKit `ListBoxOption`.
 /// `recent` — строка блока «Недавние» (другой id отклика).
-#[allow(clippy::too_many_arguments)]
 pub(super) fn item_row<A>(
     ui: &Ui,
     rect: Rect,

@@ -89,7 +89,6 @@ pub struct LayoutScratch {
 }
 
 impl LayoutScratch {
-    #[allow(clippy::too_many_arguments)]
     fn cached(
         &mut self,
         ui: &Ui,

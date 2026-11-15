@@ -330,7 +330,6 @@ pub fn badge_height(row_h: f32) -> f32 {
 ///   заданный радиус (клампится в `0..=height/2`).
 /// - **Не рисуется**, если места нет (< 4 px) — badge с 0 px виден
 ///   плохо и путает пустоту с состоянием.
-#[allow(clippy::too_many_arguments)]
 pub fn draw_badge(
     painter: &Painter,
     label: &str,
@@ -456,7 +455,6 @@ pub fn truncated_galley(
 /// Возвращает `true`, если текст обрезан, — вызывающий по нему решает,
 /// нужен ли tooltip, без повторной раскладки.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn draw_text_cell(
     painter: &Painter,
     text: &str,
@@ -488,7 +486,6 @@ const BUTTON_PAD_X: f32 = 8.0;
 /// Прямоугольник кнопки `CellKind::Button` в границах контента `x0..x1`:
 /// ширина по тексту + 16 px, не уже 24 px и не шире контента.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn button_rect(
     painter: &Painter,
@@ -679,7 +676,6 @@ pub struct CellHit {
 /// пользовательская hover UI заменяет её, но сохраняет hover кнопок и прочий
 /// ввод.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn draw_cell_with_tooltip(
     ui: &Ui,
     painter: &Painter,
@@ -909,7 +905,6 @@ pub enum EditOutcome {
 /// теряется от клика по соседней строке), Esc — [`EditOutcome::Cancel`].
 /// `focus_pending` — фокус запрошен на открытии, сбрасывается здесь.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn cell_editor(
     ui: &mut Ui,
     painter: &Painter,
@@ -1025,7 +1020,6 @@ pub fn draw_grid(
 
 /// Сетка с вписанной геометрией каждого отдельного примитива.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn draw_grid_rounded(
     painter: &Painter,
     body_rect: Rect,
@@ -1100,7 +1094,6 @@ pub fn draw_frame_rounded(
 /// Собственный скроллбар в правой полосе: дорожка, ползунок с
 /// hover-эффектом, drag ползунка и постраничный прыжок по клику в дорожку.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn draw_scrollbar(
     ui: &mut Ui,
     id: Id,
@@ -1171,7 +1164,6 @@ pub fn draw_scrollbar(
 
 /// Rounded track с отдельной вписанной полосой для thumb/input.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn draw_scrollbar_rounded(
     ui: &mut Ui,
     id: Id,
@@ -1278,7 +1270,6 @@ mod tests;
 
 /// Семантика только видимой строки; label использует уже полученный текст ячейки.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn row_semantics(
     ui: &Ui,
     response: &Response,

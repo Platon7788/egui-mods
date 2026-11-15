@@ -857,7 +857,6 @@ impl CodeEditor {
     /// Номер строки, точка маркера, подсказка и клик breakpoint одной
     /// видимой визуальной строки gutter; `true` — клик по breakpoint. `slot`
     /// различает интерактивные области строк в пределах кадра.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn gutter_row(
         &self,
         ui: &Ui,

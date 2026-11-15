@@ -732,7 +732,6 @@ impl<'a> Modal<'a> {
 /// Его место считается по высоте тела прошлого прохода; если оно
 /// изменилось, проход перерисовывается (`request_discard`) — egui сделает
 /// это в том же кадре.
-#[allow(clippy::too_many_arguments)]
 fn body_and_footer<R>(
     ui: &mut Ui,
     g: &Geometry,

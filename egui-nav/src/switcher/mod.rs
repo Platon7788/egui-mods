@@ -561,7 +561,6 @@ impl Switcher {
     /// будит приложение каждые полпериода, пока поле в фокусе
     /// (`paint_text_cursor` → `request_repaint_after_secs`), и поле с фокусом
     /// в простое не стоило бы ноль кадров. Ровный курсор кадров не просит.
-    #[allow(clippy::too_many_arguments)]
     fn field(
         &self,
         ui: &mut Ui,

@@ -229,7 +229,6 @@ fn list_delete(ui: &mut Ui, theme: &ListingTheme, row_h: f32) -> Response {
     response.on_hover_text("Удалить закладку")
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn show_popups(
     ui: &mut Ui,
     id: Id,
@@ -353,7 +352,6 @@ fn xref_row_text(x: &Xref, out: &mut String) {
     let _ = write!(out, "{:<5} 0x{:X}  {}", x.kind.short(), x.addr, x.label);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn show_xrefs(
     ui: &mut Ui,
     id: Id,
@@ -618,7 +616,6 @@ fn show_marks_list(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn show_mark_popup(
     ui: &mut Ui,
     id: Id,
@@ -774,7 +771,6 @@ fn show_mark_popup(
 
 // ─── Copy as ──────────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 fn show_copy_as(
     ui: &mut Ui,
     id: Id,
@@ -820,7 +816,6 @@ fn show_copy_as(
 
 // ─── Контекстное меню ─────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn context_menu(
     base: &Response,
     g: &Geometry,

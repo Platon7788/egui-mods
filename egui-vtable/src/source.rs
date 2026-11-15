@@ -131,7 +131,6 @@ use egui::{Id, Ui};
 /// `row_h` = 0/NaN, устаревшие индексы в состоянии — покрыты тестами.
 /// Паника возможна только из кода потребителя — например, `sort_by` с
 /// [`TableRow::compare`], не задающим полный порядок (см. его контракт).
-#[allow(clippy::too_many_arguments)]
 pub fn virtual_table<R: TableRow, S: TableSource<Row = R> + ?Sized>(
     ui: &mut Ui,
     id: Id,
@@ -148,7 +147,6 @@ pub fn virtual_table<R: TableRow, S: TableSource<Row = R> + ?Sized>(
 /// То же, что [`virtual_table`], но строки реализуют [`TableRowCtx<C>`] и
 /// получают `ctx` в каждый метод — разрядность образа, локаль и прочие
 /// per-table данные не надо хранить в каждой строке.
-#[allow(clippy::too_many_arguments)]
 pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>, S: TableSource<Row = R> + ?Sized>(
     ui: &mut Ui,
     id: Id,

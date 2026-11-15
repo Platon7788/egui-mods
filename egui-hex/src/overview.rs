@@ -66,7 +66,6 @@ pub(crate) struct OverviewCache {
 
 impl OverviewCache {
     /// Обновить по ключу. Возвращает `true` при пересборке цветов.
-    #[allow(clippy::too_many_arguments)]
     pub fn ensure(
         &mut self,
         len: u64,
@@ -326,7 +325,6 @@ impl OverviewCache {
     }
 
     /// Нарисовать полосу.
-    #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &self,
         painter: &Painter,

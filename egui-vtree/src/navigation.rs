@@ -94,7 +94,6 @@ fn cursor_display(state: &mut TreeState, flat: &[ViewRow]) -> Option<usize> {
 
 /// Перевести курсор на строку `disp` плоского вида с выделением по режиму
 /// (Shift в `Multi` — диапазон от якоря) и докруткой.
-#[allow(clippy::too_many_arguments)]
 fn move_cursor<T>(
     arena: &TreeArena<T>,
     state: &mut TreeState,
@@ -127,7 +126,6 @@ fn move_cursor<T>(
     nav::ensure_visible(&mut state.scroll_row, disp, page_rows, max_scroll_row);
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_keys<C: ?Sized, T: TreeNodeCtx<C>>(
     ui: &mut Ui,
     arena: &mut TreeArena<T>,

@@ -46,8 +46,8 @@ pub static EGUI_FRAME_POOL: Pool = Pool::new("egui-frame", file!(), line!());
 
 /// Гард хвоста кадра.
 enum Guard {
-    Quiet(#[allow(dead_code)] Quiet),
-    Pool(#[allow(dead_code)] PoolScope),
+    Quiet(#[allow(dead_code, reason = "held only for its Drop")] Quiet),
+    Pool(#[allow(dead_code, reason = "held only for its Drop")] PoolScope),
 }
 
 /// Состояние потока UI.

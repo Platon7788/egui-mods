@@ -27,7 +27,7 @@ pack.apply(&ctx);
 let canvas: Option<Result<egui_theme_kit::Canvas, String>> =
     egui_theme_kit::Canvas::from_pack(&ctx, pack);
 
-// Темы виджетов из той же палитры (фичи hex/listing/graph/vtable/tabs/window/modal):
+// Темы виджетов из той же палитры (features-мосты kit: hex, listing, graph, vtable, tabs, window, modal, toast, nav, radial, prof, dock, code-editor, icons, overlay):
 let hex_theme = egui_theme_kit::widgets::hex_theme(&pack.palette);
 ```
 

@@ -631,7 +631,6 @@ fn layout_rows(cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> f32 {
     y
 }
 
-#[allow(clippy::too_many_lines)]
 fn handle_input(
     ui: &Ui,
     resp: &egui::Response,
@@ -936,7 +935,6 @@ fn scrollbar(
 
 // ── Линейка и сетка ─────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn ruler_and_grid(
     painter: &egui::Painter,
     ruler: Rect,
@@ -1560,7 +1558,6 @@ fn draw_messages(c: &Ctx<'_>, lane: &Lane, header: Rect, mesh: &mut Mesh, st: &m
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn walk_depth(
     c: &Ctx<'_>,
     cap: &Capture,
@@ -1711,7 +1708,6 @@ fn walk_depth(
 /// `ширина / lod_px`) и за первой зоной пачки при активном поиске. Пачка
 /// под курсором делится на куски по [`MAX_RUN_PX`]; зоны куска (для
 /// подсказки и клика) ищутся лениво — один раз за кадр.
-#[allow(clippy::too_many_arguments)]
 fn walk_runs(
     c: &Ctx<'_>,
     cap: &Capture,
@@ -1842,7 +1838,6 @@ fn walk_runs(
     st.debug.visited_zones += visited;
 }
 
-#[allow(clippy::too_many_arguments)]
 fn draw_zone(
     c: &Ctx<'_>,
     cap: &Capture,
@@ -2097,7 +2092,6 @@ pub(crate) fn label_galley_full(
 /// корзин не зависят от начала окна: пик в одну точку виден при любом
 /// сдвиге и масштабе, линия не мерцает при прокрутке. `O(пикселей ×
 /// log n)`, сколько бы точек ни было в окне.
-#[allow(clippy::too_many_lines)]
 fn draw_plot(c: &Ctx<'_>, cap: &Capture, si: usize, row: Row, mesh: &mut Mesh, st: &mut ProfState) {
     let Some(series) = cap.series().get(si) else {
         return;
@@ -2576,7 +2570,6 @@ impl std::fmt::Display for Compact {
 
 // ── Клики, подсказки, меню ─────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn handle_clicks(
     ui: &Ui,
     resp: &egui::Response,
@@ -2816,7 +2809,6 @@ fn step_frame(cap: &Capture, cfg: &ProfConfig, st: &mut ProfState, ev: &mut Prof
 
 /// Поверх дорожек и линейки: флажки, выделенный диапазон с измерением,
 /// рамка масштаба, общий курсор времени с подписью на линейке.
-#[allow(clippy::too_many_arguments)]
 fn overlays(
     painter: &egui::Painter,
     ruler: Rect,
@@ -3013,7 +3005,6 @@ fn pill(
 /// Живой вид поверх дорожек: в отцеплённом — плашка «К живому +Δ»
 /// (клик — к хвосту), удержанном — «Живой — удержано»; окно целиком вне
 /// хранимой истории — плашка с «К живому» и «Вся история».
-#[allow(clippy::too_many_arguments)]
 fn live_overlay(
     ui: &Ui,
     id: Id,
@@ -3299,7 +3290,6 @@ fn draw_lock_waits(
     if waits.is_empty() {
         return;
     }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let merge_ns = (f64::from(c.cfg.lod_px) * c.xf.span / f64::from(c.xf.width)) as u64;
     let mut runs = waits.runs(c.win, merge_ns);
     for run in runs.by_ref() {
@@ -3355,7 +3345,6 @@ fn stack_tooltip_line(
     ui.label(RichText::new(format!("{}: {text}", theme.strings.stack)).color(color));
 }
 
-#[allow(clippy::too_many_arguments)]
 fn lock_wait_tooltip(
     ui: &mut Ui,
     cap: &Capture,

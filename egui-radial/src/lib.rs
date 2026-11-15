@@ -65,10 +65,10 @@ pub use wheel::Wheel;
 // (`cargo test --doc`); в обычную сборку и в документацию не попадают.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "носитель doctest-ов")]
 struct ReadmeDoctests;
 
 #[cfg(doctest)]
 #[doc = include_str!("../../docs/RADIAL-INTEGRATION.md")]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "носитель doctest-ов")]
 struct IntegrationDoctests;

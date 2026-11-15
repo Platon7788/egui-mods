@@ -260,7 +260,6 @@ pub fn claim_focus(ui: &Ui, id: Id, g: &FrameGeom, pointer_inside: bool) -> bool
 /// AccessKit не меняется); иначе пропускается один auto-ID, чтобы не
 /// сдвигать ID последующих виджетов хоста. Результат клика/ресайза сразу
 /// применяется к `sort`/`columns`.
-#[allow(clippy::too_many_arguments)]
 pub fn draw_header(
     ui: &mut Ui,
     id: Id,
@@ -365,7 +364,6 @@ pub fn header_drop_denied<R, I>(
 /// Сетка + внешняя рамка + подсветка цели сброса — поверх строк. Сетка
 /// знает `scroll_y`: иначе горизонтальные линии стоят статично, а строки
 /// уплывают на дробные пиксели.
-#[allow(clippy::too_many_arguments)]
 pub fn paint_chrome(
     painter: &Painter,
     g: &FrameGeom,

@@ -14,7 +14,6 @@ use crate::{calltree, flame, framebar, messages, minimap, stats, timeline};
 const FALLBACK: egui::Vec2 = vec2(800.0, 480.0);
 
 /// Выбранный инструмент занимает всю рабочую область без постоянного таймлайна.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn render(
     ui: &mut Ui,
     id: Id,
@@ -115,7 +114,6 @@ pub(crate) fn render(
     ev
 }
 
-#[allow(clippy::too_many_arguments)]
 fn detail(
     ui: &mut Ui,
     id: Id,
@@ -144,7 +142,6 @@ fn detail(
 }
 
 /// Полоса кадров и миникарта над таймлайном.
-#[allow(clippy::too_many_arguments)]
 fn context_strips(
     ui: &mut Ui,
     id: Id,

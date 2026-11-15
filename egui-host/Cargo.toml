@@ -62,29 +62,11 @@ egui-icons    = { path = "../egui-icons" }
 # Только пример `demo` (`--prof`, feature `prof`): учёт аллокаций по кадрам.
 prof-alloc    = { path = "../../useful-lib/prof-alloc" }
 
-# Локальный `allow` для Win32-вызовов согласован с правилом workspace:
-# `unsafe_code = "deny"`, обоснование и инварианты у каждого блока.
-[lints.rust]
-unsafe_code = "deny"
-
-[lints.clippy]
-all = { level = "warn", priority = -1 }
-too_many_arguments          = "allow"
-struct_excessive_bools      = "allow"
-collapsible_if              = "allow"
-collapsible_match           = "allow"
-unwrap_or_default           = "allow"
-field_reassign_with_default = "allow"
-redundant_closure           = "allow"
-manual_midpoint             = "allow"
-items_after_statements      = "allow"
-needless_lifetimes          = "allow"
-match_same_arms             = "allow"
-needless_pass_by_ref_mut    = "allow"
-useless_let_if_seq          = "allow"
-new_without_default         = "allow"
-let_and_return              = "allow"
-op_ref                      = "allow"
+# Линты наследуются от workspace: `unsafe_code = "deny"` (локальный `allow`
+# для Win32-вызовов — с обоснованием и инвариантами у каждого блока) и тот же
+# набор послаблений clippy.
+[lints]
+workspace = true
 
 [[test]]
 name              = "driver"

@@ -114,7 +114,6 @@ fn current_anchor(state: &ListingState) -> Option<Anchor> {
 }
 
 /// Перейти по ссылке токена. `text` нужен для `LinkTarget::Symbol`.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn follow(
     target: LinkTarget,
     text: &str,
@@ -364,7 +363,6 @@ pub(crate) fn hit_token(
 
 // ─── Мышь ─────────────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_pointer(
     ui: &mut Ui,
     _id: Id,
@@ -630,7 +628,6 @@ fn pressed_count(ui: &mut Ui, s: &KeyboardShortcut) -> usize {
     ui.input_mut(|i| i.count_and_consume_key(s.modifiers, s.logical_key))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_keyboard(
     ui: &mut Ui,
     _id: Id,

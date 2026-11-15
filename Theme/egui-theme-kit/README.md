@@ -255,7 +255,7 @@ viewport preset live in `egui-host::chrome`; feed it the palette from
 | `packs` *(default)* | `night-rider` + `dark-outlet` + `slate-rider` + `day-rider` |
 | `night-rider` / `dark-outlet` / `slate-rider` / `day-rider` | a single pack |
 | `canvas` *(default)* | `Canvas` (PNG decode + tiling, `egui-theme/canvas`) and the PNG bytes of the enabled packs; without it `canvas_png == None` |
-| `hex` / `code-editor` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `toast` / `nav` / `radial` / `prof` / `dock` / `icons` / `overlay` | the bridge into that widget crate's theme (`prof` also enables `vtable`, `dock` — `tabs` + `window` + `overlay`) |
+| `hex` / `code-editor` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `toast` / `nav` / `radial` / `prof` / `dock` / `icons` / `overlay` | the bridge into that widget crate's theme (`prof` also enables `vtable`; `dock` — `tabs` + `window` + `overlay`; `hex`, `listing`, `graph` and `code-editor` also enable `overlay`; `overlay` is the `OverlaySkin` bridge for `egui-hint` / `egui-popup`, it pulls only `egui-mods-core`) |
 | `widgets` | all bridges |
 
 ```toml

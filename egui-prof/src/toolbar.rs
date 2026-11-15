@@ -405,7 +405,6 @@ pub(crate) fn selected_location_ui(ui: &mut Ui, cap: &Capture, theme: &ProfTheme
 }
 
 /// Общие инструменты навигации без управления источником.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn navigation(
     ui: &mut Ui,
     id: Id,

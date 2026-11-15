@@ -1482,7 +1482,6 @@ fn table_config() -> TableConfig {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn sites_ui(
     ui: &mut Ui,
     id: Id,
@@ -1569,7 +1568,6 @@ fn sites_ui(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn leaks_ui(
     ui: &mut Ui,
     id: Id,
@@ -1775,7 +1773,6 @@ fn stack_detail(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn pools_ui(
     ui: &mut Ui,
     id: Id,
@@ -1896,7 +1893,6 @@ impl ChurnCache {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn frames_ui(
     ui: &mut Ui,
     id: Id,
@@ -2589,7 +2585,6 @@ fn stack_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     ]
 }
 
-#[allow(clippy::too_many_arguments)]
 fn stacks_ui(
     ui: &mut Ui,
     id: Id,
@@ -2854,7 +2849,6 @@ fn alloc_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     ]
 }
 
-#[allow(clippy::too_many_arguments)]
 fn allocs_ui(
     ui: &mut Ui,
     id: Id,
@@ -2975,7 +2969,6 @@ fn allocs_ui(
     ctx.cells.get()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn alloc_detail(
     ui: &mut Ui,
     id: Id,

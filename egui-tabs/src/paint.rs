@@ -239,7 +239,6 @@ pub(crate) fn gradient_mesh(
 /// [`gradient_mesh`] с собственным AA-кольцом шириной `feather_px`
 /// физических пикселей (premultiplied-альфа: наложение кромок соседей
 /// смешивается корректно).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_convex(
     painter: &Painter,
     pts: &[Pos2],

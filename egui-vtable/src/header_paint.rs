@@ -10,7 +10,6 @@ use egui_mods_core::text::ink_center_y;
 ///
 /// `hidden` — флаги скрытия из состояния (меню правит их на месте).
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 fn draw_header_inner(
     ui: &mut Ui,
     id: Id,
@@ -222,7 +221,6 @@ pub fn draw_sort_arrow(painter: &Painter, center: Pos2, asc: bool, color: Color3
 /// Фон — точное пересечение rounded outer frame с header band;
 /// content/hit clip задаёт вызывающий Ui, не маска цветом родителя.
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn draw_header_rounded(
     ui: &mut Ui,
     id: Id,

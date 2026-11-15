@@ -265,7 +265,6 @@ pub fn listing(
 /// [`ListingEvents::context_action`] вместе с [`crate::ContextInfo`], меню
 /// закрывается. Замыкание не хранится в конфиге, поэтому `ListingConfig`
 /// остаётся `Clone + 'static` без параметра времени жизни.
-#[allow(clippy::too_many_arguments)]
 pub fn listing_with_menu(
     ui: &mut Ui,
     id: Id,
@@ -279,7 +278,6 @@ pub fn listing_with_menu(
     listing_impl(ui, id, source, cfg, theme, keymap, state, Some(extra_menu))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn listing_impl(
     ui: &mut Ui,
     id: Id,
@@ -1200,7 +1198,6 @@ pub(crate) fn take_content_hash_calls() -> usize {
 
 // ─── Геометрия ────────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 fn compute_geometry(
     ui: &Ui,
     painter: &egui::Painter,
@@ -1557,7 +1554,6 @@ fn update_scrollbar_space(g: &mut Geometry, outer: Rect, need_bar: bool) {
 
 /// Применить ввод заново от исходной позиции после уточнения ширины и высот.
 /// Повторная раскладка не должна повторно прибавлять движение.
-#[allow(clippy::too_many_arguments)]
 fn apply_frame_scroll(
     source: &dyn ListingSource,
     cfg: &ListingConfig,
@@ -1992,7 +1988,6 @@ fn compute_tags(source: &dyn ListingSource, cfg: &ListingConfig, state: &mut Lis
 
 // ─── Sticky header ────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
 fn prepare_sticky(
     painter: &egui::Painter,
     g: &Geometry,
@@ -2201,7 +2196,6 @@ pub(crate) struct RowGalleys<'a> {
     pub tag: Option<&'a Arc<Galley>>,
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_row(
     p: &egui::Painter,
     g: &Geometry,
@@ -2409,7 +2403,6 @@ pub(crate) fn span_rect(galley: &Galley, pos: Pos2, a: usize, b: usize, row: Rec
 /// `find_by_address` на каждый, каждый кадр.
 const MAX_TRACK_TICKS: usize = 512;
 
-#[allow(clippy::too_many_arguments)]
 fn draw_scrollbar(
     ui: &mut Ui,
     id: Id,

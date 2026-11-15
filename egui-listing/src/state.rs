@@ -1557,7 +1557,6 @@ impl ListingState {
     /// Локальный шаг по visual-строкам. Один запрос ограничен 256 строками,
     /// чтобы огромная дельта ввода не запускала обход всего документа.
     /// В wrap-режиме дробь координаты означает долю высоты верхней строки.
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn scroll_by_visual(
         &mut self,
         source: &dyn ListingSource,

@@ -291,7 +291,6 @@ impl ActiveTheme {
     }
 
     #[cfg(not(feature = "canvas"))]
-    #[allow(clippy::unused_self)]
     fn load_canvas(&mut self, _ctx: &egui::Context) {}
 }
 

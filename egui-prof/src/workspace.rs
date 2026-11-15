@@ -438,7 +438,6 @@ fn view_label(view: ProfView, s: &crate::ProfStrings) -> &str {
 /// `extra` — слот приложения: рисуется в карточке источника, в той же
 /// строке, что «приём идёт / Пауза» и «Сохранить…» (управление, которым
 /// владеет приложение: учёт памяти, глубина стеков); `None` — без слота.
-#[allow(clippy::too_many_arguments)]
 pub fn prof_workspace(
     ui: &mut Ui,
     id: Id,
