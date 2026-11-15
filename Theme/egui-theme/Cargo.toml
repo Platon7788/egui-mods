@@ -21,7 +21,7 @@ canvas = ["dep:image"]
 [dev-dependencies]
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
 # Бэкенд wgpu для демо — как у egui-host: DX12 (WARP — тот же DX12), без OpenGL.
-wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "wgsl"] }
+wgpu = { workspace = true }
 egui-theme-night-rider = { path = "../NightRider" }
 egui-theme-dark-outlet = { path = "../DarkOutlet" }
 egui-theme-slate-rider = { path = "../SlateRider" }

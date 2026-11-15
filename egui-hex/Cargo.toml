@@ -28,10 +28,10 @@ serde = ["dep:serde", "smol_str/serde"]
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
-serde_json = "1.0.151"
+serde_json = { workspace = true }
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
 # Бэкенд wgpu для демо — как у egui-host: DX12 (WARP — тот же DX12), без OpenGL.
-wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "wgsl"] }
+wgpu = { workspace = true }
 # Демо показывает крейт во всех темах workspace. Цикл dev-зависимости
 # (kit → egui-hex → kit) cargo допускает: на сборку библиотеки он не влияет.
 egui-theme-kit = { path = "../Theme/egui-theme-kit", features = ["packs", "hex"] }

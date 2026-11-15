@@ -21,14 +21,14 @@ serde          = { version = "1.0.229", features = ["derive"], optional = true }
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
 # Проверка формата состояния (фича `serde`): JSON-roundtrip.
-serde_json    = "1.0.151"
+serde_json    = { workspace = true }
 # Тест контраста мостом темы по всем пакам (цикл через dev-зависимость
 # допустим: мост `radial` зависит от этого крейта, не наоборот).
 egui-theme-kit = { path = "../Theme/egui-theme-kit", default-features = false, features = ["packs", "radial"] }
 # Демо `radial-demo`: eframe/wgpu как у демо egui-nav, значки из `egui-icons`;
 # `accesskit` — дерево доступности доходит до экранного диктора.
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts", "accesskit"] }
-wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "wgsl"] }
+wgpu = { workspace = true }
 egui-icons = { path = "../egui-icons" }
 
 [[example]]

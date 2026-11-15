@@ -97,7 +97,7 @@ fn is_keyword(word: &str) -> bool {
 
 /// `[u]int{8,16,32,64}_t`.
 fn is_fixed_width(word: &str) -> bool {
-    let rest = word.strip_prefix('u').unwrap_or(word);
+    let rest = word.trim_prefix('u');
     rest.strip_prefix("int")
         .and_then(|r| r.strip_suffix("_t"))
         .is_some_and(|bits| matches!(bits, "8" | "16" | "32" | "64"))

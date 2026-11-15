@@ -71,8 +71,9 @@ impl Geo {
     pub fn from_config(c: &TabControlConfig) -> Self {
         // Defaults содержат строки диалога, хотя геометрии нужны числа.
         // Один immutable экземпляр вместо их выделения для каждой ленты/кадра.
-        static DEFAULTS: std::sync::OnceLock<TabControlConfig> = std::sync::OnceLock::new();
-        let d = DEFAULTS.get_or_init(TabControlConfig::default);
+        static DEFAULTS: std::sync::LazyLock<TabControlConfig> =
+            std::sync::LazyLock::new(TabControlConfig::default);
+        let d = &*DEFAULTS;
         // Высота: не меньше 8 px — иначе крестик/текст теряют смысл, а
         // `btn_size = tab_h - 4` уходит в минус.
         let tab_h = non_negative_or(c.tab_height, d.tab_height).clamp(8.0, 512.0);

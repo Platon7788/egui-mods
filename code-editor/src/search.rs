@@ -489,7 +489,10 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::single_range_in_vec_init)] // ожидаемый список диапазонов из одного элемента
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "ожидаемый список диапазонов из одного элемента"
+    )]
     fn case_insensitive_search_covers_ascii_unicode_and_expanding_characters() {
         let insensitive = SearchOptions::default();
         assert_eq!(

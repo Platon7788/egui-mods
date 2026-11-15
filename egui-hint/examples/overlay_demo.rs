@@ -368,8 +368,8 @@ impl App {
     fn cards(&mut self, ctx: &egui::Context, region: Rect) {
         let skin = self.skin;
         let mut stack = CardStack::new(region.top() + 8.0, OverlayMetrics::default());
-        for i in 0..3 {
-            if !self.cards_open[i] {
+        for (i, open) in self.cards_open.iter_mut().enumerate().take(3) {
+            if !*open {
                 continue;
             }
             let id = Id::unique("card").with(i);
@@ -389,7 +389,7 @@ impl App {
                 }
             });
             if close {
-                self.cards_open[i] = false;
+                *open = false;
             }
         }
     }

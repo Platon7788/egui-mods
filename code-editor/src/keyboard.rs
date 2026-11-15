@@ -44,7 +44,7 @@ struct Native;
 impl Backend for Native {
     fn current(&self) -> usize {
         // SAFETY: idthread=0 запрашивает раскладку текущего потока, указателей нет.
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code)]
         unsafe {
             windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout(0).addr()
         }
@@ -52,12 +52,12 @@ impl Backend for Native {
     fn english(&self) -> Option<usize> {
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutList;
         // SAFETY: нулевая ёмкость разрешает null и запрашивает размер списка.
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code)]
         let count = unsafe { GetKeyboardLayoutList(0, std::ptr::null_mut()) };
         let len = usize::try_from(count).ok().filter(|&len| len > 0)?;
         let mut layouts = vec![std::ptr::null_mut(); len];
         // SAFETY: массив содержит count доступных HKL; API не пишет за nbuff.
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code)]
         let written = unsafe { GetKeyboardLayoutList(count, layouts.as_mut_ptr()) };
         // PRIMARYLANGID английского = 0x09. Предпочитаем US, затем любой English.
         let layouts = &layouts[..usize::try_from(written).unwrap_or(0).min(len)];
@@ -71,7 +71,7 @@ impl Backend for Native {
         // SAFETY: HKL получен из Windows и лишь передаётся обратно как адрес без
         // происхождения, не разыменовывается. flags=0 меняет только вызывающий
         // UI-поток; системная/процессная раскладка не меняется.
-        #[allow(unsafe_code)]
+        #[expect(unsafe_code)]
         unsafe {
             !windows_sys::Win32::UI::Input::KeyboardAndMouse::ActivateKeyboardLayout(
                 std::ptr::without_provenance_mut(layout),

@@ -1,7 +1,7 @@
 # egui-custom-mods
 
 ## Stack
-- Rust 1.99.0, edition 2024, resolver 3; `egui`/`epaint`/`emath` 0.37 (consumer VectRE pins `=0.37.0`).
+- Rust 1.100.0, edition 2024, resolver 3; `egui`/`epaint`/`emath` 0.37 (consumer VectRE pins `=0.37.0`).
 - Windows-first; consumer VectRE uses these crates via `path`-deps (all crates `publish = false`).
 - `unsafe_code = "deny"` workspace-wide; justified uses may opt in locally (see Rules).
 
@@ -31,6 +31,7 @@
 - Every crate keeps an accurate `README.md` and a `CHANGELOG.md` (section «Не выпущено», Russian).
 - Colors are configurable through the crate's theme struct (`TabTheme`, `WindowTheme`, …); palette mapping lives in `egui-theme-kit` bridges, not in widget crates.
 - Code comments/docs in Russian; READMEs in English.
+- MSRV 1.100: prefer let-chains and `if let` guards (1.95) over nested `if let`; `#[expect(lint, reason = "…")]` instead of `#[allow]` where the lint certainly fires (unfulfilled expectations are caught by clippy `-D warnings`); `LazyLock` instead of `OnceLock` + `get_or_init` for statics with a fixed initializer; `<[T]>::array_windows` (1.94) instead of `windows(2)` with `w[0]`/`w[1]`; `str::trim_prefix`/`trim_suffix` (1.100) instead of `strip_*().unwrap_or(s)`; `is_none_or`/`is_some_and`, `get_disjoint_mut`, `extract_if`, `as_chunks`, `midpoint`, `repeat_n` where they fit. Applied so far: `LazyLock`, `array_windows`, `trim_prefix`/`trim_suffix`, `#[expect]` for unsafe/clippy exceptions in `code-editor`/`egui-nav`. FFI is already `unsafe extern "system"` (edition 2024).
 - Text vertical centering: `egui_mods_core::text` — by ink (`ink_center_y`, `Galley::mesh_bounds`) for single glyphs/icons/text in a closed frame; by row metrics (`line_center_y`, `Galley::rect`) for titles/labels that must share a baseline.
 - Numbers from public config/theme/state fields go through `egui_mods_core::sanitize` (NaN/∞/negative); a helper moves to `egui-mods-core` only once it is duplicated in ≥ 2 crates.
 

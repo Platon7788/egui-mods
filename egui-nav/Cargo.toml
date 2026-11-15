@@ -17,11 +17,11 @@ serde          = { version = "1.0.229", features = ["derive"], optional = true }
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
 # Проверка формата `NavState` (фича `serde`): JSON-roundtrip.
-serde_json    = "1.0.151"
+serde_json    = { workspace = true }
 # Демо: eframe/wgpu как у egui-toast, темы из паков через мост `nav`, значки
 # из `egui-icons`. Самоссылка включает `serde` — демо показывает JSON состояния.
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
-wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "wgsl"] }
+wgpu = { workspace = true }
 egui-theme-kit = { path = "../Theme/egui-theme-kit", features = ["packs", "nav"] }
 egui-icons    = { path = "../egui-icons" }
 egui-nav      = { path = ".", features = ["serde"] }

@@ -539,11 +539,11 @@ fn offset_convex(src: &[Vec2], p: f32) -> Comp {
         let l = d.length().max(EPS);
         (a + vec2(d.y, -d.x) * (s * p / l), d)
     };
-    for i in 0..n {
+    for (i, slot) in out.p.iter_mut().enumerate().take(n) {
         let (a0, d0) = line((i + n - 1) % n);
         let (a1, d1) = line(i);
         let den = cross(d0, d1);
-        out.p[i] = if den.abs() < 1e-9 {
+        *slot = if den.abs() < 1e-9 {
             a1
         } else {
             a0 + d0 * (cross(a1 - a0, d1) / den)

@@ -23,7 +23,7 @@ egui-tabs      = { path = "../egui-tabs" }
 egui-theme-kit = { path = "../Theme/egui-theme-kit", features = ["prof", "tabs"] }
 # Соседний репозиторий (как у egui-prof): useful-lib рядом с egui-custom-mods.
 prof-core      = { path = "../../useful-lib/prof-core" }
-rfd            = "0.17.2"
+rfd            = "0.18.0"
 # Проверочный снимок окна в PNG (`PROF_VIEWER_SCREENSHOT`).
 image          = { version = "0.25.10", default-features = false, features = ["png"] }
 

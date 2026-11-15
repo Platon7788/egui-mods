@@ -173,7 +173,7 @@ fn match_item(
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::single_range_in_vec_init,
     reason = "ожидаемые значения — массивы `Range`"
 )]

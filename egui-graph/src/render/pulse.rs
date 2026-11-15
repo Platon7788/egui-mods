@@ -95,8 +95,8 @@ pub(crate) fn paint_pulses<N>(
         let mut total = 0.0f32;
         let mut lens: smallvec::SmallVec<[f32; 16]> = smallvec::SmallVec::new();
         lens.push(0.0);
-        for w in scratch.pts.windows(2) {
-            total += (w[1] - w[0]).length();
+        for [a, b] in scratch.pts.array_windows() {
+            total += (*b - *a).length();
             lens.push(total);
         }
         if total <= 0.5 {

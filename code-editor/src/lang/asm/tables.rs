@@ -12,7 +12,7 @@ pub(super) enum Class {
 }
 
 use Class::{Directive as D, Mnemonic as M, Register as R};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
 
 #[rustfmt::skip]
 const ENTRIES: &[(&str, Class)] = &[
@@ -188,8 +188,7 @@ const ENTRIES: &[(&str, Class)] = &[
 
 /// Диапазоны `ENTRIES` по первому байту ключа: поиск идёт в узком срезе.
 fn buckets() -> &'static [(u16, u16); 128] {
-    static BUCKETS: OnceLock<[(u16, u16); 128]> = OnceLock::new();
-    BUCKETS.get_or_init(|| {
+    static BUCKETS: LazyLock<[(u16, u16); 128]> = LazyLock::new(|| {
         let mut table = [(0, 0); 128];
         for (index, (key, _)) in ENTRIES.iter().enumerate() {
             let first = usize::from(key.as_bytes()[0]);
@@ -200,7 +199,8 @@ fn buckets() -> &'static [(u16, u16); 128] {
             table[first].1 = end;
         }
         table
-    })
+    });
+    &BUCKETS
 }
 
 /// Класс ключа `key` (в нижнем регистре либо точное написание MASM).

@@ -2290,13 +2290,11 @@ fn sweep_hex_under_transform(ppp: f32) -> (usize, usize) {
             let (oracle, dist) = oracle_global(t, p);
             let local = from_global * p;
             let s = seen.borrow();
-            for i in 0..CELLS {
-                if let Some(h) = s.hover_pos[i] {
-                    assert!(
-                        h.distance(local) < 1e-3,
-                        "hover_pos в координатах слоя: {h:?} / {local:?}"
-                    );
-                }
+            for h in s.hover_pos.iter().take(CELLS).flatten() {
+                assert!(
+                    h.distance(local) < 1e-3,
+                    "hover_pos в координатах слоя: {h:?} / {local:?}"
+                );
             }
             if dist >= band {
                 assert_eq!(resolve_local(local), oracle, "ppp={ppp} p={p:?}");
@@ -3299,13 +3297,13 @@ fn s3_bbox_corner_of_neighbor_resolves_by_shape() {
     let mut found = None;
     'search: for a in 1..fan.hits.len() {
         let ra = bbox(&fan.hits[a]);
-        for b in 0..a {
+        for (b, hit_b) in fan.hits.iter().enumerate().take(a) {
             let mut y = ra.min.y + 2.0;
             while y < ra.max.y - 2.0 {
                 let mut x = ra.min.x + 2.0;
                 while x < ra.max.x - 2.0 {
                     let p = Pos2::new(x, y);
-                    if convex_contains(&fan.hits[b], p) && edge_dist(&fan.hits[b], p) > 2.0 {
+                    if convex_contains(hit_b, p) && edge_dist(hit_b, p) > 2.0 {
                         found = Some((a, b, p));
                         break 'search;
                     }

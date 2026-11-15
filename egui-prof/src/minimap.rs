@@ -80,14 +80,16 @@ impl Minimap {
                 let c0 = xf.x(z.start_ns).floor().max(0.0) as usize;
                 let x1 = xf.x(z.end_or(now));
                 let c1 = (x1.ceil().max(1.0) as usize).min(n);
-                for c in c0.max(if last_col == usize::MAX {
+                let start = c0.max(if last_col == usize::MAX {
                     0
                 } else {
                     last_col + 1
-                })..c1
-                {
-                    self.cols[c] += 1.0;
-                    last_col = c;
+                });
+                if start < c1 {
+                    for v in &mut self.cols[start..c1] {
+                        *v += 1.0;
+                    }
+                    last_col = c1 - 1;
                 }
                 // Следующая зона, кончающаяся правее этого столбца.
                 let next_t = xf.t_ceil(x1.floor() + 1.0);

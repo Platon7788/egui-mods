@@ -971,8 +971,8 @@ impl CodeEditor {
             .copied()
             .unwrap_or(self.text.len());
         let full = &self.text[start..end];
-        let content = full.strip_suffix('\n').unwrap_or(full);
-        let content = content.strip_suffix('\r').unwrap_or(content);
+        let content = full.trim_suffix('\n');
+        let content = content.trim_suffix('\r');
         GeometryLine {
             line,
             start,

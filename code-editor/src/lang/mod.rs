@@ -23,7 +23,7 @@ macro_rules! builtin_syntax {
                 line: &str,
                 state: $crate::lang::LineState,
             ) -> (Vec<$crate::token::Token>, $crate::lang::LineState) {
-                let line = line.strip_suffix('\r').unwrap_or(line);
+                let line = line.trim_suffix('\r');
                 let (tokens, next) = $lex(line, $crate::lang::State::from(state));
                 (tokens, next.into())
             }
@@ -191,7 +191,7 @@ impl Language {
 
     /// Язык по расширению файла (с точкой или без, без учёта регистра).
     pub fn from_extension(ext: &str) -> Option<Language> {
-        let ext = ext.strip_prefix('.').unwrap_or(ext).to_ascii_lowercase();
+        let ext = ext.trim_prefix('.').to_ascii_lowercase();
         Some(match ext.as_str() {
             "rs" => Language::Rust,
             "c" | "h" => Language::C,

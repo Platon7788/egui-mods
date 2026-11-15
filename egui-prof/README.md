@@ -22,7 +22,7 @@ are outside a strict total RAM cap. See [Known limitations](#known-limitations).
 
 ## Requirements
 
-- Rust 1.99+, edition 2024, egui 0.37.
+- Rust 1.100+, edition 2024, egui 0.37.
 - **Sibling checkout**: `prof-core` and `prof-symbols` are path
   dependencies (`../../useful-lib/…`), so `useful-lib` must sit next to
   `egui-custom-mods`:

@@ -26,11 +26,11 @@ egui-test-rig = { path = "../egui-test-rig" }
 egui-icons    = { path = "../egui-icons" }
 eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
 # Бэкенд wgpu для демо — как у egui-host: DX12 (WARP — тот же DX12), без OpenGL.
-wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "wgsl"] }
+wgpu = { workspace = true }
 egui-vtable = { path = "../egui-vtable" }
 egui-vtree  = { path = "../egui-vtree" }
 # Проверка формата `WindowState` (фича `serde`): JSON-roundtrip.
-serde_json  = "1.0.151"
+serde_json  = { workspace = true }
 
 [[example]]
 name = "window-demo"

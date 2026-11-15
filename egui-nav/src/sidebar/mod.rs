@@ -389,8 +389,8 @@ impl Sidebar {
             .iter()
             .partition(|r| !s.lookup.get(&r.id).is_some_and(|n| n.pinned));
         let seps = if mini {
-            main.windows(2)
-                .filter(|w| s.lookup.group_of(&w[0].id) != s.lookup.group_of(&w[1].id))
+            main.array_windows()
+                .filter(|[a, b]| s.lookup.group_of(&a.id) != s.lookup.group_of(&b.id))
                 .count()
         } else {
             0

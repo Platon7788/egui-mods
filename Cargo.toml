@@ -33,7 +33,7 @@ members = [
 
 [workspace.package]
 edition       = "2024"
-rust-version  = "1.99"
+rust-version  = "1.100"
 license       = "MIT OR Apache-2.0"
 repository    = "https://github.com/Oleksandr/egui-custom-mods"
 authors       = ["Oleksandr <vteme777@gmail.com>"]
@@ -53,8 +53,11 @@ foldhash            = "0.2.0"
 # Текст токенов листинга: inline ≤ 23 байт (регистры, мнемоники, sub_XXXX)
 # без heap, длинные — Arc<str>. Выбран вместо compact_str/smartstring как
 # самый лёгкий и проверенный (rust-analyzer).
-smol_str            = "0.3.6"
-smallvec            = "1.16.2"
+smol_str            = "0.3.7"
+smallvec            = "1.16.5"
+serde_json          = "1.0.154"
+# Бэкенд wgpu: хост (egui-host) и dev-зависимость демо/тестов — DX12 (WARP), без OpenGL.
+wgpu                = { version = "30.0.2", default-features = false, features = ["dx12", "wgsl"] }
 
 [workspace.lints.rust]
 # `unsafe` допустим при доказанной пользе и корректности для конкретного случая.

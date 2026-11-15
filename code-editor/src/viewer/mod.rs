@@ -569,8 +569,8 @@ impl CodeEditor {
                 .copied()
                 .unwrap_or(self.text.len());
             let full = &self.text[start..end];
-            let content = full.strip_suffix('\n').unwrap_or(full);
-            let content = content.strip_suffix('\r').unwrap_or(content);
+            let content = full.trim_suffix('\n');
+            let content = content.trim_suffix('\r');
             geometry.push(GeometryLine {
                 line,
                 start,
@@ -903,8 +903,8 @@ impl CodeEditor {
             .count();
         let widest = self
             .line_chars
-            .windows(2)
-            .map(|w| w[1] - w[0])
+            .array_windows()
+            .map(|[a, b]| b - a)
             .chain([tail])
             .max()
             .unwrap_or(0);
