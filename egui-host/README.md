@@ -7,48 +7,48 @@ Native clipboard smoke test (reads the current nonempty text clipboard without
 changing it or logging its contents):
 `cargo test -p egui-host --test clipboard -- --ignored`.
 
-Общий **Windows-хост для egui 0.37**: событийный цикл winit, темп кадров,
-отрисовка на wgpu (DX12 → WARP), окно без системных декораций с рамкой
-(`chrome`), трей и пробуждение UI из любых потоков. Крейт заменяет у
-приложений собственные `event_loop.rs` / `gpu.rs` / `tray.rs` / `pacing.rs` /
-`chrome/` (E-NxT, VectRE) и `eframe` (Vectcore).
+A shared **Windows host for egui 0.37**: a winit event loop, frame pacing,
+rendering on wgpu (DX12 → WARP), a borderless window with a custom frame
+(`chrome`), a tray icon, and waking the UI from any thread. The crate replaces
+the applications' own `event_loop.rs` / `gpu.rs` / `tray.rs` / `pacing.rs` /
+`chrome/` (E-NxT, VectRE) and `eframe` (Vectcore).
 
-Только Windows (`#![cfg(windows)]`). Edition 2024, Rust 1.100+.
+Windows only (`#![cfg(windows)]`). Edition 2024, Rust 1.100+.
 
-Главная идея: **простой стоит 0 кадров и 0 пробуждений**. Хост ничего не
-опрашивает и не держит таймеров «сердцебиения»: кадр рисуется, только если его
-кто-то запросил (ввод, анимация, пробуждение из потока, срок `wake_after`).
+The main idea: **idle costs 0 frames and 0 wakeups**. The host polls nothing
+and keeps no "heartbeat" timers: a frame is painted only if somebody requested
+it (input, animation, a wakeup from a thread, a `wake_after` deadline).
 
-## Зачем: критерии K1–K14
+## Why: criteria K1–K14
 
-«Авто» — доказано автоматическим тестом (`tests/` или модульным);
-«ручной» — замер или проверка на живом окне (профилирование `demo`,
-`startup`, ручная проверка на машине).
+"Auto" means proven by an automated test (`tests/` or a unit test);
+"manual" means a measurement or a check on a live window (profiling with
+`demo`, `startup`, a manual check on a machine).
 
-| № | Сценарий | Требование | Чем доказано |
-|---|----------|-----------|--------------|
-| K1 | Простой в фокусе / в фоне | 0 кадров, 0 пробуждений по таймеру | авто: `idle_focused_and_background_paint_nothing` (Harness); `idle_window_paints_nothing` (настоящее окно, `#[ignore]`-стенд); ручной: замер CPU `demo --scenario idle` |
-| K2 | Свёрнуто / в трее / сеанс заблокирован / дисплей выключен | 0 кадров; сообщения и фон — только по пробуждению или сроку приложения | авто: `minimized_paints_nothing_but_handles_messages`, `hidden_wake_after_runs_background_on_time`; ручной: Win+L, выключение дисплея, трей |
-| K3 | Восстановление из свёрнутого | ровно 1 кадр | авто: `restore_paints_exactly_once` (в т. ч. свёртка «как у Windows») |
-| K4 | Анимация в фокусе | частота монитора (≥ 95 % от refresh) | ручной: `demo --scenario anim`, `frames / run_s` против `refresh_us` |
-| K5 | Анимация в фоне | не чаще `1 / background_interval` (30 к/с) | авто: `background_animation_is_capped` |
-| K6 | Поток публикует 1000 раз/с | ≤ 1 кадр на интервал; ≤ 1 posted-сообщение до обработки; последнее значение на экране | авто: `publisher_at_1khz_costs_at_most_one_frame_per_interval`, тесты `wake`; ручной: `demo --scenario data` |
-| K7 | Ввод → кадр | одна смена кадра (`desired_maximum_frame_latency = 1`) | по построению (`render`); ручной замер задержки |
-| K8 | Паника в `ui` / `on_message` / `background` | процесс жив, кадры прекращены, выход без подтверждения | авто: `panic_in_ui_stops_painting`, `message_panic_poisons_everything`, `background_panic_with_unknown_payload`, `device_lost_panic_poisons` (первый — `tests/driver.rs`, остальные — модуль `tests` в `src/driver.rs`) |
-| K9 | Нет GPU / RDP / ВМ без 3D | окно открывается (DX12 → WARP), иначе `Err`, не паника | авто: порядок цепочки адаптеров (`tier_order`); ручной: RDP, ВМ |
-| K10 | Холодный старт | фазы замерены | ручной: `examples/startup.rs` |
-| K11 | Окно при старте | показывается, даже если первый кадр не удался | авто: `start_hidden_is_not_shown_after_first_paint` (решение `show_after_first_paint` в `host.rs`: окно показывается после первой попытки кадра при любом её исходе, кроме «спрятано в трей» и «выход»); отдельно `exit_from_first_ui_draws_one_frame` (`#[ignore]`-стенд с окном) доказывает только, что выход из первого кадра рисует ровно один кадр; ручной: `startup --shown` |
-| K12 | Прозрачное окно | скруглённая подложка поверх прозрачного фона на DX12 и WARP | ручной: `demo --transparent` |
-| K13 | Устойчивая ошибка поверхности / потеря устройства | не крутит кадры: восстановление или парковка до события окна | авто: `device_lost_after_two_timeouts_recreates_instead_of_breaking`, `successful_acquire_clears_the_recreation_budget` (`render.rs`, эскалация `SurfaceHealth`); `broken_ignores_requests_until_cleared`, `hidden_wins_over_broken` (`pacing.rs`); ручной: реальная потеря устройства |
-| K14 | Доступность (feature `accesskit`) | Narrator/UIA видит дерево egui; действия UIA доходят до виджетов; скрытое окно не просыпается ради запросов; запрос действия, пока окно не рисует (скрыто, трей, свёрнуто), в egui не передаётся (иначе выполнился бы после показа против изменившегося интерфейса) | авто: `accesskit_reaction_follows_eframe` (`host.rs`, реакция как у `on_accesskit_window_event` eframe); ручной: Narrator (Win+Ctrl+Enter) читает кнопки демо, `--features accesskit` |
+| # | Scenario | Requirement | Proven by |
+|---|----------|-------------|-----------|
+| K1 | Idle focused / in the background | 0 frames, 0 timer wakeups | auto: `idle_focused_and_background_paint_nothing` (Harness); `idle_window_paints_nothing` (a real window, `#[ignore]` rig); manual: CPU measurement with `demo --scenario idle` |
+| K2 | Minimized / in the tray / session locked / display off | 0 frames; messages and background work only on a wakeup or an application deadline | auto: `minimized_paints_nothing_but_handles_messages`, `hidden_wake_after_runs_background_on_time`; manual: Win+L, turning the display off, tray |
+| K3 | Restore from minimized | exactly 1 frame | auto: `restore_paints_exactly_once` (including a "Windows-style" minimize) |
+| K4 | Animation in focus | monitor rate (≥ 95 % of refresh) | manual: `demo --scenario anim`, `frames / run_s` against `refresh_us` |
+| K5 | Animation in the background | no more often than `1 / background_interval` (30 fps) | auto: `background_animation_is_capped` |
+| K6 | A thread publishes 1000 times/s | ≤ 1 frame per interval; ≤ 1 posted message before processing; the latest value is on screen | auto: `publisher_at_1khz_costs_at_most_one_frame_per_interval`, the `wake` tests; manual: `demo --scenario data` |
+| K7 | Input → frame | one frame swap (`desired_maximum_frame_latency = 1`) | by construction (`render`); manual latency measurement |
+| K8 | Panic in `ui` / `on_message` / `background` | the process stays alive, frames stop, exit without confirmation | auto: `panic_in_ui_stops_painting`, `message_panic_poisons_everything`, `background_panic_with_unknown_payload`, `device_lost_panic_poisons` (the first is in `tests/driver.rs`, the rest are in the `tests` module of `src/driver.rs`) |
+| K9 | No GPU / RDP / a VM without 3D | the window opens (DX12 → WARP), otherwise `Err`, not a panic | auto: the order of the adapter chain (`tier_order`); manual: RDP, a VM |
+| K10 | Cold start | the phases are measured | manual: `examples/startup.rs` |
+| K11 | Window at startup | is shown even if the first frame failed | auto: `start_hidden_is_not_shown_after_first_paint` (the `show_after_first_paint` decision in `host.rs`: the window is shown after the first frame attempt whatever its outcome, except "hidden to the tray" and "exit"); separately `exit_from_first_ui_draws_one_frame` (an `#[ignore]` rig with a window) proves only that exiting from the first frame paints exactly one frame; manual: `startup --shown` |
+| K12 | Transparent window | a rounded backdrop over a transparent background on DX12 and WARP | manual: `demo --transparent` |
+| K13 | Persistent surface error / device loss | does not spin frames: recovery or parking until a window event | auto: `device_lost_after_two_timeouts_recreates_instead_of_breaking`, `successful_acquire_clears_the_recreation_budget` (`render.rs`, `SurfaceHealth` escalation); `broken_ignores_requests_until_cleared`, `hidden_wins_over_broken` (`pacing.rs`); manual: a real device loss |
+| K14 | Accessibility (feature `accesskit`) | Narrator/UIA sees the egui tree; UIA actions reach widgets; a hidden window does not wake up for requests; an action request while the window is not painting (hidden, tray, minimized) is not passed to egui (it would otherwise run after the show against a changed UI) | auto: `accesskit_reaction_follows_eframe` (`host.rs`, the reaction matches eframe's `on_accesskit_window_event`); manual: Narrator (Win+Ctrl+Enter) reads the demo buttons, `--features accesskit` |
 
-## Быстрый старт
+## Quick start
 
 ```rust,no_run
 use egui_host::{Frame, Host, HostApp, HostConfig, Published};
 
 struct App {
-    status: Published<String>, // пишет фоновый поток, читает UI
+    status: Published<String>, // written by a background thread, read by the UI
 }
 
 impl HostApp for App {
@@ -62,171 +62,184 @@ impl HostApp for App {
 
 fn main() -> Result<(), String> {
     let host = Host::<()>::new().map_err(|e| e.to_string())?;
-    let waker = host.waker(); // раздаётся потокам до создания окна
-    let _tx = host.sender(); // сообщения в `HostApp::on_message`
+    let waker = host.waker(); // handed to threads before the window is created
+    let _tx = host.sender(); // messages to `HostApp::on_message`
 
-    let config = HostConfig::new("Моё приложение");
+    let config = HostConfig::new("My app");
     host.run(config, move |_cc| App {
-        status: Published::new("готово".into(), waker),
+        status: Published::new("ready".into(), waker),
     })
     .map(|_| ())
     .map_err(|e| e.to_string())
 }
 ```
 
-`Host::new` вызывается один раз за процесс (второй вызов —
-`HostError::AlreadyRan`). `create` получает `CreationContext` (контекст egui,
-`waker`, `sender`, `gpu`, `native_window()`), когда окно и GPU уже готовы, но первый
-кадр ещё не нарисован; сообщения, отправленные до этого, доставляются сразу
-после `create`. `run` возвращает `Box<A>` — приложение после `on_exit`. С момента возврата из `create` хост держит приложение в `Box` и не перекладывает по стеку, поэтому размер `A` не зависит от стека (в debug-сборке крупный `A` легко съедает мегабайт стека главного потока на копиях). Один-два экземпляра остаются в кадре вашего `create` (он возвращает `A` по значению) и ещё столько же в кадре замыкания хоста вокруг вызова `create` под `catch_unwind` (слот возврата и аргумент `Box::new`): это временные копии на время вызова, не более. Больше сотен килобайт держите в `Box` внутри самого `A`. `HostError::Panicked { app }` несёт `Option<Box<A>>`.
+`Host::new` is called once per process (a second call returns
+`HostError::AlreadyRan`). `create` receives a `CreationContext` (the egui
+context, `waker`, `sender`, `gpu`, `native_window()`) when the window and the GPU
+are ready but the first frame has not been painted yet; messages sent before
+that are delivered right after `create`. `run` returns `Box<A>` — the
+application after `on_exit`. From the moment `create` returns, the host keeps the
+application in a `Box` and never moves it around the stack, so the size of `A`
+does not depend on the stack (in a debug build a large `A` easily eats a megabyte
+of the main thread's stack on copies). One or two instances remain in the frame
+of your `create` (it returns `A` by value) and as many more in the frame of the
+host closure around the `create` call under `catch_unwind` (the return slot and
+the argument of `Box::new`): these are temporary copies for the duration of the
+call, no more. Keep anything larger than a few hundred kilobytes in a `Box`
+inside `A` itself. `HostError::Panicked { app }` carries an `Option<Box<A>>`.
 
-`create` **не может вернуть ошибку** (как и у eframe, но без `Result`): паника в
-нём — это `HostError::Panicked { app: None }`, не `Boot` (приложения
-нет, но это не «нет окна/GPU»: запасной режим без окна тут не подходит).
-Если инициализация приложения может не
-удаться (разбор конфигурации, лицензия), `create` возвращает приложение в
-состоянии ошибки, а `ui` показывает её пользователю.
+`create` **cannot return an error** (as in eframe, but without a `Result`): a
+panic in it is `HostError::Panicked { app: None }`, not `Boot` (there is no
+application, but this is not "no window/GPU" either: the windowless fallback mode
+does not fit here). If application initialization may fail (parsing a
+configuration, a licence), `create` returns the application in an error state and
+`ui` shows the error to the user.
 
-Контракт `HostApp` (все методы вызываются в потоке цикла, никогда параллельно):
+The `HostApp` contract (all methods are called on the loop thread, never in
+parallel):
 
-| Метод | Когда |
-|-------|-------|
-| `ui(ui, frame)` | кадр; для скрытого окна не вызывается |
-| `on_message(msg, win)` | на каждое сообщение `Sender`, по порядку, в т. ч. при скрытом окне |
-| `background(ctx, win)` | пока окно не рисует (скрыто / рендер сломан): по пробуждению и по `wake_after` |
-| `animation() -> Option<Duration>` | после каждого кадра: период непрерывной анимации |
-| `on_close_requested(win)` | `Close` или `Pending` (подтверждённый выход — `WindowCtl::exit`) |
-| `on_presence(presence, win)` | присутствие сменилось (`Focused` / `Background` / `Hidden` / `Broken`): один вызов на смену, до следующего кадра, `background()` и доставки сообщений; смены между двумя проходами цикла сливаются, возврат к прежнему значению не вызывается; начальное присутствие не сообщается. Остановить опрос при `Hidden`, возобновить при показе |
-| `on_volume(change, win)` | том (логический диск) появился, исчезает или исчез (`VolumeChange { kind: Arrived / RemovePending / RemoveCancelled / Removed, drives, network }`): один вызов на каждое сообщение системы, по порядку, без слияния, до кадра, `background()` и сообщений (после `on_presence`), в т. ч. при скрытом окне. Подробности и границы — «Тома и устройства» ниже |
-| `on_device_lost(ctx)` | устройство GPU пересоздано: заново создать свои `TextureHandle` |
-| `on_exit()` | последний вызов |
+| Method | When |
+|--------|------|
+| `ui(ui, frame)` | a frame; not called for a hidden window |
+| `on_message(msg, win)` | for every `Sender` message, in order, including while the window is hidden |
+| `background(ctx, win)` | while the window is not painting (hidden / rendering broken): on a wakeup and on `wake_after` |
+| `animation() -> Option<Duration>` | after every frame: the period of a continuous animation |
+| `on_close_requested(win)` | `Close` or `Pending` (a confirmed exit is `WindowCtl::exit`) |
+| `on_presence(presence, win)` | the presence changed (`Focused` / `Background` / `Hidden` / `Broken`): one call per change, before the next frame, `background()` and message delivery; changes between two loop passes are merged, a return to the previous value is not reported; the initial presence is not reported. Stop polling on `Hidden`, resume on show |
+| `on_volume(change, win)` | a volume (logical drive) arrived, is about to be removed or was removed (`VolumeChange { kind: Arrived / RemovePending / RemoveCancelled / Removed, drives, network }`): one call per system message, in order, without merging, before the frame, `background()` and messages (after `on_presence`), including while the window is hidden. Details and limits are in "Volumes and devices" below |
+| `on_device_lost(ctx)` | the GPU device was recreated: create your own `TextureHandle`s again |
+| `on_exit()` | the last call |
 
-Паника в любом методе отравляет хост: кадры не рисуются, фон не запускается,
-закрытие проходит без вопроса, `run` возвращает `HostError::Panicked`.
+A panic in any method poisons the host: frames are not painted, background work
+does not run, closing goes through without asking, and `run` returns
+`HostError::Panicked`.
 
-## Конфигурация (`HostConfig`)
+## Configuration (`HostConfig`)
 
-`HostConfig::new(title)` даёт умолчания ниже; у каждого поля есть одноимённый
-билдер (`.size(..)`, `.tray(..)` …), поля публичны.
+`HostConfig::new(title)` gives the defaults below; every field has a builder of
+the same name (`.size(..)`, `.tray(..)` …), and the fields are public.
 
-| Поле | По умолчанию | Смысл |
-|------|--------------|-------|
-| `title` | из `new` | заголовок окна |
-| `icon` | `None` | иконка окна и трея (`Icon`) |
-| `size` | 480×360 | начальный размер клиентской области, логические пиксели |
-| `min_size` | `None` | минимальный размер клиентской области |
-| `resizable` | `true` | можно ли менять размер |
-| `transparent` | `false` | прозрачный фон через DirectComposition (см. «Прозрачное окно») |
-| `clear_color` | `rgb(12, 16, 22)` | цвет очистки кадра |
-| `chrome` | `ChromeConfig { shadow, dark_mode, round_corners }`, все `true` | тень, тёмный режим и скругление рамки средствами DWM |
-| `tray` | `None` | трей (`TrayConfig`, см. «Трей») |
-| `pacing` | `PacingConfig { background_interval: 33.3 мс }` | темп кадров в фоне |
-| `gpu` | `GpuConfig { power: LowPower, allow_warp: true }` | выбор адаптера (см. «GPU») |
-| `fonts` (фича `fonts`) | `None` | набор шрифтов `egui_fonts::FontSet`: ставится до `create` и первого кадра (см. «Fonts» → «Набор шрифтов egui-fonts») |
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `title` | from `new` | window title |
+| `icon` | `None` | window and tray icon (`Icon`) |
+| `size` | 480×360 | initial client-area size, logical pixels |
+| `min_size` | `None` | minimum client-area size |
+| `resizable` | `true` | whether the size can be changed |
+| `transparent` | `false` | transparent background via DirectComposition (see "Transparent window") |
+| `clear_color` | `rgb(12, 16, 22)` | frame clear color |
+| `chrome` | `ChromeConfig { shadow, dark_mode, round_corners }`, all `true` | shadow, dark mode and frame rounding via DWM |
+| `tray` | `None` | tray icon (`TrayConfig`, see "Tray") |
+| `pacing` | `PacingConfig { background_interval: 33.3 ms }` | background frame rate |
+| `gpu` | `GpuConfig { power: LowPower, allow_warp: true }` | adapter selection (see "GPU") |
+| `fonts` (feature `fonts`) | `None` | the `egui_fonts::FontSet` font set: installed before `create` and the first frame (see "Fonts" → "The egui-fonts font set") |
 
-Иконка: `Icon::from_rgba(rgba, w, h)` (буфер ровно `w*h*4`) или
-`Icon::from_ico(bytes)` (кадр наибольшей площади со стороной до 256).
-Ошибка — `IconError::{BadSize, Decode(String), Empty}`.
+Icon: `Icon::from_rgba(rgba, w, h)` (a buffer of exactly `w*h*4`) or
+`Icon::from_ico(bytes)` (the frame of the largest area with a side up to 256).
+The error is `IconError::{BadSize, Decode(String), Empty}`.
 
-## Правило пробуждения
+## The wakeup rule
 
-Любое изменение данных, которое должен увидеть UI, обязано разбудить цикл.
-**Никогда не делиться состоянием через голый `Arc<Mutex<T>>` без пробуждения:**
-хост спит и не увидит изменения.
+Any data change that the UI must see has to wake the loop. **Never share state
+through a bare `Arc<Mutex<T>>` without a wakeup:** the host sleeps and will not
+see the change.
 
-| Примитив | Для чего |
-|----------|----------|
-| `ctx.request_repaint()` / `request_repaint_after(d)` из **любого потока** | хост ставит наблюдатель egui (`set_repaint_observer`, egui 0.37) до `create`: он видит **каждый** запрос, а не только приближающий срок, поэтому запрос корневого окна из потока, не являющегося потоком цикла, будит цикл как `Waker::wake()` (при `d > 0` — как `wake_after(d)`, дальше продолжение планирует `repaint_delay` egui). Запросы из потока цикла **внутри прохода egui** (`ui`, `background`) наблюдатель игнорирует: срок хост читает из результата прохода. Запрос из потока цикла вне прохода (`on_message`, `animation`, `on_exit`) идёт обычным путём (`wake` / `wake_after`). Запрос вне прохода — в том числе из обратного вызова снимка — не теряется и у скрытого окна (прежний `set_request_repaint_callback` фильтровал запросы по накопленной `repaint_delay`, и хосту приходилось гонять пустые проходы egui). Сливается с остальными пробуждениями (K6). Менять код приложения не нужно; **свой** `set_repaint_observer` ставить нельзя — он заменит хостовый |
-| `Waker` | `wake()` — кадр как можно скорее; `wake_after(d)` — не позже чем через `d` (из нескольких сроков остаётся ближайший). Дёшево клонируется, `Send + Sync` |
-| `Sender<M>` | сообщения в `HostApp::on_message`; `Err(Closed(msg))` возвращается с момента **решения** о выходе (до `on_exit`). Гонка «проверил → отправил» остаётся: параллельный `send` может вернуть `Ok`, а сообщение так и не будет доставлено; гарантированная доставка — только через подтверждение на уровне приложения |
-| `Published<T>` | значение, которое поток публикует для UI: `set` / `update` будят цикл, только если с прошлого чтения значение ещё не объявлено (иначе пробуждение уже в очереди); `peek` — чтение без пробуждения, `read(frame, ..)` — чтение внутри кадра |
-| `Interest` | наблюдатели часто меняющихся данных (логи, консоль): будит, только пока кто-то смотрит, и не чаще раза за `coalesce` |
+| Primitive | Purpose |
+|-----------|---------|
+| `ctx.request_repaint()` / `request_repaint_after(d)` from **any thread** | the host installs an egui observer (`set_repaint_observer`, egui 0.37) before `create`: it sees **every** request, not only a nearer deadline, so a root-window request from a thread that is not the loop thread wakes the loop like `Waker::wake()` (for `d > 0`, like `wake_after(d)`; the continuation is then scheduled by egui's `repaint_delay`). Requests from the loop thread **inside an egui pass** (`ui`, `background`) are ignored by the observer: the host reads the deadline from the pass result. A request from the loop thread outside a pass (`on_message`, `animation`, `on_exit`) takes the usual path (`wake` / `wake_after`). A request outside a pass — including one from a screenshot callback — is not lost for a hidden window either (the former `set_request_repaint_callback` filtered requests by the accumulated `repaint_delay`, and the host had to run empty egui passes). It is merged with the other wakeups (K6). Application code does not need to change; **do not install your own** `set_repaint_observer` — it would replace the host's |
+| `Waker` | `wake()` — a frame as soon as possible; `wake_after(d)` — no later than after `d` (of several deadlines the nearest remains). Cheap to clone, `Send + Sync` |
+| `Sender<M>` | messages to `HostApp::on_message`; `Err(Closed(msg))` is returned from the moment the exit is **decided** (before `on_exit`). The "checked → sent" race remains: a concurrent `send` may return `Ok` and the message may never be delivered; guaranteed delivery is only through an application-level acknowledgement |
+| `Published<T>` | a value that a thread publishes for the UI: `set` / `update` wake the loop only if the value has not been announced since the last read (otherwise a wakeup is already queued); `peek` reads without a wakeup, `read(frame, ..)` reads inside a frame |
+| `Interest` | observers of frequently changing data (logs, a console): wakes only while somebody is watching, and no more often than once per `coalesce` |
 
-Слияние: сколько бы раз ни вызвали `wake`, `send` или `set`, пока цикл не
-обработал предыдущее, в очередь Win32 попадает **одно** сообщение (K6).
+Merging: however many times `wake`, `send` or `set` is called before the loop has
+processed the previous one, **one** message reaches the Win32 queue (K6).
 
-Порядок, который нельзя нарушать (на нём держится «не потеряно ни одно
-пробуждение»):
+The order that must not be broken (the guarantee that "no wakeup is lost" rests
+on it):
 
-- **`Published::read` снимает флаг «ждёт чтения» ДО чтения.** Запись, пришедшая
-  между ними, снова разбудит цикл. Поэтому `read` принимает `&Frame`: так
-  читать можно только в кадре; из других потоков — `peek`.
-- **`Interest::observe` взводит интерес ДО чтения данных.** Первый `notify`
-  после `observe` будит цикл (через `coalesce`), следующие — нет, пока не
-  будет нового `observe`. Без наблюдателя `notify` ничего не делает.
-- **`Interest::disarm()`** снимает взведение (консоль закрыли): следующий
-  `notify` не будит цикл, пока нет нового `observe`. Порядок: `disarm` ничего
-  не читает, поэтому ему хватает `Release`-записи без `SeqCst`-забора;
-  `notify`, уже увидевший взведение, разбудит цикл один раз зря, а `notify`
-  после возврата `disarm` (в happens-before) молчит.
-- **Производитель: СНАЧАЛА записать данные, ПОТОМ `notify()`** (для
-  `Published` запись и пробуждение делает сам `set` / `update`).
-- Повторный вход (`set` внутри `peek` / `read` / `update`) — взаимная
-  блокировка.
+- **`Published::read` clears the "awaiting read" flag BEFORE reading.** A write
+  that arrives in between wakes the loop again. That is why `read` takes
+  `&Frame`: it can be read only inside a frame; from other threads use `peek`.
+- **`Interest::observe` arms the interest BEFORE reading the data.** The first
+  `notify` after `observe` wakes the loop (through `coalesce`), the following ones
+  do not until there is a new `observe`. Without an observer `notify` does
+  nothing.
+- **`Interest::disarm()`** clears the arming (the console was closed): the next
+  `notify` does not wake the loop until there is a new `observe`. Ordering:
+  `disarm` reads nothing, so a `Release` store without a `SeqCst` fence is
+  enough for it; a `notify` that has already seen the arming wakes the loop once
+  needlessly, while a `notify` after `disarm` returns (in happens-before) stays
+  silent.
+- **Producer: FIRST write the data, THEN `notify()`** (for `Published` the write
+  and the wakeup are done by `set` / `update` itself).
+- Reentrancy (`set` inside `peek` / `read` / `update`) is a deadlock.
 
-## Темп кадров
+## Frame pacing
 
-Кадр планирует `Pacer`; он решает только, как скоро кадр может состояться.
+A frame is scheduled by the `Pacer`; it decides only how soon a frame may happen.
 
-| Presence | Темп |
-|----------|------|
-| `Focused` | частота монитора; реальный темп задаёт vsync (`Fifo`), пол хоста — ¾ интервала обновления |
-| `Background` (видимо, без фокуса) | не чаще `max(background_interval, refresh)`; по умолчанию `background_interval` = 33.3 мс (~30 к/с) |
-| `Hidden` | кадров нет: свёрнуто, в трее, сеанс заблокирован, дисплей выключен. Запросы запоминаются, при показе рисуется один кадр. Ввод пользователя (`KeyboardInput`, `MouseInput`, `CursorMoved`) и `Focused(true)` снимают «заблокирован / дисплей выключен» (см. «Известные ограничения») |
-| `Broken` | кадров нет: рендер неисправен (только у видимого окна); кадр — по событию окна (`Resized`, `Focused`, `RedrawRequested`) сразу, а также по **данным**: пробуждение при `Broken` запускает попытку восстановления (лестница сбоев заново, кадр `Retry`) не чаще отката 1, 2, 4, 8, 16, 30, 30 … с. Данные в окне отката не теряются: попытка наступит по сроку (`WaitUntil`, не опрос). Удачный захват сбрасывает откат. Без данных цикл спит |
+| Presence | Pacing |
+|----------|--------|
+| `Focused` | monitor rate; the real rate is set by vsync (`Fifo`), the host's floor is ¾ of the refresh interval |
+| `Background` (visible, without focus) | no more often than `max(background_interval, refresh)`; by default `background_interval` = 33.3 ms (~30 fps) |
+| `Hidden` | no frames: minimized, in the tray, session locked, display off. Requests are remembered, and one frame is painted on show. User input (`KeyboardInput`, `MouseInput`, `CursorMoved`) and `Focused(true)` clear "locked / display off" (see "Known limitations") |
+| `Broken` | no frames: rendering is faulty (visible window only); a frame comes at once on a window event (`Resized`, `Focused`, `RedrawRequested`), and also on **data**: a wakeup while `Broken` starts a recovery attempt (the failure ladder anew, a `Retry` frame) no more often than the backoff 1, 2, 4, 8, 16, 30, 30 … s. Data inside the backoff window is not lost: the attempt happens at the deadline (`WaitUntil`, not polling). A successful acquire resets the backoff. Without data the loop sleeps |
 
-Приоритет: **`Hidden` выше `Broken`** (свёрнутое окно со сломанной
-поверхностью не рисует в любом случае, а `background()` обязан работать).
+Priority: **`Hidden` outranks `Broken`** (a minimized window with a broken
+surface does not paint in either case, and `background()` must keep working).
 
-Простой (egui сообщил `repaint_delay == MAX`, `animation()` вернул `None`)
-паркуется в любом состоянии. Отложенные сроки (`wake_after`,
-`request_repaint_after` egui) подчиняются полу кадра: видимое окно получает
-кадр в срок, но не чаще пола.
+Idle (egui reported `repaint_delay == MAX`, `animation()` returned `None`) parks
+in any state. Deferred deadlines (`wake_after`, egui's `request_repaint_after`)
+obey the frame floor: a visible window gets a frame on time, but no more often
+than the floor.
 
-**Темп привязан к расписанию.** Кадр, выданный по сроку, отсчитывает следующий
-пол от этого срока, а не от фактического начала кадра: задержка пробуждения и
-погрешность таймера не копятся (в фоне держится 30 к/с, а не ~26). Опоздание на
-интервал и больше (длинная пауза) привязывает отсчёт заново к текущему моменту,
-пачки догоняющих кадров нет. Кадр без срока (ввод, `RedrawRequested`) привязан
-к своему началу.
+**Pacing is tied to the schedule.** A frame issued at a deadline counts the next
+floor from that deadline, not from the actual start of the frame: wakeup delay and
+timer error do not accumulate (the background holds 30 fps, not ~26). Being late
+by an interval or more (a long pause) rebinds the count to the current moment;
+there is no burst of catch-up frames. A frame without a deadline (input,
+`RedrawRequested`) is tied to its own start.
 
-**`wake_after` переживает сворачивание:** срок, поставленный при видимом окне,
-сработает и у скрытого (как `background()`), а срок, оставшийся в будущем к
-моменту показа, станет кадром. **Фон при скрытом окне полом кадров не
-ограничен:** `background()` запускается ровно в срок, частоту выбирает
-приложение (`wake_after` в каждом `background()` будет крутить фон часто, но
-кадры при этом не рисуются).
+**`wake_after` survives minimizing:** a deadline set while the window was visible
+fires for the hidden one too (like `background()`), and a deadline still in the
+future at the time of showing becomes a frame. **Background work while the window
+is hidden is not limited by the frame floor:** `background()` runs exactly on
+time, and the application chooses the rate (a `wake_after` in every `background()`
+will spin the background often, but no frames are painted meanwhile).
 
-`predicted_dt` egui хост выставляет сам: `refresh` в фокусе,
-`max(background_interval, refresh)` в фоне. Так `stable_dt` и анимации egui
-точны; обнулять `predicted_dt` и считать свой `dt` (обход Vectcore) не нужно.
+The host sets egui's `predicted_dt` itself: `refresh` in focus,
+`max(background_interval, refresh)` in the background. This keeps egui's
+`stable_dt` and animations accurate; there is no need to zero `predicted_dt` and
+compute your own `dt` (the Vectcore workaround).
 
-## Троттлинги в коде приложения
+## Throttling in application code
 
-- Непрерывную анимацию объявляйте через `HostApp::animation()`
-  (`Some(Duration::ZERO)` — «как можно чаще, с учётом пола»), а не через
-  `ctx.request_repaint()` в каждом кадре.
-- Разовые отложенные задачи — `Waker::wake_after`.
-- Будильник egui (`request_repaint_after`) с 0.37 приходит к сроку (раньше
-  egui вычитал `predicted_dt` и будил на кадр раньше). Собственные троттлинги
-  (`if now - last < interval`) сравнивайте с небольшим допуском на дрожание
-  таймера ОС (порядка 2 мс), иначе кадр по будильнику может увидеть «ещё
-  рано» и уйти в пустую задержку на целый интервал.
+- Declare a continuous animation through `HostApp::animation()`
+  (`Some(Duration::ZERO)` means "as often as possible, subject to the floor"), not
+  through `ctx.request_repaint()` in every frame.
+- One-off deferred tasks: `Waker::wake_after`.
+- egui's alarm (`request_repaint_after`) arrives at the deadline since 0.37
+  (earlier egui subtracted `predicted_dt` and woke a frame early). Compare your
+  own throttles (`if now - last < interval`) with a small tolerance for OS timer
+  jitter (on the order of 2 ms); otherwise a frame fired by the alarm may see
+  "too early" and go into an empty delay of a whole interval.
 
-## Окно без декораций (`chrome`)
+## Borderless window (`chrome`)
 
-Модуль `egui_host::chrome` только рисует и ставит команды во `Frame`; к окну
-ОС он не прикасается.
+The `egui_host::chrome` module only paints and puts commands into a `Frame`; it
+does not touch the OS window.
 
 - `chrome::title_bar(ui, frame, &TitleBar { title, icon, style, minimize, labels })` —
-  полоса заголовка: иконка, название, кнопки «свернуть / развернуть /
-  закрыть»; перетаскивание и двойной клик по пустой части. У `TitleBar` нет
-  `Default`: все пять полей обязательны; `TitleBar::new(title, style)` задаёт
-  остальные по умолчанию (без иконки, обычное «свернуть», русские подписи).
-- `chrome::resize_zones(ui, frame, window_rect, &style)` — зоны изменения
-  размера по краям и углам.
-- `ChromeStyle::from_visuals(ui.visuals())` — стиль из визуала egui
-  (высота 28, кнопка 46, край 6, угол 14); поля публичны.
+  the title bar: icon, title, "minimize / maximize / close" buttons; dragging and
+  a double click on the empty part. `TitleBar` has no `Default`: all five fields
+  are required; `TitleBar::new(title, style)` sets the rest to defaults (no icon,
+  plain "minimize", Russian labels).
+- `chrome::resize_zones(ui, frame, window_rect, &style)` — resize zones along the
+  edges and corners.
+- `ChromeStyle::from_visuals(ui.visuals())` — a style from egui's visuals
+  (height 28, button 46, edge 6, corner 14); the fields are public.
 
 ```rust,no_run
 use egui_host::chrome::{self, ChromeLabels, ChromeStyle, MinimizeAction, TitleBar};
@@ -234,7 +247,7 @@ use egui_host::chrome::{self, ChromeLabels, ChromeStyle, MinimizeAction, TitleBa
 fn header(ui: &mut egui::Ui, frame: &mut egui_host::Frame) {
     let style = ChromeStyle::from_visuals(ui.visuals());
     chrome::title_bar(ui, frame, &TitleBar {
-        title: "Моё приложение",
+        title: "My app",
         icon: None,
         style: &style,
         minimize: MinimizeAction::HideToTray,
@@ -243,49 +256,50 @@ fn header(ui: &mut egui::Ui, frame: &mut egui_host::Frame) {
 }
 ```
 
-Порядок вызова: `title_bar` — в начале кадра, **`resize_zones` — после всего
-остального содержимого** (курсор ставится через `set_cursor_icon`, побеждает
-последняя запись). Если заголовок кладётся в `Panel::top`, контейнеру нужен
-`Frame::NONE`, иначе вокруг полосы появится двухцветный край. Кнопка
-«свернуть» делает то, что задаёт `TitleBar::minimize`: `MinimizeAction::Minimize`
-(по умолчанию — `minimize()`) или `MinimizeAction::HideToTray` (`hide_to_tray()`;
-без трея хост сворачивает окно обычным способом). Так E-NxT, у которого
-«свернуть» прячет в трей, не нуждается в перехвате кнопки.
+Call order: `title_bar` at the start of the frame, **`resize_zones` after all the
+other content** (the cursor is set through `set_cursor_icon`, the last write
+wins). If the title is put into a `Panel::top`, the container needs
+`Frame::NONE`, otherwise a two-color edge appears around the bar. The "minimize"
+button does what `TitleBar::minimize` says: `MinimizeAction::Minimize` (the
+default — `minimize()`) or `MinimizeAction::HideToTray` (`hide_to_tray()`;
+without a tray the host minimizes the window the usual way). This way E-NxT,
+whose "minimize" hides to the tray, does not need to intercept the button.
 
-### Слоты заголовка: меню, значки справа, набор кнопок (`title_bar_with`)
+### Title-bar slots: menu, right-side icons, button set (`title_bar_with`)
 
-`chrome::title_bar_with(ui, frame, &bar, TitleLayout, |slots| { .. })` — тот же
-заголовок, но приложение само решает, что в нём есть. Без слотов и с
-`TitleLayout::default()` он ведёт себя как `title_bar`.
+`chrome::title_bar_with(ui, frame, &bar, TitleLayout, |slots| { .. })` — the same
+title bar, but the application decides what it contains. Without slots and with
+`TitleLayout::default()` it behaves like `title_bar`.
 
-| Что | Как | По умолчанию |
+| What | How | Default |
 |---|---|---|
-| Меню правее названия | `slots.menu(\|ui\| { .. })` — дочерний `Ui` слева направо, шириной в остаток; обычно полоса [`egui-menu`](../egui-menu/), сама прячущая пункты в «…» / гамбургер | нет |
-| Значки и кнопки справа, перед кнопками системы | `slots.trailing(\|ui\| { .. })` — `Ui` **справа налево** встык (первый — крайний правый); готовая кнопка — `IconButton` | нет |
-| Набор кнопок системы | `TitleLayout::buttons: WindowButtons { minimize, maximize, close }` (`ALL`, `CLOSE_ONLY`, `NONE`); выключенная не рисуется и места не занимает | все три |
-| Двойной клик по пустому месту | `TitleLayout::double_click_maximize`: `None` — как кнопка «развернуть» (у диалога без неё не разворачивает) | `None` |
-| Доля места под название при меню | `TitleLayout::title_share` (0.4); `gap` (6) — зазор | — |
+| A menu to the right of the title | `slots.menu(\|ui\| { .. })` — a child `Ui` left to right, as wide as the remainder; usually an [`egui-menu`](../egui-menu/) bar that hides its items into "…" / a hamburger itself | none |
+| Icons and buttons on the right, before the system buttons | `slots.trailing(\|ui\| { .. })` — a **right-to-left** `Ui`, flush (the first one is the rightmost); a ready-made button is `IconButton` | none |
+| The set of system buttons | `TitleLayout::buttons: WindowButtons { minimize, maximize, close }` (`ALL`, `CLOSE_ONLY`, `NONE`); a disabled one is not painted and takes no room | all three |
+| Double click on an empty spot | `TitleLayout::double_click_maximize`: `None` — like the "maximize" button (for a dialog without one it does not maximize) | `None` |
+| Share of space for the title when there is a menu | `TitleLayout::title_share` (0.4); `gap` (6) — the gap | — |
 
-Порядок вызовов `menu` / `trailing` в замыкании не важен. Слот справа главнее
-меню: при нехватке места сжимается меню (оно в «…» умеет), а у названия и
-меню всегда остаётся минимум — квадрат высоты полосы.
+The order of `menu` / `trailing` calls in the closure does not matter. The right
+slot outranks the menu: when space is short the menu shrinks (it knows how to
+collapse into "…"), and the title and the menu always keep a minimum — a square
+of the bar height.
 
-Занятое слотами не переносит окно и не разворачивает его двойным кликом —
-клики достаются слотам; название слева, промежуток между меню и значками
-переносят окно как раньше. Слот должен занять своё место (`ui.allocate_*`,
-`ui.add`): виджеты, поставленные через `interact` / `put` без выделения места,
-зона переноса перекрыла бы.
+An area occupied by slots does not drag the window and does not maximize it on
+double click — the clicks go to the slots; the title on the left and the gap
+between the menu and the icons drag the window as before. A slot must take its
+space (`ui.allocate_*`, `ui.add`): widgets placed through `interact` / `put`
+without allocating space would be overlapped by the drag zone.
 
-`IconButton::new(glyph, label).font(..).enabled(..).show(ui, &style)` — кнопка
-в стиле кнопок системы: на всю высоту полосы, наведение и фокус сменой цвета
-внутри формы (без заливки), фокус — подчёркивание, `label` — доступное имя
-(AccessKit) и подсказка. Глиф — 16 pt по умолчанию и **не больше 16**
-(`IconButton::MAX_GLYPH_SIZE`; больший размер зажимается). Значки `egui-icons`:
-`.font(FontId::new(16.0, Icon::family()))` и `ICON_*.codepoint`. Простой — 0
-кадров.
+`IconButton::new(glyph, label).font(..).enabled(..).show(ui, &style)` — a button
+in the style of the system buttons: the full bar height, hover and focus by a
+color change inside the shape (no fill), focus is an underline, `label` is the
+accessible name (AccessKit) and the tooltip. The glyph is 16 pt by default and
+**no larger than 16** (`IconButton::MAX_GLYPH_SIZE`; a larger size is clamped).
+`egui-icons` icons: `.font(FontId::new(16.0, Icon::family()))` and
+`ICON_*.codepoint`. Idle is 0 frames.
 
-- `egui-host` от `egui-menu` и `egui-icons` не зависит (они — dev-зависимости
-  демо): слот принимает любой `Ui`-код.
+- `egui-host` does not depend on `egui-menu` and `egui-icons` (they are
+  dev-dependencies of the demo): a slot accepts any `Ui` code.
 
 ```rust,no_run
 use egui_host::chrome::{self, ChromeStyle, IconButton, TitleBar, TitleLayout, WindowButtons};
@@ -296,14 +310,14 @@ enum Act { Quit, Settings }
 
 fn header(ui: &mut egui::Ui, frame: &mut egui_host::Frame, menus: &[Menu<Act>]) {
     let style = ChromeStyle::from_visuals(ui.visuals());
-    // Слоты — два замыкания: у каждого своя переменная результата.
+    // Slots are two closures: each has its own result variable.
     let (mut from_menu, mut from_icon) = (None, None);
     chrome::title_bar_with(
         ui,
         frame,
-        &TitleBar::new("Моё приложение", &style),
+        &TitleBar::new("My app", &style),
         TitleLayout {
-            // Без «развернуть»: окно фиксированного вида.
+            // Without "maximize": a fixed-size window.
             buttons: WindowButtons { maximize: false, ..WindowButtons::ALL },
             ..TitleLayout::default()
         },
@@ -313,7 +327,7 @@ fn header(ui: &mut egui::Ui, frame: &mut egui_host::Frame, menus: &[Menu<Act>]) 
                 from_menu = MenuBar::new("main").style(menu_style).show(ui, menus).action;
             });
             slots.trailing(|ui| {
-                if IconButton::new("?", "Справка").show(ui, &style).clicked() {
+                if IconButton::new("?", "Help").show(ui, &style).clicked() {
                     from_icon = Some(Act::Settings);
                 }
             });
@@ -325,59 +339,61 @@ fn header(ui: &mut egui::Ui, frame: &mut egui_host::Frame, menus: &[Menu<Act>]) 
 }
 ```
 
-Клавиатура меню (Alt / F10 — по `.alt_activation(true)`, Left/Right, Esc) и
-сочетания клавиш — в `egui-menu`; на реальном окне Windows касание Alt и F10 не
-уводят в системное меню окна (проверено: `GUI_INMENUMODE` не выставляется,
-цикл хоста не блокируется).
+Menu keyboard handling (Alt / F10 via `.alt_activation(true)`, Left/Right, Esc)
+and key shortcuts live in `egui-menu`; on a real Windows window, tapping Alt and
+F10 does not drop into the window's system menu (verified: `GUI_INMENUMODE` is not
+set, the host loop is not blocked).
 
-`ChromeConfig` (`shadow`, `dark_mode`, `round_corners`) настраивает тень,
-тёмный режим и скругление рамки средствами DWM.
+`ChromeConfig` (`shadow`, `dark_mode`, `round_corners`) configures the shadow,
+dark mode and frame rounding via DWM.
 
-## Команды окна (`WindowCtl` / `Frame`)
+## Window commands (`WindowCtl` / `Frame`)
 
-`WindowCtl` приходит в `on_message`, `background`, `on_close_requested` и
-другие хуки; `Frame` в `ui` — это `WindowCtl` (через `Deref`) плюс операции
-кадра. Команды копятся и выполняются после вызова; из нескольких команд одного
-вида остаётся последняя, `exit` поглощает `close`.
+`WindowCtl` is passed to `on_message`, `background`, `on_close_requested` and the
+other hooks; the `Frame` in `ui` is a `WindowCtl` (through `Deref`) plus frame
+operations. Commands are queued and executed after the call; of several commands
+of the same kind the last one remains, and `exit` absorbs `close`.
 
-| Метод | Действие |
-|-------|----------|
-| `focused()`, `maximized()`, `presence()`, `gpu()`, `stats()` | состояние окна, `GpuInfo`, `HostStats` |
-| `show()` / `restore()` / `focus()` | показать / показать, развернуть из свёрнутого и дать фокус / вывести на передний план |
-| `minimize()` / `hide_to_tray()` | свернуть / спрятать в трей (без трея — обычное сворачивание) |
-| `set_maximized(bool)` | развернуть или вернуть обычный размер |
-| `request_attention()` | попросить ОС привлечь внимание к окну |
-| `close()` | запрос закрытия через `on_close_requested` (как Alt+F4) |
-| `exit()` | подтверждённый выход без вопроса |
-| `resize_to(size, center)`, `set_min_size(Option<Vec2>)` | размер окна, минимальный размер |
-| `set_clear_color(c)`, `set_title(t)`, `set_tray_labels(restore, quit)` | цвет очистки, заголовок, подписи меню трея |
-| `Frame::begin_drag()`, `begin_resize(ResizeDir)`, `toggle_maximize()` | только в кадре: перетаскивание, изменение размера за край/угол, переключение разворота |
+| Method | Action |
+|--------|--------|
+| `focused()`, `maximized()`, `presence()`, `gpu()`, `stats()` | window state, `GpuInfo`, `HostStats` |
+| `show()` / `restore()` / `focus()` | show / show, restore from minimized and give focus / bring to the foreground |
+| `minimize()` / `hide_to_tray()` | minimize / hide to the tray (without a tray — a plain minimize) |
+| `set_maximized(bool)` | maximize or return to the normal size |
+| `request_attention()` | ask the OS to draw attention to the window |
+| `close()` | a close request through `on_close_requested` (like Alt+F4) |
+| `exit()` | a confirmed exit without asking |
+| `resize_to(size, center)`, `set_min_size(Option<Vec2>)` | window size, minimum size |
+| `set_clear_color(c)`, `set_title(t)`, `set_tray_labels(restore, quit)` | clear color, title, tray-menu labels |
+| `Frame::begin_drag()`, `begin_resize(ResizeDir)`, `toggle_maximize()` | inside a frame only: dragging, resizing by an edge/corner, toggling maximize |
 
-`ctx.send_viewport_cmd(..)` тоже работает: хост переводит `Close`,
-`StartDrag`, `Visible(true/false)` (показ / в трей), `Minimized(true/false)`
-(свернуть / восстановить), `Maximized`, `Focus`, `Title` и
-`RequestUserAttention` в эти команды, `Screenshot` (`ctx.request_screenshot`)
-выполняется снимком кадра, `RequestPaintWhileHidden` — разовым кадром скрытого
-окна; остальные пишутся в журнал на уровне debug и игнорируются.
+`ctx.send_viewport_cmd(..)` works too: the host translates `Close`,
+`StartDrag`, `Visible(true/false)` (show / to the tray), `Minimized(true/false)`
+(minimize / restore), `Maximized`, `Focus`, `Title` and
+`RequestUserAttention` into these commands, `Screenshot`
+(`ctx.request_screenshot`) is executed as a frame snapshot, and
+`RequestPaintWhileHidden` as a one-off frame of a hidden window; the others are
+written to the log at debug level and ignored.
 
-Скрытому окну (свёрнуто, в трее, дисплей выключен) `ui` не строится — кроме
-одного кадра на каждый `RequestPaintWhileHidden` (инспекторы вроде
-`egui_inspection` / MCP, которым нужен проход UI) и на ожидающий снимок. Такой
-кадр раскладывается в размере последнего видимого окна (не показывавшегося —
-в размере поверхности), применяет вывод (команды, буфер обмена, курсор, дельты
-текстур) и не трогает поверхность: снимок рисуется в текстуру захвата без неё.
-Темп видимых кадров он не меняет. Команда, присланная извне, даёт кадр сразу;
-команда из самого скрытого кадра — следующий кадр по `repaint_delay` прохода,
-но не чаще фонового темпа (`PacingConfig::background_interval`).
+For a hidden window (minimized, in the tray, display off) `ui` is not built —
+except for one frame per `RequestPaintWhileHidden` (inspectors such as
+`egui_inspection` / MCP that need a UI pass) and for a pending screenshot. Such a
+frame is laid out at the size of the last visible window (for one that was never
+shown, at the surface size), applies the output (commands, clipboard, cursor,
+texture deltas) and does not touch the surface: the snapshot is painted into a
+capture texture without it. It does not change the pacing of visible frames. A
+command sent from outside gives a frame immediately; a command from the hidden
+frame itself gives the next frame by the pass's `repaint_delay`, but no more often
+than the background rate (`PacingConfig::background_interval`).
 
-### `Frame` вне цикла: тесты и офскрин-снимки
+### `Frame` outside the loop: tests and offscreen snapshots
 
-`Frame::detached(focused, maximized)` собирает кадр без хоста, чтобы
-`HostApp::ui`, `chrome::title_bar` и `chrome::resize_zones` можно было
-рисовать на голом `egui::Context` (`ctx.run_ui`) — в тестах раскладки и
-снимках своим рендерером. `Frame::commands()` возвращает накопленные команды
-(`egui_host::Command`, `#[non_exhaustive]`) в том виде, в каком их получил бы
-хост, и очередь не забирает.
+`Frame::detached(focused, maximized)` builds a frame without a host so that
+`HostApp::ui`, `chrome::title_bar` and `chrome::resize_zones` can be drawn on a
+bare `egui::Context` (`ctx.run_ui`) — in layout tests and in snapshots with your
+own renderer. `Frame::commands()` returns the accumulated commands
+(`egui_host::Command`, `#[non_exhaustive]`) in the form the host would have
+received them, and does not drain the queue.
 
 ```rust
 use egui_host::{Command, Frame};
@@ -388,335 +404,341 @@ frame.close();
 assert_eq!(frame.commands(), vec![Command::ToggleMaximize, Command::Close]);
 ```
 
-## Прозрачное окно
+## Transparent window
 
-`HostConfig::transparent(true)`: swapchain создаётся через **DirectComposition**
-(`DxgiFromVisual`, `PreMultiplied`), и под UI можно рисовать скруглённую
-подложку поверх прозрачного фона (K12). Системная тень DWM у прозрачного окна
-**не включается** (`chrome.shadow` игнорируется) — тень, если нужна, рисует
-приложение. Если `PreMultiplied` не поддержан, окно остаётся непрозрачным
-(одно предупреждение в журнале). Откат можно обнаружить: `GpuInfo::transparent`
-(`CreationContext::gpu`, `WindowCtl::gpu()`) — `true` только если окно
-действительно компонуется с премультиплицированной альфой. При `false`
-приложение, например, перестаёт рисовать скруглённые углы подложки поверх
-чёрного. Цвет очистки кадра — `clear_color`.
+`HostConfig::transparent(true)`: the swapchain is created through
+**DirectComposition** (`DxgiFromVisual`, `PreMultiplied`), and a rounded backdrop
+can be drawn under the UI over a transparent background (K12). The system DWM
+shadow of a transparent window is **not enabled** (`chrome.shadow` is ignored) —
+if a shadow is needed, the application paints it. If `PreMultiplied` is not
+supported, the window stays opaque (one warning in the log). The fallback can be
+detected: `GpuInfo::transparent` (`CreationContext::gpu`, `WindowCtl::gpu()`) is
+`true` only if the window is really composited with premultiplied alpha. With
+`false` the application, for example, stops drawing the rounded corners of the
+backdrop over black. The frame clear color is `clear_color`.
 
-## Трей
+## Tray
 
 ```rust,ignore
 let config = HostConfig::new("App")
-    .tray(TrayConfig::new(TrayMode::OnHide, "Моё приложение"));
+    .tray(TrayConfig::new(TrayMode::OnHide, "My app"));
 ```
 
-- `TrayMode::Always` — значок виден всегда; `OnHide` — только пока окно
-  спрятано командой `hide_to_tray()`.
-- Меню: «Показать» / «Выход» (подписи — `TrayConfig` или `set_tray_labels`).
-  События меню с чужими id отбрасываются.
-- «Выход» по умолчанию (`quit_confirms: true`) восстанавливает окно и
-  спрашивает `on_close_requested`. `TrayConfig::quit_confirms(false)` — выход
-  сразу, без показа окна и без `on_close_requested` (`on_exit` вызывается,
-  порядок выхода обычный). При `false` «Выход» срабатывает и при открытом
-  подтверждении закрытия (`Pending`): подтверждение отбрасывается, `on_exit`
-  вызывается.
-- **Хост владеет процессными обработчиками** `TrayIconEvent` и `MenuEvent`
-  (`OnceCell` в `tray-icon` / `muda`). Приложение **не должно** ставить свои
-  обработчики, опрашивать `receiver()` и создавать собственные значки и меню
-  `muda` до `Host::new`. Весь свой код трея нужно удалить (см. MIGRATION.md).
-- **Проба регистрации.** `TrayIcon::new` не сообщает, что оболочка не приняла
-  значок (например, Explorer ещё не запущен), поэтому в момент решения о
-  скрытии хост делает `NIM_MODIFY` (`set_tooltip`). `OnHide` при неудаче
-  значок отбрасывает, и окно сворачивается обычным образом (иначе оно стало
-  бы недостижимым); `Always` значок оставляет, он появится вместе с оболочкой.
-- Сворачивание **безрамочного** окна распознаётся по `is_minimized`: Windows
-  присылает `Resized(160×28)`, а не `(0, 0)`.
-- Фича `tray` включена по умолчанию.
+- `TrayMode::Always` — the icon is always visible; `OnHide` — only while the
+  window is hidden by the `hide_to_tray()` command.
+- Menu: "Show" / "Quit" (the labels come from `TrayConfig` or
+  `set_tray_labels`; the defaults are Russian). Menu events with foreign ids are
+  dropped.
+- "Quit" by default (`quit_confirms: true`) restores the window and asks
+  `on_close_requested`. `TrayConfig::quit_confirms(false)` exits at once, without
+  showing the window and without `on_close_requested` (`on_exit` is called, the
+  exit order is the usual one). With `false`, "Quit" also fires while a close
+  confirmation is open (`Pending`): the confirmation is discarded, `on_exit` is
+  called.
+- **The host owns the process-wide handlers** of `TrayIconEvent` and `MenuEvent`
+  (`OnceCell` in `tray-icon` / `muda`). The application **must not** install its
+  own handlers, poll `receiver()` or create its own `muda` icons and menus before
+  `Host::new`. All of your own tray code has to be removed (see MIGRATION.md).
+- **Registration probe.** `TrayIcon::new` does not report that the shell did not
+  accept the icon (for example, Explorer is not running yet), so at the moment of
+  deciding to hide, the host issues `NIM_MODIFY` (`set_tooltip`). On failure
+  `OnHide` discards the icon and the window is minimized the usual way (otherwise
+  it would become unreachable); `Always` keeps the icon, and it appears together
+  with the shell.
+- Minimizing a **borderless** window is detected by `is_minimized`: Windows sends
+  `Resized(160×28)`, not `(0, 0)`.
+- The `tray` feature is enabled by default.
 
 ## GPU
 
-Цепочка: DX12 на аппаратном адаптере → DX12 WARP (`GpuConfig::allow_warp`);
-иначе `HostError::Boot`, не паника. `GpuPower::LowPower` по умолчанию (не
-будит дискретную карту ноутбука и не раздувает холодный старт);
-`HighPerformance` — по запросу. Выбранный адаптер — `GpuInfo { backend,
-adapter, tier, init, prewarm_ms, transparent }` (`#[non_exhaustive]`) в `CreationContext::gpu` и `WindowCtl::gpu()`.
+The chain: DX12 on a hardware adapter → DX12 WARP (`GpuConfig::allow_warp`);
+otherwise `HostError::Boot`, not a panic. `GpuPower::LowPower` is the default (it
+does not wake a laptop's discrete card and does not bloat the cold start);
+`HighPerformance` is on request. The chosen adapter is `GpuInfo { backend,
+adapter, tier, init, prewarm_ms, transparent }` (`#[non_exhaustive]`) in
+`CreationContext::gpu` and `WindowCtl::gpu()`.
 
-**Холодный старт (12f).** GPU поднимается с `Host::new`, в рабочем потоке
-`egui-host-gpu`: instance, первое перечисление адаптеров (оно платит за загрузку
-драйвера и пробное `D3D12CreateDevice`), затем, когда `Host::run` сообщит
-`GpuConfig` и прозрачность, выбор адаптера, устройство и рендерер egui. Всё, что
-приложение делает между `new` и `run` (и создание окна), идёт параллельно.
-`run` ждёт готовый GPU одним блокирующим `join`, опроса нет. Если прогрев не
-удался или его адаптер не показывает в окно, хост строит GPU обычным путём:
-цепочка «аппаратный → WARP» не меняется.
+**Cold start (12f).** The GPU is brought up starting at `Host::new`, in the
+`egui-host-gpu` worker thread: the instance, the first adapter enumeration (it
+pays for loading the driver and a probe `D3D12CreateDevice`), then, once
+`Host::run` reports `GpuConfig` and transparency, adapter selection, the device
+and the egui renderer. Everything the application does between `new` and `run`
+(and window creation) runs in parallel. `run` waits for the ready GPU with a
+single blocking `join`; there is no polling. If the warm-up failed or its adapter
+does not present to the window, the host builds the GPU the usual way: the
+"hardware → WARP" chain does not change.
 
-- **Цифры холодного старта (RTX 3060, драйвер уже в кеше).** Загрузка
-  драйвера и перечисление адаптеров — около 210 мс; устройство, очередь и
-  рендерер egui — около 70 мс. `Host::new` перекрывает с подготовкой
-  приложения только первую часть (перечисление); `Host::with_gpu` перекрывает и
-  вторую (устройство и рендерер). На холодном драйвере (первый запуск после
-  загрузки системы) цифры больше. Выигрыш виден лишь тогда, когда у приложения
-  между созданием хоста и `run` есть своя работа сопоставимой длины.
-- `GpuInfo::init` — время ожидания GPU от вызова `Host::run` до готовой
-  поверхности, на любом пути (в том числе при откате с прогрева). Отсчёт идёт
-  до создания окна (около 10 мс), поэтому с версиями до 12f число
-  не сравнимо один в один.
-- **`Host::with_gpu(gpu, transparent)` (12j).** `new` успевает до `run` лишь
-  загрузить драйвер и перечислить адаптеры (около 210 мс): устройство и очередь
-  (около 70 мс) ждут `GpuConfig` и прозрачность из `run`. `with_gpu` получает их
-  заранее и строит всё сразу: instance (с `DxgiFromVisual` для прозрачного окна),
-  адаптер, устройство, очередь и рендерер egui для формата `WARM_FORMAT`
-  (при другом формате поверхности рендерер строится заново). Выигрыш зависит от
-  длительности собственной работы приложения между созданием хоста и `run`
-  (вся цепочка около 280 мс на RTX 3060): **до ~210 мс выигрыша нет** (`new`
-  успевает не хуже); **между ~210 и ~280 мс перекрытие частичное**; **от ~280 мс
-  полное** (замер: 300 мс подготовки дали `gpu_init` 13 мс). Медианы замеров при
-  0/100/200 мс определяются шумом, не различием путей. `prewarm_ms` переживает пересоздание устройства
-  (это длительность прогрева при запуске). `run` берёт прогрев, только если
-  `config.gpu` и `config.transparent` совпали с переданными; иначе прогрев
-  отбрасывается (ограниченное ожидание потока, запись в debug-журнал), GPU
-  строится обычным путём. `GpuInfo::init` ждёт только остаток (прогрев,
-  закончившийся раньше `run`, даёт около 0), а `GpuInfo::prewarm_ms` — честная
-  собственная длительность прогрева. `startup --shown --with-gpu
-  --pre-delay-ms=N` сравнивает пути.
-- `Host` лучше создавать **после** ранних выходов (`--help`, проверка
-  аргументов): до `run` он держит по одному пробному `ID3D12Device` на адаптер
-  (иначе драйвер выгрузился бы). Отброшенный без `run` `Host` один раз
-  дожидается рабочего потока (сотни мс на холодном драйвере), чтобы выход из
-  процесса не застал драйвер посреди инициализации.
-- **Бюджет дескрипторов.** `max_non_sampler_bindings` уменьшен до 65 536:
-  wgpu-hal заводит по нему shader-visible кучу (около 32 Б на дескриптор:
-  2 МБ вместо 32 МБ). Расходуется по одному дескриптору на каждую живую
-  текстуру egui плюс привязки `Shape::Callback`. При исчерпании wgpu пишет в
-  `log` «Unable to allocate descriptors», отвечает OutOfMemory и теряет
-  устройство (пересоздание, затем `Broken`). Хост предупреждает
-  (`tracing::warn!`) один раз на 80% бюджета и при потере устройства
-  с такой причиной пишет `tracing::error!` с подсказкой.
-- Диагностика: `EGUI_HOST_FORCE_WARP=1` пропускает аппаратный адаптер (при
-  `allow_warp`) и проверяет путь отката; хост пишет `tracing::warn!` один раз.
-  Пока переменная задана, отказ WARP — ошибка `Boot` без повтора на железе, в
-  том числе при пересоздании устройства.
+- **Cold-start numbers (RTX 3060, driver already cached).** Loading the driver
+  and enumerating adapters takes about 210 ms; the device, queue and egui
+  renderer about 70 ms. `Host::new` overlaps only the first part (enumeration)
+  with application preparation; `Host::with_gpu` overlaps the second as well (the
+  device and renderer). On a cold driver (the first launch after boot) the
+  numbers are larger. The gain is visible only when the application has its own
+  work of comparable length between creating the host and `run`.
+- `GpuInfo::init` is the GPU wait time from the `Host::run` call to a ready
+  surface, on any path (including a fallback from the warm-up). The count starts
+  before the window is created (about 10 ms), so the number is not directly
+  comparable with versions before 12f.
+- **`Host::with_gpu(gpu, transparent)` (12j).** Before `run`, `new` manages only
+  to load the driver and enumerate adapters (about 210 ms): the device and queue
+  (about 70 ms) wait for `GpuConfig` and transparency from `run`. `with_gpu`
+  receives them in advance and builds everything at once: the instance (with
+  `DxgiFromVisual` for a transparent window), adapter, device, queue and the egui
+  renderer for the `WARM_FORMAT` format (with a different surface format the
+  renderer is rebuilt). The gain depends on the duration of the application's own
+  work between creating the host and `run` (the whole chain is about 280 ms on an
+  RTX 3060): **up to ~210 ms there is no gain** (`new` manages no worse);
+  **between ~210 and ~280 ms the overlap is partial**; **from ~280 ms it is
+  complete** (measured: 300 ms of preparation gave a `gpu_init` of 13 ms). The
+  medians of measurements at 0/100/200 ms are determined by noise, not by a
+  difference between the paths. `prewarm_ms` survives device recreation (it is
+  the warm-up duration at startup). `run` takes the warm-up only if `config.gpu`
+  and `config.transparent` match the passed ones; otherwise the warm-up is
+  discarded (a bounded wait for the thread, a record in the debug log) and the GPU
+  is built the usual way. `GpuInfo::init` waits only for the remainder (a warm-up
+  that finished before `run` gives about 0), while `GpuInfo::prewarm_ms` is the
+  honest own duration of the warm-up. `startup --shown --with-gpu
+  --pre-delay-ms=N` compares the paths.
+- It is better to create the `Host` **after** early exits (`--help`, argument
+  validation): until `run` it holds one probe `ID3D12Device` per adapter
+  (otherwise the driver would be unloaded). A `Host` dropped without `run` waits
+  once for the worker thread (hundreds of ms on a cold driver) so that the process
+  exit does not catch the driver in the middle of initialization.
+- **Descriptor budget.** `max_non_sampler_bindings` is reduced to 65 536:
+  wgpu-hal creates a shader-visible heap from it (about 32 B per descriptor: 2 MB
+  instead of 32 MB). One descriptor is spent per live egui texture plus the
+  `Shape::Callback` bindings. On exhaustion wgpu writes "Unable to allocate
+  descriptors" to `log`, answers OutOfMemory and loses the device (recreation,
+  then `Broken`). The host warns (`tracing::warn!`) once at 80 % of the budget and,
+  on a device loss for that reason, writes `tracing::error!` with a hint.
+- Diagnostics: `EGUI_HOST_FORCE_WARP=1` skips the hardware adapter (with
+  `allow_warp`) and exercises the fallback path; the host writes
+  `tracing::warn!` once. While the variable is set, a WARP failure is a `Boot`
+  error without a retry on hardware, including during device recreation.
 
-Захват кадра идёт до прохода UI; порядок конца кадра — `submit → free →
-present`. Потеря устройства всегда пересоздаёт устройство; атлас шрифтов egui
-хост восстанавливает сам и вызывает `HostApp::on_device_lost(ctx)` —
-приложение заново создаёт свои `TextureHandle` и ресурсы paint-callback'ов.
-Повторные пересоздания без успеха (> 2 подряд) переводят окно в `Broken`;
-счётчик сбрасывается внешним событием окна, **выводящим из `Broken`**
-(`Focused(true)`, `Resized`, чужой `RedrawRequested`): в здоровом окне поток
-`Resized` лестницу восстановления не обнуляет. Если пересоздание устройства не
-удалось, устройство остаётся «мёртвым»: каждая следующая неудача захвата сразу
-ведёт к новому `RecreateDevice` (в пределах того же бюджета), а не к
-повторам на негодном устройстве.
+Frame acquisition happens before the UI pass; the end-of-frame order is `submit →
+free → present`. A device loss always recreates the device; the host restores
+egui's font atlas itself and calls `HostApp::on_device_lost(ctx)` — the
+application creates its `TextureHandle`s and paint-callback resources again.
+Repeated recreations without success (> 2 in a row) move the window to `Broken`;
+the counter is reset by an external window event that **leads out of `Broken`**
+(`Focused(true)`, `Resized`, a foreign `RedrawRequested`): in a healthy window a
+stream of `Resized` does not reset the recovery ladder. If recreating the device
+failed, the device stays "dead": every next acquire failure leads straight to a
+new `RecreateDevice` (within the same budget) rather than to retries on an unfit
+device.
 
-## Когда снимается ввод
+## When input is sampled
 
-Ввод снимается и `run_ui` выполняется ДО ожидания vsync (захват поверхности
-идёт только для кадров, которые будут показаны). Это обычный цикл «ввод →
-отрисовка → показ» (eframe, цикл dear-imgui на DX11) и цена того, что
-неизменные кадры вообще не доходят до GPU: захват без показа на DX12 съедает
-слот waitable-объекта. Ввод показанного кадра может быть старше не больше чем
-на время ожидания vsync (до одного интервала монитора). После неизменного
-прохода пол следующего — полный интервал монитора (после показанного — ¾), так
-что поток неизменных кадров не обгоняет монитор. Худший случай по вводу после
-неизменного прохода: ввод ждёт не больше чем refresh/4 дольше обычного (пол
-был ¾, стал 1); от начала последнего прохода до следующего — не больше одного
-интервала монитора.
+Input is sampled and `run_ui` is executed BEFORE waiting for vsync (surface
+acquisition happens only for frames that will be shown). This is the ordinary
+"input → render → present" loop (eframe, the dear-imgui loop on DX11) and the
+price of unchanged frames not reaching the GPU at all: acquiring without
+presenting on DX12 eats a waitable-object slot. The input of a presented frame
+may be older by no more than the vsync wait (up to one monitor interval). After
+an unchanged pass the floor of the next one is a full monitor interval (after a
+presented one, ¾), so a stream of unchanged frames does not outrun the monitor.
+The worst case for input after an unchanged pass: input waits at most refresh/4
+longer than usual (the floor was ¾, became 1); from the start of the last pass to
+the next one is at most one monitor interval.
 
-## Диагностика: `HostStats`
+## Diagnostics: `HostStats`
 
 `WindowCtl::stats()` / `Harness::stats()`:
 
-| Поле | Смысл |
-|------|-------|
-| `frames` | проходов UI (кадров построено). Инвариант: `frames == presents + unchanged + skipped` (каждый проход попадает ровно в одну корзину; `skipped` — кадр не показан из-за ошибки поверхности или отсутствия рендера; кадр `Harness` считается показанным) |
-| `presents` | кадров показано на экране (GPU-работа выполнена, `present` вызван) |
-| `unchanged` | проходов, пропущенных как неотличимых от уже показанного кадра: ни тесселяции, ни буферов, ни `submit`, ни `present`. Платформенный вывод, команды, расписание, причины и статистика обработаны как у обычного кадра. Кадр с `Shape::Callback`, непустой `TexturesDelta`, другим `pixels_per_point`/размером/цветом очистки/параметрами тесселяции egui (сглаживание и т. п.), первый кадр и кадр после показа/ресайза/пересоздания поверхности или устройства/`Occluded`/сбоя не пропускаются никогда («сомнение — рисовать») |
-| `drawn` | последний проход дошёл до GPU; `false` у неизменного кадра: его `acquire`/`tessellate`/`gpu` равны нулю и в среднее по ним не входят |
-| `frames_by_cause: FrameCauses` | кадры по причине, **определённой в момент срабатывания срока** (`input`, `wake`, `egui_repaint`, `animation`, `os_redraw`, `resize`, `focus`, `show`, `retry`, `other`); сумма равна `frames`. Если кадр запрошен несколькими причинами (включая принудительную `os_redraw`), побеждает сильнейшая: `show > resize > focus > input > os_redraw > wake > retry > animation > egui_repaint > other` |
-| `events` | событий окна winit, кроме `RedrawRequested`. Растёт, когда окно кто-то трогает (в т. ч. курсор над окном) — кадры по таким событиям законны |
-| `wakes` | пачек пробуждений обработано |
-| `posted` | сообщений Win32 отправлено (из-за слияния их на порядки меньше числа `wake()`) |
-| `timer_wakes` | **холостые** пробуждения по сроку: срок сработал, а кадра и фоновой работы не было. В простое должно быть 0 |
-| `skipped` | проходов, не доведённых до показа: ошибка поверхности (захват или `present`) либо отсутствие рендера; входит в инвариант `frames` |
-| `background_runs` | запусков `background()` |
-| `acquire` / `ui` / `tessellate` / `gpu` | фазы последнего кадра |
-| `first_frame: PhaseTimes` | фазы самого первого кадра (сборка атласа шрифтов делает его в разы дороже). Среднее и максимум по фазам считайте **без него**: `demo` пропускает первый кадр и первый кадр после пересоздания устройства (`phases_outlier == true` для последнего кадра) и печатает первый отдельно (`first_ui_us`, `first_tess_us`, `first_gpu_us`) |
-| `presence`, `refresh` | текущее присутствие, период обновления монитора |
+| Field | Meaning |
+|-------|---------|
+| `frames` | UI passes (frames built). Invariant: `frames == presents + unchanged + skipped` (every pass falls into exactly one bucket; `skipped` — a frame not presented because of a surface error or the absence of a renderer; a `Harness` frame counts as presented) |
+| `presents` | frames presented on screen (GPU work done, `present` called) |
+| `unchanged` | passes skipped as indistinguishable from the already presented frame: no tessellation, no buffers, no `submit`, no `present`. Platform output, commands, schedule, causes and statistics are handled as for a normal frame. A frame with a `Shape::Callback`, a non-empty `TexturesDelta`, a different `pixels_per_point`/size/clear color/egui tessellation options (anti-aliasing, etc.), the first frame, and a frame after a show/resize/recreation of the surface or device/`Occluded`/a failure are never skipped ("when in doubt, draw") |
+| `drawn` | the last pass reached the GPU; `false` for an unchanged frame: its `acquire`/`tessellate`/`gpu` are zero and are not included in the averages |
+| `frames_by_cause: FrameCauses` | frames by the cause **determined at the moment the deadline fired** (`input`, `wake`, `egui_repaint`, `animation`, `os_redraw`, `resize`, `focus`, `show`, `retry`, `other`); the sum equals `frames`. If a frame was requested for several causes (including a forced `os_redraw`), the strongest wins: `show > resize > focus > input > os_redraw > wake > retry > animation > egui_repaint > other` |
+| `events` | winit window events other than `RedrawRequested`. Grows when somebody touches the window (including a cursor over the window) — frames on such events are legitimate |
+| `wakes` | wakeup batches processed |
+| `posted` | Win32 messages posted (because of merging, orders of magnitude fewer than the number of `wake()` calls) |
+| `timer_wakes` | **idle** deadline wakeups: the deadline fired, but there was no frame and no background work. Must be 0 at idle |
+| `skipped` | passes not brought to presentation: a surface error (acquire or `present`) or the absence of a renderer; included in the `frames` invariant |
+| `background_runs` | `background()` runs |
+| `acquire` / `ui` / `tessellate` / `gpu` | phases of the last frame |
+| `first_frame: PhaseTimes` | phases of the very first frame (building the font atlas makes it several times more expensive). Compute the average and maximum per phase **without it**: `demo` skips the first frame and the first frame after device recreation (`phases_outlier == true` for the last frame) and prints the first one separately (`first_ui_us`, `first_tess_us`, `first_gpu_us`) |
+| `presence`, `refresh` | the current presence, the monitor refresh period |
 
-## Тома и устройства (`on_volume`)
+## Volumes and devices (`on_volume`)
 
-Хост ловит `WM_DEVICECHANGE` в подклассе окна (`platform/win32.rs`) и отдаёт
-приложению изменения **томов**; приёмник подкласса только записывает событие и
-будит цикл, хук идёт на следующем проходе — события, как и всё остальное,
-без опроса и без таймеров.
+The host catches `WM_DEVICECHANGE` in a window subclass (`platform/win32.rs`) and
+hands the application changes of **volumes**; the subclass receiver only records
+the event and wakes the loop, and the hook runs on the next pass — events, like
+everything else, are without polling and without timers.
 
-Что доставляется (по документации Microsoft):
+What is delivered (per Microsoft documentation):
 
-| Событие системы | `VolumeKind` | Приходит без регистрации |
-|-----------------|--------------|--------------------------|
-| `DBT_DEVICEARRIVAL` (`DBT_DEVTYP_VOLUME`) | `Arrived` | да: окна верхнего уровня получают рассылку томов сами |
-| `DBT_DEVICEREMOVECOMPLETE` | `Removed` | да |
-| `DBT_DEVICEQUERYREMOVE`, `DBT_DEVICEREMOVEPENDING` | `RemovePending` | **не обещано** для тома (см. ниже) |
-| `DBT_DEVICEQUERYREMOVEFAILED` | `RemoveCancelled` | **не обещано** для тома |
+| System event | `VolumeKind` | Arrives without registration |
+|--------------|--------------|------------------------------|
+| `DBT_DEVICEARRIVAL` (`DBT_DEVTYP_VOLUME`) | `Arrived` | yes: top-level windows receive the volume broadcast on their own |
+| `DBT_DEVICEREMOVECOMPLETE` | `Removed` | yes |
+| `DBT_DEVICEQUERYREMOVE`, `DBT_DEVICEREMOVEPENDING` | `RemovePending` | **not promised** for a volume (see below) |
+| `DBT_DEVICEQUERYREMOVEFAILED` | `RemoveCancelled` | **not promised** for a volume |
 
-- `RemovePending` объединяет `DBT_DEVICEQUERYREMOVE` (запрос, отменяемый:
-  дальше возможен `RemoveCancelled`) и `DBT_DEVICEREMOVEPENDING` (окончательный):
-  по значению их не различить. После `RemovePending` может прийти
-  `RemoveCancelled` или `Removed`; `Removed` бывает и без него (система вправе
-  снять устройство без запроса). `VolumeChange` и `VolumeKind` —
-  `#[non_exhaustive]`: в `match` нужна ветка `_`, в тестах — `VolumeChange::new`.
-- `drives` — буквы из `dbcv_unitmask` (одно сообщение может нести несколько);
-  сообщение с пустой маской хост пропускает (документация не обещает, что
-  том без буквы вообще рассылается).
-- `network == true` — `DBTF_NET`: сетевой диск. Microsoft: сообщения о
-  сетевых дисках шлются, когда подключение пропадает или появляется из-за
-  **аппаратного** события, а не при каждой команде `net use`.
-- Носители (CD/DVD) — `DBTF_MEDIA` — для окон в удалённом сеансе не приходят
-  (только активный сеанс консоли). Отдельного поля нет: смена носителя тоже
-  `Arrived`/`Removed` с теми же буквами.
-- Одно событие может прийти несколько раз («несколько подсистем могут
-  независимо слать сообщения для томов»): хук должен быть идемпотентным.
-- **Синхронного ответа у хука нет.** Запрос съёма (`DBT_DEVICEQUERYREMOVE`)
-  обрабатывается в оконной процедуре: хост отвечает «согласен» сразу (если
-  цепочка подклассов сама не отказала) и не ждёт хук, который идёт на следующем
-  проходе цикла. Закрывать дескрипторы «по запросу» из `on_volume` поэтому
-  нельзя: к моменту хука запрос уже решён. Документированный путь для
-  дескрипторов — `RegisterDeviceNotification(DBT_DEVTYP_HANDLE)` на
-  собственный дескриптор приложения (событие `DBT_DEVICEQUERYREMOVE` приходит
-  именно по такой регистрации, а «Windows может снять устройство и без него»);
-  хост этого **не делает** (вне объёма). Следствие для приложений: не держите
-  каталоги съёмных/сетевых томов открытыми дольше нужного (наблюдатель
-  `ReadDirectoryChangesW` держит дескриптор) либо закрывайте его по `Removed`
-  и открывайте заново по `Arrived`.
-- Системное сообщение нужно обработать быстро (требование Microsoft); хост
-  ничего не блокирует: решение откладывается циклу.
-- Тесты приложения: `testing::Harness::volume_change(change)`; изменения
-  доставляются на ближайшем `advance`, каждое отдельно, в порядке вызовов.
+- `RemovePending` combines `DBT_DEVICEQUERYREMOVE` (a cancellable query: a
+  `RemoveCancelled` may follow) and `DBT_DEVICEREMOVEPENDING` (final): they cannot
+  be told apart by value. After `RemovePending` a `RemoveCancelled` or a `Removed`
+  may arrive; `Removed` also occurs without it (the system may remove a device
+  without a query). `VolumeChange` and `VolumeKind` are `#[non_exhaustive]`: a
+  `match` needs a `_` arm, tests need `VolumeChange::new`.
+- `drives` are the letters from `dbcv_unitmask` (one message may carry several);
+  the host skips a message with an empty mask (the documentation does not promise
+  that a volume without a letter is broadcast at all).
+- `network == true` is `DBTF_NET`: a network drive. Microsoft: messages about
+  network drives are sent when a connection disappears or appears because of a
+  **hardware** event, not on every `net use` command.
+- Media (CD/DVD) — `DBTF_MEDIA` — are not delivered to windows in a remote session
+  (only the active console session). There is no separate field: a media change is
+  also `Arrived`/`Removed` with the same letters.
+- One event may arrive several times ("several subsystems may independently send
+  messages for volumes"): the hook must be idempotent.
+- **The hook has no synchronous reply.** A removal query
+  (`DBT_DEVICEQUERYREMOVE`) is handled in the window procedure: the host replies
+  "agreed" immediately (unless the subclass chain refused it itself) and does not
+  wait for the hook, which runs on the next loop pass. So handles must not be
+  closed "on request" from `on_volume`: by the time of the hook the query is
+  already decided. The documented path for handles is
+  `RegisterDeviceNotification(DBT_DEVTYP_HANDLE)` on the application's own handle
+  (the `DBT_DEVICEQUERYREMOVE` event arrives precisely through such a registration,
+  and "Windows may remove a device without it"); the host does **not** do this
+  (out of scope). A consequence for applications: do not keep directories of
+  removable/network volumes open longer than necessary (a `ReadDirectoryChangesW`
+  watcher holds a handle), or close it on `Removed` and open it again on
+  `Arrived`.
+- The system message must be handled quickly (a Microsoft requirement); the host
+  blocks nothing: the decision is deferred to the loop.
+- Application tests: `testing::Harness::volume_change(change)`; changes are
+  delivered on the nearest `advance`, each separately, in call order.
 
-## Известные ограничения
+## Known limitations
 
-- **Состояние дисплея и RDP.** Скрытие «дисплей выключен» берётся из
+- **Display state and RDP.** The "display off" hiding is taken from
   `GUID_SESSION_DISPLAY_STATUS` (`RegisterPowerSettingNotification`, Windows 8+):
-  по документации Microsoft это дисплей **сеанса приложения**, и «все
-  приложения интерактивного сеанса должны использовать именно его» (консольный
-  `GUID_CONSOLE_DISPLAY_STATE` описывает монитор консоли; до 12h хост слушал
-  его и гасил ради RDP фильтром по сеансу консоли). Значения: 0 — выключен
-  (скрытие), 1 — включён, 2 — затемнён (окно видно, кадры продолжаются).
-  Фильтра по консоли/RDP больше нет (`ProcessIdToSessionId`,
-  `WTSGetActiveConsoleSessionId`, `SM_REMOTESESSION` убраны). **Ручная проверка
-  поведения в RDP не выполнялась**: опора — документация, а не эксперимент.
-  Блокировка/разблокировка — `WTS_SESSION_LOCK/UNLOCK`;
-  `WTS_CONSOLE_CONNECT`/`WTS_REMOTE_CONNECT` сбрасывают устаревшее «дисплей
-  выключен». Самокоррекция: когда цикл засыпает после пробуждения (`Waker`,
-  `Sender`, `Published`, `Interest`, запрос из потока) при сеансе, считающемся
-  **заблокированным**, хост сверяет блокировку с системой
-  (`WTSQuerySessionInformationW(WTSSessionInfoEx)`) и снимает скрытие, если оно
-  ложное (кадр показа). **Не чаще раза в секунду**: при быстром источнике на
-  заблокированном сеансе запросов не тысячи. Пропущенная сверка оставляет один
-  фоновый срок (`request_background`), так что единичное событие не оставит
-  ложное скрытие; срок разбудит цикл один раз и запустит `background()`. Без
-  периодических таймеров. Скрытие одним выключенным дисплеем не сверяется:
-  состояние дисплея нельзя запросить, и перерегистрация ради текущего значения вне
-  подключения сеанса не
-  делается (документация не обещает уведомления при регистрации); от
-  пропущенного `DisplayOn` остаётся защита вводом (`KeyboardInput`,
-  `MouseInput`, `CursorMoved`, `Focused(true)`). Каждое пробуждение при реально
-  заблокированном сеансе стоит одного запроса к менеджеру сеансов.
-  **Остаточный случай:** ложное скрытие по дисплею (`DisplayOff` после
-  подключения сеанса либо потерянный `DisplayOn`) снимается только вводом.
-  Смягчение «в меру возможного»: на `WTS_CONSOLE_CONNECT`/`WTS_REMOTE_CONNECT`
-  хост заново регистрирует `GUID_SESSION_DISPLAY_STATUS` (событийно, без
-  таймеров); Windows обычно присылает текущее значение сразу после регистрации,
-  но это **наблюдаемое поведение, а не гарантия документации**.
-  `WTS_REMOTE_DISCONNECT` не обрабатывается: восстановление идёт через
-  `Broken` и `WM_PAINT` ОС при переподключении.
-- Кадр по `Resized` рисуется сразу, поэтому на каждый размер приходится
-  дополнительный кадр; `Occluded` засчитывается как сбой поверхности (DX12 его
-  не сообщает).
+  per Microsoft documentation this is the display of the **application's
+  session**, and "all applications of an interactive session should use exactly
+  it" (the console `GUID_CONSOLE_DISPLAY_STATE` describes the console's monitor;
+  before 12h the host listened to it and, for RDP's sake, suppressed it with a
+  console-session filter). Values: 0 — off (hiding), 1 — on, 2 — dimmed (the
+  window is visible, frames continue). The console/RDP filter is gone
+  (`ProcessIdToSessionId`, `WTSGetActiveConsoleSessionId`, `SM_REMOTESESSION` were
+  removed). **Manual verification of the behavior in RDP was not performed**: it
+  rests on the documentation, not on an experiment. Lock/unlock is
+  `WTS_SESSION_LOCK/UNLOCK`; `WTS_CONSOLE_CONNECT`/`WTS_REMOTE_CONNECT` reset a
+  stale "display off". Self-correction: when the loop falls asleep after a wakeup
+  (`Waker`, `Sender`, `Published`, `Interest`, a request from a thread) while the
+  session is considered **locked**, the host checks the lock against the system
+  (`WTSQuerySessionInformationW(WTSSessionInfoEx)`) and clears the hiding if it is
+  false (a show frame). **No more than once a second**: with a fast source on a
+  locked session there are not thousands of queries. A skipped check leaves one
+  background deadline (`request_background`), so a single event will not leave a
+  false hiding; the deadline wakes the loop once and runs `background()`. No
+  periodic timers. A hiding caused by the display being off alone is not
+  re-checked: the display state cannot be queried, and re-registering just to get
+  the current value outside a session connection is not done (the documentation
+  does not promise a notification on registration); what remains against a missed
+  `DisplayOn` is the input guard (`KeyboardInput`, `MouseInput`, `CursorMoved`,
+  `Focused(true)`). Every wakeup with a really locked session costs one query to
+  the session manager. **Residual case:** a false display hiding (`DisplayOff`
+  after a session connect, or a lost `DisplayOn`) is cleared only by input. The
+  "as far as possible" mitigation: on `WTS_CONSOLE_CONNECT`/`WTS_REMOTE_CONNECT`
+  the host registers `GUID_SESSION_DISPLAY_STATUS` again (event-driven, no
+  timers); Windows usually sends the current value right after registration, but
+  this is **observed behavior, not a documentation guarantee**.
+  `WTS_REMOTE_DISCONNECT` is not handled: recovery goes through `Broken` and the
+  OS `WM_PAINT` on reconnect.
+- A `Resized` frame is painted immediately, so each size costs an additional
+  frame; `Occluded` is counted as a surface failure (DX12 does not report it).
 
-## `demo` как инструмент профилирования
+## `demo` as a profiling tool
 
 ```text
-cargo run -p egui-host --release --all-features --example demo -- [опции]
-  --scenario <idle|anim|anim-every|data|table|interactive>   (по умолчанию interactive)
-  --seconds <N>          выйти само через N секунд
-  --transparent          прозрачное окно со скруглённой подложкой
-  --tray                 трей (TrayMode::OnHide)
-  --minimize-after <S>   свернуть окно на S-й секунде
-  --tray-after <S>       спрятать в трей на S-й секунде
-  --restore-after <S>    восстановить окно на S-й секунде
-  --no-panel             без панели статистики
-  --prof <FILE>          записать профиль prof-core в FILE (только с `--features prof`)
+cargo run -p egui-host --release --all-features --example demo -- [options]
+  --scenario <idle|anim|anim-every|data|table|interactive>   (default: interactive)
+  --seconds <N>          exit by itself after N seconds
+  --transparent          a transparent window with a rounded backdrop
+  --tray                 tray icon (TrayMode::OnHide)
+  --minimize-after <S>   minimize the window at second S
+  --tray-after <S>       hide to the tray at second S
+  --restore-after <S>    restore the window at second S
+  --no-panel             without the statistics panel
+  --prof <FILE>          write a prof-core profile to FILE (only with `--features prof`)
 ```
 
-`--prof` без `--features prof` отвергается с ошибкой. С ним демо ставит
-профайлер prof-core (фоновый коллектор, запись в файл `.prof`, футер пишется
-перед выходом) и аллокатор `prof-alloc`, так что в записи есть счётчики
-аллокаций по кадрам. Зоны кадра: `input`, `acquire`, `ui`, `platform_output`,
-`tessellate`, `gpu` (внутри — `textures`, `buffers`, `encode`, `submit`,
-`present`), в цикле — `wake` и `background`. Разбор: `prof stats FILE`
-(`prof-cli` из useful-lib); имена `textures` и `platform_output` встречаются
-дважды (разные места вызова), складывайте по имени. Зона `acquire` в записи
-относится к ПРЕДЫДУЩЕМУ кадру: метка кадра ставится после захвата текстуры
-(неудачный захват кадра не создаёт), а в prof-core нет зон с явными
-временными метками, чтобы приписать её своему кадру.
+`--prof` without `--features prof` is rejected with an error. With it the demo
+installs the prof-core profiler (a background collector, writing to a `.prof`
+file, the footer is written before exit) and the `prof-alloc` allocator, so the
+recording has per-frame allocation counters. Frame zones: `input`, `acquire`,
+`ui`, `platform_output`, `tessellate`, `gpu` (inside it — `textures`, `buffers`,
+`encode`, `submit`, `present`); in the loop — `wake` and `background`. Analysis:
+`prof stats FILE` (`prof-cli` from useful-lib); the names `textures` and
+`platform_output` occur twice (different call sites), so sum them by name. The
+`acquire` zone in the recording belongs to the PREVIOUS frame: the frame mark is
+placed after the texture is acquired (a failed acquire creates no frame), and
+prof-core has no zones with explicit timestamps to attribute it to its own frame.
 
 ```text
 cargo run -p egui-host --example demo --release --features prof -- --scenario anim --seconds 5 --prof a.prof
 prof stats a.prof
 ```
 
-Сценарии: `idle` (ничего не меняется), `anim` (непрерывная анимация),
-`anim-every` (`animation()` с периодом 100 мс), `data` (поток публикует
-счётчик через `Published` раз в миллисекунду), `table` (поток пополняет
-кольцо строк через `Published`, ~200 строк/с), `interactive` (панель с
-переключателями). На stdout, в машинном виде:
+Scenarios: `idle` (nothing changes), `anim` (continuous animation), `anim-every`
+(`animation()` with a 100 ms period), `data` (a thread publishes a counter through
+`Published` once a millisecond), `table` (a thread feeds a ring of rows through
+`Published`, ~200 rows/s), `interactive` (a panel with toggles). On stdout, in
+machine-readable form:
 
-- `DEMO pid=.. scenario=.. backend=.. tier=.. adapter=.. init_ms=..` — при старте;
-- `ACTION t_ms=.. act=.. presence=..` — каждое сценарное действие;
+- `DEMO pid=.. scenario=.. backend=.. tier=.. adapter=.. init_ms=..` — at startup;
+- `ACTION t_ms=.. act=.. presence=..` — every scenario action;
 - `STATS status=ok scenario=.. frames=.. presents=.. unchanged=.. cause_*=.. timer_wakes=.. hidden_ms=..
-  frames_while_hidden=.. run_s=.. ...` — при выходе: поля `HostStats`, причины
-  кадров, фазы (последнее / среднее / максимальное значение без первого
-  кадра, `first_*_us` отдельно), частоты публикаций.
+  frames_while_hidden=.. run_s=.. ...` — at exit: the `HostStats` fields, frame
+  causes, phases (last / average / maximum value excluding the first frame,
+  `first_*_us` separately), publication rates.
 
-`examples/startup.rs` печатает `STARTUP phase=create|first_frame|shown ms=..`
-и выходит из первого кадра (`--shown` измеряет и показ окна, `--with-gpu` строит хост через
-`Host::with_gpu`, `--pre-delay-ms=N` имитирует подготовку приложения до `run`,
-`--transparent` включает прозрачное окно).
+`examples/startup.rs` prints `STARTUP phase=create|first_frame|shown ms=..` and
+exits from the first frame (`--shown` also measures showing the window,
+`--with-gpu` builds the host through `Host::with_gpu`, `--pre-delay-ms=N`
+simulates application preparation before `run`, `--transparent` enables a
+transparent window).
 
-### Замер CPU
+### CPU measurement
 
-CPU снаружи по PID (он печатается в строке `DEMO`), без `unsafe` в примере:
+CPU from outside by PID (it is printed in the `DEMO` line), without `unsafe` in
+the example:
 
 ```powershell
 $p = Get-Process <exe>; $a = $p.CPU; Start-Sleep 10; $p.Refresh(); "{0:N2}% CPU" -f (($p.CPU - $a) / 10 / [Environment]::ProcessorCount * 100)
 ```
 
-Замеряйте три состояния: в фокусе, в фоне (без фокуса), свёрнуто / в трее.
-Ожидание: ≈ 0 % в простое и при скрытом окне.
+Measure three states: focused, in the background (without focus), minimized / in
+the tray. Expectation: ≈ 0 % at idle and with a hidden window.
 
-## Тесты
+## Tests
 
-- `cargo test -p egui-host --all-features` — модульные тесты (`pacing`, `ctl`,
-  `wake`, `render`, `tray`, `config`) и Harness-тесты на виртуальных часах.
-  Тесты с настоящим окном (`tests/window.rs`, `exit_first.rs`,
-  `create_panic.rs`, `early_wake.rs`, `early_wake_thread.rs`,
-  `exit_hidden.rs`, `exit_hidden_tray.rs`, `unchanged.rs`) помечены
-  `#[ignore]` и этой командой **не запускаются**.
-- Фича `accesskit` (по умолчанию выключена) подключает UI Automation через AccessKit: включайте в приложении, которому нужна доступность (K14).
-- Фича `testing` открывает `egui_host::testing::Harness`: настоящий `HostApp`
-  через `Pacer`, `wake` и `egui::Context` на виртуальных часах, без окна и GPU
-  (создание: `new`, `early(..).create(..)` — потоки получают `Waker` /
-  `Sender` до приложения; ввод и окно: `advance`, `input`, `set_focused`,
-  `minimize`, `minimize_like_windows`, `restore_same_size`, `volume_change`,
-  `close`, `set_gpu_info`; проверки: `stats`, `frames`, `floor`, `app`,
-  `poisoned`, `waker`, `sender`).
-- Тесты с настоящим окном помечены `#[ignore]` и запускаются вручную по одному
-  файлу, например:
+- `cargo test -p egui-host --all-features` — unit tests (`pacing`, `ctl`, `wake`,
+  `render`, `tray`, `config`) and Harness tests on a virtual clock. Tests with a
+  real window (`tests/window.rs`, `exit_first.rs`, `create_panic.rs`,
+  `early_wake.rs`, `early_wake_thread.rs`, `exit_hidden.rs`,
+  `exit_hidden_tray.rs`, `unchanged.rs`) are marked `#[ignore]` and are **not run**
+  by this command.
+- The `accesskit` feature (off by default) enables UI Automation through AccessKit: enable it in an application that needs accessibility (K14).
+- The `testing` feature exposes `egui_host::testing::Harness`: a real `HostApp`
+  through the `Pacer`, `wake` and `egui::Context` on a virtual clock, without a
+  window or GPU (creation: `new`, `early(..).create(..)` — threads get the
+  `Waker` / `Sender` before the application; input and window: `advance`,
+  `input`, `set_focused`, `minimize`, `minimize_like_windows`,
+  `restore_same_size`, `volume_change`, `close`, `set_gpu_info`; checks: `stats`,
+  `frames`, `floor`, `app`, `poisoned`, `waker`, `sender`).
+- Tests with a real window are marked `#[ignore]` and run manually one file at a
+  time, for example:
   `cargo test -p egui-host --all-features --test window -- --ignored --test-threads=1`
-  (так же `--test exit_first`, `create_panic`, `early_wake` и остальные из
-  списка выше).
-- Ручные проверки (Win+L, выключение дисплея, RDP, `--transparent` на WARP)
-  требуют живого окна.
+  (likewise `--test exit_first`, `create_panic`, `early_wake` and the others from
+  the list above).
+- Manual checks (Win+L, turning the display off, RDP, `--transparent` on WARP)
+  require a live window.
 
 ## Window metadata in background logic
 
@@ -759,16 +781,18 @@ The idle/wake checks for these contracts use virtual time and logical
 counters; they do not claim CPU/RSS measurements or native DPI/IME
 certification.
 
-## Не цели
+## Non-goals
 
-- Не кроссплатформенный хост: только Windows.
-- Нет glow-бэкенда и eframe-совместимого API.
-- Одно главное окно: нескольких окон и viewport'ов нет.
-- Нет собственного таймера «сердцебиения» и опроса: кто хочет периодичность,
-  просит её через `animation()` / `wake_after`.
-- Не обходит ограничение Windows: окно в фокусе, но полностью закрытое другим,
-  ОС не сообщает — при анимации оно рисует впустую (без анимации — 0 кадров).
-- Не рисует тень прозрачного окна и не владеет содержимым подложки.
+- Not a cross-platform host: Windows only.
+- No glow backend and no eframe-compatible API.
+- One main window: no multiple windows or viewports.
+- No own "heartbeat" timer and no polling: whoever wants periodicity asks for it
+  through `animation()` / `wake_after`.
+- It does not work around a Windows limitation: the OS does not report a window
+  that is focused but completely covered by another — with an animation it paints
+  in vain (without an animation — 0 frames).
+- It does not draw the shadow of a transparent window and does not own the
+  contents of the backdrop.
 
 ## WARP rendering cost
 
@@ -801,10 +825,10 @@ longer part of egui's own default features, so a consumer with
 `default-features = false` that does not install its own fonts must list
 `default_fonts` or text renders as tofu.
 
-### Набор шрифтов egui-fonts (фича `fonts`)
+### The egui-fonts font set (feature `fonts`)
 
-Фича `fonts` подключает `egui-fonts` (менеджер встроенных шрифтов) и поле
-`HostConfig::fonts`:
+The `fonts` feature pulls in `egui-fonts` (the embedded-font manager) and the
+`HostConfig::fonts` field:
 
 ```rust,ignore
 use egui_fonts::{FontSet, MonoFont, UiFont};
@@ -812,23 +836,24 @@ let config = egui_host::HostConfig::new("app")
     .fonts(FontSet::new().ui(UiFont::Inter).mono(MonoFont::JetBrains));
 ```
 
-`Host::run` вызывает `egui_fonts::install` один раз на контекст, до `create` и
-первого кадра (в тестах то же делает `testing::HarnessBuilder::fonts`). Какие
-шрифты вообще встроены в бинарник, решают cargo-фичи `egui-fonts`, которые
-приложение включает у своей зависимости (`default = []`: без фич шрифтов нет).
-Ошибка установки (файл не прочитан, шрифт не скомпилирован) запуск не
-останавливает: сообщение идёт в `tracing::error!`, окно работает со шрифтами
-egui по умолчанию. Итог — отчёт `InstallReport` или ошибку `FontError` —
-получает `create`: `CreationContext::fonts()` (`None`, если набор не задан).
-Приложение, которому шрифт обязателен, решает само: показать сообщение или
-завершиться. Повторный `egui_fonts::install` того же набора ничего не меняет и
-не выделяет памяти.
+`Host::run` calls `egui_fonts::install` once per context, before `create` and the
+first frame (in tests `testing::HarnessBuilder::fonts` does the same). Which fonts
+are embedded into the binary at all is decided by the `egui-fonts` cargo features
+that the application enables on its dependency (`default = []`: without features
+there are no fonts). An installation error (a file was not read, a font was not
+compiled in) does not stop startup: the message goes to `tracing::error!`, and the
+window works with egui's default fonts. The result — an `InstallReport` or a
+`FontError` — is received by `create`: `CreationContext::fonts()` (`None` if no
+set was given). An application for which a font is mandatory decides itself:
+show a message or terminate. A repeated `egui_fonts::install` of the same set
+changes nothing and allocates no memory.
 
-**Системные шрифты.** Хост сам системные шрифты не ставит. `FontSet::system_fallback(true)`
-(фича `system-fonts` у `egui-fonts`) и `egui_host::fonts::install` — два разных
-системных провайдера; выберите один способ. Без фичи `fonts` поведение, граф
-зависимостей и размер бинарника не меняются (`scripts/check.sh` проверяет, что
-`egui-fonts` в графе `egui-host` нет).
+**System fonts.** The host does not install system fonts itself.
+`FontSet::system_fallback(true)` (the `system-fonts` feature of `egui-fonts`) and
+`egui_host::fonts::install` are two different system providers; choose one way.
+Without the `fonts` feature the behavior, the dependency graph and the binary size
+do not change (`scripts/check.sh` verifies that `egui-fonts` is not in the
+`egui-host` graph).
 
 ### Optional system fonts on demand
 
@@ -871,6 +896,8 @@ let ctx = egui::Context::default();
 egui_host::fonts::install(&ctx);
 # }
 ```
+
+Live check in a real window: `cargo run -p egui-host --release --example fonts_live --features fonts,egui-fonts/ui-inter,egui-fonts/scripts-non-cjk,egui-fonts/cjk-all,egui-fonts/emoji-color-flags` (`FONTS_LIVE_PPP`, `FONTS_LIVE_SHOT=<png>`; prints `FONTS_LIVE ... tofu=N`).
 
 ## Display quality and localized chrome
 

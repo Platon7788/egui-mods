@@ -735,6 +735,28 @@ impl Config {
             );
         }
 
+        // Слой `bidi` верен, только когда буквы иврита/арабского лежат в другой грани,
+        // чем пробелы и латиница: egui режет текст на прогоны по грани и шейпит прогон в
+        // направлении его первой буквы. Основной шрифт с ивритом/арабским (системный
+        // Arial, встроенный `mono-cascadia`) склеивает строку в один прогон — результат
+        // `bidi::visual` в этом семействе неверен. Ревью: раньше об этом знал только README.
+        #[cfg(feature = "bidi")]
+        for (face, role) in [(&ui, "ui"), (&mono, "mono"), (&heading, "heading")] {
+            if let Some(face) = face
+                && let Some(script) = [('\u{5D0}', "Hebrew"), ('\u{627}', "Arabic")]
+                    .into_iter()
+                    .find(|&(c, _)| face.files.iter().any(|f| f.covers(c)))
+                    .map(|(_, s)| s)
+            {
+                warnings.push(format!(
+                    "the `{role}` font `{}` contains {script} letters: egui shapes a line in that \
+                     family as one run, so `bidi::visual` misorders it; keep a Latin-only font \
+                     in this role and the RTL script as a fallback",
+                    face.embedded.unwrap_or(face.key.as_str())
+                ));
+            }
+        }
+
         let mut entries = Vec::new();
         let mut second_pass = Vec::new();
         for &i in &idx {

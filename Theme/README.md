@@ -15,19 +15,19 @@ Runtime registry and widget bridges: [`egui-theme-kit`](./egui-theme-kit)
 (borderless window chrome lives in [`egui-host`](../egui-host)).
 
 ```rust
-// Прямо из пака:
+// Straight from a pack:
 egui_theme_night_rider::PACK.apply(&ctx);
 
-// Или через реестр — id хранится в настройках, match по крейтам не нужен:
+// Or through the registry: the id is stored in settings, no per-crate match needed:
 let pack = egui_theme_kit::by_id("day-rider").unwrap_or_else(egui_theme_kit::default_pack);
 pack.apply(&ctx);
 
-// Фон: декод + LINEAR_REPEAT + UV = window_px / texture_px (1:1 клетки).
-// None — у пака нет канваса; Err — битый PNG.
+// Background: decode + LINEAR_REPEAT + UV = window_px / texture_px (1:1 cells).
+// None: the pack has no canvas; Err: a broken PNG.
 let canvas: Option<Result<egui_theme_kit::Canvas, String>> =
     egui_theme_kit::Canvas::from_pack(&ctx, pack);
 
-// Темы виджетов из той же палитры (features-мосты kit: hex, listing, graph, vtable, tabs, window, modal, toast, nav, radial, prof, dock, code-editor, icons, overlay):
+// Widget themes from the same palette (kit bridge features: hex, listing, graph, vtable, tabs, window, modal, toast, nav, radial, prof, dock, code-editor, icons, overlay):
 let hex_theme = egui_theme_kit::widgets::hex_theme(&pack.palette);
 ```
 
@@ -48,7 +48,7 @@ python Theme/DayRider/scripts/gen_canvas.py
 
 ```bash
 cargo run -p egui-theme --example theme-demo
-# набор целиком: переключение паков, виджеты в цветах темы
+# the whole set: pack switching, widgets in theme colors
 cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,widgets --release
 ```
 

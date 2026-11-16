@@ -4,7 +4,7 @@
 //! `cargo run -p egui-fonts --example fonts-demo --features demo`.
 //!
 //! Снимок изнутри приложения:
-//! `FONTS_DEMO_SHOT=<png> FONTS_DEMO_SCENE=ui|mono|scripts|cjk|emoji|symbols|mixed|report`
+//! `FONTS_DEMO_SHOT=<png> FONTS_DEMO_SCENE=ui|mono|scripts|bidi|cjk|emoji|symbols|mixed|align|report`
 //! (+ `FONTS_DEMO_EMOJI=off|mono|color|flags`, `FONTS_DEMO_HAN=sc|tc|jp|kr`,
 //! `FONTS_DEMO_PPP=<масштаб>`). `FONTS_DEMO_TIMING=1` печатает кадры, где
 //! `ui` занял больше 2 мс (разбор грани при первом символе).
@@ -22,6 +22,7 @@ enum Scene {
     Ui,
     Mono,
     Scripts,
+    Bidi,
     Cjk,
     Emoji,
     Symbols,
@@ -31,10 +32,11 @@ enum Scene {
 }
 
 impl Scene {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Ui,
         Self::Mono,
         Self::Scripts,
+        Self::Bidi,
         Self::Cjk,
         Self::Emoji,
         Self::Symbols,
@@ -48,6 +50,7 @@ impl Scene {
             Self::Ui => "ui",
             Self::Mono => "mono",
             Self::Scripts => "scripts",
+            Self::Bidi => "bidi",
             Self::Cjk => "cjk",
             Self::Emoji => "emoji",
             Self::Symbols => "symbols",
@@ -62,6 +65,7 @@ impl Scene {
             Self::Ui => "UI",
             Self::Mono => "Mono",
             Self::Scripts => "Письменности",
+            Self::Bidi => "Bidi",
             Self::Cjk => "CJK",
             Self::Emoji => "Emoji",
             Self::Symbols => "Символы",
@@ -70,6 +74,25 @@ impl Scene {
             Self::Report => "Отчёт",
         }
     }
+}
+
+/// Текст 19 px; подстрока `mark` (первое слово на RTL-письме) — зелёным.
+fn marked(text: &str, mark: &str) -> egui::text::LayoutJob {
+    let font = FontId::proportional(19.0);
+    let plain = Color32::from_gray(225);
+    let green = Color32::from_rgb(120, 220, 140);
+    let mut job = egui::text::LayoutJob::default();
+    let format = |color| egui::TextFormat::simple(font.clone(), color);
+    match text.find(mark).filter(|_| !mark.is_empty()) {
+        Some(at) => {
+            let end = at + mark.len();
+            job.append(&text[..at], 0.0, format(plain));
+            job.append(&text[at..end], 0.0, format(green));
+            job.append(&text[end..], 0.0, format(plain));
+        }
+        None => job.append(text, 0.0, format(plain)),
+    }
+    job
 }
 
 struct Shot {
@@ -393,14 +416,14 @@ impl App {
     }
 
     fn scene_scripts(&self, ui: &mut egui::Ui) {
-        // Честное предупреждение R3: проверка порядка глифов — тест
-        // `rtl_order` в tests/fonts.rs и Ruling R3 в design.md.
+        // Честное предупреждение R3: порядок слов даёт слой `egui_fonts::bidi` (сцена Bidi).
         ui.label(
             RichText::new(
                 "Внимание: egui 0.37 не умеет bidi (UAX #9). Буквы внутри одного RTL-слова идут \
                  справа налево (формы арабского верны), но слова фразы и смешанные RTL+LTR строки \
                  выстраиваются слева направо (у «שלום עולם» слева стоит «שלום»); перенос, курсор и \
-                 выравнивание — как для LTR. Годятся короткие однословные метки.",
+                 выравнивание — как для LTR. Порядок слов для неизменяемого текста даёт \
+                 `egui_fonts::bidi::visual` — сцена Bidi.",
             )
             .color(Color32::from_rgb(230, 170, 60)),
         );
@@ -434,6 +457,84 @@ impl App {
         );
         Self::sample(ui, "слова RTL", "abc שלום עולם def");
         Self::sample(ui, "слова RTL", "abc مرحبا بالعالم def");
+    }
+
+    /// Сцена Bidi: «до» (логическая строка как есть) и «после» (`bidi::visual`).
+    fn scene_bidi(ui: &mut egui::Ui) {
+        use egui_fonts::bidi::{Direction, base_direction, visual};
+
+        ui.label(
+            RichText::new(
+                "Слева — логическая строка, как её рисует egui 0.37 (слова слева направо); справа — \
+                 `egui_fonts::bidi::visual(текст)`: уровни UAX #9, порядок слов, числа, зеркальные \
+                 скобки. Зелёное — первое слово на RTL-письме: в иврите и арабском оно справа. Перенос, курсор и выделение в TextEdit так не работают (README, «Limits»).",
+            )
+            .color(Color32::from_rgb(230, 170, 60)),
+        );
+        ui.add_space(6.0);
+        let cases: [(&str, &str); 11] = [
+            ("Иврит", "שלום עולם טוב"),
+            ("Арабский", "مرحبا بالعالم"),
+            ("Иврит в LTR", "Title: שלום עולם (hello world) end"),
+            ("Арабский в LTR", "abc مرحبا بالعالم def"),
+            ("Числа", "שלום 123 עולם 4.5%"),
+            ("Арабские цифры", "العدد ٣٤٥ من ١٢٠"),
+            ("Скобки", "שלום (עולם) [טוב] {כן}"),
+            ("Пунктуация", "שלום, עולם! מה שלומך?"),
+            ("Иврит+арабский", "שלום مرحبا עולם"),
+            (
+                "Два абзаца",
+                "שלום עולם
+abc def",
+            ),
+            ("Только LTR", "Hello, world (no change)"),
+        ];
+        egui::Grid::new("bidi_cases")
+            .num_columns(4)
+            .spacing([18.0, 8.0])
+            .striped(true)
+            .show(ui, |ui| {
+                for h in ["", "до (как есть)", "после (bidi::visual)", "направление"]
+                {
+                    ui.label(RichText::new(h).small().weak());
+                }
+                ui.end_row();
+                for (label, text) in cases {
+                    ui.label(RichText::new(label).small().weak());
+                    // Первое RTL-слово логической строки — зелёным: в «после» оно справа.
+                    let mark = text
+                        .split_whitespace()
+                        .find(|w| w.chars().any(|c| c >= '\u{590}'))
+                        .map_or("", |w| w.trim_matches(|c: char| !c.is_alphanumeric()));
+                    ui.label(marked(text, mark));
+                    let shown = visual(text);
+                    ui.label(marked(&shown, mark));
+                    let dir = match base_direction(text) {
+                        Direction::Ltr => "LTR",
+                        Direction::Rtl => "RTL",
+                    };
+                    let borrowed = matches!(shown, std::borrow::Cow::Borrowed(_));
+                    ui.label(
+                        RichText::new(format!(
+                            "{dir}{}",
+                            if borrowed { ", без копии" } else { "" }
+                        ))
+                        .small()
+                        .weak(),
+                    );
+                    ui.end_row();
+                }
+            });
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("RTL-абзац: прижат вправо приложением")
+                .small()
+                .weak(),
+        );
+        ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
+            ui.label(RichText::new(visual("שלום עולם — דג סקרן שט בים")).size(19.0));
+            ui.label(RichText::new(visual("مرحبا بالعالم — نص حكيم له سر قاطع")).size(19.0));
+        });
     }
 
     fn scene_cjk(&self, ui: &mut egui::Ui) {
@@ -718,6 +819,7 @@ impl eframe::App for App {
                 Scene::Ui => self.scene_ui(ui),
                 Scene::Mono => self.scene_mono(ui),
                 Scene::Scripts => self.scene_scripts(ui),
+                Scene::Bidi => Self::scene_bidi(ui),
                 Scene::Cjk => self.scene_cjk(ui),
                 Scene::Emoji => self.scene_emoji(ui),
                 Scene::Symbols => self.scene_symbols(ui),

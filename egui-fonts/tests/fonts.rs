@@ -1057,3 +1057,207 @@ fn color_emoji_glyphs_are_color() {
     // Латиница рядом цветной не становится.
     assert!(glyph_row(&ctx, "x").iter().all(|g| !g.2));
 }
+
+// ---------------------------------------------------------------------------
+// Слой bidi: визуальный порядок глифов в Galley.
+
+/// Символы строки в порядке слева направо по позициям глифов `Galley`; нулевой
+/// ширины (продолжения кластеров, невидимки) пропущены.
+#[cfg(all(
+    feature = "bidi",
+    feature = "ui-inter",
+    feature = "script-hebrew",
+    feature = "script-arabic"
+))]
+fn visual_chars(ctx: &Context, text: &str) -> String {
+    let mut glyphs: Vec<(char, f32)> = Vec::new();
+    let mut out = ctx.run_ui(Default::default(), |ui| {
+        let galley = ui.painter().layout_no_wrap(
+            text.to_owned(),
+            FontId::proportional(20.0),
+            egui::Color32::WHITE,
+        );
+        assert_eq!(galley.rows.len(), 1, "{text:?}");
+        glyphs = galley.rows[0]
+            .row
+            .glyphs
+            .iter()
+            .filter(|g| g.advance_width > 0.0)
+            .map(|g| (g.chr, g.pos.x))
+            .collect();
+    });
+    out.textures_delta.clear();
+    glyphs.sort_by(|a, b| a.1.total_cmp(&b.1));
+    glyphs.into_iter().map(|g| g.0).collect()
+}
+
+/// Главный тест слоя: фраза на иврите/арабском из нескольких слов, цифры, скобки и
+/// смешанные строки после `bidi::visual` идут по позициям глифов так, как их
+/// показывает bidi-движок; без слоя egui ставит слова слева направо.
+#[cfg(all(
+    feature = "bidi",
+    feature = "ui-inter",
+    feature = "script-hebrew",
+    feature = "script-arabic"
+))]
+#[test]
+fn bidi_visual_matches_glyph_positions_in_galley() {
+    use egui_fonts::bidi::{Direction, visual, visual_in};
+    use egui_fonts::{Script, UiFont};
+
+    let ctx = Context::default();
+    install(
+        &ctx,
+        &FontSet::new()
+            .ui(UiFont::Inter)
+            .scripts([Script::Hebrew, Script::Arabic]),
+    )
+    .unwrap();
+    // Первый проход применяет провайдер запасных граней.
+    let _ = visual_chars(&ctx, "abc שלום مرحبا");
+
+    let reversed = |s: &str| s.chars().rev().collect::<String>();
+    // (логическая строка, ожидаемые символы слева направо) — выписано по правилам UAX #9.
+    let he = "שלום עולם טוב";
+    let ar = "مرحبا بالعالم";
+    let cases: Vec<(String, String)> = vec![
+        // Чисто RTL: визуально — обратный порядок символов.
+        (he.to_owned(), reversed(he)),
+        (ar.to_owned(), reversed(ar)),
+        // LTR-абзац с RTL-фразой внутри: латиница на месте, фраза зеркальна.
+        (format!("abc {he} def"), format!("abc {} def", reversed(he))),
+        (format!("abc {ar} def"), format!("abc {} def", reversed(ar))),
+        // Числа внутри RTL — слева направо, как цифры.
+        ("שלום 123 עולם".to_owned(), "םלוע 123 םולש".to_owned()),
+        (
+            "مرحبا 42 بالعالم".to_owned(),
+            format!("{} 42 {}", reversed("بالعالم"), reversed("مرحبا")),
+        ),
+        // Арабско-индийские цифры (AN): тоже слева направо.
+        ("مرحبا ٣٤٥".to_owned(), format!("٣٤٥ {}", reversed("مرحبا"))),
+        // Скобки RTL-абзаца: зеркалирование + латиница внутри остаётся слева направо.
+        ("(שלום) abc".to_owned(), "abc (םולש)".to_owned()),
+        ("שלום (עולם) טוב".to_owned(), "בוט (םלוע) םולש".to_owned()),
+        // Пунктуация в конце уходит влево.
+        ("שלום, עולם!".to_owned(), "!םלוע ,םולש".to_owned()),
+        // Иврит и арабский рядом через пробел.
+        (
+            "שלום مرحبا עולם".to_owned(),
+            format!("םלוע {} םולש", reversed("مرحبا")),
+        ),
+        // Ревью: персидские цифры (класс EN, письмо Arabic) в LTR-строке — egui шейпит
+        // их справа налево, слой обязан развернуть группу (раньше быстрый путь отдавал
+        // строку как есть, и на экране было `۳۲۱`).
+        ("abc ۱۲۳ def".to_owned(), "abc ۱۲۳ def".to_owned()),
+        // Ревью: группа из одних Common-символов арабского блока (`،` `؟`) `harfrust`
+        // шейпит слева направо — её нельзя разворачивать (раньше `،` и `؟` менялись местами).
+        ("abc ،؟ def".to_owned(), "abc ،؟ def".to_owned()),
+        (
+            "مرحبا ،؟ abc".to_owned(),
+            format!("abc ؟، {}", reversed("مرحبا")),
+        ),
+    ];
+    for (logical, expected) in &cases {
+        let shown = visual(logical);
+        let got = visual_chars(&ctx, &shown);
+        assert_eq!(&got, expected, "логическая строка {logical:?}");
+    }
+
+    // «До»: без слоя слова фразы стоят слева направо — отличие от ожидаемого.
+    for logical in [he, ar, "שלום 123 עולם"] {
+        let raw = visual_chars(&ctx, logical);
+        let expected = visual_chars(&ctx, &visual(logical));
+        assert_ne!(raw, expected, "{logical:?}: слой ничего не изменил");
+    }
+
+    // Принудительный RTL для латиницы с точкой: точка слева.
+    assert_eq!(
+        visual_chars(&ctx, &visual_in("Hello world.", Direction::Rtl)),
+        ".Hello world"
+    );
+
+    // Первое слово фразы — правее остальных (по первой букве каждого слова).
+    let shown = visual("שלום עולם טוב");
+    let row = glyph_row(&ctx, &shown);
+    let x_of = |c: char| row.iter().find(|g| g.0 == c).unwrap().1;
+    assert!(x_of('ש') > x_of('ע') && x_of('ע') > x_of('ט'), "{row:?}");
+}
+
+/// Ревью: основной шрифт с ивритом/арабским (встроенный `mono-cascadia`, системный
+/// Arial) склеивает строку в один прогон egui, и `bidi::visual` в этом семействе
+/// ошибается. Раньше об этом молчали и отчёт, и журнал — теперь `InstallReport::warnings`
+/// называет роль и шрифт; сам дефект схемы зафиксирован по `Galley` (упадёт, если egui
+/// начнёт сегментировать по письму — тогда предупреждение пересмотреть).
+#[cfg(all(
+    feature = "bidi",
+    feature = "ui-inter",
+    feature = "mono-cascadia",
+    feature = "script-hebrew"
+))]
+#[test]
+fn bidi_warns_when_a_primary_font_contains_rtl_letters() {
+    use egui_fonts::bidi::visual;
+    use egui_fonts::{MonoFont, Script, UiFont};
+
+    let ok = install(
+        &Context::default(),
+        &FontSet::new().ui(UiFont::Inter).script(Script::Hebrew),
+    )
+    .unwrap();
+    assert!(ok.warnings.is_empty(), "{:?}", ok.warnings);
+
+    let ctx = Context::default();
+    let report = install(
+        &ctx,
+        &FontSet::new()
+            .ui(UiFont::Inter)
+            .mono(MonoFont::Cascadia)
+            .script(Script::Hebrew),
+    )
+    .unwrap();
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("`mono`") && w.contains("mono-cascadia") && w.contains("Hebrew")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(
+        !report.warnings.iter().any(|w| w.contains("`ui`")),
+        "{:?}",
+        report.warnings
+    );
+
+    // Монопространство с Cascadia: egui сам переворачивает всю строку (один прогон),
+    // и слой, переставив слова, делает порядок неверным.
+    let mono_chars = |text: &str| -> String {
+        let mut glyphs: Vec<(char, f32)> = Vec::new();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let galley = ui.painter().layout_no_wrap(
+                text.to_owned(),
+                FontId::monospace(20.0),
+                egui::Color32::WHITE,
+            );
+            glyphs = galley.rows[0]
+                .row
+                .glyphs
+                .iter()
+                .filter(|g| g.advance_width > 0.0)
+                .map(|g| (g.chr, g.pos.x))
+                .collect();
+        });
+        out.textures_delta.clear();
+        glyphs.sort_by(|a, b| a.1.total_cmp(&b.1));
+        glyphs.into_iter().map(|g| g.0).collect()
+    };
+    let he = "שלום עולם";
+    let expected: String = he.chars().rev().collect();
+    let _ = mono_chars(he);
+    assert_eq!(mono_chars(he), expected, "egui без слоя: один RTL-прогон");
+    assert_ne!(
+        mono_chars(&visual(he)),
+        expected,
+        "слой в такой грани ошибается"
+    );
+}

@@ -10,7 +10,7 @@ authors.workspace      = true
 publish.workspace      = true
 # Лицензия кода — MIT OR Apache-2.0; шрифты в assets/ — по своим лицензиям
 # (assets/<семейство>/LICENSE*, сводка — NOTICE).
-include = ["src/**", "examples/**", "docs/**", "assets/**", "NOTICE", "README.md", "CHANGELOG.md"]
+include = ["src/**", "examples/**", "docs/**", "assets/**", "tests/data/**", "tools/**", "NOTICE", "README.md", "CHANGELOG.md"]
 
 [dependencies]
 egui.workspace = true
@@ -21,6 +21,11 @@ epaint = { workspace = true, features = ["color_fonts"], optional = true }
 # Те же версии, что в egui-host (`system-fonts`): один fontique/skrifa в дереве.
 egui_system_font_provider = { version = "0.37.0", optional = true }
 egui-icons = { path = "../egui-icons", optional = true }
+# Только фича `bidi`: уровни и скобочные пары UAX #9 (данные Unicode 16.0); без serde и флагов отладки.
+unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"], optional = true }
+# Только фича `bidi`: кластеры графем (как режет текст epaint) — тот же 1.13, что у epaint 0.37,
+# новой копии в дереве не добавляет.
+unicode-segmentation = { version = "1.13.0", optional = true }
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
@@ -72,6 +77,9 @@ emoji-color-flags = ["dep:epaint"]
 # Источники без встраивания.
 system-fonts = ["dep:egui_system_font_provider"]
 icons        = ["dep:egui-icons"]
+# Помощник двунаправленного текста `egui_fonts::bidi` (логическая строка → строка для egui).
+# Без фичи — ни зависимости, ни байта кода; в `default` не входит.
+bidi         = ["dep:unicode-bidi", "dep:unicode-segmentation"]
 
 # Групповые псевдонимы (размер — в README). «Всё сразу» намеренно нет.
 recommended      = ["ui-inter", "mono-jetbrains"]
@@ -79,13 +87,13 @@ scripts-non-cjk  = ["script-hebrew", "script-arabic", "script-devanagari", "scri
 cjk-all          = ["cjk-sc", "cjk-tc", "cjk-jp", "cjk-kr"]
 symbols-all      = ["symbols", "symbols2", "math", "nerd"]
 
-# Набор для демо: все шрифтовые фичи (кроме `system-fonts`/`icons`). Нужен только
+# Набор для демо: все шрифтовые фичи (кроме `system-fonts`/`icons`) и `bidi` (сцена Bidi). Нужен только
 # примеру `fonts-demo` (`required-features`), без него `--all-targets` не ломается.
 demo = [
     "ui-inter", "ui-roboto", "ui-plex-sans", "ui-noto-sans",
     "mono-jetbrains", "mono-fira-code", "mono-plex", "mono-source-code", "mono-cascadia",
     "scripts-non-cjk", "cjk-all", "symbols-all",
-    "emoji-mono", "emoji-color", "emoji-color-flags",
+    "emoji-mono", "emoji-color", "emoji-color-flags", "bidi",
 ]
 
 [[example]]

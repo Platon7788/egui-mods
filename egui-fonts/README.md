@@ -5,7 +5,9 @@ embedded **only when you enable their cargo feature**, a `FontSet` builder and o
 `install(&ctx, &set)` call.
 
 `default = []`: with no features the crate embeds not a single byte of font
-(`catalog()` is empty, `catalog_total_bytes() == 0`).
+(`catalog()` is empty, `catalog_total_bytes() == 0`). The optional feature `bidi` adds a
+UAX #9 helper that turns a logical string into one that egui draws in the right visual
+order (see "Bidirectional text"; egui 0.37 has no bidi of its own).
 
 ```rust,ignore
 use egui_fonts::{FontSet, UiFont, MonoFont, Script, Cjk, Emoji, install};
@@ -100,12 +102,13 @@ there is deliberately no "everything" feature (all fonts: 28.1 MiB).
 |---|---|---|
 | `ui-inter` / `ui-roboto` / `ui-plex-sans` / `ui-noto-sans` | 1.59 / 1.14 / 0.58 / 1.59 | Regular, Medium, Bold (+ Italic for Inter) |
 | `mono-jetbrains` / `mono-fira-code` / `mono-plex` / `mono-source-code` / `mono-cascadia` | 0.53 / 0.58 / 0.33 / 0.40 / 1.15 | Regular + Bold; Fira Code and Cascadia have ligatures |
-| `script-hebrew` `-arabic` `-devanagari` `-thai` `-armenian` `-georgian` `-bengali` `-tamil` | 0.13 / 0.54 / 0.53 / 0.14 / 0.07 / 0.08 / 0.17 / 0.11 | Noto Sans; glyphs and contextual shaping, **no bidi** |
+| `script-hebrew` `-arabic` `-devanagari` `-thai` `-armenian` `-georgian` `-bengali` `-tamil` | 0.13 / 0.54 / 0.53 / 0.14 / 0.07 / 0.08 / 0.17 / 0.11 | Noto Sans; glyphs and contextual shaping; word order of RTL text: feature `bidi` |
 | `cjk-sc` / `cjk-tc` / `cjk-jp` / `cjk-kr` | 1.83 / 1.63 / 1.78 / 1.68 | GB 2312 / Big5 L1 / JIS X 0208 / KS X 1001 subsets, one weight |
 | `symbols` / `symbols2` / `math` / `nerd` | 0.25 / 1.18 / 0.97 / 0.60 | `nerd`: subset with MIT/OFL glyph sets only (no Font Awesome, Codicons, Material Design) |
 | `emoji-mono` | 0.85 | tinted by the text colour |
 | `emoji-color` / `emoji-color-flags` | 2.90 / 4.80 | COLRv1; enable `epaint/color_fonts` |
 | `system-fonts`, `icons` | 0 | optional dependencies, no fonts |
+| `bidi` | 0 | `egui_fonts::bidi`: UAX #9 (`unicode-bidi`, Unicode 16.0) and a bracket-mirroring table; not in `default`: without it no dependency and no code |
 
 Group aliases (not in `default`): `recommended` = `ui-inter` + `mono-jetbrains`
 (2.12 MiB); `scripts-non-cjk` = the eight Noto scripts (1.77 MiB); `cjk-all` = four
@@ -148,16 +151,127 @@ First-use cost of a big face, measured by the same probe (release, one UI thread
 first frame that lays out and tessellates the text, then the same frame again; three
 runs): `你好世界 漢字 かな 한글` 0.7-1.5 ms (three CJK faces parsed) against 0.02-0.04 ms
 afterwards; `😀🚀🎉` in colour 1.3-1.7 ms against 0.02-0.03 ms afterwards. This is
-far below one 60 Hz frame (16.7 ms) and below the 5 ms threshold, so there is no
-warm-up call; a debug build of the demo shows 2-5 ms spikes in `FONTS_DEMO_TIMING=1`.
-The probe measures the CPU side (parse, shaping, rasterisation into the atlas), not the
-GPU upload of the atlas.
+far below one 60 Hz frame (16.7 ms). The probe measures the CPU side (parse, shaping,
+rasterisation into the atlas), not the GPU upload of the atlas.
+
+**Warm-up: measured, no API.** Would a splash-screen warm-up (one character of every
+selected face laid out before the first real frame) help? `size-probe [mode]` compares, in
+release (five runs each, medians, `recommended,scripts-non-cjk,cjk-all,emoji-color-flags`,
+first frame after the install settled):
+
+| Before the frame | cost of the warm-up | first CJK frame | first emoji frame |
+|---|---:|---:|---:|
+| nothing (`cold`) | | 0.93 ms | 1.21 ms |
+| `has_glyph` of one character per face, `Proportional` | 0.43 ms | 0.69 ms | 0.72 ms |
+| the same in `Proportional` and `Monospace` | 0.83 ms | 0.67 ms | 0.90 ms |
+| `layout_no_wrap` of one character per face | 1.24 ms | 0.64 ms | 0.87 ms |
+| `layout_no_wrap` of the very strings of the frame (ceiling) | 1.22 ms | 0.24 ms | 0.35 ms |
+
+Parsing a face is cheap in release (about 0.1 ms each); most of the first-use cost is shaping
+and rasterising the *glyphs* of the actual text, which a one-character warm-up cannot take
+over (0.2-0.5 ms gained of about 1 ms), and even the ceiling only moves 0.7-0.9 ms out of a
+frame while paying 1.2 ms elsewhere. Debug builds show 8-19 ms first-use frames, and a
+one-character warm-up leaves them within noise (6-21 ms after it). So `egui-fonts` has no
+`warm_up`. An app that still sees a hitch (debug builds, slow software rendering) can warm
+its **own** strings once, which is what actually helps:
+
+```rust,ignore
+// After the first frame (Fonts exist) and the first frame after `install` (the provider is live):
+ctx.fonts_mut(|f| {
+    f.layout_no_wrap("你好世界".into(), egui::FontId::proportional(14.0), egui::Color32::WHITE)
+});
+```
+
+Side finding: the `Monospace` family names its faces differently from `Proportional`
+(`...:m` / `...:u`, different `y_offset_factor`), so egui parses the bytes of a fallback face
+again for the first character used in `Monospace`.
+
+## Bidirectional text (feature `bidi`)
+
+egui 0.37 (epaint) has no UAX #9. It cuts the text into runs **by font face**, shapes each
+run with `harfrust` in the direction of the run's first script letter (Hebrew/Arabic: right
+to left, everything else: left to right) and places the runs left to right. So the letters
+of one RTL word come out right, but the words of a phrase, digits, brackets and mixed
+RTL/LTR lines do not (test `rtl_order_without_bidi`). `egui_fonts::bidi` fixes this for text
+you only display:
+
+```rust,ignore
+use egui_fonts::bidi::{self, Direction};
+
+ui.label(bidi::visual("שלום עולם"));                  // Cow<str>: draw this, not the logical string
+ui.label(bidi::visual_in("Hello!", Direction::Rtl));  // force the direction (an RTL interface)
+let dir = bidi::base_direction("مرحبا");               // Direction::Rtl: align the paragraph yourself
+```
+
+- `visual(&str) -> Cow<str>` works per paragraph (split at `\n`, `\r`, U+2029, ...); the base
+  direction is the first strong character (P2-P3). A string without any R/AL/AN character,
+  any character of an RTL block (Persian digits `۱۲۳` are shaped right to left by egui even in
+  LTR text) or explicit control comes back as `Cow::Borrowed` after one cheap scan, no
+  allocation.
+  `visual_in(text, Direction)` forces the direction of every paragraph, `base_direction(text)`
+  tells the first paragraph's direction (for alignment).
+- Levels follow UAX #9 through `unicode-bidi` 0.3.18 (Unicode 16.0): explicit embeddings,
+  overrides and isolates (LRE RLE LRO RLO PDF LRI RLI FSI PDI, LRM RLM ALM), numbers inside
+  RTL, punctuation, bracket pairs (BD16). Reordering (L1/L2) is implemented here; brackets and
+  other mirrored characters are mirrored (L4) from `Bidi_Mirroring_Glyph` (BidiMirroring.txt
+  16.0, 428 pairs, generated by `tools/gen_bidi_mirror.py`). The bidi control characters are
+  dropped from the result: they draw nothing.
+- **Why the result is not a plain visual-order string.** The scheme was *measured*, not
+  assumed. egui already shapes a run of RTL letters right to left, so in the result every group
+  of RTL letters of one script keeps its **logical** letter order and only the order of the
+  groups (words, digits, spaces, brackets) is the visual one: egui reverses each RTL run,
+  `visual` reverses the runs. This is right when the RTL letters live in another face than
+  spaces, digits, punctuation and Latin letters: true for every embedded UI font and egui's own
+  defaults (the scripts arrive as fallback faces, `script-hebrew`, `script-arabic`).
+  A group made only of Common-script characters of an RTL block (`،؟`, tatweel, Siyaq numbers)
+  is shaped left to right by `harfrust` and is not reversed. A grapheme cluster (a base with
+  marks, `👍🏽`, `❤️`, a ZWJ sequence) stays whole and in logical order at any level (L3),
+  because epaint splits text by clusters.
+- Conformance: the test `bidi_character_test` checks the character order against the official
+  `BidiCharacterTest.txt` of Unicode 16.0. A sample of 1835 of its 91 707 lines is in
+  `tests/data/` and always runs; `BIDI_CHARACTER_TEST=<path>` runs the whole file (it passes,
+  91 707 of 91 707). The test `bidi_visual_matches_glyph_positions_in_galley` checks real glyph
+  positions of an egui `Galley`: Hebrew and Arabic phrases, digits, Arabic-Indic digits,
+  brackets, punctuation, Hebrew next to Arabic, and that without the layer the words go left to
+  right.
+- Safety: time and memory are linear (the algorithm caps explicit nesting at 125 levels and the
+  bracket stack at 63; test `hostile_input_is_linear`: 16x the data takes about 16x the time on
+  nested embeddings and isolates, alternating brackets, 32 000 paragraphs, ...), and there are
+  no panics on 30 000 random strings with controls, astral RTL letters and lone marks (test
+  `random_strings_never_panic_and_keep_characters`, which also checks that no character is lost
+  or invented apart from the dropped controls and mirroring).
+
+![bidi scene: on the left the logical string as egui draws it, on the right bidi::visual; the first RTL word is green](docs/assets/bidi.png)
+
+Honest limits:
+
+- **No editing.** The result is another string: character indices in it are not the logical
+  ones, so cursor and selection of a `TextEdit` do not fit. Use it for `Label`, tables,
+  tooltips, headings. An editable RTL field needs bidi inside egui.
+- **Wrapping.** `visual` reorders a whole paragraph as one line, then egui wraps the *visual*
+  string, so a wrapped RTL paragraph gets the end of the text on its first row. Break the
+  paragraph into lines first and call `visual_in(line, direction)` per line; single-line text
+  and short labels are fine.
+- **Alignment.** egui does not right-align an RTL paragraph; use `base_direction`
+  (`Layout::top_down(Align::Max)`).
+- **A UI font that itself contains every script.** If the primary UI font has Hebrew/Arabic
+  (a system Arial or Segoe UI as `Role::Ui`), spaces and digits join the RTL run and egui
+  shapes the whole line in the direction of its first letter, so the result is wrong. Measured
+  with Arial: `abc שלום עולם def` draws the whole line left to right, and a pure RTL phrase gets
+  its words swapped. The embedded `mono-cascadia` has Hebrew and Arabic too, so `Monospace`
+  text with Cascadia is affected the same way. With the `bidi` feature `install` says so in
+  `InstallReport::warnings` (role and font named). Keep such a font as a fallback
+  (`Role::Fallback`) and the UI/mono font a Latin one.
+- **Hebrew touching Arabic without a separator** is two groups only when the two scripts live
+  in different faces.
+- The glyphs of RTL runs come out in a `Galley` with zero-width duplicates (an epaint
+  `layout_shaped_run` quirk); it does not change what is drawn.
 
 ## Demo and screenshots
 
 `cargo run -p egui-fonts --example fonts-demo --features demo --release` (the example
 needs the `demo` feature, i.e. every font; without it `--all-targets` skips the demo).
-Scenes: `FONTS_DEMO_SCENE=ui|mono|scripts|cjk|emoji|symbols|mixed|align|report`;
+Scenes: `FONTS_DEMO_SCENE=ui|mono|scripts|bidi|cjk|emoji|symbols|mixed|align|report`;
 `FONTS_DEMO_SHOT=<png>` saves the window and exits; `FONTS_DEMO_EMOJI=off|mono|color|flags`,
 `FONTS_DEMO_HAN=sc|tc|jp|kr`, `FONTS_DEMO_NODEFAULTS=1` (drop egui's own fonts),
 `FONTS_DEMO_PPP=<scale>`. The toolbar switches UI/mono fonts, the Han region, emoji
@@ -180,8 +294,9 @@ starting `FontTweak::y_offset_factor` values were kept.
 - **No bidirectional text (UAX #9) in egui 0.37.** The letters of one RTL word are
   shaped right to left (`שלום`, `مرحبا` with Arabic joining forms are correct), but words
   of a phrase and mixed RTL/LTR text are laid out left to right (`שלום עולם` shows
-  `שלום` on the left), wrapping, alignment and the cursor are LTR. Fine for short
-  one-word labels, not for an RTL interface. Test `rtl_order_without_bidi`.
+  `שלום` on the left), wrapping, alignment and the cursor are LTR. Test
+  `rtl_order_without_bidi`. The feature `bidi` fixes the order of *displayed* text (see
+  "Bidirectional text"); wrapping, alignment and editing (cursor, selection) stay LTR.
 - **Colour emoji:** drawn in colour only with `epaint/color_fonts` (the `emoji-color*`
   features enable it); test `color_emoji_glyphs_are_color`. Characters with
   `Emoji_Presentation=Yes` (`⚡ ⭐ ✅`, everything from U+1F000) go to the emoji font
@@ -220,6 +335,24 @@ starting `FontTweak::y_offset_factor` values were kept.
   `notice_matches_every_font_file_by_size_and_sha256` checks every font file against its
   `NOTICE` row (size, SHA-256) and that every family has a licence file.
 
+## Updating bundled fonts
+
+Binary fonts under `assets/` change in git only for a real upstream version update:
+every re-commit of a font file adds roughly its size to the repository history for good
+(re-subsetting or re-instancing without an upstream change counts as one too). To update a font:
+
+1. Replace the file under `assets/<family>/` (and, if the licence text changed, its
+   `LICENSE*`).
+2. Recompute its SHA-256 (and size) and update the matching row in `NOTICE`, including the
+   upstream version in the row.
+3. Update `assets/CATALOG.md` and `assets/SUBSETS.md` (sizes, code-point counts, the
+   `Modifications:` description) and, if the file size changed, the size rows in this README
+   and the corresponding entries in `src/catalog.rs`.
+4. Run `cargo test -p egui-fonts`; the test
+   `notice_matches_every_font_file_by_size_and_sha256` must pass (every font file matches its
+   `NOTICE` row by size and SHA-256, every family has a licence file).
+5. State the upstream version in the commit message and in `CHANGELOG.md`.
+
 ## With `egui-host`
 
 `egui-host` feature `fonts`: `HostConfig::new("app").fonts(FontSet::new().ui(UiFont::Inter))`
@@ -230,3 +363,17 @@ without its font decides itself. The fonts themselves
 are chosen by `egui-fonts` features that the application enables on its own dependency.
 Do not combine `FontSet::system_fallback(true)` with `egui_host::fonts::install`: that
 is two system providers (the host never installs system fonts itself).
+
+Live check in a real host window (`egui-host/examples/fonts_live.rs`, Windows, DX12/WARP;
+`FONTS_LIVE_PPP`, `FONTS_LIVE_SHOT=<png>`):
+
+```text
+cargo run -p egui-host --release --example fonts_live --features fonts,egui-fonts/ui-inter,egui-fonts/mono-jetbrains,egui-fonts/scripts-non-cjk,egui-fonts/cjk-all,egui-fonts/emoji-color-flags,egui-fonts/symbols-all
+```
+
+At `pixels_per_point` 1.0, 1.5 and 2.0 every one of the 306 sample characters finds a face (the
+example prints `tofu=0`; its probe also reports the missing glyph of a feature that was left
+out), the text is sharp, and the Latin, Hebrew, Arabic, CJK, symbol and emoji glyphs of one line
+share a baseline within about 1 px (screenshots checked by eye and in 2-3x crops).
+
+![egui-host window at pixels_per_point 1.5](docs/assets/host-live-1.5.png)

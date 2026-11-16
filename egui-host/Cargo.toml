@@ -65,6 +65,8 @@ egui-test-rig = { path = "../egui-test-rig" }
 egui-menu     = { path = "../egui-menu" }
 # Значки в слоте справа заголовка (`IconButton`) в демо.
 egui-icons    = { path = "../egui-icons" }
+# Только пример `fonts_live` (`FONTS_LIVE_SHOT`): снимок окна в PNG, `png` уже в дереве.
+png           = "0.18.1"
 # Только пример `demo` (`--prof`, feature `prof`): учёт аллокаций по кадрам.
 prof-alloc    = { path = "../../useful-lib/prof-alloc" }
 
@@ -81,3 +83,8 @@ required-features = ["testing"]
 [[example]]
 name              = "demo"
 required-features = ["tray"]
+
+# Живая проверка `HostConfig::fonts` (тофу, вертикаль, чёткость при разном DPI).
+[[example]]
+name              = "fonts_live"
+required-features = ["fonts"]

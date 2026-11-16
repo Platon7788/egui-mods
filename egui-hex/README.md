@@ -65,9 +65,9 @@ impl App {
             self.state.goto_offset(addr.wrapping_sub(self.source.base));
         }
         if events.patches_changed {
-            // Патчи — в `self.state.patches()`; источник не тронут.
+            // Patches live in `self.state.patches()`; the source is untouched.
         }
-        // Инспектор — отдельный виджет на том же состоянии, ставьте куда угодно.
+        // The inspector is a separate widget on the same state; place it anywhere.
         let ie = hex_inspector(ui, egui::Id::unique("insp"), &self.source, &self.cfg, &self.theme, &mut self.state, &NoView);
         if let Some(addr) = ie.follow {
             self.state.goto_offset(addr.wrapping_sub(self.source.base));
@@ -339,8 +339,8 @@ app-managed state separation; object addresses are not source identities.
 cargo run -p egui-hex --example hex-demo --release
 ```
 
-Tabs «Образ» (image: a synthetic 4 MiB PE-like image: sections/functions/strings/imports as regions,
-a pointer table), «Память (1 ТиБ)» (memory: a virtual 1 TiB source with holes) and «Разреженный»
+Tabs «Образ» ("Image"; a synthetic 4 MiB PE-like image: sections/functions/strings/imports as regions,
+a pointer table), «Память (1 ТиБ)» ("Memory (1 TiB)"; a virtual 1 TiB source with holes) and «Разреженный» ("Sparse")
 (sparse: a few readable ranges with holes folded by `collapse_holes`). The toolbar has every mode;
 the inspector is on the right; right click opens the consumer's context menu. In-app
 screenshot: `HEX_DEMO_SHOT=<png> HEX_DEMO_SCENE=image|memory|sparse|light|search|edit|pack:<id>`.

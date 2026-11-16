@@ -3509,14 +3509,19 @@ fn a_million_lines_of_layers_stay_visible_window_only() {
     rig.settle(8, |ui| {
         editor.show(ui, "editor");
     });
-    let started = std::time::Instant::now();
+    // Минимум по нескольким сериям: устойчив к фоновой нагрузке (параллельные тесты гейта),
+    // но по-прежнему ловит рост стоимости кадра с числом строк.
     let mut frame = None;
-    for _ in 0..10 {
-        frame = Some(rig.frame(vec![], |ui| {
-            editor.show(ui, "editor");
-        }));
+    let mut per_frame = std::time::Duration::MAX;
+    for _ in 0..5 {
+        let started = std::time::Instant::now();
+        for _ in 0..10 {
+            frame = Some(rig.frame(vec![], |ui| {
+                editor.show(ui, "editor");
+            }));
+        }
+        per_frame = per_frame.min(started.elapsed() / 10);
     }
-    let per_frame = started.elapsed() / 10;
     let frame = frame.unwrap();
     let visible = editor.visible_line_range();
     // Фигуры слоёв — только видимые строки (по одной подложке на строку).

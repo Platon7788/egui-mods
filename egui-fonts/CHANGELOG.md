@@ -2,6 +2,39 @@
 
 ## Не выпущено
 
+### Слой bidi, замер прогрева, живая проверка (16.11.2026)
+
+- Новая фича `bidi` (не в `default`; без неё ни зависимости, ни кода): модуль `egui_fonts::bidi` —
+  `visual(&str) -> Cow<str>`, `visual_in(&str, Direction)`, `base_direction`, `Direction`. Из логической строки
+  получается строка, которую egui рисует в верном визуальном порядке (UAX #9: абзацы, явные маркеры, числа,
+  пунктуация, скобки BD16, зеркалирование L4). Схема выбрана замером по `Galley`: RTL-прогон egui шейпит сам,
+  поэтому меняется порядок групп RTL-символов, а не символов в них (Ruling B1). Чисто LTR строка — `Cow::Borrowed`.
+- `unicode-bidi` 0.3.18 (Unicode 16.0) даёт уровни; L1/L2 свои (в `BidiInfo` квадрат по абзацам и `assert!`);
+  таблица зеркал — из BidiMirroring 16.0 (`tools/gen_bidi_mirror.py`, 428 пар).
+- Тесты: полный `BidiCharacterTest.txt` 16.0 (91 707 строк, `BIDI_CHARACTER_TEST=<путь>`) и выборка в
+  `tests/data/`; сквозной `bidi_visual_matches_glyph_positions_in_galley`; случайные и враждебные строки
+  (линейность, без паник).
+- Демо: сцена `bidi` («до»/«после», первое RTL-слово зелёным), скриншот `docs/assets/bidi.png`; фича `demo`
+  включает `bidi`. Тексты предупреждений сцены `scripts` исправлены (в строках были длинные прогоны пробелов).
+- `size-probe` получил режимы прогрева (`cold|has_glyph|has_glyph_mono|layout|layout_sample`). Замер: прогрев по
+  символу на грань снимает 0,2–0,5 мс из ~1 мс первого кадра — `FontSet::warm_up` не вводится (Ruling B5,
+  README «Measured binary size»).
+- Живая проверка `HostConfig::fonts` в окне хоста: `egui-host/examples/fonts_live.rs`; при ppp 1,0/1,5/2,0
+  «тофу» нет, вертикаль и чёткость в норме (Ruling B6, `docs/assets/host-live-1.5.png`).
+- `check.sh`: без фичи `bidi` в графе нет `unicode-bidi`; сквозной тест bidi с тремя фичами.
+- Независимое ревью слоя bidi (Ruling B7): (1) кластер графемы на нечётном уровне распадался —
+  `👍🏽` → `🏽👍`, `❤️` терял FE0F, метка уходила с `!́`; теперь кластер цельный (L3), уровни
+  выровнены по кластерам (`unicode-segmentation` 1.13 — та же копия, что у epaint); (2) персидские
+  цифры `۱۲۳` в LTR-строке шли быстрым путём без изменений, и egui рисовал `۳۲۱`; (3) группа из
+  одних Common-символов арабского блока (`،؟`, числа сияк) разворачивалась, хотя `harfrust`
+  шейпит её слева направо (таблица `NEUTRAL_SCRIPT`, `tools/gen_bidi_script.py` по Scripts 16.0);
+  (4) основной шрифт с ивритом/арабским ломает схему молча — с фичей `bidi` `InstallReport::warnings`
+  называет роль и шрифт (встроенный `mono-cascadia` содержит оба письма). Тесты:
+  `grapheme_clusters_stay_whole_on_odd_levels`, `arabic_script_digits_in_ltr_text_are_handled`,
+  `common_script_groups_are_not_reversed`, свойство «кластеры цельные» в случайных строках, новые
+  враждебные образцы, три случая `Galley`, `bidi_warns_when_a_primary_font_contains_rtl_letters`.
+  `include` пакета дополнен `tests/data/**` и `tools/**`; в `size-probe` ссылка на Ruling B5.
+
 ### Аудит (16.11.2026, второй)
 
 - Исправлена гонка первой установки: два потока, одновременно ставившие набор в новый

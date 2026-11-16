@@ -25,20 +25,20 @@ let theme = GraphTheme::dark();
 let mut state = GraphState::new();
 
 let (mn, p, imm) = (Color32::from_rgb(220, 200, 120), Color32::GRAY, Color32::from_rgb(180, 220, 140));
-let mut g: Graph<u64> = Graph::new();            // payload — что угодно (адрес, id задачи)
+let mut g: Graph<u64> = Graph::new();            // payload: anything (an address, a task id)
 let a = g.node_builder(0x401000)
     .title("sub_401000").subtitle("3 insn").kind(NodeKind::Entry)
     .body(|b| {
         b.line(0x401000).mono("mov", mn).mono("  rax, ", p).mono("[rsp+28h]", imm);
-        b.line(0x401004).mono("test", mn).mono(" rax, rax", p).key(0x7A5); // ключ подсветки
+        b.line(0x401004).mono("test", mn).mono(" rax, rax", p).key(0x7A5); // highlight key
     })
     .finish();
 let b = g.node_builder(0x401010).title("loc_401010").kind(NodeKind::Exit).finish();
 g.connect(a, b, EdgeKind::True);
 
-// В кадре (`ui: &mut egui::Ui`):
+// Per frame (`ui: &mut egui::Ui`):
 let events = graph_view(ui, egui::Id::unique("cfg"), &g, &cfg, &theme, &mut state);
-if let Some((node, line, addr)) = events.line_clicked { /* переход в листинг по addr */ }
+if let Some((node, line, addr)) = events.line_clicked { /* jump to the listing at addr */ }
 ```
 
 The state (`GraphState`) lives on your side between frames; the graph is your data, the widget does
@@ -135,7 +135,7 @@ Events `GraphEvents`: `clicked`, `double_clicked`, `activated`, `line_clicked`, 
 - `fit_on_change` (off) — fit on the first layout and every version change; `fit_padding` (24 px);
 - `tab_navigation` (on) — Tab/Shift+Tab through nodes;
 - `edge_labels` (off) — `T`/`F` labels on conditional edges;
-- `empty_text` («Граф пуст») — placeholder for an empty graph;
+- `empty_text` («Граф пуст», "Graph is empty") — placeholder for an empty graph;
 - `minimap: MinimapConfig` — `show` (on), `corner` (`BottomRight`), `size` (220×150), `margin` (8),
   `auto_hide_when_fits` (on), `edges` (on), `max_edges` (3000; more — edges are not drawn).
 

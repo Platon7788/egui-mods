@@ -246,23 +246,26 @@ graph LR
 - **Версия:** 0.1.0. **Features:** `ui-inter|roboto|plex-sans|noto-sans`,
   `mono-jetbrains|fira-code|plex|source-code|cascadia`, `script-hebrew|arabic|devanagari|thai|armenian|georgian|bengali|tamil`,
   `cjk-sc|tc|jp|kr`, `symbols|symbols2|math|nerd`, `emoji-mono|emoji-color|emoji-color-flags`
-  (цветные включают `epaint/color_fonts`), `system-fonts`, `icons`; псевдонимы
+  (цветные включают `epaint/color_fonts`), `system-fonts`, `icons`, `bidi` (слой UAX #9, `unicode-bidi` 0.3.18, не в `default`); псевдонимы
   `recommended`, `scripts-non-cjk`, `cjk-all`, `symbols-all`; `demo` (все шрифты, для примера
   `fonts-demo`). **Внешние:** `egui`, `skrifa` (тот же 0.44, что у epaint), `epaint` (только
-  `color_fonts`), `egui_system_font_provider` и `egui-icons` (optional).
+  `color_fonts`), `egui_system_font_provider`, `egui-icons` и `unicode-bidi` (optional).
 - **API.** `FontSet`, `install`, `set_fonts`, `InstallReport`, `FontSource`, `Role`, `FontError`,
   `UiFont`/`MonoFont`/`Script`/`Cjk`/`Symbols`/`Emoji` (варианты только включённых фич),
   `ui_family`/`mono_family`/`heading_family`, `catalog()`/`lookup`/`catalog_total_bytes`,
-  `Tweak`/`start_tweak` (вертикальные поправки запасных граней); интеграция с хостом —
+  `Tweak`/`start_tweak` (вертикальные поправки запасных граней); с фичей `bidi` —
+  `egui_fonts::bidi::{visual, visual_in, base_direction, Direction}`; интеграция с хостом —
   `egui-host` feature `fonts` (`HostConfig::fonts`, итог — `CreationContext::fonts`).
 - **Демо.** `cargo run -p egui-fonts --example fonts-demo --features demo --release`;
-  `FONTS_DEMO_SCENE=ui|mono|scripts|cjk|emoji|symbols|mixed|align|report`,
-  `FONTS_DEMO_SHOT=<png>`; пробник размера — `--example size-probe`.
+  `FONTS_DEMO_SCENE=ui|mono|scripts|bidi|cjk|emoji|symbols|mixed|align|report`,
+  `FONTS_DEMO_SHOT=<png>`; пробник размера и прогрева — `--example size-probe`; живая проверка
+  в окне хоста — `egui-host --example fonts_live`.
 - **Документы.** [README](../egui-fonts/README.md) (в т. ч. измеренные размеры),
   [CHANGELOG](../egui-fonts/CHANGELOG.md), [NOTICE](../egui-fonts/NOTICE) и
   [assets/CATALOG.md](../egui-fonts/assets/CATALOG.md) (лицензии, SHA-256),
-  дизайн и Ruling — `.xflow/changes/egui-fonts-manager/design.md`.
-- **Ограничения.** В egui 0.37 нет bidi (UAX #9); CJK — подмножества (GB 2312 / Big5 L1 /
+  дизайн и Ruling — `.xflow/changes/egui-fonts-manager/design.md` и
+  `.xflow/changes/egui-fonts-bidi-warmup/design.md` (B1–B6: bidi, прогрев, живая проверка).
+- **Ограничения.** В egui 0.37 нет bidi (UAX #9): порядок отображаемого текста — фича `bidi`, редактирование и перенос RTL — нет; CJK — подмножества (GB 2312 / Big5 L1 /
   JIS X 0208 / KS X 1001), один вес; Nerd — подмножество только MIT/OFL (без CC BY и Material Design); шрифты разбираются на
   UI-потоке при первом символе. Открытое — [NEXT.md](NEXT.md), раздел egui-fonts.
 
@@ -505,7 +508,7 @@ graph LR
 - **Демо.** `cargo run -p egui-host --example demo --release` (нужна `tray`; опции
   `--scenario`, `--seconds`, `--prof` — см. README); `--example startup` (аргументы
   `--shown`, `--transparent`, `--with-gpu`); env `EGUI_HOST_FORCE_WARP=1`.
-- **Документы.** [README](../egui-host/README.md) (на русском), [CHANGELOG](../egui-host/CHANGELOG.md),
+- **Документы.** [README](../egui-host/README.md), [CHANGELOG](../egui-host/CHANGELOG.md),
   [MIGRATION](../egui-host/MIGRATION.md), [HOST-DISPLAY-AUDIT](HOST-DISPLAY-AUDIT-2026-10-11.md),
   [VECTRE-DOCK-HOST](VECTRE-DOCK-HOST-2026-10-11.md).
 - **Ограничения.** README «Известные ограничения»: поведение при RDP вручную не
@@ -712,9 +715,8 @@ graph LR
 
 ### Документация (открыто)
 
-8. `egui-host/README.md` целиком на русском (77 КБ). AGENTS.md прямо закрепляет это
-   («README in Russian»), но правило «README крейтов — на английском» ему противоречит.
-   Требуется решение владельца: перевод или фиксация исключения в правилах.
+8. `egui-host/README.md` был целиком на русском (77 КБ), вопреки правилу «README крейтов — на
+   английском»; переведён на английский, пометка «README in Russian» убрана из AGENTS.md. Исправлено.
 9. `egui-test-rig`, `egui-vtable`, `egui-vtree`: README и CHANGELOG были в CRLF, хотя
    `.gitattributes` (`* text=auto eol=lf`) требует LF, а CRLF допустим только у
    `code-editor`. Приведены к LF (в индексе уже был LF). Исправлено.

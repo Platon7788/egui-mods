@@ -33,6 +33,8 @@
 
 #![warn(missing_docs)]
 
+#[cfg(feature = "bidi")]
+pub mod bidi;
 mod catalog;
 mod error;
 mod install;
