@@ -85,7 +85,8 @@ pub struct FontInfo {
     pub kind: Kind,
     /// Письменности, которые шрифт закрывает (по основному назначению).
     pub scripts: &'static [&'static str],
-    /// Лицензия шрифта (SPDX); тексты — `assets/<каталог>/LICENSE*`.
+    /// Лицензия шрифта (выражение SPDX: `OFL-1.1`, `MIT AND OFL-1.1`); тексты —
+    /// `assets/<каталог>/LICENSE*`.
     pub license: &'static str,
     /// Сумма размеров всех файлов записи, байт.
     pub embedded_bytes: usize,
@@ -407,7 +408,9 @@ static CATALOG: &[FontInfo] = &[
         "nerd",
         "Symbols Nerd Font Mono (subset)",
         Symbols,
-        "MIT",
+        // Оставленные наборы: MIT (Devicons, Octicons, Powerline, Seti, Hack…)
+        // и OFL-1.1 (Weather Icons) — `assets/nerd-symbols/LICENSE-COMPONENTS.txt`.
+        "MIT AND OFL-1.1",
         ["Private Use"],
         [(Regular, "nerd-symbols/SymbolsNerdFontMono-Subset.ttf"),]
     ),

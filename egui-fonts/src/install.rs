@@ -184,35 +184,58 @@ fn prepare(
     set: &FontSet,
 ) -> Result<Prepared, FontError> {
     check_optional(set)?;
-    match existing {
-        Some(shared) => {
-            if let Some(config) = shared.config_for(set) {
-                return Ok(Prepared {
-                    shared,
-                    config,
-                    generation: None,
-                });
-            }
-            let config = Arc::new(Config::build(set, &mut shared.files())?);
-            let generation = shared.replace(set.clone(), Arc::clone(&config));
-            Ok(Prepared {
-                shared,
-                config,
-                generation: Some(generation),
-            })
-        }
-        None => {
-            let mut files = FileCache::default();
-            let config = Arc::new(Config::build(set, &mut files)?);
-            let shared = Arc::new(Shared::new(set.clone(), Arc::clone(&config), files));
-            ctx.data_mut(|d| d.insert_temp(shared_id(), Arc::clone(&shared)));
-            Ok(Prepared {
-                shared,
-                config,
-                generation: Some(0),
-            })
-        }
+    if let Some(shared) = existing {
+        return prepare_existing(shared, set, None);
     }
+    let mut files = FileCache::default();
+    let config = Arc::new(Config::build(set, &mut files)?);
+    let fresh = Arc::new(Shared::new(set.clone(), Arc::clone(&config), files));
+    // Вставка «только если нет» — под одной блокировкой памяти контекста.
+    // Иначе два потока, оба не нашедшие `Shared`, поставили бы по своему
+    // состоянию и провайдеру поколения 0: состояние проигравшего никто больше
+    // не сменит, и его провайдер отвечал бы прежним набором всегда (тест
+    // `concurrent_first_installs_leave_one_live_provider`).
+    let raced = ctx.data_mut(|d| match d.get_temp::<Arc<Shared>>(shared_id()) {
+        Some(other) => Some(other),
+        None => {
+            d.insert_temp(shared_id(), Arc::clone(&fresh));
+            None
+        }
+    });
+    match raced {
+        Some(other) => prepare_existing(other, set, Some(config)),
+        None => Ok(Prepared {
+            shared: fresh,
+            config,
+            generation: Some(0),
+        }),
+    }
+}
+
+/// Подготовка при уже существующем состоянии контекста. `built` — набор,
+/// собранный проигравшим гонку первой установки (не собирать дважды).
+fn prepare_existing(
+    shared: Arc<Shared>,
+    set: &FontSet,
+    built: Option<Arc<Config>>,
+) -> Result<Prepared, FontError> {
+    if let Some(config) = shared.config_for(set) {
+        return Ok(Prepared {
+            shared,
+            config,
+            generation: None,
+        });
+    }
+    let config = match built {
+        Some(config) => config,
+        None => Arc::new(Config::build(set, &mut shared.files())?),
+    };
+    let generation = shared.replace(set.clone(), Arc::clone(&config));
+    Ok(Prepared {
+        shared,
+        config,
+        generation: Some(generation),
+    })
 }
 
 /// Шаг 2: изменения контекста; упасть уже не может.
@@ -541,6 +564,7 @@ impl FileCache {
             source,
         };
         let meta = std::fs::metadata(path).map_err(io)?;
+        check_font_file(meta.is_file(), meta.len()).map_err(io)?;
         // Без времени изменения (редкие ФС) свежесть не проверить: не кешируем.
         let modified = meta.modified().ok();
         if let Some(modified) = modified
@@ -556,7 +580,12 @@ impl FileCache {
         let label: Arc<str> = content_key(&data).into();
         let bytes = data.len();
         let blob: Blob = Arc::new(data);
-        self.files.retain(|f| f.path != path);
+        // Промах: заодно забыть файлы, которые держит только кеш (их нет ни в
+        // текущем наборе, ни в определениях egui). Иначе приложение, листающее
+        // файлы шрифтов (предпросмотр), держало бы в памяти каждый прочитанный.
+        // Байты в использовании остаются: A→B→A диск не трогает.
+        self.files
+            .retain(|f| f.path != path && Arc::strong_count(&f.blob) > 1);
         if let Some(modified) = modified {
             self.files.push(CachedFile {
                 path: path.to_path_buf(),
@@ -569,6 +598,24 @@ impl FileCache {
         }
         Ok((blob, label, bytes))
     }
+}
+
+/// Годится ли путь для чтения целиком. Не обычный файл (каталог, канал,
+/// устройство: `/dev/zero` читался бы бесконечно, FIFO — повис бы) и файл
+/// больше 4 ГиБ (смещения таблиц OpenType — 32-битные, такой файл шрифтом быть
+/// не может) отвергаются до чтения.
+fn check_font_file(is_file: bool, len: u64) -> Result<(), std::io::Error> {
+    use std::io::{Error, ErrorKind};
+    if !is_file {
+        return Err(Error::new(ErrorKind::InvalidInput, "not a regular file"));
+    }
+    if len > u64::from(u32::MAX) {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            "larger than 4 GiB: not an OpenType font",
+        ));
+    }
+    Ok(())
 }
 
 fn load(source: &FontSource, role: &str, files: &mut FileCache) -> Result<Arc<Face>, FontError> {
@@ -672,6 +719,20 @@ impl Config {
                 emoji.join(", "),
                 emoji[0]
             ));
+        }
+
+        // Значки egui-icons (Material Symbols) и `nerd` занимают одни и те же
+        // кодпоинты Private Use (1053 из 1560 у `nerd`, в т. ч. Powerline
+        // U+E0A0–E0B3). Провайдер значков кладёт свой шрифт в `Proportional` и
+        // `Monospace` заранее, а `nerd` отвечает только на промах — в этих
+        // семействах победят значки Material, молча.
+        if spec.icons && faces.iter().any(|f| f.embedded == Some("nerd")) {
+            warnings.push(
+                "`icons` and `nerd` share Private Use code points (Powerline U+E0A0.. and most \
+                 Nerd glyphs): in Proportional/Monospace the egui-icons font answers first, \
+                 so those Nerd glyphs are shadowed"
+                    .to_owned(),
+            );
         }
 
         let mut entries = Vec::new();
@@ -1262,6 +1323,60 @@ mod tests {
         assert_eq!(ui.families[0].priority, FontPriority::Lowest);
         // Нет глифа — нет ответа.
         assert!(ask(&config, '你', &FontFamily::Proportional).is_none());
+    }
+
+    /// Значки egui-icons и `nerd` делят кодпоинты PUA: предупреждение в отчёте.
+    #[cfg(all(feature = "icons", feature = "nerd"))]
+    #[test]
+    fn icons_with_nerd_warn_about_shared_private_use() {
+        let both = build(&FontSet::new().symbol(Symbols::Nerd).icons(true));
+        assert!(
+            both.report.warnings.iter().any(|w| w.contains("nerd")),
+            "{:?}",
+            both.report.warnings
+        );
+        let nerd = build(&FontSet::new().symbol(Symbols::Nerd));
+        assert!(nerd.report.warnings.is_empty());
+    }
+
+    /// Не обычный файл и файл больше 4 ГиБ отвергаются до чтения.
+    #[test]
+    fn non_regular_or_huge_files_are_refused_before_reading() {
+        assert!(check_font_file(true, 1 << 20).is_ok());
+        assert!(check_font_file(true, u64::from(u32::MAX)).is_ok());
+        let huge = check_font_file(true, u64::from(u32::MAX) + 1).unwrap_err();
+        assert_eq!(huge.kind(), std::io::ErrorKind::InvalidInput);
+        let dir = check_font_file(false, 0).unwrap_err();
+        assert_eq!(dir.kind(), std::io::ErrorKind::InvalidInput);
+        // Каталог по-настоящему: ошибка Io с причиной, а не чтение.
+        let err = FileCache::default()
+            .load(Path::new(env!("CARGO_MANIFEST_DIR")))
+            .err()
+            .expect("каталог не шрифт");
+        assert!(
+            matches!(&err, FontError::Io { source, .. } if source.kind() == std::io::ErrorKind::InvalidInput),
+            "{err}"
+        );
+    }
+
+    /// Кеш файлов не держит байты, которыми больше никто не пользуется:
+    /// листание A, B, C оставляет в кеше только последний; файл, чьи байты ещё
+    /// у кого-то (набор, egui), остаётся и не перечитывается.
+    #[test]
+    fn file_cache_forgets_files_nobody_uses() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let a = dir.join("noto-sans-armenian/NotoSansArmenian-Regular.ttf");
+        let b = dir.join("noto-sans-georgian/NotoSansGeorgian-Regular.ttf");
+        let c = dir.join("noto-sans-tamil/NotoSansTamil-Regular.ttf");
+        let mut cache = FileCache::default();
+        let (held_a, ..) = cache.load(&a).unwrap();
+        drop(cache.load(&b).unwrap());
+        drop(cache.load(&c).unwrap());
+        let paths: Vec<_> = cache.files.iter().map(|f| f.path.clone()).collect();
+        assert_eq!(paths, [a.clone(), c.clone()], "B никто не держит — забыт");
+        // A держит вызывающий: попадание в кеш, тот же `Arc`.
+        let (again, ..) = cache.load(&a).unwrap();
+        assert!(Arc::ptr_eq(&held_a, &again));
     }
 
     #[cfg(all(feature = "cjk-sc", feature = "cjk-jp"))]

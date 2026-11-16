@@ -149,6 +149,14 @@ cargo test -p egui-fonts
 cargo test -p egui-fonts --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc -p egui-fonts --no-deps
 RUSTDOCFLAGS="-D warnings" cargo doc -p egui-fonts --no-deps --all-features
+# egui-fonts объявляет skrifa сам (cmap файлов) той же версии, что у epaint:
+# после обновления egui второй skrifa/read-fonts в графе потребителя сломал бы
+# его cargo deny (multiple-versions = "deny"). Вывод — в переменную (SIGPIPE).
+tree_fonts=$(cargo tree -d -e normal -p egui-fonts --all-features)
+if rg -q '^(skrifa|read-fonts) ' <<<"$tree_fonts"; then
+    echo "egui-fonts: второй skrifa/read-fonts в графе — выровнять версию с epaint" >&2
+    exit 1
+fi
 
 step "egui-host: фича fonts (egui-fonts) и нулевое влияние без неё"
 cargo clippy -p egui-host --all-targets --features fonts,testing -- -D warnings

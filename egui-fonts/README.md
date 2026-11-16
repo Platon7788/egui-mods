@@ -70,7 +70,10 @@ as a clone of `Arc` slices. Measured by `repeated_install_of_the_same_set_does_n
   and forth does not touch the disk. The file is re-read only when its size or
   modification time changed, and only when a set is (re)built: re-installing the same
   set never stats the file. For an explicit reload, install a set with the new bytes
-  (`FontSource::Bytes`). Share one file between several contexts by reading it
+  (`FontSource::Bytes`). A cached file whose bytes nobody uses any more (not in the current
+  set, not in egui's definitions) is dropped on the next cache miss, so browsing many font files
+  does not keep them all in memory. Paths that are not regular files, and files over 4 GiB
+  (OpenType offsets are 32-bit), are refused with `FontError::Io` before reading. Share one file between several contexts by reading it
   yourself into an `Arc<[u8]>` (`FontSet::bytes`).
 - `FontSet` and `InstallReport` are `Send + Sync`; the provider reads its
   configuration through an atomic generation check and an `Arc`, with no locks on the
@@ -200,6 +203,10 @@ starting `FontTweak::y_offset_factor` values were kept.
   above decides only characters that no face in the chain has. To pin a character to a
   face, put that face first (`Role::Fallback`, your own file) or leave the competing set
   out.
+- **`icons` together with `nerd`:** the egui-icons font (Material Symbols) and the Nerd
+  subset share Private Use code points (1053 of the 1560 Nerd code points, including the
+  powerline arrows). The icons provider puts its font into `Proportional`/`Monospace` up
+  front, so there those Nerd glyphs are shadowed; `InstallReport::warnings` says so.
 - **egui's own fonts** (`default_fonts`: Ubuntu-Light, Hack, emoji icons) stay in
   `FontDefinitions` behind ours. To drop them:
   `egui_fonts::set_fonts(&ctx, &set, FontDefinitions::empty())`; the demo's "no egui
@@ -208,8 +215,10 @@ starting `FontTweak::y_offset_factor` values were kept.
   (`start_tweak(id)`), confirmed on the `align` scene: Hebrew, Arabic, Thai, Armenian,
   Georgian, Han/Kana/Hangul and the symbol sets sit within 1 px of the baseline at 26 px
   for both Inter and JetBrains Mono; powerline arrows are taller than the line by design.
-- Licences: code MIT OR Apache-2.0; fonts keep their own (OFL-1.1, nerd subset MIT) —
-  see `NOTICE` and `assets/<family>/LICENSE*`.
+- Licences: code MIT OR Apache-2.0; fonts keep their own (OFL-1.1; the `nerd` subset is
+  `MIT AND OFL-1.1`) — see `NOTICE` and `assets/<family>/LICENSE*`. The test
+  `notice_matches_every_font_file_by_size_and_sha256` checks every font file against its
+  `NOTICE` row (size, SHA-256) and that every family has a licence file.
 
 ## With `egui-host`
 

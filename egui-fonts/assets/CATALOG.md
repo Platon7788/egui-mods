@@ -49,7 +49,7 @@
 | `symbols` | `noto-sans-symbols/`: NotoSansSymbols-Regular.ttf | 0.25 | symbols (arrows, technical, geometric) | OFL-1.1 |
 | `symbols2` | `noto-sans-symbols2/`: NotoSansSymbols2-Regular.ttf | 1.18 | symbols (games, braille, legacy computing) | OFL-1.1 |
 | `math` | `noto-sans-math/`: NotoSansMath-Regular.ttf | 0.97 | mathematical symbols and alphanumerics | OFL-1.1 |
-| `nerd` | `nerd-symbols/`: SymbolsNerdFontMono-Subset.ttf | 0.60 | developer icons (Private Use Area) | MIT (retained glyph sets: MIT, OFL-1.1) |
+| `nerd` | `nerd-symbols/`: SymbolsNerdFontMono-Subset.ttf | 0.60 | developer icons (Private Use Area) | MIT AND OFL-1.1 (retained glyph sets: MIT, OFL-1.1) |
 
 ## emoji
 

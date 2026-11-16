@@ -10,6 +10,13 @@ Fonts with a Reserved Font Name (IBM Plex, Source Code Pro, Cascadia Code) are r
 Modified files (subsets, a static instance) list their changes below; they declare no Reserved Font Name.
 Commit pins used in the URLs: notofonts.github.io@cfa91e36c724, noto-cjk@f8d157532fbf,
 googlefonts/noto-emoji@99701e07d3d1, google/fonts@cc39c4c2c304.
+Byte-identity was re-checked on 2026-11-16 against the release archives of Inter 4.1, Roboto 3.016,
+IBM Plex Sans 1.1.0, IBM Plex Mono 2.5.0, JetBrains Mono 2.304, Fira Code 6.2, Source Code Pro 2.042 and
+Cascadia Code 2407.24 (the latest stable releases on that date); their LICENSE texts match upstream.
+Cascadia Code: the name table (nameID 13) of the upstream files still carries a generic "Microsoft
+supplied font" description, while nameID 14 and the repository LICENSE say SIL OFL 1.1; the files are
+redistributed under the OFL as published in the upstream repository (they cannot be edited: Reserved
+Font Name).
 Hack is intentionally not bundled: egui's own `default_fonts` feature already provides it.
 
 Nerd Fonts Symbols subset: the retained glyph sets are Devicons (MIT), Font Awesome Extension (MIT),
@@ -285,7 +292,7 @@ Modifications: none (byte-identical to upstream)
 
 Font:          Symbols Nerd Font Mono 3.5.1 (subset) -- SymbolsNerdFontMono-Subset.ttf (625284 bytes)
 Version:       Version 001.000;Nerd Fonts 3.5.1
-License:       MIT (retained glyph sets: MIT, OFL-1.1)
+License:       MIT AND OFL-1.1 (retained glyph sets: MIT, OFL-1.1)
 Source URL:    https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/NerdFontsSymbolsOnly.zip :: SymbolsNerdFontMono-Regular.ttf
 SHA-256:       83c90385365229ecee160e1757ce3218baa18f73947019e0d395b5b71e4ac513
 Modifications: subset: removed glyph sets under CC-BY-4.0 (Font Awesome, Codicons), unlicensed (Font Logos), OFL with Reserved Font Name (Pomicons), Material Design Icons (per-icon licence not stated) and 7 glyphs of unclear origin (U+2630, U+276C-2771); 1560 code points kept; see SUBSETS.md
