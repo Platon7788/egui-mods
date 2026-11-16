@@ -176,3 +176,9 @@ need the sibling `../useful-lib` checkout.
   source of truth. State the widget keeps (selection, sort, scroll, editing
   buffer) lives in a `*State` you own too, so it survives your app's own
   restructuring.
+
+## License
+
+The code is dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+Font files bundled in `egui-fonts` keep their own licences (OFL-1.1, Apache-2.0, MIT); see
+[egui-fonts/NOTICE](egui-fonts/NOTICE).

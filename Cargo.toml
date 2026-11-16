@@ -36,7 +36,7 @@ members = [
 edition       = "2024"
 rust-version  = "1.100"
 license       = "MIT OR Apache-2.0"
-repository    = "https://github.com/Oleksandr/egui-custom-mods"
+repository    = "https://github.com/Platon7788/egui-mods"
 authors       = ["Oleksandr <vteme777@gmail.com>"]
 # Крейты подключаются потребителями path-зависимостями (VectRE); без
 # `publish = false` cargo-deny считает такие path-deps wildcard-версиями.
