@@ -192,9 +192,21 @@ pub struct CreationContext<'a, M> {
     /// Сведения о выбранном GPU.
     pub gpu: &'a GpuInfo,
     window: Arc<Window>,
+    #[cfg(feature = "fonts")]
+    fonts: Option<&'a Result<egui_fonts::InstallReport, egui_fonts::FontError>>,
 }
 
 impl<M> CreationContext<'_, M> {
+    /// Итог установки [`HostConfig::fonts`](crate::HostConfig::fonts) (фича
+    /// `fonts`): отчёт или ошибка; `None` — набор не задан. Хост ошибку только
+    /// пишет в журнал и запускается со шрифтами egui; приложение, которому
+    /// шрифт обязателен, решает само (сообщение, выход из `create`).
+    #[cfg(feature = "fonts")]
+    #[must_use]
+    pub fn fonts(&self) -> Option<&Result<egui_fonts::InstallReport, egui_fonts::FontError>> {
+        self.fonts
+    }
+
     /// Владеющая ручка окна для native dialogs и интеграций ОС (raw `HWND` —
     /// через `HasWindowHandle::window_handle()`).
     /// Клон удерживает окно до завершения операции; приложение не должно
@@ -352,6 +364,13 @@ impl<M: Send + 'static> Host<M> {
             p.request(&config.gpu, config.transparent);
         }
         let ctx = egui::Context::default();
+        // Шрифты — до `create` и первого кадра (один раз на контекст); итог
+        // отдаётся приложению в `CreationContext::fonts`.
+        #[cfg(feature = "fonts")]
+        let fonts = config
+            .fonts
+            .as_ref()
+            .map(|set| crate::config::install_fonts(&ctx, set));
         // До `create`: потоки, запущенные в нём, уже могут звать
         // `ctx.request_repaint()`. Этот поток и есть поток цикла.
         install_repaint_observer(&ctx, &wake);
@@ -361,6 +380,8 @@ impl<M: Send + 'static> Host<M> {
             min_size: config.min_size,
             config,
             create: Some(create),
+            #[cfg(feature = "fonts")]
+            fonts,
             ctx,
             waker: waker(&wake),
             sender,
@@ -453,6 +474,9 @@ struct TimerProbe {
 struct Runner<A: HostApp, F> {
     config: HostConfig,
     create: Option<F>,
+    /// Итог установки `HostConfig::fonts` для `CreationContext::fonts`.
+    #[cfg(feature = "fonts")]
+    fonts: Option<Result<egui_fonts::InstallReport, egui_fonts::FontError>>,
     ctx: egui::Context,
     waker: Waker,
     sender: Sender<A::Msg>,
@@ -601,6 +625,8 @@ where
             sender: self.sender.clone(),
             gpu: &gpu,
             window: Arc::clone(&window),
+            #[cfg(feature = "fonts")]
+            fonts: self.fonts.as_ref(),
         };
         let create = self
             .create

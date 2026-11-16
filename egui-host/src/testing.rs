@@ -29,9 +29,21 @@ pub struct HarnessBuilder<A: HostApp> {
     posted: Arc<AtomicBool>,
     clock_ns: Arc<AtomicU64>,
     base: Instant,
+    /// Набор шрифтов, который `create` ставит до приложения, как `Host::run`.
+    #[cfg(feature = "fonts")]
+    fonts: Option<egui_fonts::FontSet>,
 }
 
 impl<A: HostApp> HarnessBuilder<A> {
+    /// Набор шрифтов `egui-fonts` (фича `fonts`): ставится в контекст до
+    /// создания приложения, как `HostConfig::fonts` у `Host::run`.
+    #[cfg(feature = "fonts")]
+    #[must_use]
+    pub fn fonts(mut self, set: egui_fonts::FontSet) -> Self {
+        self.fonts = Some(set);
+        self
+    }
+
     /// Создаёт приложение и возвращает готовый `Harness`; сообщения,
     /// отправленные раньше, доставляются сразу.
     pub fn create(
@@ -39,6 +51,12 @@ impl<A: HostApp> HarnessBuilder<A> {
         create: impl FnOnce(&egui::Context, Waker, Sender<A::Msg>) -> A,
     ) -> Harness<A> {
         let ctx = egui::Context::default();
+        #[cfg(feature = "fonts")]
+        if let Some(set) = &self.fonts {
+            // Итог — в журнал; `create` харнеса получает не `CreationContext`, а
+            // `(ctx, waker, sender)`: отчёт доступен повторным `install` (быстрый путь).
+            let _ = crate::config::install_fonts(&ctx, set);
+        }
         // Тот же обратный вызов, что ставит `Host::run`: поток, собравший
         // `Harness`, считается потоком цикла.
         install_repaint_observer(&ctx, &self.wake);
@@ -114,6 +132,8 @@ impl<A: HostApp> Harness<A> {
             posted,
             clock_ns,
             base,
+            #[cfg(feature = "fonts")]
+            fonts: None,
         }
     }
 

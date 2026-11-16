@@ -917,6 +917,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-fonts"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "egui-icons",
+ "egui-test-rig",
+ "egui_system_font_provider",
+ "epaint",
+ "png",
+ "skrifa",
+ "wgpu",
+]
+
+[[package]]
 name = "egui-graph"
 version = "0.1.0"
 dependencies = [
@@ -975,6 +990,7 @@ name = "egui-host"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "egui-fonts",
  "egui-icons",
  "egui-menu",
  "egui-mods-core",

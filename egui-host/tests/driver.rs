@@ -865,3 +865,26 @@ fn request_paint_while_hidden_from_inside_ui_repeats_at_the_background_pace() {
         "учёт кадров"
     );
 }
+
+/// `HostConfig::fonts` / `HarnessBuilder::fonts`: набор ставится до `create`,
+/// пустой набор даёт кадры без ошибок и без холостых пробуждений.
+#[cfg(feature = "fonts")]
+#[test]
+fn fonts_set_is_installed_before_create_and_idles() {
+    use egui_fonts::FontSet;
+    let set = FontSet::new();
+    let check = set.clone();
+    let mut h = Harness::<Probe>::early(|_, _| {})
+        .fonts(set)
+        .create(move |ctx, _, _| {
+            let report = egui_fonts::install(ctx, &check).expect("повторная установка");
+            assert!(report.already_installed, "хост поставил набор до create");
+            Probe::default()
+        });
+    h.advance(S);
+    assert!(h.frames() > 0);
+    let f = h.frames();
+    h.advance(10 * S);
+    assert_eq!(h.frames(), f, "после установки шрифтов простой — 0 кадров");
+    assert_eq!(h.stats().timer_wakes, 0);
+}

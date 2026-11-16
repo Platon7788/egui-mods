@@ -246,6 +246,10 @@ pub struct HostConfig {
     pub pacing: PacingConfig,
     /// Настройки GPU.
     pub gpu: GpuConfig,
+    /// Набор шрифтов `egui-fonts` (фича `fonts`): ставится в контекст один раз
+    /// до `create` и первого кадра; `None` — хост шрифтов не трогает.
+    #[cfg(feature = "fonts")]
+    pub fonts: Option<egui_fonts::FontSet>,
 }
 
 impl HostConfig {
@@ -264,6 +268,8 @@ impl HostConfig {
             tray: None,
             pacing: PacingConfig::default(),
             gpu: GpuConfig::default(),
+            #[cfg(feature = "fonts")]
+            fonts: None,
         }
     }
 
@@ -333,6 +339,48 @@ impl HostConfig {
         self.gpu = v;
         self
     }
+    /// Задаёт набор шрифтов `egui-fonts` (фича `fonts`).
+    ///
+    /// `Host::run` вызывает `egui_fonts::install` один раз на контекст, до
+    /// `create` и первого кадра. Ошибка установки (файл не прочитан, шрифт не
+    /// скомпилирован) не останавливает запуск: она пишется в `tracing::error!`,
+    /// окно работает со шрифтами egui по умолчанию. Отчёт или ошибку получает
+    /// `create` — `CreationContext::fonts`: приложение, которому шрифт
+    /// обязателен, решает само.
+    ///
+    /// Не сочетайте `FontSet::system_fallback(true)` с `egui_host::fonts::install`
+    /// (фича `system-fonts`): будет два системных провайдера. Хост сам системные
+    /// шрифты не ставит, поэтому достаточно выбрать один способ.
+    #[cfg(feature = "fonts")]
+    #[must_use]
+    pub fn fonts(mut self, v: egui_fonts::FontSet) -> Self {
+        self.fonts = Some(v);
+        self
+    }
+}
+
+/// Ставит набор шрифтов в контекст; ошибка — в журнал, запуск продолжается.
+/// Итог возвращается для `CreationContext::fonts`.
+#[cfg(feature = "fonts")]
+pub(crate) fn install_fonts(
+    ctx: &egui::Context,
+    set: &egui_fonts::FontSet,
+) -> Result<egui_fonts::InstallReport, egui_fonts::FontError> {
+    let result = egui_fonts::install(ctx, set);
+    match &result {
+        Ok(report) => {
+            for warning in report.warnings.iter() {
+                tracing::warn!("egui-fonts: {warning}");
+            }
+            tracing::debug!(
+                "egui-fonts: поставлено {} шрифтов, встроено {} байт",
+                report.installed.len(),
+                report.embedded_bytes
+            );
+        }
+        Err(e) => tracing::error!("egui-fonts: набор шрифтов не установлен: {e}"),
+    }
+    result
 }
 
 #[cfg(test)]
@@ -348,6 +396,28 @@ mod tests {
             c.gpu.allow_warp && c.chrome.shadow && c.chrome.dark_mode && c.chrome.round_corners
         );
         assert!(c.tray.is_none() && !c.transparent && c.resizable);
+    }
+
+    #[cfg(feature = "fonts")]
+    #[test]
+    fn fonts_config_installs_once_without_errors() {
+        use egui_fonts::FontSet;
+        let set = FontSet::new();
+        let c = HostConfig::new("x").fonts(set.clone());
+        assert_eq!(c.fonts.as_ref(), Some(&set));
+        assert!(HostConfig::new("x").fonts.is_none());
+        let ctx = egui::Context::default();
+        let first = install_fonts(&ctx, c.fonts.as_ref().unwrap()).unwrap();
+        assert!(!first.already_installed);
+        // Хост поставил набор: повторный `install` того же набора — без эффекта.
+        assert!(egui_fonts::install(&ctx, &set).unwrap().already_installed);
+        // Ошибка установки возвращается значением (для `CreationContext::fonts`),
+        // а не теряется в журнале; контекст не тронут.
+        let missing = FontSet::new().file(egui_fonts::Role::Ui, "no/such/font.ttf");
+        assert!(matches!(
+            install_fonts(&egui::Context::default(), &missing),
+            Err(egui_fonts::FontError::Io { .. })
+        ));
     }
 
     #[test]

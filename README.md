@@ -65,13 +65,14 @@ graph TD
   theme --> prof
 ```
 
-All 28 crates (each links to its README):
+All 29 crates (each links to its README):
 
 | Layer | Crate | What it gives you |
 |-------|-------|-------------------|
 | Core | [`egui-mods-core`](egui-mods-core/README.md) | Foundation: virtual-row clipper, interval-based multi-selection with anchor, ring/retention buffers with eviction reports, history, bookmarks, TSV export, glyph-atlas probe, WCAG contrast and color mixing, the shared overlay skin (`OverlaySkin` / `OverlayMetrics`, plus `install` / `current` as a per-`Context` fallback), single-row text with ellipsis and vertical centering, number sanitizers, hex byte formatting, close-cross painter |
 | Core | [`egui-test-rig`](egui-test-rig/README.md) | Dev-only headless test harness shared by all widget tests: context with a controllable clock, frames with synthetic input, flattened frame output queries |
 | Core | [`egui-icons`](egui-icons/README.md) | Material Symbols Rounded icons: `ICON_*` constants for the whole font, font via egui `FontProvider` (survives `set_fonts`), icon colours by action role from the theme (`egui-theme-kit` feature `icons`) |
+| Core | [`egui-fonts`](egui-fonts/README.md) | Font manager: catalog of embedded fonts **by cargo feature** (`default = []`: not a byte without a feature) — UI, monospace, scripts (Hebrew, Arabic, Devanagari, Thai, …), CJK subsets, symbols/math/Nerd, mono and colour emoji; `FontSet` + one `install(&ctx, &set)` through the egui `FontProvider` (fallbacks parsed on first use, survives `set_fonts`), system/file/bytes sources, `InstallReport`; no bidi (egui limit); optional `egui-host` feature `fonts` (`HostConfig::fonts`); demo `fonts-demo` |
 | Theme | [`egui-theme`](Theme/egui-theme/README.md) | Palette core: `ThemePalette` tokens, `ThemePack`, derived colors, `Canvas` backdrop (feature `canvas`), WCAG contrast check |
 | Theme | [`egui-theme-night-rider`](Theme/NightRider/README.md) | Pack NightRider: dark, muted steel accent, hex-tile canvas |
 | Theme | [`egui-theme-dark-outlet`](Theme/DarkOutlet/README.md) | Pack DarkOutlet: dark, vivid blue accent, charcoal micro-texture canvas |
@@ -141,6 +142,7 @@ cargo run -p egui-hex     --example hex-demo     --release
 cargo run -p code-editor  --example code-editor-demo --release   # CODE_EDITOR_SCENE=c-readonly: C viewer
 cargo run -p code-editor  --example custom_highlighter --release
 cargo run -p egui-hint    --example overlay-demo --release       # hints + popups, every theme pack
+cargo run -p egui-fonts   --example fonts-demo --features demo --release   # FONTS_DEMO_SCENE=ui|mono|scripts|cjk|emoji|symbols|mixed|align|report
 cargo run -p egui-tabs    --example tabs-demo    --release
 cargo run -p egui-tabs    --example tabs-styles  --release
 cargo run -p egui-nav     --example nav-demo     --release

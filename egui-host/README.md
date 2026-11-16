@@ -122,6 +122,7 @@ fn main() -> Result<(), String> {
 | `tray` | `None` | трей (`TrayConfig`, см. «Трей») |
 | `pacing` | `PacingConfig { background_interval: 33.3 мс }` | темп кадров в фоне |
 | `gpu` | `GpuConfig { power: LowPower, allow_warp: true }` | выбор адаптера (см. «GPU») |
+| `fonts` (фича `fonts`) | `None` | набор шрифтов `egui_fonts::FontSet`: ставится до `create` и первого кадра (см. «Fonts» → «Набор шрифтов egui-fonts») |
 
 Иконка: `Icon::from_rgba(rgba, w, h)` (буфер ровно `w*h*4`) или
 `Icon::from_ico(bytes)` (кадр наибольшей площади со стороной до 256).
@@ -799,6 +800,35 @@ Latin, Cyrillic, Greek and the emoji/icon font. Since egui 0.37 they are no
 longer part of egui's own default features, so a consumer with
 `default-features = false` that does not install its own fonts must list
 `default_fonts` or text renders as tofu.
+
+### Набор шрифтов egui-fonts (фича `fonts`)
+
+Фича `fonts` подключает `egui-fonts` (менеджер встроенных шрифтов) и поле
+`HostConfig::fonts`:
+
+```rust,ignore
+use egui_fonts::{FontSet, MonoFont, UiFont};
+let config = egui_host::HostConfig::new("app")
+    .fonts(FontSet::new().ui(UiFont::Inter).mono(MonoFont::JetBrains));
+```
+
+`Host::run` вызывает `egui_fonts::install` один раз на контекст, до `create` и
+первого кадра (в тестах то же делает `testing::HarnessBuilder::fonts`). Какие
+шрифты вообще встроены в бинарник, решают cargo-фичи `egui-fonts`, которые
+приложение включает у своей зависимости (`default = []`: без фич шрифтов нет).
+Ошибка установки (файл не прочитан, шрифт не скомпилирован) запуск не
+останавливает: сообщение идёт в `tracing::error!`, окно работает со шрифтами
+egui по умолчанию. Итог — отчёт `InstallReport` или ошибку `FontError` —
+получает `create`: `CreationContext::fonts()` (`None`, если набор не задан).
+Приложение, которому шрифт обязателен, решает само: показать сообщение или
+завершиться. Повторный `egui_fonts::install` того же набора ничего не меняет и
+не выделяет памяти.
+
+**Системные шрифты.** Хост сам системные шрифты не ставит. `FontSet::system_fallback(true)`
+(фича `system-fonts` у `egui-fonts`) и `egui_host::fonts::install` — два разных
+системных провайдера; выберите один способ. Без фичи `fonts` поведение, граф
+зависимостей и размер бинарника не меняются (`scripts/check.sh` проверяет, что
+`egui-fonts` в графе `egui-host` нет).
 
 ### Optional system fonts on demand
 

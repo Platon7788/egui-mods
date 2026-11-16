@@ -1,0 +1,9 @@
+- [x] 1 исследование: версии/лицензии/файлы шрифтов, возможности epaint 0.37 (COLR, variable, шейпинг), подмножества; Ruling в design.md
+- [x] 2 ассеты: скачивание, проверка SHA-256, подмножества, LICENSE/NOTICE; бюджет размера
+- [x] 3 крейт `egui-fonts`: каталог, фичи, `FontSet`, `install`, источники (embedded/system/file), `InstallReport`
+- [x] 4 тесты: пустой каталог без фич, покрытие cmap, идемпотентность, set_fonts, простой без перерисовок, ошибки файлов
+- [x] 5 демо `fonts-demo` + скриншоты (EN/RU/HE/…); замер размеров по фичам → README
+- [x] 6 интеграция: `egui-host` фича `fonts`; `scripts/check.sh` матрица фич; workspace member
+- [x] 7 документы: README (EN), CHANGELOG, NOTICE, INVENTORY, AGENTS, корневой README
+- [x] 8 ревью Opus (лицензии, размеры, API, тесты) + исправления (Ruling R13–R16, A5, C, E, F в design.md)
+- [x] 9 полный гейт `bash scripts/check.sh`, коммит, push

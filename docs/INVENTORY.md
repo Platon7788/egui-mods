@@ -1,6 +1,6 @@
 # Инвентарь workspace egui-custom-mods
 
-Состояние на 2026-11-15 (база — коммит `f7e4a80`; правки инвентаризации — в следующем коммите).
+Состояние на 2026-11-16 (база — коммит `73316e3`; добавлен `egui-fonts`, 29 крейтов).
 Факты взяты из `cargo metadata --offline --no-deps` (версии, features, граф
 зависимостей), из `lib.rs`/`Cargo.toml`/`examples/` крейтов и из их README.
 Документ ничего не выдумывает: где подтверждения нет, стоит «—» или «не проверено».
@@ -16,7 +16,7 @@
 
 ## 1. Назначение и как читать
 
-Единая точка входа «что есть в workspace»: 28 крейтов, как они зависят друг от
+Единая точка входа «что есть в workspace»: 29 крейтов, как они зависят друг от
 друга, чем отличаются, где демо и какой документ за что отвечает. Это обзор, а не
 спецификация: контракты и примеры кода живут в README крейтов, открытые задачи — в
 [NEXT.md](NEXT.md), правила проекта — в [AGENTS.md](../AGENTS.md).
@@ -50,6 +50,7 @@ graph LR
     egui_mods_core["egui-mods-core"]
     egui_test_rig["egui-test-rig"]
     egui_icons["egui-icons"]
+    egui_fonts["egui-fonts"]
   end
   subgraph theme["Тема"]
     egui_theme["egui-theme"]
@@ -103,6 +104,7 @@ graph LR
   egui_docking --> egui_popup
   egui_docking --> egui_tabs
   egui_docking --> egui_window
+  egui_fonts -.-> egui_icons
   egui_graph --> egui_hint
   egui_graph --> egui_icons
   egui_graph -.-> egui_listing
@@ -112,6 +114,7 @@ graph LR
   egui_hex --> egui_mods_core
   egui_hex --> egui_popup
   egui_hint --> egui_mods_core
+  egui_host -.-> egui_fonts
   egui_host --> egui_mods_core
   egui_host -.-> prof_core
   egui_listing -.-> disasm_knowledge
@@ -184,11 +187,14 @@ graph LR
   `egui-docking` → `egui-tabs` + `egui-window` + `egui-popup`, `egui-prof` →
   `egui-vtable` + `egui-vtree`, `egui-graph` → `egui-listing` (только `listing`),
   `egui-listing`/`egui-hex`/`egui-graph`/`code-editor` → `egui-hint` (+ `egui-popup`).
+- `egui-fonts` зависит только от `egui`/`skrifa` (и `epaint` ради `color_fonts`); `egui-icons` и
+  системный провайдер — optional; `egui-host` берёт его optional по feature `fonts`
+  (`HostConfig::fonts`), обратной связи нет.
 - Цикла на уровне крейтов нет. Цикл «Тема ↔ Профайлер» на уровне групп возникает
   только потому, что `prof-viewer` (приложение) берёт `egui-theme-kit`, а kit по
   feature `prof` тянет `egui-prof`.
 
-Слои по назначению (группы графа): **Ядро** (общие помощники, значки, тестовый
+Слои по назначению (группы графа): **Ядро** (общие помощники, значки, шрифты, тестовый
 стенд), **Тема** (палитры и мосты), **Оверлеи** (подсказки, панели, модалки, тосты),
 **Таблицы и деревья**, **Навигация** (вкладки, боковые панели, меню, круговые
 панели), **Окна и хост** (плавающие окна, докинг, Windows-хост), **Спец-виджеты**
@@ -226,6 +232,39 @@ graph LR
 - **Демо:** нет. **Тесты:** 12 inline.
 - **Документы.** [README](../egui-test-rig/README.md), [CHANGELOG](../egui-test-rig/CHANGELOG.md).
 - **Ограничения.** Не для продакшн-кода. README и CHANGELOG в CRLF (см. раздел 6).
+
+#### egui-fonts
+- **Назначение.** Менеджер шрифтов: каталог встроенных шрифтов **по cargo-фичам**
+  (`default = []` — без фич ни одного байта шрифта), `FontSet` (builder) и один вызов
+  `install(&ctx, &set)`; UI/моно-шрифты — `FontInsert` (`Highest`), письменности, CJK,
+  символы, emoji и именованные семейства (жирное, средний вес, курсив, заголовок) —
+  один `FontProvider` по cmap (грань разбирается egui при первом символе, переживает
+  `set_fonts`; замена определений с основными шрифтами — `egui_fonts::set_fonts`).
+  Повтор `install` того же набора — без выделений; грани встроенных шрифтов — одни на
+  процесс, файлы читаются один раз на контекст. Источники: встроенный, файл, байты, системный (`egui_system_font_provider`),
+  значки `egui-icons`.
+- **Версия:** 0.1.0. **Features:** `ui-inter|roboto|plex-sans|noto-sans`,
+  `mono-jetbrains|fira-code|plex|source-code|cascadia`, `script-hebrew|arabic|devanagari|thai|armenian|georgian|bengali|tamil`,
+  `cjk-sc|tc|jp|kr`, `symbols|symbols2|math|nerd`, `emoji-mono|emoji-color|emoji-color-flags`
+  (цветные включают `epaint/color_fonts`), `system-fonts`, `icons`; псевдонимы
+  `recommended`, `scripts-non-cjk`, `cjk-all`, `symbols-all`; `demo` (все шрифты, для примера
+  `fonts-demo`). **Внешние:** `egui`, `skrifa` (тот же 0.44, что у epaint), `epaint` (только
+  `color_fonts`), `egui_system_font_provider` и `egui-icons` (optional).
+- **API.** `FontSet`, `install`, `set_fonts`, `InstallReport`, `FontSource`, `Role`, `FontError`,
+  `UiFont`/`MonoFont`/`Script`/`Cjk`/`Symbols`/`Emoji` (варианты только включённых фич),
+  `ui_family`/`mono_family`/`heading_family`, `catalog()`/`lookup`/`catalog_total_bytes`,
+  `Tweak`/`start_tweak` (вертикальные поправки запасных граней); интеграция с хостом —
+  `egui-host` feature `fonts` (`HostConfig::fonts`, итог — `CreationContext::fonts`).
+- **Демо.** `cargo run -p egui-fonts --example fonts-demo --features demo --release`;
+  `FONTS_DEMO_SCENE=ui|mono|scripts|cjk|emoji|symbols|mixed|align|report`,
+  `FONTS_DEMO_SHOT=<png>`; пробник размера — `--example size-probe`.
+- **Документы.** [README](../egui-fonts/README.md) (в т. ч. измеренные размеры),
+  [CHANGELOG](../egui-fonts/CHANGELOG.md), [NOTICE](../egui-fonts/NOTICE) и
+  [assets/CATALOG.md](../egui-fonts/assets/CATALOG.md) (лицензии, SHA-256),
+  дизайн и Ruling — `.xflow/changes/egui-fonts-manager/design.md`.
+- **Ограничения.** В egui 0.37 нет bidi (UAX #9); CJK — подмножества (GB 2312 / Big5 L1 /
+  JIS X 0208 / KS X 1001), один вес; Nerd — подмножество только MIT/OFL (без CC BY и Material Design); шрифты разбираются на
+  UI-потоке при первом символе. Открытое — [NEXT.md](NEXT.md), раздел egui-fonts.
 
 #### egui-icons
 - **Назначение.** Значки Material Symbols Rounded: константы `ICON_*` на весь шрифт;
@@ -456,7 +495,8 @@ graph LR
   с нулём холостых кадров, темп кадров, безрамочный хром, трей, пробуждение из любого потока.
 - **Версия:** 0.1.0. **Features** (default = `tray`, `default_fonts`): `tray` →
   `tray-icon`; `default_fonts` → `egui/default_fonts`; `system-fonts` →
-  `egui_system_font_provider`, `fontique`, `skrifa`; `accesskit` →
+  `egui_system_font_provider`, `fontique`, `skrifa`; `fonts` → `egui-fonts`
+  (`HostConfig::fonts(FontSet)`, ставится до `create`); `accesskit` →
   `egui-winit/accesskit`; `prof` → `prof-core`; `testing` (пусто) → модуль `testing`
   и тесты `driver`.
 - **API.** `Host`, `HostApp`, `HostConfig`, `CreationContext`, `CloseDecision`,
@@ -574,16 +614,16 @@ graph LR
 
 ### 4.1. Ядро, тема, оверлеи
 
-| Возможность | mods-core | test-rig | icons | theme (+4 пака) | theme-kit | hint | popup | modal | toast |
-|---|---|---|---|---|---|---|---|---|---|
-| Виртуализация | — | — | — | — | — | — | — | — | — |
-| serde (feature) | — | — | — | — | — | — | — | — | — |
-| AccessKit / a11y | да* | инструмент (читает дерево) | — | — | — | — | да* | да | да |
-| Мост темы через kit | определяет `OverlaySkin` | — | да (`icons`) | ядро | это он | да (`overlay`) | да (`overlay`) | да (`modal`) | да (`toast`) |
-| OverlaySkin / hint / popup | определяет скин | — | — | — | мост `overlay_skin` | да | да | — | — |
-| Без холостых перерисовок | не применимо | не применимо | не применимо | не применимо | один repaint при смене темы | да (README) | да (README) | да (README) | да (README) |
-| Демо / сцена | `filter-bar-demo` | — | — | `theme-demo` | `theme-kit-demo` | `overlay-demo` | в `overlay-demo` | `modal-demo` | `toast-demo` |
-| Opt-in флаги | — | — | — | `canvas` (default) | features-мосты | `HintOptions` | `Popup` (outside-click) | — | — |
+| Возможность | mods-core | test-rig | icons | fonts | theme (+4 пака) | theme-kit | hint | popup | modal | toast |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Виртуализация | — | — | — | — | — | — | — | — | — | — |
+| serde (feature) | — | — | — | — | — | — | — | — | — | — |
+| AccessKit / a11y | да* | инструмент (читает дерево) | — | — | — | — | — | да* | да | да |
+| Мост темы через kit | определяет `OverlaySkin` | — | да (`icons`) | — (пак шрифт не диктует) | ядро | это он | да (`overlay`) | да (`overlay`) | да (`modal`) | да (`toast`) |
+| OverlaySkin / hint / popup | определяет скин | — | — | — | — | мост `overlay_skin` | да | да | — | — |
+| Без холостых перерисовок | не применимо | не применимо | не применимо | один repaint при `install`, повтор — 0 (тест) | не применимо | один repaint при смене темы | да (README) | да (README) | да (README) | да (README) |
+| Демо / сцена | `filter-bar-demo` | — | — | `fonts-demo` + `FONTS_DEMO_SCENE` | `theme-demo` | `theme-kit-demo` | `overlay-demo` | в `overlay-demo` | `modal-demo` | `toast-demo` |
+| Opt-in флаги | — | — | — | каждая шрифтовая фича, `system-fonts`, `icons` | `canvas` (default) | features-мосты | `HintOptions` | `Popup` (outside-click) | — | — |
 
 \* `egui-mods-core`: `widget_info` в `filter_bar` и обработка AccessKit Click в `input`; `egui-popup`:
 `header` задаёт подпись для скринридера. Глубина a11y по крейтам не измерялась.
@@ -599,7 +639,7 @@ graph LR
 | OverlaySkin / hint / popup | — | — | свой слой превью (по замыслу) | — | — | — | — | да (`DockTheme::overlay`, popup) | — |
 | Без холостых перерисовок | да (README, тесты) | да (README, тесты) | да (README) | да (README, тесты) | да (README) | да (раздел «Idle guarantee») | да (README) | да (README) | да (нуль холостых кадров) |
 | Демо / сцена | `vtable-demo`, `streaming` | `vtree-demo` | `tabs-demo`, `tabs-styles` | `nav-demo` | в демо host | `radial-demo` | `window-demo` | `dock-demo`, `fixed_splitter` | `demo`, `startup` |
-| Opt-in флаги | — | — | `show_with_content`, превью | перетаскивание порядка | — | `pan`, `slots`, `session` | — | `docking_enabled` | `tray`, `system-fonts`, `accesskit`, `prof` |
+| Opt-in флаги | — | — | `show_with_content`, превью | перетаскивание порядка | — | `pan`, `slots`, `session` | — | `docking_enabled` | `tray`, `system-fonts`, `fonts`, `accesskit`, `prof` |
 
 ### 4.3. Спец-виджеты и профайлер
 
@@ -624,7 +664,9 @@ graph LR
 | [README.md](../README.md) | вход в репозиторий: крейты, стек, сборка, демо, документация | живой |
 | [AGENTS.md](../AGENTS.md) | правила и раздел Layout для агентов (CLAUDE.md ссылается на него) | живой |
 | [docs/INVENTORY.md](INVENTORY.md) | этот документ: инвентарь | снимок на дату в шапке |
-| [docs/NEXT.md](NEXT.md) | только открытые пункты (профайлер, VectRE, listing Copy, code-editor, radial, native QA) | живой |
+| [docs/NEXT.md](NEXT.md) | только открытые пункты (профайлер, VectRE, listing Copy, code-editor, egui-fonts, radial, native QA) | живой |
+| [egui-fonts](../egui-fonts/README.md): README, [CHANGELOG](../egui-fonts/CHANGELOG.md), [NOTICE](../egui-fonts/NOTICE), [assets/CATALOG.md](../egui-fonts/assets/CATALOG.md), [assets/SUBSETS.md](../egui-fonts/assets/SUBSETS.md) | контракт, размеры, лицензии и SHA-256 шрифтов, воспроизведение подмножеств | живые |
+| [.xflow/changes/egui-fonts-manager](../.xflow/changes/egui-fonts-manager/design.md) | дизайн `egui-fonts`, Ruling R1–R16 (возможности epaint, ассеты, интеграция) | контракт изменения (пока не архивирован) |
 | README/CHANGELOG крейта | контракт крейта и журнал («Не выпущено» — на русском) | живой |
 | `docs/MIGRATION.md` в [egui-vtable](../egui-vtable/docs/MIGRATION.md), [egui-listing](../egui-listing/docs/MIGRATION.md), [egui-host](../egui-host/MIGRATION.md) | миграции потребителей | живой |
 | [code-editor/docs](../code-editor/docs/IMPLEMENTATION.md) | реализация, аудит лексеров, решение по hex-вводу, снимки `assets/` | живой |
@@ -728,4 +770,8 @@ graph LR
     `// SAFETY:` рядом (кроме п. 17 — это объявления, не блоки); мёртвых feature нет
     (`symbol-server` и `default_fonts` — сквозные, не требуют `cfg`); path-зависимости
     между крейтами везде без `version` (`*`), расхождения версий нет; README и CHANGELOG
-    есть у всех 28 крейтов; все markdown-ссылки корня, `docs/`, крейтов существуют.
+    есть у всех 29 крейтов; все markdown-ссылки корня, `docs/`, крейтов существуют.
+21. `scripts/check.sh` получил шаг «egui-fonts: матрица фич»: clippy без фич, со всеми и
+    по каждой фиче отдельно (список — из `[features]` `egui-fonts/Cargo.toml`), тесты и
+    rustdoc без фич и со всеми, плюс шаг `egui-host` с фичей `fonts` и проверка, что без неё
+    `egui-fonts` в графе `egui-host` нет.

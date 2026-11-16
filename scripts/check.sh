@@ -16,6 +16,22 @@ for c in ${CHECK_EXCLUDE:-}; do ws+=(--exclude "$c"); done
 
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 
+# Проверки графа ниже — `rg -q` в условиях `if`. Без rg в PATH команда «не
+# найдена» (код 127) молча делает условие ложным, и проверка проходит, ничего
+# не проверив (так было в Git Bash без rg). Нет rg — та же форма через grep -E.
+if ! command -v rg >/dev/null; then
+    rg() {
+        if [[ "${1:-}" != -q ]]; then
+            echo "check.sh: замена rg понимает только 'rg -q ШАБЛОН [ПУТЬ...]'" >&2
+            exit 2
+        fi
+        shift
+        local pattern=$1
+        shift
+        if (($#)); then grep -rqE -- "$pattern" "$@"; else grep -qE -- "$pattern"; fi
+    }
+fi
+
 # Диск общий с другими проектами: target не должен расти без предела.
 # Инкрементальные кэши гейту не нужны (у каждой конфигурации фич свои копии),
 # а устаревшие артефакты cargo сам не удаляет: при превышении лимита — clean.
@@ -108,19 +124,57 @@ for f in packs night-rider dark-outlet slate-rider day-rider canvas hex listing 
     cargo check -p egui-theme-kit --no-default-features --features "$f"
 done
 
+step "egui-fonts: матрица фич (без фич, все, каждая отдельно)"
+# Ни одного байта шрифта без фич; каждая фича собирается и проходит clippy сама
+# по себе. Список фич — из секции [features] Cargo.toml крейта (новая фича
+# попадает в матрицу сама); разбор awk, без python/tomllib. Пустой или
+# неполный список — сбой гейта, а не молча пропущенная матрица.
+cargo clippy -p egui-fonts --all-targets -- -D warnings
+cargo clippy -p egui-fonts --all-targets --all-features -- -D warnings
+mapfile -t fonts_features < <(awk '
+    { sub(/\r$/, "") }
+    /^\[features\]/ { in_features = 1; next }
+    /^\[/ { in_features = 0 }
+    in_features && /^[a-z0-9_-]+[[:space:]]*=/ { sub(/[[:space:]]*=.*/, ""); if ($0 != "default") print }
+' egui-fonts/Cargo.toml)
+if [[ " ${fonts_features[*]} " != *" ui-inter "* || " ${fonts_features[*]} " != *" demo "* ]]; then
+    echo "egui-fonts: список фич из Cargo.toml не разобран (${#fonts_features[@]}: ${fonts_features[*]})" >&2
+    exit 1
+fi
+for f in "${fonts_features[@]}"; do
+    echo "  -- $f"
+    cargo clippy -p egui-fonts --all-targets --features "$f" -- -D warnings
+done
+cargo test -p egui-fonts
+cargo test -p egui-fonts --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc -p egui-fonts --no-deps
+RUSTDOCFLAGS="-D warnings" cargo doc -p egui-fonts --no-deps --all-features
+
+step "egui-host: фича fonts (egui-fonts) и нулевое влияние без неё"
+cargo clippy -p egui-host --all-targets --features fonts,testing -- -D warnings
+cargo test -p egui-host --features fonts,testing --lib --test driver
+# Вывод `cargo tree` — в переменную (см. выше про SIGPIPE и pipefail).
+tree_host=$(cargo tree -p egui-host --edges normal)
+if rg -q 'egui-fonts' <<<"$tree_host"; then
+    echo "egui-host без фичи fonts подключает egui-fonts" >&2
+    exit 1
+fi
+
 step "egui-host: отдельная фича системных шрифтов"
 cargo check -p egui-host --no-default-features --features system-fonts
 cargo test -p egui-host --no-default-features --features system-fonts --lib
 cargo test -p egui-host --no-default-features --doc
 cargo test -p egui-theme-kit --no-default-features --test t04_splitter
-if cargo tree -p egui-host --no-default-features --edges normal | rg -q 'egui_system_font_provider|fontique'; then
+tree_host=$(cargo tree -p egui-host --no-default-features --edges normal)
+if rg -q 'egui_system_font_provider|fontique' <<<"$tree_host"; then
     echo "egui-host без system-fonts подключает поиск системных шрифтов" >&2
     exit 1
 fi
 # Провайдер системных шрифтов не должен приносить второй skrifa/read-fonts
 # рядом с epaint: у потребителей (VectRE) cargo deny с multiple-versions = "deny".
 for feats in system-fonts tray,system-fonts; do
-    if cargo tree -d -e normal -p egui-host --no-default-features --features "$feats" | rg -q '^(skrifa|read-fonts) '; then
+    tree_dups=$(cargo tree -d -e normal -p egui-host --no-default-features --features "$feats")
+    if rg -q '^(skrifa|read-fonts) ' <<<"$tree_dups"; then
         echo "egui-host ($feats): второй skrifa/read-fonts в графе" >&2
         exit 1
     fi

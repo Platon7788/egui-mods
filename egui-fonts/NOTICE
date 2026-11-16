@@ -1,0 +1,340 @@
+egui-fonts: third-party font notices
+====================================
+
+The Rust code of this crate is MIT OR Apache-2.0. The font files under assets/ are NOT covered by that
+licence: every family keeps its own licence, a copy of which is in assets/<family>/LICENSE.txt.
+Only fonts enabled through cargo features are embedded in a binary.
+
+Files marked "none (byte-identical ...)" are exactly the upstream release files (compare the SHA-256).
+Fonts with a Reserved Font Name (IBM Plex, Source Code Pro, Cascadia Code) are redistributed unmodified.
+Modified files (subsets, a static instance) list their changes below; they declare no Reserved Font Name.
+Commit pins used in the URLs: notofonts.github.io@cfa91e36c724, noto-cjk@f8d157532fbf,
+googlefonts/noto-emoji@99701e07d3d1, google/fonts@cc39c4c2c304.
+Hack is intentionally not bundled: egui's own `default_fonts` feature already provides it.
+
+Nerd Fonts Symbols subset: the retained glyph sets are Devicons (MIT), Font Awesome Extension (MIT),
+Octicons (MIT), Seti-UI and original glyphs (MIT), Powerline and Powerline Extra (MIT), Power Symbols
+IEC (MIT), extra glyphs from Hack (MIT), Weather Icons (OFL-1.1). Material Design Icons are NOT included:
+their licence ("Pictogrammers Free License") names Apache-2.0 for the font but leaves "all other icons"
+under unnamed "respective licenses", so the licence of an individual glyph cannot be stated.
+See assets/nerd-symbols/LICENSE-COMPONENTS.txt.
+
+Total size of assets/ font files: 29463820 bytes (28.10 MiB).
+
+Font / Version / License / Source URL / SHA-256 / Modifications
+----------------------------------------------------------------
+
+Font:          Inter 4.1 -- Inter-Regular.ttf (411640 bytes)
+Version:       Version 4.001;git-9221beed3
+License:       OFL-1.1
+Source URL:    https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip :: extras/ttf/Inter-Regular.ttf
+SHA-256:       40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82
+Modifications: none (byte-identical to upstream)
+
+Font:          Inter 4.1 -- Inter-Medium.ttf (417300 bytes)
+Version:       Version 4.001;git-9221beed3
+License:       OFL-1.1
+Source URL:    https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip :: extras/ttf/Inter-Medium.ttf
+SHA-256:       97ad806f526e41546d46365bb3a393145f75b7b1568913db74549ad8b8dba872
+Modifications: none (byte-identical to upstream)
+
+Font:          Inter 4.1 -- Inter-Bold.ttf (420428 bytes)
+Version:       Version 4.001;git-9221beed3
+License:       OFL-1.1
+Source URL:    https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip :: extras/ttf/Inter-Bold.ttf
+SHA-256:       288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f
+Modifications: none (byte-identical to upstream)
+
+Font:          Inter 4.1 -- Inter-Italic.ttf (417388 bytes)
+Version:       Version 4.001;git-9221beed3
+License:       OFL-1.1
+Source URL:    https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip :: extras/ttf/Inter-Italic.ttf
+SHA-256:       bbc051dd204b5019a1aa0bc0ae2aa8a05ab13e7a3f979fa357631dc7feb6833a
+Modifications: none (byte-identical to upstream)
+
+Font:          Roboto 3.016 -- Roboto-Regular.ttf (396752 bytes)
+Version:       Version 3.016
+License:       OFL-1.1
+Source URL:    https://github.com/googlefonts/roboto-3-classic/releases/download/v3.016/Roboto_v3.016.zip :: unhinted/static/Roboto-Regular.ttf
+SHA-256:       39548fd9d6250717a5fcfe00b1b0ade234c1f5be8a40818c37e995c13c844df1
+Modifications: none (byte-identical to upstream)
+
+Font:          Roboto 3.016 -- Roboto-Medium.ttf (397140 bytes)
+Version:       Version 3.016
+License:       OFL-1.1
+Source URL:    https://github.com/googlefonts/roboto-3-classic/releases/download/v3.016/Roboto_v3.016.zip :: unhinted/static/Roboto-Medium.ttf
+SHA-256:       663bedb17df44144ea2ccf4c3a3c1853547bcfed2395ad29904502ea92c74bcb
+Modifications: none (byte-identical to upstream)
+
+Font:          Roboto 3.016 -- Roboto-Bold.ttf (398984 bytes)
+Version:       Version 3.016
+License:       OFL-1.1
+Source URL:    https://github.com/googlefonts/roboto-3-classic/releases/download/v3.016/Roboto_v3.016.zip :: unhinted/static/Roboto-Bold.ttf
+SHA-256:       15216b8c5fd9ccfe4ecfc316eb8038ecb556814cea2f1eabda4c9d41e434becb
+Modifications: none (byte-identical to upstream)
+
+Font:          IBM Plex Sans 1.1.0 -- IBMPlexSans-Regular.ttf (200500 bytes)
+Version:       Version 3.005
+License:       OFL-1.1 (Reserved Font Name "Plex")
+Source URL:    https://github.com/IBM/plex/releases/download/%40ibm%2Fplex-sans%401.1.0/ibm-plex-sans.zip :: fonts/complete/ttf/IBMPlexSans-Regular.ttf
+SHA-256:       975dcda37d80f038dcd143c22e33ca2d97a0cc5a929aace1c749153b0fe1afa5
+Modifications: none (byte-identical to upstream; the Reserved Font Name forbids a modified version under the same name)
+
+Font:          IBM Plex Sans 1.1.0 -- IBMPlexSans-Medium.ttf (202460 bytes)
+Version:       Version 3.005
+License:       OFL-1.1 (Reserved Font Name "Plex")
+Source URL:    https://github.com/IBM/plex/releases/download/%40ibm%2Fplex-sans%401.1.0/ibm-plex-sans.zip :: fonts/complete/ttf/IBMPlexSans-Medium.ttf
+SHA-256:       331c8639d7598b2cde62a911a71db195e30cb655cd6bdf2e324a7e984955f907
+Modifications: none (byte-identical to upstream; the Reserved Font Name forbids a modified version under the same name)
+
+Font:          IBM Plex Sans 1.1.0 -- IBMPlexSans-Bold.ttf (200872 bytes)
+Version:       Version 3.005
+License:       OFL-1.1 (Reserved Font Name "Plex")
+Source URL:    https://github.com/IBM/plex/releases/download/%40ibm%2Fplex-sans%401.1.0/ibm-plex-sans.zip :: fonts/complete/ttf/IBMPlexSans-Bold.ttf
+SHA-256:       9e6c74a889a700d707613d24548fe4ffa6bc59559a0689d2cf9e133bdcdafb2f
+Modifications: none (byte-identical to upstream; the Reserved Font Name forbids a modified version under the same name)
+
+Font:          Noto Sans (Latin/Greek/Cyrillic) -- NotoSans-Regular.ttf (825628 bytes)
+Version:       Version 2.015; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSans/full/ttf/NotoSans-Regular.ttf
+SHA-256:       f5f552c8c5edb61fe6efb824baf4d4de47b1a8689ab4925ff43f7bd6a4ebece5
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans (Latin/Greek/Cyrillic) -- NotoSans-Bold.ttf (838072 bytes)
+Version:       Version 2.015; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSans/full/ttf/NotoSans-Bold.ttf
+SHA-256:       3a08a47daa00cade516425c15c57615aef2fd418ec9811a7b9f465088f92cc05
+Modifications: none (byte-identical to upstream)
+
+Font:          JetBrains Mono 2.304 -- JetBrainsMono-Regular.ttf (273900 bytes)
+Version:       Version 2.304; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip :: fonts/ttf/JetBrainsMono-Regular.ttf
+SHA-256:       a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f
+Modifications: none (byte-identical to upstream)
+
+Font:          JetBrains Mono 2.304 -- JetBrainsMono-Bold.ttf (277828 bytes)
+Version:       Version 2.304; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip :: fonts/ttf/JetBrainsMono-Bold.ttf
+SHA-256:       5590990c82e097397517f275f430af4546e1c45cff408bde4255dad142479dcb
+Modifications: none (byte-identical to upstream)
+
+Font:          Fira Code 6.2 -- FiraCode-Regular.ttf (289624 bytes)
+Version:       Version 6.002
+License:       OFL-1.1
+Source URL:    https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip :: ttf/FiraCode-Regular.ttf
+SHA-256:       5992ab9640e2df491b2f609467b1de60e8bc39b2c28db184342a0592d98f6117
+Modifications: none (byte-identical to upstream)
+
+Font:          Fira Code 6.2 -- FiraCode-Bold.ttf (319368 bytes)
+Version:       Version 6.002
+License:       OFL-1.1
+Source URL:    https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip :: ttf/FiraCode-Bold.ttf
+SHA-256:       41f6554e845e2f5b70adad3950122334b866aac436793b7742ade600067701be
+Modifications: none (byte-identical to upstream)
+
+Font:          IBM Plex Mono 2.5.0 -- IBMPlexMono-Regular.ttf (173052 bytes)
+Version:       Version 2.005
+License:       OFL-1.1 (Reserved Font Name "Plex")
+Source URL:    https://github.com/IBM/plex/releases/download/%40ibm%2Fplex-mono%402.5.0/ibm-plex-mono.zip :: fonts/complete/ttf/IBMPlexMono-Regular.ttf
+SHA-256:       7c6fbddca4b700be918f5f6183d9bd4464fa427fe435f0b480d77fe2bb8c5a43
+Modifications: none (byte-identical to upstream; the Reserved Font Name forbids a modified version under the same name)
+
+Font:          IBM Plex Mono 2.5.0 -- IBMPlexMono-Bold.ttf (175096 bytes)
+Version:       Version 2.005
+License:       OFL-1.1 (Reserved Font Name "Plex")
+Source URL:    https://github.com/IBM/plex/releases/download/%40ibm%2Fplex-mono%402.5.0/ibm-plex-mono.zip :: fonts/complete/ttf/IBMPlexMono-Bold.ttf
+SHA-256:       74e5eedcfa4596497d34e19023cabdabd3a8c852b903007a5654a59591a72ffb
+Modifications: none (byte-identical to upstream; the Reserved Font Name forbids a modified version under the same name)
+
+Font:          Source Code Pro 2.042 -- SourceCodePro-Regular.ttf (210312 bytes)
+Version:       Version 2.042;hotconv 1.1.0;makeotfexe 2.6.0
+License:       OFL-1.1 (Reserved Font Name "Source")
+Source URL:    https://github.com/adobe-fonts/source-code-pro/releases/download/2.042R-u%2F1.062R-i%2F1.026R-vf/TTF-source-code-pro-2.042R-u_1.062R-i.zip :: TTF/SourceCodePro-Regular.ttf
+SHA-256:       74bd80d3e42a08517cd7e1108ba3d86f2da29ac0f3065be95e0357956ab9db37
+Modifications: none (byte-identical to upstream; the Reserved Font Name forbids a modified version under the same name)
+
+Font:          Source Code Pro 2.042 -- SourceCodePro-Bold.ttf (206804 bytes)
+Version:       Version 2.042;hotconv 1.1.0;makeotfexe 2.6.0
+License:       OFL-1.1 (Reserved Font Name "Source")
+Source URL:    https://github.com/adobe-fonts/source-code-pro/releases/download/2.042R-u%2F1.062R-i%2F1.026R-vf/TTF-source-code-pro-2.042R-u_1.062R-i.zip :: TTF/SourceCodePro-Bold.ttf
+SHA-256:       b2095e0d657e6d28dc32444a9dacabab0c9241d0bf39d96371756cc9bdbc3a5f
+Modifications: none (byte-identical to upstream; the Reserved Font Name forbids a modified version under the same name)
+
+Font:          Cascadia Code 2407.24 -- CascadiaCode-Regular.ttf (598060 bytes)
+Version:       Version 2407.024; ttfautohint (v1.8.4)
+License:       OFL-1.1 (Reserved Font Name "Cascadia Code")
+Source URL:    https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip :: ttf/static/CascadiaCode-Regular.ttf
+SHA-256:       c33ef522cdfeff99907fb54f3e97152bb18bfb9b56ec2fef4d4ceec51c8974a4
+Modifications: none (byte-identical to upstream; the Reserved Font Name forbids a modified version under the same name)
+
+Font:          Cascadia Code 2407.24 -- CascadiaCode-Bold.ttf (604696 bytes)
+Version:       Version 2407.024; ttfautohint (v1.8.4)
+License:       OFL-1.1 (Reserved Font Name "Cascadia Code")
+Source URL:    https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip :: ttf/static/CascadiaCode-Bold.ttf
+SHA-256:       58197c5c3ba2967d4780b0ef8aee72d0cbbfa42885ddede9ec96fa7a1df5aead
+Modifications: none (byte-identical to upstream; the Reserved Font Name forbids a modified version under the same name)
+
+Font:          Noto Sans Hebrew -- NotoSansHebrew-Regular.ttf (66156 bytes)
+Version:       Version 3.001; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansHebrew/full/ttf/NotoSansHebrew-Regular.ttf
+SHA-256:       671951828bd5c95db818e5bb12dcea2d0c0dda00311888522be061ee6835125e
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Hebrew -- NotoSansHebrew-Bold.ttf (66608 bytes)
+Version:       Version 3.001; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansHebrew/full/ttf/NotoSansHebrew-Bold.ttf
+SHA-256:       96f88305d31a8432f0fe6648c853cb9ef77db8e52ada8948ed0c577037d45423
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Arabic -- NotoSansArabic-Regular.ttf (271652 bytes)
+Version:       Version 2.013; ttfautohint (v1.8.4.16-eb64)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansArabic/full/ttf/NotoSansArabic-Regular.ttf
+SHA-256:       7ed3fe069312aceac454f17cf613a30f95271d6ed7ce58005ed4d016bd3823d7
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Arabic -- NotoSansArabic-Bold.ttf (298372 bytes)
+Version:       Version 2.013; ttfautohint (v1.8.4.16-eb64)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansArabic/full/ttf/NotoSansArabic-Bold.ttf
+SHA-256:       5ccd1a8914f7c7e8aa8050f2c7c37b10fc5e855f06583c2a2248a436aad3fc0f
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Devanagari -- NotoSansDevanagari-Regular.ttf (277680 bytes)
+Version:       Version 2.007; ttfautohint (v1.8.4.16-eb64)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansDevanagari/full/ttf/NotoSansDevanagari-Regular.ttf
+SHA-256:       573e525d9f4923d34645fe752475419f45f8dec5a8e43f3e83c5c5f43d1f2ff9
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Devanagari -- NotoSansDevanagari-Bold.ttf (274920 bytes)
+Version:       Version 2.007; ttfautohint (v1.8.4.16-eb64)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansDevanagari/full/ttf/NotoSansDevanagari-Bold.ttf
+SHA-256:       6caddbb6add29ac171bc243181647fe427f4a7ed35c47cad42e3f79b37305373
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Thai -- NotoSansThai-Regular.ttf (72812 bytes)
+Version:       Version 2.002; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansThai/full/ttf/NotoSansThai-Regular.ttf
+SHA-256:       2101faa471942570d506a394df7da555d15246c7814c7522c63d4fa85b0d8d88
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Thai -- NotoSansThai-Bold.ttf (72840 bytes)
+Version:       Version 2.002; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansThai/full/ttf/NotoSansThai-Bold.ttf
+SHA-256:       dd99014fba00806b1d8da54afa978b37149b950b56c6b44b5e0b5c5dcd78f245
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Armenian -- NotoSansArmenian-Regular.ttf (69172 bytes)
+Version:       Version 2.008; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansArmenian/full/ttf/NotoSansArmenian-Regular.ttf
+SHA-256:       ae242d055bb82f7c00ae02f10e8880197725805b0e4586d1b33b384a099f362a
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Georgian -- NotoSansGeorgian-Regular.ttf (88660 bytes)
+Version:       Version 2.005; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansGeorgian/full/ttf/NotoSansGeorgian-Regular.ttf
+SHA-256:       89207521ae620f9988e85f0afc26070af34fffd454c3f0cb0655e494f3f3364d
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Bengali -- NotoSansBengali-Regular.ttf (179596 bytes)
+Version:       Version 3.011; ttfautohint (v1.8.4.16-eb64)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansBengali/full/ttf/NotoSansBengali-Regular.ttf
+SHA-256:       67e3584988627749e701ef833e9cb1964cd17343867294cb833d3ffe2e23279f
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Tamil -- NotoSansTamil-Regular.ttf (115856 bytes)
+Version:       Version 2.004; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansTamil/full/ttf/NotoSansTamil-Regular.ttf
+SHA-256:       0afbc221964b6048c6d771c525be474d21b288a621dce0fafedd695cc5c98e4e
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Symbols -- NotoSansSymbols-Regular.ttf (264032 bytes)
+Version:       Version 2.003; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansSymbols/full/ttf/NotoSansSymbols-Regular.ttf
+SHA-256:       0088617baec0e8ac47e022cc1f38695f772301c9ef6d1f24a785abbef1e05d79
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Symbols 2 -- NotoSansSymbols2-Regular.ttf (1233128 bytes)
+Version:       Version 2.008; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansSymbols2/full/ttf/NotoSansSymbols2-Regular.ttf
+SHA-256:       3ce38effdb615dd929c8b0f52768dfa2cd21f206e3824bc7df61e4074b41ae52
+Modifications: none (byte-identical to upstream)
+
+Font:          Noto Sans Math -- NotoSansMath-Regular.ttf (1015684 bytes)
+Version:       Version 3.000; ttfautohint (v1.8.4.7-5d5b)
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/notofonts.github.io/cfa91e36c7240b622fa7fcd3a90eeff15e28ae1c/fonts/NotoSansMath/full/ttf/NotoSansMath-Regular.ttf
+SHA-256:       7283c396e9b22699bb542d9631030dc804a7e5b954f193d8f8f5b5f1162fbc61
+Modifications: none (byte-identical to upstream)
+
+Font:          Symbols Nerd Font Mono 3.5.1 (subset) -- SymbolsNerdFontMono-Subset.ttf (625284 bytes)
+Version:       Version 001.000;Nerd Fonts 3.5.1
+License:       MIT (retained glyph sets: MIT, OFL-1.1)
+Source URL:    https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/NerdFontsSymbolsOnly.zip :: SymbolsNerdFontMono-Regular.ttf
+SHA-256:       83c90385365229ecee160e1757ce3218baa18f73947019e0d395b5b71e4ac513
+Modifications: subset: removed glyph sets under CC-BY-4.0 (Font Awesome, Codicons), unlicensed (Font Logos), OFL with Reserved Font Name (Pomicons), Material Design Icons (per-icon licence not stated) and 7 glyphs of unclear origin (U+2630, U+276C-2771); 1560 code points kept; see SUBSETS.md
+
+Font:          Noto Emoji (monochrome) -- NotoEmoji-Regular.ttf (886628 bytes)
+Version:       Version 3.002
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/google/fonts/cc39c4c2c304bc368c9b7c311ea2bcc6013299fe/ofl/notoemoji/NotoEmoji%5Bwght%5D.ttf
+SHA-256:       e7c672e8977d6c296429f075b1052dfe1771903b11d406230245371b518af966
+Modifications: static instance wght=400 (the default of the variable font) via fontTools.varLib.instancer; fvar/gvar/HVAR/VVAR dropped; see SUBSETS.md
+
+Font:          Noto Color Emoji (COLRv1) -- Noto-COLRv1-noflags.ttf (3038756 bytes)
+Version:       Version 2.057;GOOG;noto-emoji:20260911:fc4ca365e7c20e78278ae702aa20434bfe704c8f
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/googlefonts/noto-emoji/99701e07d3d1fe1bdbcdb14964547f0fd592966f/2D/fonts/Noto-COLRv1-noflags.ttf
+SHA-256:       741815c198323b067670a1cfe6660ad8463ffcb8733314af30868eab9c4eb18b
+Modifications: none (byte-identical to upstream); no flag sequences (feature emoji-color)
+
+Font:          Noto Color Emoji (COLRv1) -- Noto-COLRv1.ttf (5038236 bytes)
+Version:       Version 2.057;GOOG;noto-emoji:20260911:fc4ca365e7c20e78278ae702aa20434bfe704c8f
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/googlefonts/noto-emoji/99701e07d3d1fe1bdbcdb14964547f0fd592966f/2D/fonts/Noto-COLRv1.ttf
+SHA-256:       b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c
+Modifications: none (byte-identical to upstream); with flags (feature emoji-color-flags)
+
+Font:          Noto Sans CJK SC 2.004 (subset) -- NotoSansSC-GB2312-Regular.otf (1915216 bytes)
+Version:       Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf
+SHA-256:       9be920c70507a81307ac947d1a9ef57d2b38fc4e2e9c60fb1837dff4b8803f22
+Modifications: subset (fontTools.subset API) to GB 2312 (6763 hanzi + symbols) plus CJK punctuation, kana and fullwidth forms; CFF outlines kept; see SUBSETS.md
+
+Font:          Noto Sans CJK TC 2.004 (subset) -- NotoSansTC-Big5L1-Regular.otf (1707348 bytes)
+Version:       Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/TC/NotoSansTC-Regular.otf
+SHA-256:       d94590be612349881a164018374fe5035e497ef5630ea6b2fe10f96c2cc353d5
+Modifications: subset (fontTools.subset API) to Big5 level 1 (5401 hanzi) + Big5 symbols plus CJK punctuation, kana and fullwidth forms; CFF outlines kept; see SUBSETS.md
+
+Font:          Noto Sans CJK JP 2.004 (subset) -- NotoSansJP-JISX0208-Regular.otf (1864076 bytes)
+Version:       Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/JP/NotoSansJP-Regular.otf
+SHA-256:       71f8611f34d1cfe99228fc1f784cf87a9f2955721a76a649e4f4fca67bd53e6e
+Modifications: subset (fontTools.subset API) to JIS X 0208 level 1+2 (6355 kanji) + kana + symbols plus CJK punctuation, kana and fullwidth forms; CFF outlines kept; see SUBSETS.md
+
+Font:          Noto Sans CJK KR 2.004 (subset) -- NotoSansKR-KSX1001-Regular.otf (1765204 bytes)
+Version:       Version 2.004;hotconv 1.0.118;makeotfexe 2.5.65603
+License:       OFL-1.1
+Source URL:    https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/SubsetOTF/KR/NotoSansKR-Regular.otf
+SHA-256:       f4afe2b6307078e06c73f44f46fcb99d85d6a596fbfed9e4a671355c443f2567
+Modifications: subset (fontTools.subset API) to KS X 1001 (2350 hangul + 4888 hanja) + symbols plus CJK punctuation, kana and fullwidth forms; CFF outlines kept; see SUBSETS.md
