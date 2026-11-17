@@ -1261,3 +1261,1668 @@ fn bidi_warns_when_a_primary_font_contains_rtl_letters() {
         "слой в такой грани ошибается"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Слой bidi на уровне `Galley` (`bidi::layout`): перенос по логическому тексту, затем
+// перестановка строк; `Row::glyphs` — по глифу на символ в логическом порядке.
+
+#[cfg(all(
+    feature = "bidi",
+    feature = "ui-inter",
+    feature = "script-hebrew",
+    feature = "script-arabic"
+))]
+mod bidi_galley {
+    use std::sync::Arc;
+
+    use egui::epaint::text::ByteRangeExt as _;
+    use egui::text::LayoutJob;
+    use egui::{Color32, Context, FontId, Galley, Key, Modifiers, Pos2, TextEdit};
+    use egui_fonts::bidi::{
+        Base, BidiOptions, Direction, Laid, Outcome, Refusal, layout, layouter, visual_in,
+    };
+    use egui_fonts::{FontSet, Script, UiFont, install};
+    use egui_test_rig::{Rig, ev};
+
+    const HE: &str = "שלום עולם טוב";
+    const AR: &str = "مرحبا بالعالم";
+
+    fn ctx() -> Context {
+        let ctx = Context::default();
+        install(
+            &ctx,
+            &FontSet::new()
+                .ui(UiFont::Inter)
+                .scripts([Script::Hebrew, Script::Arabic]),
+        )
+        .unwrap();
+        // Первый проход применяет провайдер запасных граней.
+        let _ = lay(&ctx, "abc שלום مرحبا", f32::INFINITY, &raw());
+        ctx
+    }
+
+    /// Без выравнивания вправо: позиции строк совпадают со штатными.
+    fn raw() -> BidiOptions {
+        BidiOptions {
+            align_rtl_paragraphs: false,
+            ..Default::default()
+        }
+    }
+
+    fn lay(ctx: &Context, text: &str, width: f32, opts: &BidiOptions) -> Laid {
+        let mut laid = None;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let job = LayoutJob::simple(
+                text.to_owned(),
+                FontId::proportional(20.0),
+                Color32::WHITE,
+                width,
+            );
+            laid = Some(layout(ui.ctx(), job, opts));
+        });
+        out.textures_delta.clear();
+        laid.unwrap()
+    }
+
+    /// Квады глифа символа `i` строки: `(x левого края, x правого)` или `None` без квада.
+    fn quad_span(galley: &Galley, row: usize, i: usize) -> Option<(f32, f32)> {
+        let r = &galley.rows[row].row;
+        let fv = r.glyphs[i].first_vertex as usize;
+        let end = r
+            .glyphs
+            .get(i + 1)
+            .map_or(r.visuals.glyph_vertex_range.end, |g| {
+                g.first_vertex as usize
+            });
+        (end > fv).then(|| {
+            let v = &r.visuals.mesh.vertices;
+            (v[fv].pos.x, v[fv + 1].pos.x)
+        })
+    }
+
+    /// Буквы (без пробелов) по строкам, в каждой — слева направо по квадам глифов.
+    fn ink_rows(galley: &Galley) -> Vec<String> {
+        (0..galley.rows.len())
+            .map(|ri| {
+                let r = &galley.rows[ri].row;
+                let mut v: Vec<(f32, char)> = (0..r.glyphs.len())
+                    .filter_map(|i| {
+                        quad_span(galley, ri, i).map(|(l, rt)| ((l + rt) * 0.5, r.glyphs[i].chr))
+                    })
+                    .collect();
+                v.sort_by(|a, b| a.0.total_cmp(&b.0));
+                v.into_iter().map(|g| g.1).collect()
+            })
+            .collect()
+    }
+
+    fn no_spaces(s: &str) -> String {
+        s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    fn reversed(s: &str) -> String {
+        s.chars().rev().collect()
+    }
+
+    /// Ожидаемая строка выписана как на экране (скобки зеркальные), а `chr` глифов в
+    /// `Galley` — логические символы: на нечётном уровне `(` рисуется глифом `)`.
+    fn logical_brackets(s: &str) -> String {
+        s.chars()
+            .map(|c| match c {
+                '(' => ')',
+                ')' => '(',
+                c => c,
+            })
+            .collect()
+    }
+
+    /// Эталон (UAX #9, выписан вручную) на тех же строках, что у `visual()`-теста: порядок
+    /// букв слева направо по квадам глифов `Galley` после `layout`.
+    #[test]
+    fn bidi_layout_matches_expected_visual_order() {
+        let ctx = ctx();
+        let cases: Vec<(String, String)> = vec![
+            (HE.to_owned(), reversed(HE)),
+            (AR.to_owned(), reversed(AR)),
+            (format!("abc {HE} def"), format!("abc {} def", reversed(HE))),
+            (format!("abc {AR} def"), format!("abc {} def", reversed(AR))),
+            ("שלום 123 עולם".to_owned(), "םלוע 123 םולש".to_owned()),
+            (
+                "مرحبا 42 بالعالم".to_owned(),
+                format!("{} 42 {}", reversed("بالعالم"), reversed("مرحبا")),
+            ),
+            ("مرحبا ٣٤٥".to_owned(), format!("٣٤٥ {}", reversed("مرحبا"))),
+            ("(שלום) abc".to_owned(), "abc (םולש)".to_owned()),
+            ("שלום (עולם) טוב".to_owned(), "בוט (םלוע) םולש".to_owned()),
+            ("שלום, עולם!".to_owned(), "!םלוע ,םולש".to_owned()),
+            (
+                "שלום مرحبا עולם".to_owned(),
+                format!("םלוע {} םולש", reversed("مرحبا")),
+            ),
+            // Персидские цифры в LTR-строке: слева направо, как набраны.
+            ("abc ۱۲۳ def".to_owned(), "abc ۱۲۳ def".to_owned()),
+            ("abc ،؟ def".to_owned(), "abc ،؟ def".to_owned()),
+            (
+                "مرحبا ،؟ abc".to_owned(),
+                format!("abc ؟، {}", reversed("مرحبا")),
+            ),
+        ];
+        for (logical, expected) in &cases {
+            let laid = lay(&ctx, logical, f32::INFINITY, &raw());
+            assert_eq!(laid.outcome, Outcome::Reordered, "{logical:?}");
+            let g = &laid.galley;
+            assert_eq!(g.rows.len(), 1);
+            // Один глиф на символ в логическом порядке: индексы курсора верны.
+            assert_eq!(g.rows[0].row.text(), *logical, "порядок глифов логический");
+            assert_eq!(
+                ink_rows(g)[0],
+                no_spaces(&logical_brackets(expected)),
+                "логическая строка {logical:?}"
+            );
+        }
+        // Принудительный RTL для латиницы: точка слева.
+        let laid = lay(
+            &ctx,
+            "Hello world.",
+            f32::INFINITY,
+            &BidiOptions {
+                base: Base::Rtl,
+                align_rtl_paragraphs: false,
+            },
+        );
+        assert_eq!(ink_rows(&laid.galley)[0], ".Helloworld");
+        assert_eq!(
+            visual_in("Hello world.", Direction::Rtl),
+            ".Hello world",
+            "строковый слой согласен"
+        );
+    }
+
+    /// Было (штатный epaint, измерено): у RTL-прогона глифов больше, чем символов, и они
+    /// не в логическом порядке; стало — ровно по глифу на символ.
+    #[test]
+    fn bidi_layout_repairs_the_one_glyph_per_char_invariant() {
+        let ctx = ctx();
+        let text = format!("abc {HE} def {AR}");
+        let mut raw_glyphs = 0;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let g = ui.painter().layout_no_wrap(
+                text.clone(),
+                FontId::proportional(20.0),
+                Color32::WHITE,
+            );
+            raw_glyphs = g.rows[0].row.glyphs.len();
+        });
+        out.textures_delta.clear();
+        assert!(raw_glyphs > text.chars().count(), "epaint: дубли глифов");
+        let laid = lay(&ctx, &text, f32::INFINITY, &raw());
+        assert_eq!(laid.outcome, Outcome::Reordered);
+        assert_eq!(
+            laid.galley.rows[0].row.glyphs.len(),
+            text.chars().count(),
+            "слой: глиф на символ"
+        );
+        assert_eq!(laid.galley.rows[0].row.text(), text);
+    }
+
+    /// Перенос по логическому тексту, затем перестановка каждой строки.
+    #[test]
+    fn bidi_layout_wraps_logically_then_reorders_each_row() {
+        let ctx = ctx();
+        for text in [
+            "שלום עולם טוב מאוד היום בבוקר אנחנו הולכים לים",
+            "مرحبا بالعالم كيف حالك اليوم يا صديقي",
+            "abc שלום עולם def טוב מאוד היום ghi",
+        ] {
+            let laid = lay(&ctx, text, 120.0, &raw());
+            assert_eq!(laid.outcome, Outcome::Reordered, "{text:?}");
+            let g = &laid.galley;
+            assert!(g.rows.len() >= 3, "{text:?}: узкая ширина переносит");
+            let joined: String = g.rows.iter().map(|r| r.row.text()).collect();
+            assert_eq!(joined, text, "строки в логическом порядке без потерь");
+            for (ri, row) in g.rows.iter().enumerate() {
+                assert!(row.row.size.x <= 120.5, "{text:?} строка {ri}");
+                // Эталон строки: тот же bidi по тексту этой строки, раскладка без переноса.
+                // Базовое направление строки берётся от всего абзаца — строка кладётся
+                // тем же `Base`, что у абзаца (первая буква текста).
+                let row_text = row.row.text();
+                let base = if text.starts_with(|c: char| c.is_ascii()) {
+                    Base::Ltr
+                } else {
+                    Base::Rtl
+                };
+                let l = lay(
+                    &ctx,
+                    &row_text,
+                    f32::INFINITY,
+                    &BidiOptions {
+                        base,
+                        align_rtl_paragraphs: false,
+                    },
+                );
+                assert_eq!(
+                    ink_rows(g)[ri],
+                    ink_rows(&l.galley).remove(0),
+                    "{text:?} строка {ri} {row_text:?}"
+                );
+            }
+        }
+        // Верхняя строка RTL-абзаца содержит его начало (не хвост, как при `visual` до переноса).
+        let laid = lay(&ctx, "שלום עולם טוב מאוד היום בבוקר", 120.0, &raw());
+        assert!(laid.galley.rows[0].row.text().starts_with("שלום"));
+    }
+
+    /// Чисто левонаправленный текст — быстрый путь: тот же `Arc`, без работы.
+    #[test]
+    fn bidi_layout_ltr_text_is_the_untouched_source() {
+        let ctx = ctx();
+        let mut same = false;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let job = || {
+                LayoutJob::simple(
+                    "hello world".to_owned(),
+                    FontId::proportional(20.0),
+                    Color32::WHITE,
+                    f32::INFINITY,
+                )
+            };
+            let plain = ui.fonts_mut(|f| f.layout_job(job()));
+            let laid = layout(ui.ctx(), job(), &BidiOptions::default());
+            same = Arc::ptr_eq(&plain, &laid.galley) && laid.outcome == Outcome::Unchanged;
+        });
+        out.textures_delta.clear();
+        assert!(same);
+        // Пустая строка.
+        let laid = lay(&ctx, "", f32::INFINITY, &Default::default());
+        assert_eq!(laid.outcome, Outcome::Unchanged);
+        let laid = lay(
+            &ctx,
+            "",
+            f32::INFINITY,
+            &BidiOptions {
+                base: Base::Rtl,
+                ..Default::default()
+            },
+        );
+        assert!(laid.galley.rows.iter().all(|r| r.row.glyphs.is_empty()));
+    }
+
+    /// Повторный вызов — из кеша: тот же `Arc`; кеш ограничен.
+    #[test]
+    fn bidi_layout_is_cached_and_bounded() {
+        let ctx = ctx();
+        let (a, b) = (
+            lay(&ctx, HE, f32::INFINITY, &raw()),
+            lay(&ctx, HE, f32::INFINITY, &raw()),
+        );
+        assert!(Arc::ptr_eq(&a.galley, &b.galley), "повтор из кеша");
+        let c = lay(&ctx, HE, f32::INFINITY, &BidiOptions::default());
+        assert!(
+            !Arc::ptr_eq(&a.galley, &c.galley),
+            "другие параметры — другая запись"
+        );
+        // Много разных строк не растят кеш бесконечно и не ломают результат.
+        for i in 0..300 {
+            let laid = lay(&ctx, &format!("{HE} {i}"), f32::INFINITY, &raw());
+            assert_eq!(laid.outcome, Outcome::Reordered);
+        }
+    }
+
+    /// Абзацы `\n` с разным базовым направлением и выравнивание RTL вправо.
+    #[test]
+    fn bidi_layout_paragraph_directions_and_right_alignment() {
+        let ctx = ctx();
+        let text = "hello world\nשלום עולם\nabc\nمرحبا";
+        let laid = lay(&ctx, text, 200.0, &BidiOptions::default());
+        assert_eq!(laid.outcome, Outcome::Reordered);
+        let g = &laid.galley;
+        assert_eq!(g.rows.len(), 4);
+        for (ri, rtl) in [false, true, false, true].into_iter().enumerate() {
+            let r = &g.rows[ri];
+            if rtl {
+                assert!(
+                    (r.pos.x + r.row.size.x - 200.0).abs() <= 1.5,
+                    "RTL-строка {ri} прижата к правому краю: {:?} + {}",
+                    r.pos,
+                    r.row.size.x
+                );
+            } else {
+                assert_eq!(r.pos.x, 0.0, "LTR-строка {ri} слева");
+            }
+        }
+        assert!(g.rect.right() <= 200.5);
+        // Без выравнивания RTL остаётся у левого края (параметр выключает сдвиг).
+        let laid = lay(&ctx, text, 200.0, &raw());
+        assert!(laid.galley.rows.iter().all(|r| r.pos.x == 0.0));
+        // Без переноса выравнивание — по самой широкой строке.
+        let laid = lay(&ctx, text, f32::INFINITY, &BidiOptions::default());
+        let widest = laid
+            .galley
+            .rows
+            .iter()
+            .map(|r| r.row.size.x)
+            .fold(0.0, f32::max);
+        let r = &laid.galley.rows[1];
+        assert!((r.pos.x + r.row.size.x - widest).abs() <= 1.5);
+    }
+
+    /// Кластеры графем целыми, лигатура `لا`, метки, зеркальные скобки.
+    #[test]
+    fn bidi_layout_clusters_ligatures_and_mirrors() {
+        let ctx = ctx();
+        for text in [
+            "שָׁלוֹם עולם",
+            "لا مرحبا بلا",
+            "שלום 👍🏽 עולם",
+            "e\u{301}x שלום",
+            "ببب ממם",
+        ] {
+            let laid = lay(&ctx, text, f32::INFINITY, &raw());
+            assert_eq!(laid.outcome, Outcome::Reordered, "{text:?}");
+            let r = &laid.galley.rows[0].row;
+            assert_eq!(r.text(), text, "{text:?}");
+            // first_vertex монотонен (egui красит выделенный текст по диапазону вершин).
+            assert!(
+                r.glyphs
+                    .windows(2)
+                    .all(|w| w[0].first_vertex <= w[1].first_vertex),
+                "{text:?}"
+            );
+        }
+        // Зеркало: `(` на нечётном уровне рисуется глифом `)` (uv совпадают с пробой).
+        let laid = lay(&ctx, "שלום (עולם) טוב", f32::INFINITY, &raw());
+        let g = &laid.galley;
+        let r = &g.rows[0].row;
+        let pos = |ch: char| r.glyphs.iter().position(|x| x.chr == ch).unwrap();
+        let (open, close) = (pos('('), pos(')'));
+        let probe = lay(&ctx, ")", f32::INFINITY, &raw());
+        let pr = &probe.galley.rows[0].row;
+        let probe_uv = pr.visuals.mesh.vertices[pr.glyphs[0].first_vertex as usize].uv;
+        let uv = r.visuals.mesh.vertices[r.glyphs[open].first_vertex as usize].uv;
+        assert!(
+            (uv.x - probe_uv.x).abs() < 0.01 && (uv.y - probe_uv.y).abs() < 0.01,
+            "скобка зеркальна: {uv:?} {probe_uv:?}"
+        );
+        // В RTL-абзаце `(` стоит правее `)`.
+        assert!(
+            quad_span(g, 0, close).unwrap().0 < quad_span(g, 0, open).unwrap().0,
+            "в RTL `(` правее `)`"
+        );
+    }
+
+    /// Враждебный ввод: без паник, символы не теряются, время ~линейно.
+    #[test]
+    fn bidi_layout_hostile_input_is_safe() {
+        let ctx = ctx();
+        let hostile = [
+            "\u{202B}\u{202B}\u{202B}שלום\u{202C}\u{202C}abc".to_owned(),
+            "\u{2067}שלום\u{2069}\u{2066}abc\u{2069}".repeat(50),
+            "ש\u{5B0}\u{5B1}\u{5B2}".repeat(200),
+            "(((שלום)))[[[abc]]]".repeat(100),
+            "\u{200F}\u{200E}\u{061C}x".repeat(100),
+            "a\r\nשלום".to_owned(),
+            "שלום\n".repeat(300),
+            "ا".repeat(5000),
+        ];
+        for text in &hostile {
+            for width in [f32::INFINITY, 80.0] {
+                let laid = lay(&ctx, text, width, &Default::default());
+                let rows_chars: usize = laid
+                    .galley
+                    .rows
+                    .iter()
+                    .map(|r| r.row.glyphs.len() + usize::from(r.ends_with_newline))
+                    .sum();
+                if laid.outcome == Outcome::Reordered {
+                    assert_eq!(rows_chars, text.chars().count());
+                }
+            }
+        }
+        // Время: ввод в 8 раз больше — не более ~40-кратного времени (линейно с запасом на шум).
+        let time = |n: usize| {
+            let text = format!("{HE} abc ").repeat(n);
+            let start = std::time::Instant::now();
+            let laid = lay(&ctx, &text, 300.0, &Default::default());
+            assert_eq!(laid.outcome, Outcome::Reordered);
+            start.elapsed()
+        };
+        let _ = time(4);
+        let (small, large) = (time(25), time(200));
+        assert!(
+            large < small * 40 + std::time::Duration::from_millis(50),
+            "рост не линейный: {small:?} -> {large:?}"
+        );
+    }
+
+    /// Явные отказы: причина в типе результата, штатная раскладка на месте.
+    #[test]
+    fn bidi_layout_refuses_explicitly() {
+        let ctx = ctx();
+        let refused = |job: LayoutJob| {
+            let mut laid = None;
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                laid = Some(layout(ui.ctx(), job.clone(), &Default::default()));
+            });
+            out.textures_delta.clear();
+            let laid = laid.unwrap();
+            let plain = ctx
+                .fonts_mut(|f| f.layout_job(job))
+                .rows
+                .iter()
+                .map(|r| r.row.glyphs.len())
+                .collect::<Vec<_>>();
+            let got = laid
+                .galley
+                .rows
+                .iter()
+                .map(|r| r.row.glyphs.len())
+                .collect::<Vec<_>>();
+            assert_eq!(plain, got, "отказ отдаёт штатную раскладку");
+            laid.outcome
+        };
+        let simple = |wrap: f32| {
+            LayoutJob::simple(
+                HE.to_owned(),
+                FontId::proportional(20.0),
+                Color32::WHITE,
+                wrap,
+            )
+        };
+        let mut j = simple(f32::INFINITY);
+        j.sections[0].format.background = Color32::RED;
+        assert_eq!(refused(j), Outcome::Refused(Refusal::Decorations));
+        let mut j = simple(f32::INFINITY);
+        j.sections[0].format.underline = egui::Stroke::new(1.0, Color32::RED);
+        assert_eq!(refused(j), Outcome::Refused(Refusal::Decorations));
+        let mut j = simple(f32::INFINITY);
+        j.justify = true;
+        assert_eq!(refused(j), Outcome::Refused(Refusal::Justify));
+        let mut j = simple(f32::INFINITY);
+        j.halign = egui::Align::RIGHT;
+        assert_eq!(refused(j), Outcome::Refused(Refusal::Halign));
+        let mut j = simple(80.0);
+        j.wrap.max_rows = 1;
+        assert_eq!(refused(j), Outcome::Refused(Refusal::Elided));
+        let mut j = simple(f32::INFINITY);
+        j.sections[0].leading_space = 10.0;
+        assert_eq!(refused(j), Outcome::Refused(Refusal::LeadingSpace));
+        let mut j = simple(f32::INFINITY);
+        j.text.push('\r');
+        j.sections[0].byte_range = egui::text::ByteRange::full(&j.text);
+        assert_eq!(refused(j), Outcome::Refused(Refusal::ParagraphSeparator));
+        // Слово шире строки рвётся epaint посреди RTL-прогона — слой отказывается.
+        let long = LayoutJob::simple(
+            "א".repeat(30),
+            FontId::proportional(20.0),
+            Color32::WHITE,
+            60.0,
+        );
+        assert!(matches!(
+            refused(long),
+            Outcome::Refused(Refusal::GlyphStructure { .. })
+        ));
+        assert!(
+            Refusal::Justify.to_string().contains("justify"),
+            "причина читается человеком"
+        );
+    }
+
+    // --- TextEdit через egui-test-rig -----------------------------------------------------
+
+    type Frame = (
+        egui_test_rig::FrameOutput,
+        Option<egui::text::CCursorRange>,
+        Arc<Galley>,
+    );
+
+    fn edit_frame(rig: &Rig, text: &mut String, events: Vec<egui::Event>) -> Frame {
+        let mut range = None;
+        let mut galley = None;
+        let id = egui::Id::unique("bidi-edit");
+        let out = rig.frame(events, |ui| {
+            let mut lay = layouter(
+                BidiOptions::default(),
+                FontId::proportional(20.0),
+                ui.visuals().text_color(),
+            );
+            let output = TextEdit::multiline(&mut *text)
+                .id(id)
+                .layouter(&mut lay)
+                .desired_width(300.0)
+                .show(ui);
+            if !ui.memory(|m| m.has_focus(id)) {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            range = output.cursor_range;
+            galley = Some(output.galley);
+        });
+        (out, range, galley.unwrap())
+    }
+
+    fn cursor(frame: &Frame) -> (usize, usize) {
+        let r = frame.1.as_ref().expect("есть курсор");
+        (r.secondary.index.0, r.primary.index.0)
+    }
+
+    fn key(rig: &Rig, text: &mut String, k: Key, m: Modifiers) -> Frame {
+        edit_frame(rig, text, ev::key(k, m))
+    }
+
+    /// Ввод и клавиши в RTL-строке дают ожидаемый логический результат; курсор
+    /// рисуется там, где граница символа.
+    #[test]
+    fn bidi_textedit_keyboard_and_caret_follow_the_logical_index() {
+        let rig = Rig::with_context(ctx(), (400.0, 200.0)).warmed_up();
+        let mut text = String::from("שלום עולם");
+        let _ = edit_frame(&rig, &mut text, vec![]);
+        let _ = edit_frame(&rig, &mut text, vec![]);
+        // Home → логическое начало; Right/Left двигают логический индекс.
+        assert_eq!(
+            cursor(&key(&rig, &mut text, Key::Home, Modifiers::NONE)),
+            (0, 0)
+        );
+        assert_eq!(
+            cursor(&key(&rig, &mut text, Key::ArrowRight, Modifiers::NONE)),
+            (1, 1)
+        );
+        assert_eq!(
+            cursor(&key(&rig, &mut text, Key::ArrowRight, Modifiers::NONE)),
+            (2, 2)
+        );
+        assert_eq!(
+            cursor(&key(&rig, &mut text, Key::ArrowLeft, Modifiers::NONE)),
+            (1, 1)
+        );
+        // Ввод символа вставляется по логическому индексу.
+        let f = edit_frame(&rig, &mut text, ev::text("ת"));
+        assert_eq!(text, "שתלום עולם");
+        assert_eq!(cursor(&f), (2, 2));
+        // Backspace удаляет символ перед курсором.
+        let f = key(&rig, &mut text, Key::Backspace, Modifiers::NONE);
+        assert_eq!(text, "שלום עולם");
+        assert_eq!(cursor(&f), (1, 1));
+        // End → конец логического текста (индекс = число символов, а не число глифов epaint).
+        let f = key(&rig, &mut text, Key::End, Modifiers::NONE);
+        assert_eq!(cursor(&f), (9, 9));
+        assert_eq!(f.2.rows[0].row.glyphs.len(), 9);
+        let _ = edit_frame(&rig, &mut text, ev::text("!"));
+        assert_eq!(text, "שלום עולם!");
+
+        // Курсор: граница перед символом i — правый край RTL-символа. Индекс 0 рисуется
+        // у правого края текста, а не у левого.
+        let f = key(&rig, &mut text, Key::Home, Modifiers::NONE);
+        let g = &f.2;
+        let c0 = g.pos_from_cursor(egui::text::CCursor::new(0));
+        let c4 = g.pos_from_cursor(egui::text::CCursor::new(4));
+        assert!(
+            c0.min.x > c4.min.x,
+            "индекс 0 правее индекса 4: {c0:?} {c4:?}"
+        );
+        let first_quad = quad_span(g, 0, 0).unwrap();
+        assert!(
+            (c0.min.x - g.rows[0].pos.x - first_quad.1).abs() <= 1.5,
+            "курсор 0 у правого края первой буквы"
+        );
+    }
+
+    /// Щелчок мышью: фиксируем фактическое поведение (Ruling B8) — для LTR как штатно,
+    /// для RTL egui не умеет (монотонный `char_at`).
+    #[test]
+    fn bidi_textedit_pointer_behavior_is_recorded() {
+        let rig = Rig::with_context(ctx(), (400.0, 200.0)).warmed_up();
+
+        // LTR-строка с этим же layouter: щелчок попадает куда надо.
+        let mut ltr = String::from("hello world");
+        let _ = edit_frame(&rig, &mut ltr, vec![]);
+        let f = edit_frame(&rig, &mut ltr, vec![]);
+        let pos = f.2.pos_from_cursor(egui::text::CCursor::new(5));
+        let click = f.0.galleys()[0].0 + pos.min.to_vec2() + egui::vec2(0.0, 10.0);
+        let _ = edit_frame(&rig, &mut ltr, ev::click(click, Modifiers::NONE));
+        let idx = cursor(&edit_frame(&rig, &mut ltr, vec![])).1;
+        assert!((4..=6).contains(&idx), "LTR: щелчок у границы 5 даёт {idx}");
+
+        // RTL-слово: щелчок внутри слова — в границу слова.
+        let mut rtl = String::from("שלום עולם");
+        let _ = edit_frame(&rig, &mut rtl, vec![]);
+        let f = edit_frame(&rig, &mut rtl, vec![]);
+        let origin = f.0.galleys()[0].0;
+        let (l, r) = quad_span(&f.2, 0, 2).unwrap();
+        let click = Pos2::new(
+            origin.x + f.2.rows[0].pos.x + (l + r) * 0.5,
+            origin.y + 10.0,
+        );
+        let _ = edit_frame(&rig, &mut rtl, ev::click(click, Modifiers::NONE));
+        let at = cursor(&edit_frame(&rig, &mut rtl, vec![])).1;
+        eprintln!("RTL: щелчок в середине первого слова -> индекс {at}");
+        // Приближение: индекс внутри слова мышью недостижим, курсор встаёт на границу
+        // слова. Тест упадёт, если egui научится RTL (тогда `at` станет 2).
+        assert!(matches!(at, 0 | 5 | 9), "RTL: получено {at}");
+    }
+
+    /// Выделение в чисто-RTL строке: цвет глифов (по логическим индексам) и прямоугольник.
+    #[test]
+    fn bidi_textedit_selection_in_a_pure_rtl_row() {
+        let rig = Rig::with_context(ctx(), (400.0, 200.0)).warmed_up();
+        let mut text = String::from("שלום עולם");
+        let _ = edit_frame(&rig, &mut text, vec![]);
+        let _ = key(&rig, &mut text, Key::Home, Modifiers::NONE);
+        // Shift+Right ×2: выделены первые два логических символа `של` (правые).
+        let _ = key(&rig, &mut text, Key::ArrowRight, Modifiers::SHIFT);
+        let f = key(&rig, &mut text, Key::ArrowRight, Modifiers::SHIFT);
+        assert_eq!(cursor(&f), (0, 2));
+        let g =
+            f.0.galleys()
+                .into_iter()
+                .map(|(_, g)| g)
+                .find(|g| g.text() == "שלום עולם")
+                .expect("галлея TextEdit в кадре");
+        let row = &g.rows[0].row;
+        let sel = rig.ctx().global_style().visuals.selection;
+        let (selection_bg, text_color) = (sel.bg_fill, sel.stroke.color);
+        // Вершины `ש`,`ל` (логические 0 и 1) перекрашены, остальные — нет.
+        for (i, glyph) in row.glyphs.iter().enumerate() {
+            if quad_span(&g, 0, i).is_some() {
+                let colored =
+                    row.visuals.mesh.vertices[glyph.first_vertex as usize].color == text_color;
+                assert_eq!(colored, i < 2, "символ {i}");
+            }
+        }
+        // Прямоугольник выделения — последний квад меша строки: правый край — у правого
+        // края `ש`, левый — у левого края `ל`.
+        let v = &row.visuals.mesh.vertices;
+        let quad = &v[v.len() - 4..];
+        assert!(
+            quad.iter().all(|x| x.color == selection_bg),
+            "выделение — последний квад"
+        );
+        let (min_x, max_x) = quad.iter().fold((f32::MAX, f32::MIN), |(a, b), x| {
+            (a.min(x.pos.x), b.max(x.pos.x))
+        });
+        let (_, shin_right) = quad_span(&g, 0, 0).unwrap();
+        let (lamed_left, _) = quad_span(&g, 0, 1).unwrap();
+        eprintln!("выделение x {min_x}..{max_x}; шин до {shin_right}; ламед от {lamed_left}");
+        assert!((max_x - shin_right).abs() <= 2.0, "правый край выделения");
+        assert!((min_x - lamed_left).abs() <= 2.0, "левый край выделения");
+    }
+
+    /// Смешанная строка: выделение рисуется одним прямоугольником между границами концов
+    /// (приближение egui, не набор визуальных отрезков), цвет текста — точный по символам.
+    #[test]
+    fn bidi_textedit_selection_in_a_mixed_row_is_one_rectangle() {
+        let rig = Rig::with_context(ctx(), (400.0, 200.0)).warmed_up();
+        let mut text = String::from("abc שלום def");
+        let _ = edit_frame(&rig, &mut text, vec![]);
+        let _ = key(&rig, &mut text, Key::Home, Modifiers::NONE);
+        let _ = key(&rig, &mut text, Key::ArrowRight, Modifiers::NONE);
+        let _ = key(&rig, &mut text, Key::ArrowRight, Modifiers::NONE);
+        // Выделено логически `c שלו` (индексы 2..7): `c`, пробел, `ש`, `ל`, `ו`.
+        let mut f = None;
+        for _ in 0..5 {
+            f = Some(key(&rig, &mut text, Key::ArrowRight, Modifiers::SHIFT));
+        }
+        let f = f.unwrap();
+        assert_eq!(cursor(&f), (2, 7));
+        let g =
+            f.0.galleys()
+                .into_iter()
+                .map(|(_, g)| g)
+                .find(|g| g.text() == "abc שלום def")
+                .unwrap();
+        let row = &g.rows[0].row;
+        let sel = rig.ctx().global_style().visuals.selection;
+        let painted: Vec<usize> = (0..row.glyphs.len())
+            .filter(|&i| {
+                quad_span(&g, 0, i).is_some()
+                    && row.visuals.mesh.vertices[row.glyphs[i].first_vertex as usize].color
+                        == sel.stroke.color
+            })
+            .collect();
+        // Перекрашены ровно символы с квадами из выделенных логических `c`, `ש`, `ל`, `ו`.
+        assert_eq!(painted, vec![2, 4, 5, 6]);
+        let v = &row.visuals.mesh.vertices;
+        let rects = v
+            .chunks(4)
+            .filter(|q| q.iter().all(|x| x.color == sel.bg_fill))
+            .count();
+        assert_eq!(rects, 1, "выделение — один прямоугольник");
+    }
+
+    /// Основной шрифт с ивритом (встроенный `mono-cascadia`, B7): egui склеивает слова в один
+    /// прогон. Слой не искажает: где разбор глифов не сходится — отказ с причиной (и штатная
+    /// раскладка), где сходится (прогон начат латиницей) — верный порядок.
+    #[cfg(feature = "mono-cascadia")]
+    #[test]
+    fn bidi_layout_with_an_rtl_capable_primary_font() {
+        use egui_fonts::MonoFont;
+        let ctx = Context::default();
+        install(
+            &ctx,
+            &FontSet::new()
+                .ui(UiFont::Inter)
+                .mono(MonoFont::Cascadia)
+                .script(Script::Hebrew),
+        )
+        .unwrap();
+        let mono = |text: &str| {
+            let mut laid = None;
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    let job = LayoutJob::simple(
+                        text.to_owned(),
+                        FontId::monospace(20.0),
+                        Color32::WHITE,
+                        f32::INFINITY,
+                    );
+                    laid = Some(layout(ui.ctx(), job, &raw()));
+                });
+                out.textures_delta.clear();
+            }
+            laid.unwrap()
+        };
+        // Прогон начат латиницей (LTR): иврит шейпится слева направо, глифы по символам —
+        // разбор сходится, порядок по UAX #9.
+        let laid = mono("abc שלום def");
+        assert_eq!(laid.outcome, Outcome::Reordered);
+        assert_eq!(ink_rows(&laid.galley)[0], "abcםולשdef");
+        // Прогон начат ивритом (RTL): слова склеены в один прогон — отказ, не искажение.
+        for text in ["שלום עולם", "שלום abc עולם"] {
+            let laid = mono(text);
+            eprintln!("{text:?}: {:?}", laid.outcome);
+            assert!(
+                matches!(
+                    laid.outcome,
+                    Outcome::Refused(Refusal::GlyphStructure { .. })
+                ),
+                "{text:?}: {:?}",
+                laid.outcome
+            );
+        }
+    }
+
+    /// Цветные emoji в RTL-строке: квады переставляются, цветность и первая вершина целы.
+    #[cfg(feature = "emoji-color")]
+    #[test]
+    fn bidi_layout_color_emoji_in_rtl() {
+        use egui_fonts::Emoji;
+        let ctx = Context::default();
+        install(
+            &ctx,
+            &FontSet::new()
+                .ui(UiFont::Inter)
+                .scripts([Script::Hebrew, Script::Arabic])
+                .emoji(Emoji::Color),
+        )
+        .unwrap();
+        let _ = lay(&ctx, "x שלום 😀", f32::INFINITY, &raw());
+        let text = "שלום 😀 עולם 👍🏽 abc";
+        let laid = lay(&ctx, text, f32::INFINITY, &raw());
+        assert_eq!(laid.outcome, Outcome::Reordered);
+        let g = &laid.galley;
+        let r = &g.rows[0].row;
+        assert_eq!(r.text(), text);
+        let colors: Vec<char> = r
+            .glyphs
+            .iter()
+            .filter(|x| x.is_color)
+            .map(|x| x.chr)
+            .collect();
+        assert!(
+            colors.contains(&'😀'),
+            "цветной emoji остался цветным: {colors:?}"
+        );
+        // В RTL-абзаце первое слово правее: `😀` левее `ש`.
+        let pos = |c: char| r.glyphs.iter().position(|x| x.chr == c).unwrap();
+        assert!(quad_span(g, 0, pos('😀')).unwrap().0 < quad_span(g, 0, pos('ש')).unwrap().0);
+        assert!(
+            r.glyphs
+                .windows(2)
+                .all(|w| w[0].first_vertex <= w[1].first_vertex)
+        );
+    }
+
+    /// Случайные строки (иврит, арабский, латиница, цифры, метки, скобки, управляющие,
+    /// emoji, `\n`) на нескольких ширинах: без паник, при `Reordered` символы не теряются
+    /// и порядок глифов логический; частота отказов записывается.
+    #[test]
+    fn bidi_layout_random_strings_never_panic() {
+        let ctx = ctx();
+        let alphabet: Vec<char> = "אבגדהוזחטםןץ مرحباةلا ٣٤٥۱۲۳ abcXYZ 0123 ()[]{}<> ,.!؟،-\u{5B0}\u{301}\u{200F}\u{200E}\u{202B}\u{202C}\u{2067}\u{2069}👍🏽\n  ".chars().collect();
+        let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let (mut reordered, mut refused) = (0, 0);
+        for _ in 0..400 {
+            let len = (next() % 60) as usize;
+            let text: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
+            for width in [f32::INFINITY, 90.0] {
+                let laid = lay(&ctx, &text, width, &Default::default());
+                match laid.outcome {
+                    Outcome::Reordered => {
+                        reordered += 1;
+                        let joined: String = laid
+                            .galley
+                            .rows
+                            .iter()
+                            .enumerate()
+                            .map(|(i, r)| {
+                                let mut t = r.row.text();
+                                if r.ends_with_newline {
+                                    t.push('\n');
+                                }
+                                let _ = i;
+                                t
+                            })
+                            .collect();
+                        assert_eq!(joined, text, "{text:?} @ {width}");
+                    }
+                    Outcome::Refused(_) => refused += 1,
+                    Outcome::Unchanged => {}
+                }
+            }
+        }
+        eprintln!("случайные строки: Reordered {reordered}, Refused {refused}");
+        assert!(reordered > 100, "слой справляется с заметной долей строк");
+    }
+
+    // --- независимый оракул порядка (ревью) ------------------------------------------------
+
+    /// Ключ изображения квада: uv первой и последней вершины (не зависит от `chr` глифов
+    /// слоя — их слой берёт из текста, поэтому сверка по `chr` была бы замкнутой).
+    fn uv_key(v: &[egui::epaint::Vertex]) -> [u32; 4] {
+        [
+            v[0].uv.x.to_bits(),
+            v[0].uv.y.to_bits(),
+            v[3].uv.x.to_bits(),
+            v[3].uv.y.to_bits(),
+        ]
+    }
+
+    fn oracle_mirror(c: char) -> char {
+        match c {
+            '(' => ')',
+            ')' => '(',
+            '[' => ']',
+            ']' => '[',
+            '{' => '}',
+            '}' => '{',
+            '<' => '>',
+            '>' => '<',
+            '«' => '»',
+            '»' => '«',
+            c => c,
+        }
+    }
+
+    /// Не даёт собственной позиции на экране: пробелы, управляющие, метки (рисуются на
+    /// основе), модификаторы emoji.
+    fn oracle_skip(c: char) -> bool {
+        c.is_whitespace()
+            || matches!(c,
+                '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+                | '\u{061C}' | '\u{FEFF}'
+                | '\u{0300}'..='\u{036F}' | '\u{0591}'..='\u{05C7}' | '\u{0610}'..='\u{061A}'
+                | '\u{064B}'..='\u{065F}' | '\u{0670}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{FE0F}')
+    }
+
+    /// Арабские буквы — один класс: контекстные формы делят глифы-основы и точки (у `ي`
+    /// и `ن` одна «зубчатая» основа), опознать букву по uv нельзя. Порядок внутри
+    /// арабского прогона — работа harfrust; оракул проверяет его место среди соседей.
+    fn oracle_class(c: char) -> char {
+        if ('\u{0620}'..='\u{064A}').contains(&c) || ('\u{066E}'..='\u{06D3}').contains(&c) {
+            'ع'
+        } else if ('\u{06F0}'..='\u{06F9}').contains(&c) {
+            // Персидские и арабские цифры 1–3 в Noto Arabic — одни и те же глифы.
+            char::from_u32(c as u32 - 0x06F0 + 0x0660).unwrap_or(c)
+        } else {
+            c
+        }
+    }
+
+    fn dedup(v: Vec<char>) -> Vec<char> {
+        let mut v: Vec<char> = v.into_iter().map(oracle_class).collect();
+        v.dedup();
+        v
+    }
+
+    /// `actual` (после `dedup`) равен `expected` в визуальном порядке, где символы с флагом
+    /// «может отсутствовать» разрешено пропустить (не переставить); соседние одинаковые
+    /// классы сливаются, как в `dedup`.
+    fn oracle_matches(expected: &[(char, bool)], actual: &[char]) -> bool {
+        let mut j = 0;
+        let mut last: Option<char> = None;
+        for &(c, optional) in expected {
+            if last == Some(c) {
+                continue;
+            }
+            if actual.get(j) == Some(&c) {
+                last = Some(c);
+                j += 1;
+            } else if !optional {
+                return false;
+            }
+        }
+        j == actual.len()
+    }
+
+    /// Сверяет порядок квадов `Reordered`-раскладки с UAX #9 по `unicode-bidi` (независимая
+    /// реализация, не `egui_fonts::bidi`). Квад опознаётся по uv в штатной раскладке epaint
+    /// того же задания (`chr` глифов epaint верен по кластеру), зеркальные скобки — по
+    /// пробе. Возвращает исход слоя или описание расхождения.
+    fn oracle_check(ctx: &Context, job: &LayoutJob, opts: &BidiOptions) -> Result<Outcome, String> {
+        use unicode_bidi::{Level, ParagraphBidiInfo};
+        let mut laid = None;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            laid = Some(layout(ui.ctx(), job.clone(), opts));
+        });
+        out.textures_delta.clear();
+        let laid = laid.unwrap();
+        if laid.outcome != Outcome::Reordered {
+            return Ok(laid.outcome);
+        }
+        let source = ctx.fonts_mut(|f| f.layout_job(job.clone()));
+        let mut uv: std::collections::HashMap<[u32; 4], char> = Default::default();
+        for placed in &source.rows {
+            let r = &placed.row;
+            for g in &r.glyphs {
+                if !g.uv_rect.is_nothing() {
+                    let fv = g.first_vertex as usize;
+                    let key = uv_key(&r.visuals.mesh.vertices[fv..fv + 4]);
+                    if g.advance_width == 0.0 {
+                        // Глиф метки: `chr` у него — основа кластера, место на экране —
+                        // не своё; не сверяется (тот же uv у метки другой основы).
+                        uv.insert(key, '\u{0301}');
+                    } else {
+                        uv.entry(key).or_insert(g.chr);
+                    }
+                }
+            }
+        }
+        for s in &job.sections {
+            for c in "()[]{}<>«»".chars() {
+                let p = ctx.fonts_mut(|f| {
+                    f.layout_job(LayoutJob::single_section(c.to_string(), s.format.clone()))
+                });
+                let r = &p.rows[0].row;
+                if let Some(g) = r.glyphs.first()
+                    && !g.uv_rect.is_nothing()
+                {
+                    let fv = g.first_vertex as usize;
+                    uv.entry(uv_key(&r.visuals.mesh.vertices[fv..fv + 4]))
+                        .or_insert(c);
+                }
+            }
+        }
+        let paras: Vec<&str> = job.text.split('\n').collect();
+        let (mut pi, mut off) = (0usize, 0usize);
+        let base = match opts.base {
+            Base::Auto => None,
+            Base::Ltr => Some(Level::ltr()),
+            Base::Rtl => Some(Level::rtl()),
+        };
+        for (ri, placed) in laid.galley.rows.iter().enumerate() {
+            let r = &placed.row;
+            let para = paras[pi];
+            let n = r.glyphs.len();
+            let byte = |c: usize| para.char_indices().nth(c).map_or(para.len(), |(b, _)| b);
+            let (b0, b1) = (byte(off), byte(off + n));
+            let row_chars: Vec<char> = para[b0..b1].chars().collect();
+            let expected: Vec<(char, bool)> = if row_chars.is_empty() {
+                Vec::new()
+            } else {
+                let info = ParagraphBidiInfo::new(para, base);
+                let levels = info.reordered_levels_per_char(b0..b1);
+                let line_levels = &levels[off..off + n];
+                let order = ParagraphBidiInfo::reorder_visual(line_levels);
+                // Лам-алеф: алеф после лама (без учёта меток) входит в лигатуру лама.
+                // Стрелки Inter (`->`, `<-`: один глиф и нулевой дубль, в том числе через
+                // перенос строки) — второй символ без своего квада.
+                // 0 — сверять, 1 — может не иметь квада (лигатура), 2 — не сверять.
+                let mut keep = vec![0u8; n];
+                let mut prev: Option<char> = para[..b0].chars().next_back();
+                for (k, &c) in row_chars.iter().enumerate() {
+                    if oracle_skip(c) {
+                        prev = Some(c);
+                        continue;
+                    }
+                    if prev == Some('ل') && matches!(c, 'ا' | 'أ' | 'إ' | 'آ') {
+                        keep[k] = 2;
+                    }
+                    // Символ лигатуры без своего квада в штатной раскладке: нулевой дубль
+                    // (`->` у Inter) или пустая «распорка» `calt` (`!=`, `<$` у Cascadia).
+                    // Слой такие коробки на нечётном уровне отвергает, на чётном оставляет
+                    // картинку epaint. Символ помечается «может отсутствовать»: сверка
+                    // допускает его пропуск, но не перестановку (буквы RTL не в счёт — их
+                    // нулевые хвостовые дубли не лигатура).
+                    if keep[k] == 0
+                        && c < '\u{590}'
+                        && source.rows[ri]
+                            .row
+                            .glyphs
+                            .iter()
+                            .any(|g| g.chr == c && g.uv_rect.is_nothing())
+                    {
+                        keep[k] = 1;
+                    }
+                    prev = Some(c);
+                }
+                order
+                    .iter()
+                    .filter(|&&k| keep[k] < 2 && !oracle_skip(row_chars[k]))
+                    .map(|&k| {
+                        let c = row_chars[k];
+                        let c = if line_levels[k].is_rtl() {
+                            oracle_mirror(c)
+                        } else {
+                            c
+                        };
+                        (oracle_class(c), keep[k] == 1)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let v = &r.visuals.mesh.vertices;
+            let gv = r.visuals.glyph_vertex_range.clone();
+            let mut quads: Vec<(f32, char)> = v[gv]
+                .chunks(4)
+                .map(|q| {
+                    let x = q.iter().map(|p| p.pos.x).sum::<f32>() / 4.0;
+                    (x, uv.get(&uv_key(q)).copied().unwrap_or('?'))
+                })
+                .filter(|(_, c)| !oracle_skip(*c))
+                .collect();
+            quads.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let actual = dedup(quads.into_iter().map(|q| q.1).collect());
+            if !oracle_matches(&expected, &actual) {
+                let expected: Vec<char> = expected.iter().map(|e| e.0).collect();
+                return Err(format!(
+                    "row {ri} {:?}: expected {:?}, got {:?}",
+                    String::from_iter(&row_chars),
+                    String::from_iter(&expected),
+                    String::from_iter(&actual)
+                ));
+            }
+            off += n;
+            if placed.ends_with_newline {
+                pi += 1;
+                off = 0;
+            }
+        }
+        Ok(Outcome::Reordered)
+    }
+
+    /// Случайные задания (несколько секций с разными цветами/размерами, шрифты Inter и
+    /// моно, ширины) против независимого оракула: ни одной `Reordered`-раскладки с неверным
+    /// порядком; доли исходов и причины отказов печатаются. `BIDI_FUZZ_N` — число строк.
+    #[test]
+    fn bidi_layout_order_matches_an_independent_oracle() {
+        oracle_fuzz(&ctx(), 4);
+        // Основной моноширинный шрифт с ивритом (B7): epaint склеивает слова в один прогон —
+        // слой должен отказаться или быть верным, но не «сойтись» по случайности.
+        #[cfg(feature = "mono-cascadia")]
+        {
+            let ctx = Context::default();
+            install(
+                &ctx,
+                &FontSet::new()
+                    .ui(UiFont::Inter)
+                    .mono(egui_fonts::MonoFont::Cascadia)
+                    .scripts([Script::Hebrew, Script::Arabic]),
+            )
+            .unwrap();
+            let _ = lay(&ctx, "abc שלום مرحبا", f32::INFINITY, &raw());
+            oracle_fuzz(&ctx, 1);
+        }
+    }
+
+    /// Лигатуры программистских шрифтов (`calt`: распорка + глиф всей лигатуры) на нечётном
+    /// уровне: отказ или верный порядок по оракулу, но не разорванная картинка (ревью: с
+    /// Cascadia `<$` между арабскими буквами терял `$`).
+    #[cfg(all(
+        feature = "mono-cascadia",
+        feature = "mono-fira-code",
+        feature = "mono-jetbrains"
+    ))]
+    #[test]
+    fn bidi_layout_programming_ligatures_in_rtl() {
+        use egui_fonts::MonoFont;
+        for mono in [MonoFont::Cascadia, MonoFont::FiraCode, MonoFont::JetBrains] {
+            let ctx = Context::default();
+            install(
+                &ctx,
+                &FontSet::new()
+                    .ui(UiFont::Inter)
+                    .mono(mono)
+                    .scripts([Script::Hebrew, Script::Arabic]),
+            )
+            .unwrap();
+            let _ = lay(&ctx, "abc שלום مرحبا", f32::INFINITY, &raw());
+            for text in [
+                "abc ع٥<$ة def",
+                "abc שלום => עולם def",
+                "abc שלום -> עולם != x",
+                "x ع :: ب <= ت y",
+            ] {
+                let job = LayoutJob::simple(
+                    text.to_owned(),
+                    FontId::monospace(20.0),
+                    Color32::WHITE,
+                    f32::INFINITY,
+                );
+                let got = oracle_check(&ctx, &job, &raw());
+                assert!(got.is_ok(), "{mono:?} {text:?}: {got:?}");
+            }
+            // Распорку оракул сверить не может (у неё нет квада) — отказ проверяется прямо:
+            // `<$` между `٥` и `ة` — на нечётном уровне.
+            if mono == MonoFont::Cascadia {
+                let job = LayoutJob::simple(
+                    "abc ع٥<$ة def".to_owned(),
+                    FontId::monospace(20.0),
+                    Color32::WHITE,
+                    f32::INFINITY,
+                );
+                assert!(matches!(
+                    oracle_check(&ctx, &job, &raw()),
+                    Ok(Outcome::Refused(Refusal::GlyphStructure { .. }))
+                ));
+            }
+        }
+    }
+
+    /// `mono_share`: моноширинный шрифт у каждого `mono_share`-го задания.
+    fn oracle_fuzz(ctx: &Context, mono_share: u64) {
+        let alphabet: Vec<char> = "אבגדהוזחטיכלמנסעפצקרשתםןץךף שָׁ مرحباةلابيتكنسشصضطظعغفقوي ٣٤٥۱۲۳ abcXYZ 0123 ()[]<>«» ,.!?؟،:-+%$\u{5B0}\u{5BC}\u{64E}\u{651}\u{301}\u{200C}\u{200D}\u{200F}\u{200E}\u{202B}\u{202C}\u{2067}\u{2069}\u{2066}\u{A0}\t\n    ".chars().collect();
+        let n: usize = std::env::var("BIDI_FUZZ_N")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(300);
+        let mut seed = 0x2545_F491_4F6C_DD1D_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut tally: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut failures = Vec::new();
+        for _ in 0..n {
+            let len = (next() % 50) as usize;
+            let text: String = (0..len)
+                .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+                .collect();
+            let chars: Vec<(usize, char)> = text.char_indices().collect();
+            let mono = next() % mono_share == 0;
+            let base = match next() % 3 {
+                0 => Base::Auto,
+                1 => Base::Ltr,
+                _ => Base::Rtl,
+            };
+            let opts = BidiOptions {
+                base,
+                align_rtl_paragraphs: next() % 2 == 0,
+            };
+            for width in [f32::INFINITY, 100.0] {
+                let mut job = LayoutJob {
+                    text: text.clone(),
+                    ..Default::default()
+                };
+                job.wrap.max_width = width;
+                // 1–3 секции по случайным границам символов.
+                let mut cuts: Vec<usize> = if chars.is_empty() {
+                    Vec::new()
+                } else {
+                    (0..(next() % 3))
+                        .map(|_| chars[(next() as usize) % chars.len()].0)
+                        .filter(|&b| b > 0)
+                        .collect()
+                };
+                cuts.push(0);
+                cuts.push(text.len());
+                cuts.sort_unstable();
+                cuts.dedup();
+                for (k, w) in cuts.windows(2).enumerate() {
+                    let size = if k % 2 == 0 { 20.0 } else { 16.0 };
+                    let font = if mono {
+                        FontId::monospace(size)
+                    } else {
+                        FontId::proportional(size)
+                    };
+                    let color = if k % 2 == 0 {
+                        Color32::WHITE
+                    } else {
+                        Color32::YELLOW
+                    };
+                    job.sections.push(egui::text::LayoutSection {
+                        leading_space: 0.0,
+                        byte_range: egui::text::ByteIndex(w[0])..egui::text::ByteIndex(w[1]),
+                        format: egui::TextFormat::simple(font, color),
+                    });
+                }
+                match oracle_check(ctx, &job, &opts) {
+                    Ok(o) => {
+                        let key = match &o {
+                            Outcome::Refused(Refusal::GlyphStructure { .. }) => {
+                                "Refused(GlyphStructure)".to_owned()
+                            }
+                            o => format!("{o:?}"),
+                        };
+                        *tally.entry(key).or_default() += 1;
+                    }
+                    Err(e) => {
+                        failures.push(format!("{text:?} @ {width} {opts:?} mono={mono}: {e}"))
+                    }
+                }
+            }
+        }
+        eprintln!("оракул: {tally:?}, расхождений {}", failures.len());
+        for f in failures.iter().take(20) {
+            eprintln!("  {f}");
+        }
+        assert!(
+            failures.is_empty(),
+            "Reordered с неверным порядком: {}",
+            failures.len()
+        );
+    }
+
+    /// ppp ≠ 1: квады переносятся на целое число физических пикселей (дробная часть x
+    /// квада та же, что у квада штатной раскладки), строки RTL прижаты по сетке пикселей,
+    /// порядок — по оракулу.
+    #[test]
+    fn bidi_layout_pixels_per_point_keeps_the_pixel_grid() {
+        for ppp in [1.25_f32, 1.5, 2.0] {
+            let ctx = ctx();
+            ctx.set_pixels_per_point(ppp);
+            for _ in 0..2 {
+                let _ = lay(&ctx, "abc שלום مرحبا", 200.0, &Default::default());
+            }
+            for text in [
+                "abc שלום עולם def",
+                "مرحبا بالعالم 42 (نص)",
+                "שלום (עולם) טוב מאוד היום בבוקר אנחנו",
+                "hello\nשלום עולם\nمرحبا",
+            ] {
+                let job = LayoutJob::simple(
+                    text.to_owned(),
+                    FontId::proportional(17.0),
+                    Color32::WHITE,
+                    150.0,
+                );
+                assert_eq!(
+                    oracle_check(&ctx, &job, &Default::default()),
+                    Ok(Outcome::Reordered),
+                    "ppp {ppp} {text:?}"
+                );
+                let mut laid = None;
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    laid = Some(layout(ui.ctx(), job.clone(), &Default::default()));
+                });
+                out.textures_delta.clear();
+                let laid = laid.unwrap();
+                assert_eq!(laid.galley.pixels_per_point, ppp);
+                let source = ctx.fonts_mut(|f| f.layout_job(job.clone()));
+                let frac = |x: f32| (x * ppp).rem_euclid(1.0);
+                let mut by_uv: std::collections::HashMap<[u32; 4], f32> = Default::default();
+                for r in &source.rows {
+                    let v = &r.row.visuals.mesh.vertices;
+                    for q in v[r.row.visuals.glyph_vertex_range.clone()].chunks(4) {
+                        by_uv.insert(uv_key(q), frac(q[0].pos.x));
+                    }
+                }
+                let mut checked = 0;
+                for r in &laid.galley.rows {
+                    let d = (r.pos.x * ppp - (r.pos.x * ppp).round()).abs();
+                    assert!(
+                        d < 1e-3,
+                        "ppp {ppp}: строка на сетке пикселей, pos {}",
+                        r.pos.x
+                    );
+                    let v = &r.row.visuals.mesh.vertices;
+                    for q in v[r.row.visuals.glyph_vertex_range.clone()].chunks(4) {
+                        if let Some(&f) = by_uv.get(&uv_key(q)) {
+                            let g = frac(q[0].pos.x);
+                            let diff = (g - f).abs().min(1.0 - (g - f).abs());
+                            assert!(diff < 1e-3, "ppp {ppp} {text:?}: сдвиг не кратен пикселю");
+                            checked += 1;
+                        }
+                    }
+                }
+                assert!(checked > 5, "ppp {ppp} {text:?}: квады сверены");
+            }
+        }
+    }
+
+    /// Кеш: смена шрифтов или ppp — промах (штатная раскладка новая), а не устаревший
+    /// `Galley`; записи, чью штатную раскладку epaint уже выбросил, не держат память.
+    #[test]
+    fn bidi_layout_cache_follows_fonts_and_drops_dead_entries() {
+        let ctx = ctx();
+        let text = "שלום עולם, מה שלומך היום";
+        let job = || {
+            LayoutJob::simple(
+                text.to_owned(),
+                FontId::proportional(20.0),
+                Color32::WHITE,
+                f32::INFINITY,
+            )
+        };
+        let a = lay(&ctx, text, f32::INFINITY, &raw());
+        assert_eq!(a.outcome, Outcome::Reordered);
+        let weak_source = Arc::downgrade(&ctx.fonts_mut(|f| f.layout_job(job())));
+        let weak_laid = Arc::downgrade(&a.galley);
+        drop(a);
+        // Кадры без этой строки: epaint вытесняет её; следующий промах чистит запись.
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(Default::default(), |_| {});
+            out.textures_delta.clear();
+        }
+        let _ = lay(&ctx, "מחרוזת אחרת לגמרי", f32::INFINITY, &raw());
+        assert!(
+            weak_source.upgrade().is_none(),
+            "штатная раскладка не удерживается кешем"
+        );
+        assert!(
+            weak_laid.upgrade().is_none(),
+            "переставленная раскладка освобождена"
+        );
+
+        // Смена ppp и шрифтов: новый результат по новой штатной раскладке.
+        let before = lay(&ctx, text, f32::INFINITY, &raw());
+        ctx.set_pixels_per_point(2.0);
+        let mut out = ctx.run_ui(Default::default(), |_| {});
+        out.textures_delta.clear();
+        let after = lay(&ctx, text, f32::INFINITY, &raw());
+        assert!(!Arc::ptr_eq(&before.galley, &after.galley));
+        assert_eq!(after.galley.pixels_per_point, 2.0);
+        ctx.set_pixels_per_point(1.0);
+        egui_fonts::set_fonts(
+            &ctx,
+            &FontSet::new().ui(UiFont::Inter).script(Script::Hebrew),
+            egui::FontDefinitions::default(),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(Default::default(), |_| {});
+            out.textures_delta.clear();
+        }
+        let fresh = lay(&ctx, text, f32::INFINITY, &raw());
+        let source = ctx.fonts_mut(|f| f.layout_job(job()));
+        assert!(
+            !Arc::ptr_eq(&before.galley, &fresh.galley),
+            "не устаревший Galley"
+        );
+        assert_eq!(
+            fresh.galley.rows[0].row.size.x, source.rows[0].row.size.x,
+            "результат по новым шрифтам"
+        );
+    }
+
+    /// Абзац без RTL в смешанном тексте — та же строка epaint (`Arc<Row>`): правка в
+    /// большом документе не пересобирает его строки.
+    #[test]
+    fn bidi_layout_keeps_ltr_paragraph_rows() {
+        let ctx = ctx();
+        let text = "hello world\nשלום עולם\nplain ascii line";
+        let job = LayoutJob::simple(
+            text.to_owned(),
+            FontId::proportional(20.0),
+            Color32::WHITE,
+            f32::INFINITY,
+        );
+        let laid = lay(&ctx, text, f32::INFINITY, &raw());
+        assert_eq!(laid.outcome, Outcome::Reordered);
+        let source = ctx.fonts_mut(|f| f.layout_job(job));
+        assert!(Arc::ptr_eq(&laid.galley.rows[0].row, &source.rows[0].row));
+        assert!(!Arc::ptr_eq(&laid.galley.rows[1].row, &source.rows[1].row));
+        assert!(Arc::ptr_eq(&laid.galley.rows[2].row, &source.rows[2].row));
+    }
+
+    /// Найдено оракулом при ревью: скобка с меткой/ZWNJ своего кластера на нечётном уровне
+    /// не зеркалилась; LTR-лигатура `->` (Inter: глиф-стрелка) между словами иврита
+    /// рисовалась стрелкой в обратную сторону — теперь отказ; ZWNJ посреди персидского
+    /// слова давал отказ — теперь разбирается.
+    #[test]
+    fn bidi_layout_review_regressions() {
+        let ctx = ctx();
+        let opts = BidiOptions {
+            base: Base::Rtl,
+            align_rtl_paragraphs: false,
+        };
+        for text in [
+            "גע[\u{200C}۱،",
+            "שלום (\u{64E}עולם) טוב",
+            "?ا>\u{64E}ע،ת قצ",
+        ] {
+            let job = LayoutJob::simple(
+                text.to_owned(),
+                FontId::proportional(20.0),
+                Color32::WHITE,
+                f32::INFINITY,
+            );
+            assert_eq!(
+                oracle_check(&ctx, &job, &opts),
+                Ok(Outcome::Reordered),
+                "{text:?}"
+            );
+        }
+        let arrow = lay(&ctx, "שלום -> עולם", f32::INFINITY, &raw());
+        assert!(
+            matches!(
+                arrow.outcome,
+                Outcome::Refused(Refusal::GlyphStructure { .. })
+            ),
+            "{:?}",
+            arrow.outcome
+        );
+        // В LTR-абзаце стрелка остаётся (лигатура на чётном уровне верна).
+        assert_eq!(
+            lay(&ctx, "a -> b שלום", f32::INFINITY, &raw()).outcome,
+            Outcome::Reordered
+        );
+        for text in ["من می\u{200C}خواهم به خانه بروم", "یہ ایک جملہ ہے"]
+        {
+            let job = LayoutJob::simple(
+                text.to_owned(),
+                FontId::proportional(20.0),
+                Color32::WHITE,
+                f32::INFINITY,
+            );
+            assert_eq!(
+                oracle_check(&ctx, &job, &Default::default()),
+                Ok(Outcome::Reordered),
+                "{text:?}"
+            );
+        }
+    }
+
+    /// TextEdit: Delete, выделение Shift+End и копирование (логическая подстрока),
+    /// IME-композиция; AccessKit видит логический текст и логические индексы выделения.
+    #[test]
+    fn bidi_textedit_delete_copy_ime_and_accesskit() {
+        let rig = Rig::with_context(ctx(), (400.0, 200.0))
+            .warmed_up()
+            .with_accesskit();
+        let mut text = String::from("abc שלום def");
+        let _ = edit_frame(&rig, &mut text, vec![]);
+        let _ = key(&rig, &mut text, Key::Home, Modifiers::NONE);
+        for _ in 0..4 {
+            let _ = key(&rig, &mut text, Key::ArrowRight, Modifiers::NONE);
+        }
+        // Delete удаляет символ после курсора (логический `ש`).
+        let f = key(&rig, &mut text, Key::Delete, Modifiers::NONE);
+        assert_eq!(text, "abc לום def");
+        assert_eq!(cursor(&f), (4, 4));
+        // Shift+End → выделение до логического конца; копирование — логическая подстрока.
+        let _ = key(&rig, &mut text, Key::End, Modifiers::SHIFT);
+        let f = edit_frame(&rig, &mut text, vec![egui::Event::Copy]);
+        assert_eq!(f.0.copied_text().as_deref(), Some("לום def"));
+        // IME: предварительный текст, затем фиксация — вставка по логическому индексу.
+        let _ = key(&rig, &mut text, Key::Home, Modifiers::NONE);
+        for _ in 0..4 {
+            let _ = key(&rig, &mut text, Key::ArrowRight, Modifiers::NONE);
+        }
+        let _ = edit_frame(
+            &rig,
+            &mut text,
+            vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+                text: "ש".to_owned(),
+                active_range_chars: None,
+            })],
+        );
+        let f = edit_frame(
+            &rig,
+            &mut text,
+            vec![egui::Event::Ime(egui::ImeEvent::Commit("ש".to_owned()))],
+        );
+        assert_eq!(text, "abc שלום def");
+        assert_eq!(cursor(&f), (5, 5));
+        // AccessKit: значение строки — логический текст; выделение — логический индекс.
+        let f = edit_frame(&rig, &mut text, vec![]);
+        let update = f.0.accesskit_update().expect("AccessKit включён");
+        let run = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::accesskit::Role::TextRun)
+            .map(|(_, n)| n)
+            .expect("TextRun");
+        assert_eq!(run.value(), Some("abc שלום def"));
+        let sel = update
+            .nodes
+            .iter()
+            .find_map(|(_, n)| n.text_selection())
+            .expect("выделение");
+        assert_eq!(sel.focus.character_index, 5);
+    }
+
+    /// Реальные фразы (огласовки, харакаты, персидский ZWNJ, урду, цены, пути, смешанные,
+    /// табы, emoji, абзацы) на трёх ширинах: каждая `Reordered`-раскладка сходится с
+    /// оракулом; без переноса отказ только у известных классов (ZWJ внутри арабского слова,
+    /// LTR-лигатура `->` на нечётном уровне).
+    #[test]
+    fn bidi_layout_realistic_corpus_matches_the_oracle() {
+        let ctx = ctx();
+        let corpus = [
+            "בְּרֵאשִׁית בָּרָא אֱלֹהִים אֵת הַשָּׁמַיִם",
+            "بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ",
+            "من می\u{200C}خواهم به خانه بروم",
+            "یہ ایک جملہ ہے",
+            "השעה 10:30, המחיר ₪25.",
+            "السعر 25$ فقط (عرض خاص)!",
+            "פתח את הקובץ config.json ולחץ OK",
+            "انقر على زر \"حفظ\" ثم أغلق النافذة",
+            "Hello, שלום! How are you? مرحبا",
+            "עברית\tטאב\tעוד",
+            "האם זה עובד?\u{200F}",
+            "שלום עולם 👋 טוב",
+            "١٢٣٤٥ هو الرقم",
+            "۱۲۳ تومان",
+            "a->b שלום",
+            "x ≤ y שלום",
+            "פסקה ראשונה\nפסקה שנייה\n\nשלישית",
+            "שלום  עולם   כפול",
+            "ש",
+            "مرحبًا",
+            "لا إله إلا الله",
+            "צ׳יפס ג׳ירפה",
+            "״ציטוט״ ו־מקף",
+        ];
+        let refused_known = ["ك\u{200D}ك ل\u{200C}ا", "שלום -> עולם"];
+        let mut reordered = 0;
+        for text in corpus.iter().chain(&refused_known) {
+            for width in [f32::INFINITY, 120.0, 60.0] {
+                let job = LayoutJob::simple(
+                    (*text).to_owned(),
+                    FontId::proportional(20.0),
+                    Color32::WHITE,
+                    width,
+                );
+                let got = oracle_check(&ctx, &job, &Default::default());
+                let outcome = got.unwrap_or_else(|e| panic!("{text:?} @ {width}: {e}"));
+                if outcome == Outcome::Reordered {
+                    reordered += 1;
+                }
+                if width.is_infinite() {
+                    let known = refused_known.contains(text);
+                    assert_eq!(
+                        matches!(outcome, Outcome::Refused(_)),
+                        known,
+                        "{text:?}: {outcome:?}"
+                    );
+                }
+            }
+        }
+        eprintln!(
+            "корпус: Reordered {reordered} из {}",
+            3 * (corpus.len() + 2)
+        );
+    }
+
+    /// Стрелки вверх/вниз идут через тот же `Row::char_at`, что и мышь (`Galley::
+    /// cursor_up_one_row`): в RTL-строке они попадают на границу слова, а не в тот же
+    /// столбец. В LTR — как штатно. Фиксируем (Ruling B9).
+    #[test]
+    fn bidi_textedit_vertical_arrows_share_the_hit_test_limit() {
+        let rig = Rig::with_context(ctx(), (400.0, 200.0)).warmed_up();
+        let up_from = |text: &str, index: usize| {
+            let mut text = text.to_owned();
+            let _ = edit_frame(&rig, &mut text, vec![]);
+            let _ = key(&rig, &mut text, Key::End, Modifiers::CTRL);
+            let total = text.chars().count();
+            for _ in index..total {
+                let _ = key(&rig, &mut text, Key::ArrowLeft, Modifiers::NONE);
+            }
+            cursor(&key(&rig, &mut text, Key::ArrowUp, Modifiers::NONE)).1
+        };
+        // LTR: столбец сохраняется.
+        assert_eq!(up_from("hello world\nhello world", 12 + 2), 2);
+        // RTL: из середины слова второй строки — на границу (не 2).
+        let at = up_from("שלום עולם\nשלום עולם", 10 + 2);
+        eprintln!("RTL: стрелка вверх из столбца 2 -> индекс {at}");
+        assert_ne!(at, 2, "если egui научится, тест скажет");
+    }
+
+    /// `singleline_layouter`: однострочное поле не переносит длинную RTL-строку (а
+    /// `layouter` получил бы от `TextEdit` конечную ширину и перенёс бы её).
+    #[test]
+    fn bidi_singleline_layouter_does_not_wrap() {
+        let rig = Rig::with_context(ctx(), (400.0, 200.0)).warmed_up();
+        let long = "שלום עולם טוב מאוד היום בבוקר אנחנו הולכים לים".to_owned();
+        let rows = |single: bool| {
+            let mut text = long.clone();
+            let mut rows = 0;
+            for _ in 0..2 {
+                let _ = rig.frame(vec![], |ui| {
+                    type Layouter = dyn FnMut(&egui::Ui, &dyn egui::TextBuffer, f32) -> Arc<Galley>;
+                    let mut lay: Box<Layouter> = if single {
+                        Box::new(egui_fonts::bidi::singleline_layouter(
+                            BidiOptions::default(),
+                            FontId::proportional(20.0),
+                            Color32::WHITE,
+                        ))
+                    } else {
+                        Box::new(layouter(
+                            BidiOptions::default(),
+                            FontId::proportional(20.0),
+                            Color32::WHITE,
+                        ))
+                    };
+                    let out = TextEdit::singleline(&mut text)
+                        .desired_width(120.0)
+                        .layouter(&mut *lay)
+                        .show(ui);
+                    rows = out.galley.rows.len();
+                });
+            }
+            rows
+        };
+        assert_eq!(rows(true), 1, "однострочное поле — одна строка");
+        assert!(
+            rows(false) > 1,
+            "layouter в однострочном поле переносит (поэтому есть singleline_layouter)"
+        );
+    }
+}

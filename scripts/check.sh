@@ -159,13 +159,14 @@ if rg -q '^(skrifa|read-fonts) ' <<<"$tree_fonts"; then
 fi
 # Фича `bidi` (слой UAX #9) — единственная причина `unicode-bidi` в графе: без неё
 # ни зависимости, ни кода; с ней — одна копия. Тесты слоя идут в `--all-features` выше,
-# сквозной тест по глифам `Galley` — при трёх фичах ниже.
+# сквозные тесты по глифам `Galley` (строка `visual` и слой `layout`, включая `TextEdit` через
+# egui-test-rig) — при четырёх фичах ниже.
 tree_bidi_off=$(cargo tree -e normal -p egui-fonts)
 if rg -q 'unicode-bidi' <<<"$tree_bidi_off"; then
     echo "egui-fonts без фичи bidi подключает unicode-bidi" >&2
     exit 1
 fi
-cargo test -p egui-fonts --features bidi,ui-inter,script-hebrew,script-arabic --test fonts bidi_visual
+cargo test -p egui-fonts --features bidi,ui-inter,script-hebrew,script-arabic --test fonts bidi_
 
 step "egui-host: фича fonts (egui-fonts) и нулевое влияние без неё"
 cargo clippy -p egui-host --all-targets --features fonts,testing -- -D warnings

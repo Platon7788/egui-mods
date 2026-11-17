@@ -739,7 +739,9 @@ impl Config {
         // чем пробелы и латиница: egui режет текст на прогоны по грани и шейпит прогон в
         // направлении его первой буквы. Основной шрифт с ивритом/арабским (системный
         // Arial, встроенный `mono-cascadia`) склеивает строку в один прогон — результат
-        // `bidi::visual` в этом семействе неверен. Ревью: раньше об этом знал только README.
+        // `bidi::visual` в этом семействе неверен, а `bidi::layout` (уровень `Galley`) отказывается
+        // от строк, где прогон начат RTL-буквой (Ruling B8; ревью B9: с Cascadia 95 % случайных
+        // смешанных строк — отказ, остальные сверены с оракулом). Ревью: раньше знал только README.
         #[cfg(feature = "bidi")]
         for (face, role) in [(&ui, "ui"), (&mono, "mono"), (&heading, "heading")] {
             if let Some(face) = face
@@ -750,7 +752,9 @@ impl Config {
             {
                 warnings.push(format!(
                     "the `{role}` font `{}` contains {script} letters: egui shapes a line in that \
-                     family as one run, so `bidi::visual` misorders it; keep a Latin-only font \
+                     family as one run, right to left when its first letter is RTL: \
+                     `bidi::visual` misorders it and `bidi::layout` refuses such lines \
+                     (`Outcome::Refused`, egui's own layout is drawn); keep a Latin-only font \
                      in this role and the RTL script as a fallback",
                     face.embedded.unwrap_or(face.key.as_str())
                 ));

@@ -254,7 +254,7 @@ graph LR
   `UiFont`/`MonoFont`/`Script`/`Cjk`/`Symbols`/`Emoji` (варианты только включённых фич),
   `ui_family`/`mono_family`/`heading_family`, `catalog()`/`lookup`/`catalog_total_bytes`,
   `Tweak`/`start_tweak` (вертикальные поправки запасных граней); с фичей `bidi` —
-  `egui_fonts::bidi::{visual, visual_in, base_direction, Direction}`; интеграция с хостом —
+  `egui_fonts::bidi::{layout, layouter, singleline_layouter, BidiOptions, Base, Outcome, Refusal, Laid}` (уровень `Galley`: перенос, `TextEdit`, выравнивание RTL) и `{visual, visual_in, base_direction, Direction}` (строка до раскладки); интеграция с хостом —
   `egui-host` feature `fonts` (`HostConfig::fonts`, итог — `CreationContext::fonts`).
 - **Демо.** `cargo run -p egui-fonts --example fonts-demo --features demo --release`;
   `FONTS_DEMO_SCENE=ui|mono|scripts|bidi|cjk|emoji|symbols|mixed|align|report`,
@@ -264,8 +264,9 @@ graph LR
   [CHANGELOG](../egui-fonts/CHANGELOG.md), [NOTICE](../egui-fonts/NOTICE) и
   [assets/CATALOG.md](../egui-fonts/assets/CATALOG.md) (лицензии, SHA-256),
   дизайн и Ruling — `.xflow/changes/egui-fonts-manager/design.md` и
-  `.xflow/changes/egui-fonts-bidi-warmup/design.md` (B1–B6: bidi, прогрев, живая проверка).
-- **Ограничения.** В egui 0.37 нет bidi (UAX #9): порядок отображаемого текста — фича `bidi`, редактирование и перенос RTL — нет; CJK — подмножества (GB 2312 / Big5 L1 /
+  `.xflow/changes/egui-fonts-bidi-warmup/design.md` (B1–B7: bidi, прогрев, живая проверка, ревью) и
+  `.xflow/changes/egui-fonts-bidi-galley/design.md` (B8: bidi на уровне `Galley`; B9: независимое ревью, оракул, мышь в RTL).
+- **Ограничения.** В egui 0.37 нет bidi (UAX #9): фича `bidi` даёт `layout` (перенос и редактирование RTL; щелчок мышью и стрелки вверх/вниз внутри RTL-слова — граница слова, ограничение egui) и `visual` (строка до раскладки); CJK — подмножества (GB 2312 / Big5 L1 /
   JIS X 0208 / KS X 1001), один вес; Nerd — подмножество только MIT/OFL (без CC BY и Material Design); шрифты разбираются на
   UI-потоке при первом символе. Открытое — [NEXT.md](NEXT.md), раздел egui-fonts.
 

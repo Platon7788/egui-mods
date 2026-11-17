@@ -36,20 +36,28 @@
 //! становятся частью RTL-прогона, и результат в этом семействе неверен; об этом
 //! предупреждает [`InstallReport::warnings`](crate::InstallReport::warnings).
 //!
-//! # Пределы
+//! # Два пути
+//!
+//! * [`layout`]/[`layouter`] (уровень `Galley`, **предпочтительный**): текст раскладывается
+//!   логическим, строки переставляются после переноса; верны перенос, курсор и ввод в
+//!   `TextEdit`, RTL-абзац выравнивается вправо. Пределы и отказы — в модуле
+//!   [`galley`] и в README.
+//! * [`visual`]/[`visual_in`] (строка до раскладки): годится для неизменяемых коротких строк
+//!   (таблицы, заголовки). Пределы:
+//!
+//! # Пределы строкового пути (`visual`)
 //!
 //! * **Перенос.** Строка переставляется целиком, а egui переносит уже *визуальную*
 //!   строку: у RTL-абзаца, не поместившегося в ширину, верхняя строка получит хвост
-//!   абзаца. Для переноса вызывайте [`visual`] **для каждой строки после переноса**
-//!   (например по строкам, на которые абзац разбило ваше приложение) с направлением
-//!   абзаца: [`visual_in`].
+//!   абзаца. Для переноса используйте [`layout`] (или вызывайте [`visual_in`] для каждой
+//!   строки после вашего собственного переноса).
 //! * **Курсор и выделение в `TextEdit`.** Результат — другая строка, индексы символов в
-//!   ней не равны логическим; редактировать так нельзя. Подходит для `Label`, таблиц,
-//!   заголовков, подсказок. Для редактируемого RTL нужен bidi в самом egui.
+//!   ней не равны логическим; редактировать так нельзя — для редактируемого RTL есть
+//!   [`layouter`].
 //! * **Выравнивание.** RTL-абзац нужно прижать вправо самим ([`base_direction`] скажет,
 //!   какой абзац RTL).
 //! * Глифы в `Galley` у RTL-прогонов egui нумерует с дублями нулевой ширины (дефект
-//!   epaint в `layout_shaped_run`); на отрисовку это не влияет.
+//!   epaint в `layout_shaped_run`; [`layout`] этот дефект исправляет в своей раскладке).
 //!
 //! # Безопасность
 //!
@@ -73,7 +81,12 @@ use std::borrow::Cow;
 use unicode_bidi::{BidiClass, Level, ParagraphBidiInfo, bidi_class};
 use unicode_segmentation::UnicodeSegmentation as _;
 
+pub mod galley;
 mod mirror;
+
+pub use galley::{
+    Base, BidiOptions, Laid, Outcome, Refusal, layout, layouter, singleline_layouter,
+};
 
 #[cfg(test)]
 mod tests;
@@ -283,6 +296,15 @@ fn sticks_to_previous(class: BidiClass) -> bool {
 /// `👍🏽`, `❤️` или знак с комбинируемой меткой распались бы — правило L3 UAX #9).
 /// Тест соответствия `BidiCharacterTest` идёт без этого (эталон L3 не применяет).
 fn analyze(text: &str, base: Option<Direction>, items: &mut Vec<Item>, clusters: bool) {
+    let para_level = build_items(text, base, items, clusters);
+    reset_trailing_levels(items, para_level, clusters);
+    reorder(items);
+}
+
+/// Символы абзаца с уровнями X1–I2 (до L1/L2); возвращает уровень абзаца. Правила L1/L2
+/// применяет вызывающий: `analyze` — ко всему абзацу (`visual`), слой `Galley` — к
+/// каждой строке после переноса.
+fn build_items(text: &str, base: Option<Direction>, items: &mut Vec<Item>, clusters: bool) -> u8 {
     let info = ParagraphBidiInfo::new(text, base.map(Direction::level));
     items.clear();
     let mut prev_shaped: Option<Kind> = None;
@@ -318,8 +340,7 @@ fn analyze(text: &str, base: Option<Direction>, items: &mut Vec<Item>, clusters:
             cluster,
         });
     }
-    reset_trailing_levels(items, info.paragraph_level.number(), clusters);
-    reorder(items);
+    info.paragraph_level.number()
 }
 
 fn paragraph(text: &str, base: Option<Direction>, s: &mut Scratch, out: &mut String) {

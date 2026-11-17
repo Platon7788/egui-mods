@@ -6,8 +6,9 @@ embedded **only when you enable their cargo feature**, a `FontSet` builder and o
 
 `default = []`: with no features the crate embeds not a single byte of font
 (`catalog()` is empty, `catalog_total_bytes() == 0`). The optional feature `bidi` adds a
-UAX #9 helper that turns a logical string into one that egui draws in the right visual
-order (see "Bidirectional text"; egui 0.37 has no bidi of its own).
+UAX #9 layer: `bidi::layout` lays out logical text with epaint and reorders each wrapped row
+(editable in a `TextEdit`, right-aligned RTL paragraphs), `bidi::visual` turns a string into
+one egui draws in visual order (see "Bidirectional text"; egui 0.37 has no bidi of its own).
 
 ```rust,ignore
 use egui_fonts::{FontSet, UiFont, MonoFont, Script, Cjk, Emoji, install};
@@ -108,7 +109,7 @@ there is deliberately no "everything" feature (all fonts: 28.1 MiB).
 | `emoji-mono` | 0.85 | tinted by the text colour |
 | `emoji-color` / `emoji-color-flags` | 2.90 / 4.80 | COLRv1; enable `epaint/color_fonts` |
 | `system-fonts`, `icons` | 0 | optional dependencies, no fonts |
-| `bidi` | 0 | `egui_fonts::bidi`: UAX #9 (`unicode-bidi`, Unicode 16.0) and a bracket-mirroring table; not in `default`: without it no dependency and no code |
+| `bidi` | 0 | `egui_fonts::bidi`: UAX #9 (`unicode-bidi`, Unicode 16.0), a bracket-mirroring table, `layout`/`layouter` on `Galley` and `visual` on strings; not in `default`: without it no dependency and no code |
 
 Group aliases (not in `default`): `recommended` = `ui-inter` + `mono-jetbrains`
 (2.12 MiB); `scripts-non-cjk` = the eight Noto scripts (1.77 MiB); `cjk-all` = four
@@ -192,8 +193,118 @@ egui 0.37 (epaint) has no UAX #9. It cuts the text into runs **by font face**, s
 run with `harfrust` in the direction of the run's first script letter (Hebrew/Arabic: right
 to left, everything else: left to right) and places the runs left to right. So the letters
 of one RTL word come out right, but the words of a phrase, digits, brackets and mixed
-RTL/LTR lines do not (test `rtl_order_without_bidi`). `egui_fonts::bidi` fixes this for text
-you only display:
+RTL/LTR lines do not (test `rtl_order_without_bidi`). `egui_fonts::bidi` has two paths.
+
+| | `bidi::layout` / `bidi::layouter` (**preferred**) | `bidi::visual` / `visual_in` |
+|---|---|---|
+| level | `Galley`, *after* layout | string, *before* layout |
+| wrapping | logical text is wrapped by epaint, then each row is reordered (UAX #9 L1/L2 act on lines) | wrong: the paragraph is reordered whole, then wrapped |
+| `TextEdit` | yes: the buffer stays logical, cursor/typing/keys work | no |
+| RTL alignment | built in (`align_rtl_paragraphs`) | by hand |
+| primary font with Hebrew/Arabic | refuses lines whose first letter is RTL (one RTL run), never garbles (oracle-checked) | garbles (warning at `install`) |
+| refusals | explicit (`Outcome::Refused(Refusal)`, egui's own layout is returned) | none |
+
+### `bidi::layout` (Galley layer)
+
+```rust,ignore
+use egui_fonts::bidi::{self, BidiOptions, Outcome};
+
+// Label / painter: a ready Arc<Galley>.
+let laid = bidi::layout(ctx, egui::text::LayoutJob::simple(text, font, color, wrap_width),
+                        &BidiOptions::default());      // base: Auto, align_rtl_paragraphs: true
+ui.label(laid.galley);
+if let Outcome::Refused(why) = &laid.outcome { /* egui's own layout was used: `why` says why */ }
+
+// TextEdit: the buffer is the logical string.
+let mut layouter = bidi::layouter(BidiOptions::default(), egui::FontId::proportional(16.0), color);
+ui.add(egui::TextEdit::multiline(&mut text).layouter(&mut layouter));
+
+// Single-line field: `layouter` would wrap (TextEdit passes a finite width even here).
+let mut single = bidi::singleline_layouter(BidiOptions::default(), egui::FontId::proportional(16.0), color);
+let align = if bidi::base_direction(&name) == bidi::Direction::Rtl { egui::Align::RIGHT } else { egui::Align::LEFT };
+ui.add(egui::TextEdit::singleline(&mut name).layouter(&mut single).horizontal_align(align));
+```
+
+How it works (measured, Ruling B8 in `.xflow/changes/egui-fonts-bidi-galley/design.md`):
+
+1. The `LayoutJob` goes to epaint as is: wrapping, shaping and kerning are epaint's, and
+   `job.text` stays logical, so every cursor, selection and buffer index of `TextEdit` is a
+   logical one.
+2. epaint 0.37 does **not** give one `Glyph` per `char` for RTL runs: the glyphs of an RTL run
+   come in visual order and `layout_shaped_run` appends zero-width duplicate glyphs after the
+   run (`glyphs.len() > chars().count()`; e.g. `abc שלום עולם def` has 17 chars and 23 glyphs).
+   The layer reads that structure back from the text (checking itself), rebuilds every `Row`
+   with exactly **one glyph per character in logical order** (what `TextEdit` assumes) and
+   moves the quads of the baked row mesh (all four vertices of a glyph: italic, colour emoji
+   and mark glyphs included) to the visual order of each wrapped row.
+3. Levels are UAX #9 X1-I2 per paragraph, L1 (trailing spaces of a line) and L2 per row;
+   grapheme clusters and ligatures (`لا`) move whole. Mirrored characters (brackets) take the
+   quad of their mirror glyph from a probe layout in the same format.
+4. An RTL paragraph is right-aligned (`PlacedRow::pos.x`, `Galley::rect`/`mesh_bounds`
+   recomputed): to the wrap width, or without wrapping to the widest row.
+5. The result is cached per `Context` (64 entries, keyed by epaint's own cached `Arc<Galley>`
+   plus the options, so a repeat call does no work of its own and a changed atlas/ppp/fonts/text
+   misses). An entry whose epaint galley epaint has already evicted is dropped on the next miss,
+   so typing in a large `TextEdit` does not pin old layouts of the whole document. Text with no
+   RTL character, no explicit control and `Base != Rtl` returns epaint's `Arc<Galley>` untouched
+   (`Outcome::Unchanged`); in mixed text, paragraphs without RTL keep epaint's `Arc<Row>`.
+6. `pixels_per_point` other than 1: quads move by whole physical pixels (the sub-pixel phase of
+   every quad equals epaint's own), right-aligned rows sit on the pixel grid (test at 1.25, 1.5,
+   2).
+
+Cursor, selection and mouse - what is exact, what is approximate, what is wrong:
+
+- **Exact:** the caret drawn for a logical index (`Row::x_offset(i)` is the boundary before
+  character `i`: the left edge of an LTR character, the right edge of an RTL one); typing,
+  Backspace, Home/End (logical start/end of the row; for RTL right/left), Shift+arrows;
+  the colour of selected text (per logical glyph); the selection rectangle in a purely LTR or a
+  purely RTL row.
+- **Approximate:** in a mixed row the selection is **one** rectangle between the two end
+  boundaries (egui paints one rectangle), not the set of visual segments; test
+  `bidi_textedit_selection_in_a_mixed_row_is_one_rectangle`.
+- **Arrow keys move the logical index** (egui: Left = index - 1), so in an RTL row Left moves
+  the caret to the visual right. Visual arrow movement needs egui.
+- **Wrong in RTL (cannot be fixed outside egui):** mouse hit-testing and **Up/Down arrows**.
+  Both go through `Row::char_at`, which returns the first glyph whose centre is right of the
+  pointer: for any glyph positions and widths it is monotone in x, while in RTL text the
+  logical index *decreases* to the right (glyph order must stay logical for the caret and
+  typing). A click in an RTL word lands on a word boundary (measured: the logical start of the
+  row), dragging a selection through RTL text is coarse, and Up/Down from the middle of an RTL
+  word land on a boundary (tests `bidi_textedit_pointer_behavior_is_recorded`,
+  `bidi_textedit_vertical_arrows_share_the_hit_test_limit` record it and fail if egui ever
+  fixes it). Patching the selection after `TextEdit::show` does not help: egui has already
+  painted its own hit and repeats it every frame of a drag (proof: Ruling B9). Clicks and
+  vertical arrows in LTR text are as usual.
+- The caret at the very end of an RTL row is drawn at the right edge (`x_offset(len)` is
+  `row.size.x`), visually the start of an RTL line.
+- Delete, Shift+End, copy (a logical substring) and IME preedit/commit work on logical
+  indices (`bidi_textedit_delete_copy_ime_and_accesskit`).
+- AccessKit: each `TextRun` value is the logical text of the row and the selection uses logical
+  indices, so a screen reader reads logical order. egui always declares the run left-to-right
+  and takes character positions from `Glyph::pos.x`, which for an RTL character is its right
+  edge, so per-character boxes (magnifier highlight) are shifted by one glyph width.
+
+Refusals (`Outcome::Refused(Refusal)`; the returned galley is epaint's own layout and
+`Refusal` implements `Display`): `max_rows` elision, `justify`, `halign` other than left,
+section background / underline / strikethrough (drawn from logical glyph positions, not
+moved), `leading_space`, `break_on_newline = false`, paragraph separators other than `\n`,
+and `GlyphStructure` - the glyphs of a row do not match the text, or cannot be moved into a
+correct picture. The common causes: a word wider than the wrap width is broken by epaint in
+the middle of an RTL run; the primary font contains Hebrew/Arabic and epaint joins several
+words into one run (embedded `mono-cascadia`, system Arial); Hebrew letters touching Arabic
+ones with no separator; a combining mark after a space; a ZWJ inside an Arabic word; an LTR
+ligature on an RTL level (`שלום -> עולם`: Inter draws `->` as one arrow glyph, and moving it
+would show the arrow pointing the wrong way; in LTR text the arrow stays), and likewise the
+`calt` ligatures of programming fonts on an RTL level (Cascadia Code, Fira Code, JetBrains
+Mono: `<$`, `=>` are an empty spacer glyph plus one glyph drawn over both cells). ZWNJ inside a
+Persian word (`می‌خواهم`) is handled. Measured with Cascadia: `abc שלום def` is reordered
+correctly (the run starts with Latin, so epaint lays the Hebrew out as characters), while
+`שלום עולם` and `שלום abc עולם` are refused - epaint then draws a pure RTL phrase right on
+its own, but a mixed one wrongly. On dense random strings (every hard class mixed together,
+1-3 sections, Inter and monospace, three base directions, two widths) 55% of layouts are
+reordered and 42% refused; on a corpus of real phrases only the classes above are refused.
+
+### `bidi::visual` (string layer)
 
 ```rust,ignore
 use egui_fonts::bidi::{self, Direction};
@@ -216,56 +327,53 @@ let dir = bidi::base_direction("مرحبا");               // Direction::Rtl: a
   other mirrored characters are mirrored (L4) from `Bidi_Mirroring_Glyph` (BidiMirroring.txt
   16.0, 428 pairs, generated by `tools/gen_bidi_mirror.py`). The bidi control characters are
   dropped from the result: they draw nothing.
-- **Why the result is not a plain visual-order string.** The scheme was *measured*, not
-  assumed. egui already shapes a run of RTL letters right to left, so in the result every group
-  of RTL letters of one script keeps its **logical** letter order and only the order of the
-  groups (words, digits, spaces, brackets) is the visual one: egui reverses each RTL run,
-  `visual` reverses the runs. This is right when the RTL letters live in another face than
-  spaces, digits, punctuation and Latin letters: true for every embedded UI font and egui's own
-  defaults (the scripts arrive as fallback faces, `script-hebrew`, `script-arabic`).
-  A group made only of Common-script characters of an RTL block (`،؟`, tatweel, Siyaq numbers)
-  is shaped left to right by `harfrust` and is not reversed. A grapheme cluster (a base with
-  marks, `👍🏽`, `❤️`, a ZWJ sequence) stays whole and in logical order at any level (L3),
-  because epaint splits text by clusters.
-- Conformance: the test `bidi_character_test` checks the character order against the official
+- **Why the result is not a plain visual-order string.** egui already shapes a run of RTL
+  letters right to left, so in the result every group of RTL letters of one script keeps its
+  **logical** letter order and only the order of the groups (words, digits, spaces, brackets)
+  is the visual one: egui reverses each RTL run, `visual` reverses the runs. This is right when
+  the RTL letters live in another face than spaces, digits, punctuation and Latin letters:
+  true for every embedded UI font and egui's own defaults (the scripts arrive as fallback
+  faces, `script-hebrew`, `script-arabic`). A group made only of Common-script characters of an
+  RTL block (`،؟`, tatweel, Siyaq numbers) is shaped left to right by `harfrust` and is not
+  reversed. A grapheme cluster (a base with marks, `👍🏽`, `❤️`, a ZWJ sequence) stays whole
+  and in logical order at any level (L3), because epaint splits text by clusters.
+- Honest limits of the string layer: no editing (character indices are not the logical ones),
+  wrapping is wrong (the *visual* string is wrapped, so a wrapped RTL paragraph gets the end of
+  the text on its first row), alignment is yours, and a primary font that itself contains
+  Hebrew/Arabic (a system Arial, the embedded `mono-cascadia`) makes the result wrong - with the
+  `bidi` feature `install` says so in `InstallReport::warnings` (role and font named). For all
+  of this use `bidi::layout`.
+
+### Conformance and safety
+
+- `bidi_character_test` checks the character order (levels, L1, L2) against the official
   `BidiCharacterTest.txt` of Unicode 16.0. A sample of 1835 of its 91 707 lines is in
   `tests/data/` and always runs; `BIDI_CHARACTER_TEST=<path>` runs the whole file (it passes,
-  91 707 of 91 707). The test `bidi_visual_matches_glyph_positions_in_galley` checks real glyph
-  positions of an egui `Galley`: Hebrew and Arabic phrases, digits, Arabic-Indic digits,
-  brackets, punctuation, Hebrew next to Arabic, and that without the layer the words go left to
-  right.
+  91 707 of 91 707). `bidi_visual_matches_glyph_positions_in_galley` (string layer) and
+  `bidi_layout_matches_expected_visual_order` (Galley layer) check real glyph positions of an
+  egui `Galley` on Hebrew and Arabic phrases, digits, Arabic-Indic digits, brackets,
+  punctuation and Hebrew next to Arabic. `bidi_layout_order_matches_an_independent_oracle`
+  checks every reordered layout of random multi-section jobs against an independent oracle:
+  the order of `unicode-bidi`'s own per-line reordering, with each quad identified by its
+  texture coordinates in epaint's layout (not by the layer's own glyph characters):
+  0 mismatches on 8 487 reordered layouts with Inter and 787 with Cascadia Code as the primary
+  monospace font (`BIDI_FUZZ_N=8000`, 16 000 jobs each; 300 jobs by default), and
+  `bidi_layout_realistic_corpus_matches_the_oracle` does the same on real phrases.
 - Safety: time and memory are linear (the algorithm caps explicit nesting at 125 levels and the
-  bracket stack at 63; test `hostile_input_is_linear`: 16x the data takes about 16x the time on
-  nested embeddings and isolates, alternating brackets, 32 000 paragraphs, ...), and there are
-  no panics on 30 000 random strings with controls, astral RTL letters and lone marks (test
-  `random_strings_never_panic_and_keep_characters`, which also checks that no character is lost
-  or invented apart from the dropped controls and mirroring).
+  bracket stack at 63), and there are no panics on 30 000 random strings (string layer) and
+  800 random layouts with controls, marks, brackets, emoji and newlines (Galley layer; tests
+  `random_strings_never_panic_and_keep_characters`, `bidi_layout_random_strings_never_panic`,
+  `bidi_layout_hostile_input_is_safe`).
 
-![bidi scene: on the left the logical string as egui draws it, on the right bidi::visual; the first RTL word is green](docs/assets/bidi.png)
+![bidi scene: the logical string as egui draws it, bidi::visual, bidi::layout; narrow-column wrapping; an editable RTL field](docs/assets/bidi.png)
 
-Honest limits:
+Other limits:
 
-- **No editing.** The result is another string: character indices in it are not the logical
-  ones, so cursor and selection of a `TextEdit` do not fit. Use it for `Label`, tables,
-  tooltips, headings. An editable RTL field needs bidi inside egui.
-- **Wrapping.** `visual` reorders a whole paragraph as one line, then egui wraps the *visual*
-  string, so a wrapped RTL paragraph gets the end of the text on its first row. Break the
-  paragraph into lines first and call `visual_in(line, direction)` per line; single-line text
-  and short labels are fine.
-- **Alignment.** egui does not right-align an RTL paragraph; use `base_direction`
-  (`Layout::top_down(Align::Max)`).
-- **A UI font that itself contains every script.** If the primary UI font has Hebrew/Arabic
-  (a system Arial or Segoe UI as `Role::Ui`), spaces and digits join the RTL run and egui
-  shapes the whole line in the direction of its first letter, so the result is wrong. Measured
-  with Arial: `abc שלום עולם def` draws the whole line left to right, and a pure RTL phrase gets
-  its words swapped. The embedded `mono-cascadia` has Hebrew and Arabic too, so `Monospace`
-  text with Cascadia is affected the same way. With the `bidi` feature `install` says so in
-  `InstallReport::warnings` (role and font named). Keep such a font as a fallback
-  (`Role::Fallback`) and the UI/mono font a Latin one.
 - **Hebrew touching Arabic without a separator** is two groups only when the two scripts live
-  in different faces.
-- The glyphs of RTL runs come out in a `Galley` with zero-width duplicates (an epaint
-  `layout_shaped_run` quirk); it does not change what is drawn.
+  in different faces (string layer; the Galley layer refuses a row it cannot match).
+- Not checked: a system font as `Role::Ui` other than Arial, a real IME and a real screen
+  reader (only `Ime` events through the test rig and the AccessKit tree update), a live window
+  of `egui-host` (the demo scene was checked on `eframe` screenshots only).
 
 ## Demo and screenshots
 
@@ -295,8 +403,9 @@ starting `FontTweak::y_offset_factor` values were kept.
   shaped right to left (`שלום`, `مرحبا` with Arabic joining forms are correct), but words
   of a phrase and mixed RTL/LTR text are laid out left to right (`שלום עולם` shows
   `שלום` on the left), wrapping, alignment and the cursor are LTR. Test
-  `rtl_order_without_bidi`. The feature `bidi` fixes the order of *displayed* text (see
-  "Bidirectional text"); wrapping, alignment and editing (cursor, selection) stay LTR.
+  `rtl_order_without_bidi`. The feature `bidi` fixes this: `bidi::layout` reorders the rows after
+  wrapping (editable, right-aligned RTL paragraphs; see "Bidirectional text" for what stays
+  approximate: mouse hit-testing in RTL text, selection in mixed rows).
 - **Colour emoji:** drawn in colour only with `epaint/color_fonts` (the `emoji-color*`
   features enable it); test `color_emoji_glyphs_are_color`. Characters with
   `Emoji_Presentation=Yes` (`⚡ ⭐ ✅`, everything from U+1F000) go to the emoji font
