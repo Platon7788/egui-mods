@@ -734,8 +734,10 @@ impl CodeEditor {
     }
 
     /// TextEdit завершает composition также обычной selection mutation.
-    /// В egui 0.37.0 нет public accessor cursor_purpose: синхронизируем
+    /// В egui 0.37.0 и 0.38.0 нет public accessor cursor_purpose: синхронизируем
     /// принятые события в их порядке; незнакомые команды не угадываем.
+    /// egui 0.38 сам прерывает IME (`Memory::interrupt_ime`) на новом нажатии/клике
+    /// по полю и после вставки средней кнопкой — ровно там, где ниже сбрасываем.
     fn track_composition(&mut self, ui: &Ui, response: &Response) {
         let normal_mutation = response.changed();
         let os = ui.ctx().os();

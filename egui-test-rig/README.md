@@ -42,6 +42,7 @@ assert!(out.has_text("OK"));
 | `.warmed_up()` | runs one untimed empty frame now so the context knows the screen and style |
 | `.sync_modifiers(m)` | `Off`, `FromKeys` or `FromKeysAndPointer`: prepend `ModifiersChanged` taken from the first key (or pointer-button) event |
 | `.with_accesskit()` | `Context::enable_accesskit` — `FrameOutput::accesskit_update` becomes `Some` |
+| `.instant_animations()` / `set_instant_animations()` | `Style::animation_time = 0` in every theme of the context. For stands that check "the panel went quiet" with a frozen clock or within a couple of frames: since egui 0.38 hovering a `ScrollArea` or a resize line fades its highlight in by input time (`Ui::delayed_highlight`), which never finishes on a frozen clock. Prove separately, with the default style and a ticking clock, that the fade settles |
 | `rig.resized(size)` | another rig over the same context with a copy of the clock and options |
 
 Frames — every one returns a `FrameOutput`:

@@ -1,6 +1,6 @@
 # egui-hex
 
-Hex viewer and editor for egui 0.37: `address │ data │ text`, colored layers
+Hex viewer and editor for egui 0.38: `address │ data │ text`, colored layers
 (byte categories, consumer regions, auto-detected strings/pointers/entropy,
 patches, search matches), an overview strip of the whole source, a data
 inspector, goto/search with masks and a time budget, selection and 8 copy

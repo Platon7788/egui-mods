@@ -1,6 +1,6 @@
 # egui-vtable
 
-Virtual table for [egui](https://github.com/emilk/egui) 0.37 — the widget
+Virtual table for [egui](https://github.com/emilk/egui) 0.38 — the widget
 `egui_extras::TableBuilder` should have been for large datasets.
 
 Rows with a stable, unique `TableRow::key` preserve click/double-click identity

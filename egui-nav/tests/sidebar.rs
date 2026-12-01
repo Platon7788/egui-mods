@@ -93,7 +93,12 @@ impl Stand {
     fn with_sidebar(nav: Nav<Act>, size: [f32; 2], sidebar: Sidebar) -> Self {
         // Без синхронизации модификаторов: она шлёт `ModifiersChanged` каждый
         // кадр, а это ввод — egui просит перерисовку.
-        let rig = Rig::new(size).warmed_up().with_accesskit();
+        // Затишье меряется за пару кадров: стоковая подсветка `ScrollArea` egui 0.38
+        // (`delayed_highlight`) — мгновенно, её затухание проверяет `stock_scroll_hover_fade_settles`.
+        let rig = Rig::new(size)
+            .warmed_up()
+            .with_accesskit()
+            .instant_animations();
         let mut s = Self {
             rig,
             nav,
@@ -1219,6 +1224,45 @@ fn tooltips_only_when_enabled() {
             );
         }
     }
+}
+
+/// Со стилем по умолчанию (не `instant_animations`) и идущими часами: наведение
+/// зажигает стоковую подсветку `ScrollArea` egui 0.38 (`delayed_highlight`,
+/// нарастание за `animation_time`) — несколько немедленных кадров, — и панель
+/// затихает полностью, без отложенных будильников (подсказки выключены).
+#[test]
+fn stock_scroll_hover_fade_settles() {
+    let sidebar = Sidebar::new("t").style(style()).tooltips_in_mini(false);
+    let mut s = Stand::with_sidebar(sample(), [320.0, 420.0], sidebar);
+    let anim = egui::Style::default().animation_time;
+    assert!(anim > 0.0);
+    s.rig.ctx().all_styles_mut(|st| st.animation_time = anim);
+    s.set_mode(NavMode::Mini);
+    let p = s.center_of("O");
+    s.frame(vec![Event::PointerMoved(p)]);
+    let mut immediate = 0;
+    let mut idle_at = None;
+    for i in 0..30 {
+        let d = s.frame(vec![]).repaint_delay();
+        if d == Duration::ZERO {
+            immediate += 1;
+        } else {
+            assert_eq!(d, Duration::MAX, "кадр {i}: лишь затишье, без будильников");
+            idle_at = Some(i);
+            break;
+        }
+    }
+    let idle_at = idle_at.expect("подсветка не затихла за 30 кадров");
+    // Нарастание ≈ animation_time при шаге 1/60 с (+ кадры ввода egui).
+    let bound = (anim * 60.0).ceil() as usize + 3;
+    assert!(
+        idle_at <= bound,
+        "затихла на кадре {idle_at}, ждали ≤ {bound}"
+    );
+    assert!(
+        immediate > 0,
+        "наведение не зажгло подсветку — тест ничего не проверил"
+    );
 }
 
 #[test]

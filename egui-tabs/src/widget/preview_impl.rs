@@ -205,7 +205,7 @@ impl<T: TabItem> TabControl<T> {
 
         // Кэш устарел: другая вкладка, размер, масштаб или атлас шрифтов
         // (закэшированные галлеи ссылаются на UV атласа).
-        let atlas = ctx.fonts(|f| f.font_image_size());
+        let atlas = ctx.fonts(|f| f.font_image_resolution());
         let ppp = ctx.pixels_per_point();
         if self.pv.cache_tab != Some(tab)
             || self.pv.cache_rect != content_rect

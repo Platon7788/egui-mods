@@ -156,7 +156,8 @@ impl LabelCache {
     /// шрифт и масштаб те же. Без аллокаций. `true` — кэш сброшен.
     pub fn validate(&mut self, painter: &egui::Painter, font: &FontId, max: usize) -> bool {
         let ppp = painter.pixels_per_point();
-        let (size, fill) = painter.fonts(|f| (f.font_image_size(), f.font_atlas_fill_ratio()));
+        let (size, fill) =
+            painter.fonts(|f| (f.font_image_resolution(), f.font_atlas_fill_ratio()));
         let stale = self.font.as_ref() != Some(font)
             || self.ppp.to_bits() != ppp.to_bits()
             || self.atlas_size != size

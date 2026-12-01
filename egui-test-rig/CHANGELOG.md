@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0; `Rig::instant_animations`/`set_instant_animations` — `Style::animation_time = 0` для стендов, меряющих затишье при стоящих часах (стоковая подсветка `ScrollArea`/линий размера egui 0.38 — `Ui::delayed_highlight` — нарастает по часам ввода).
 ### egui 0.37 (2026-10-17)
 
 - Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.

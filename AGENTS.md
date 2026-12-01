@@ -1,7 +1,7 @@
 # egui-custom-mods
 
 ## Stack
-- Rust 1.100.0, edition 2024, resolver 3; `egui`/`epaint`/`emath` 0.37 (consumer VectRE pins `=0.37.0`).
+- Rust 1.100.0, edition 2024, resolver 3; `egui`/`epaint`/`emath` 0.38 (consumer VectRE must pin `=0.38.0`; it pinned `=0.37.0` before the 2026-12-01 bump).
 - Windows-first; consumer VectRE uses these crates via `path`-deps (all crates `publish = false`).
 - `unsafe_code = "deny"` workspace-wide; justified uses may opt in locally (see Rules).
 

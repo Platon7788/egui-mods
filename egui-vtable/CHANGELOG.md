@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах); эталоны `frame_snapshot` пересняты: хеш берётся с `Debug` фигур, а epaint 0.38 добавил поля; без них все 42 кадра совпали с 0.37 символ в символ.
 - `TableRow[Ctx]::cell_ui`: настоящий egui-контрол в видимой ячейке, стабильный id строки/колонки, content-rect и clip; `true` заменяет штатные painter/hit-test/editor. `cell` по-прежнему задаёт канонический текст copy/filter, `cell_enabled` отключает контрол.
 
 - Добавлен `TableRow[Ctx]::cell_enabled`: disabled checkbox/button сохраняют геометрию, отключают ввод и приглушаются.

@@ -1,6 +1,6 @@
 # egui-theme-night-rider
 
-**Night Rider** — a dark theme pack for egui 0.37: dense charcoal chrome with a
+**Night Rider** — a dark theme pack for egui 0.38: dense charcoal chrome with a
 muted steel-blue accent `#476BA2`. The palette is sampled from the VCL Style
 Viewer reference (`assets/reference.png`); text tokens are raised to WCAG AA
 (≥ 4.5:1 on `ground` / `surface` / `well`).

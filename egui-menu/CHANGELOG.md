@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах).
 - Разбор сочетаний клавиш переехал в `egui_mods_core::shortcut::consume_first` (общий с `egui-nav`); поведение `consume_shortcuts` не изменилось.
 
 ### Ревью Opus (2026-11-01)

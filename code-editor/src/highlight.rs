@@ -369,6 +369,7 @@ fn carrier(text: &str, colors: &SyntaxColors, font: &FontId, width: f32) -> Layo
     // Даже для пустого текста нужна секция: от неё зависит высота пустой строки.
     job.sections.push(LayoutSection {
         leading_space: 0.0,
+        wrap_indent: 0.0,
         byte_range: 0usize.into()..text.len().into(),
         format: TextFormat {
             font_id: font.clone(),

@@ -1,7 +1,7 @@
 # egui-icons
 
 [Material Symbols Rounded](https://fonts.google.com/icons) icons (filled style)
-for [egui](https://github.com/emilk/egui) 0.37: `ICON_*` constants for every
+for [egui](https://github.com/emilk/egui) 0.38: `ICON_*` constants for every
 icon of the font, the font installed through egui's `FontProvider`, and icon
 colours by the meaning of the action, taken from the theme.
 

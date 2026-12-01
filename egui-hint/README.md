@@ -1,6 +1,6 @@
 # egui-hint
 
-Hints (tooltips) for [egui](https://github.com/emilk/egui) 0.37 in one shared
+Hints (tooltips) for [egui](https://github.com/emilk/egui) 0.38 in one shared
 skin (`egui_mods_core::overlay::OverlaySkin`), built on `egui::Tooltip`. The
 crate depends on `egui` and `egui-mods-core` only (no `egui-theme`, no
 `egui-popup`, no icon crate).

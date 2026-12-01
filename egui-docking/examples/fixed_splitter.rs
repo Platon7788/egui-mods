@@ -29,7 +29,7 @@ impl eframe::App for Demo {
                     let mut file =
                         std::io::BufWriter::new(std::fs::File::create(path).expect("файл снимка"));
                     writeln!(file, "P6\n{} {}\n255", image.width(), image.height()).unwrap();
-                    for p in &image.pixels {
+                    for p in image.pixels() {
                         file.write_all(&[p.r(), p.g(), p.b()]).unwrap();
                     }
                 });

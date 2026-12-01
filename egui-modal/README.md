@@ -1,6 +1,6 @@
 # egui-modal
 
-A clean modal dialog for [egui](https://github.com/emilk/egui) 0.37.
+A clean modal dialog for [egui](https://github.com/emilk/egui) 0.38.
 
 The built-in `egui::Modal` is a bare frame: no icon, no button set, no
 hotkeys. This crate gives you a card with shadow and rounded corners, a dimmed

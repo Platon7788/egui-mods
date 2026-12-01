@@ -20,7 +20,7 @@ egui-test-rig = { path = "../egui-test-rig" }
 serde_json    = { workspace = true }
 # Демо: eframe/wgpu как у egui-toast, темы из паков через мост `nav`, значки
 # из `egui-icons`. Самоссылка включает `serde` — демо показывает JSON состояния.
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
+eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
 wgpu = { workspace = true }
 egui-theme-kit = { path = "../Theme/egui-theme-kit", features = ["packs", "nav"] }
 egui-icons    = { path = "../egui-icons" }

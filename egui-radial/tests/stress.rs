@@ -1394,7 +1394,7 @@ fn run(seed: u64, frames: usize) {
                 t0.elapsed(),
                 LIVE.load(Relaxed),
                 app.specs.borrow().len(),
-                rig.ctx().fonts_mut(|f| f.font_image_size())
+                rig.ctx().fonts_mut(|f| f.font_image_resolution())
             );
         }
         if frame >= warm && frame % sample_every == 0 {
@@ -1403,7 +1403,7 @@ fn run(seed: u64, frames: usize) {
             // сот дают их много), — ступени по 4 МБ до потолка текстуры,
             // дальше плато; на коротком прогоне ступень попадает в последнюю
             // четверть и выглядит ростом.
-            let [aw, ah] = rig.ctx().fonts_mut(|f| f.font_image_size());
+            let [aw, ah] = rig.ctx().fonts_mut(|f| f.font_image_resolution());
             let atlas = (aw * ah * std::mem::size_of::<egui::Color32>()) as i64;
             samples.push((frame, LIVE.load(Relaxed) - atlas));
         }
@@ -2465,7 +2465,7 @@ fn tabs_run(seed: u64, steps: usize, session: bool) -> TabsReport {
         rep.layers_end = s.egui_layers;
         if step % 10 == 0 {
             // Без картинки атласа шрифтов (ступени роста — дело egui, см. `run`).
-            let [aw, ah] = rig.ctx().fonts_mut(|f| f.font_image_size());
+            let [aw, ah] = rig.ctx().fonts_mut(|f| f.font_image_resolution());
             let atlas = (aw * ah * std::mem::size_of::<egui::Color32>()) as i64;
             samples.push(LIVE.load(Relaxed) - atlas);
         }

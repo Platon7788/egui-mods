@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах), smallvec 1.16.6.
 - **Ломающее (ревью API оверлеев, 2026-11-11):** `Hint`, `HintKind`, `HintLine` — реэкспорт `egui_hint` вместо своей копии и конвертера `to_overlay_hint` (те же `&mut`-методы и поле `lines`, плюс `kbd`/`font`; `HintKind`/`HintLine` — `#[non_exhaustive]`). Подсказка ячейки ждёт новую `HexConfig::tooltip_delay` (0,4 с, `tooltip_delay_secs()` зажимает `0..=60`, NaN → 0,4) через `egui_hint::HoverDelay` (grace time egui между ячейками) — прежде появлялась сразу; ширина текста — `max_text_width(460)`. Карточки goto/поиска/«копировать как»/закладок — `Card::show_in`: подслой слоя виджета, а не `Order::Foreground` поверх чужих окон. Тесты `hover_hint_waits_for_the_tooltip_delay`, `h02_search_chrome_focus_owns_f3_after_pointer_submit` (слой карточки).
 
 - Исправлено: Esc при открытом списке `ComboBox` (кодировка, ширина целого) в панели поиска закрывал панель вместе со списком — панель забирала Esc раньше списка. Теперь первый Esc закрывает только открытый список (или другое всплывающее окно egui), панель — следующим. Тест `h02_escape_closes_open_combo_before_the_overlay`.

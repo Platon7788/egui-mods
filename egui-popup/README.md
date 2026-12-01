@@ -1,6 +1,6 @@
 # egui-popup
 
-Popup panels and menus for [egui](https://github.com/emilk/egui) 0.37 in one shared skin
+Popup panels and menus for [egui](https://github.com/emilk/egui) 0.38 in one shared skin
 (`egui_mods_core::overlay::OverlaySkin`): a popup next to an anchor, a card in the corner of a
 region, a stack of cards, a title bar with a close cross, and skinned menus (context menu, menu at
 a point, drop-down under a button). The crate does not depend on `egui-theme`. Hover hints live in

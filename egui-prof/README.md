@@ -2,7 +2,7 @@
 
 > **Status:** phases 3 (full panel), 4 (external [`prof-viewer`](../prof-viewer)), 5a (locks), 5b (call stacks with symbols, Stack / Source view) and 6 (memory view) done; remaining — call graph, panel debts (SPEC §14) — see [`docs/NEXT.md`](../docs/NEXT.md), [`prof-core/docs/NEXT.md`](../../useful-lib/prof-core/docs/NEXT.md) and the spec [`prof-core/docs/SPEC.md`](../../useful-lib/prof-core/docs/SPEC.md).
 
-Profiler panel for [egui](https://github.com/emilk/egui) 0.37 on top of the
+Profiler panel for [egui](https://github.com/emilk/egui) 0.38 on top of the
 headless [`prof-core`](../../useful-lib/prof-core): thread timeline with
 level-of-detail rendering, frame bar, history minimap, stats table, call
 tree, flame graph, message log and analysis views (insights, find zone,

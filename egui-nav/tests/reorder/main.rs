@@ -73,7 +73,12 @@ struct Stand {
 impl Stand {
     fn new(nav: Nav<Act>, size: [f32; 2], view: View) -> Self {
         // Без синхронизации модификаторов: она шлёт ввод каждый кадр.
-        let rig = Rig::new(size).warmed_up().with_accesskit();
+        // Затишье меряется за пару кадров: стоковая подсветка `ScrollArea` egui 0.38
+        // (`delayed_highlight`) — мгновенно, её затухание проверяет `stock_scroll_hover_fade_settles`.
+        let rig = Rig::new(size)
+            .warmed_up()
+            .with_accesskit()
+            .instant_animations();
         let mut s = Self {
             rig,
             nav,

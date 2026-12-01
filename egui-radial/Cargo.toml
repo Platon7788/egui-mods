@@ -27,7 +27,7 @@ serde_json    = { workspace = true }
 egui-theme-kit = { path = "../Theme/egui-theme-kit", default-features = false, features = ["packs", "radial"] }
 # Демо `radial-demo`: eframe/wgpu как у демо egui-nav, значки из `egui-icons`;
 # `accesskit` — дерево доступности доходит до экранного диктора.
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts", "accesskit"] }
+eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts", "accesskit"] }
 wgpu = { workspace = true }
 egui-icons = { path = "../egui-icons" }
 

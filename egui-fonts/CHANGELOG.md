@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах); skrifa 0.49 — та же, что у epaint 0.38 (0.50 не берём: второй skrifa в графе), unicode-segmentation 1.13.3; тест `fonts` — новое поле `LayoutSection::wrap_indent`.
 ### bidi на уровне `Galley`: независимое ревью (17.11.2026, Ruling B9)
 
 - Независимый оракул порядка (`oracle_check`, тесты `bidi_layout_order_matches_an_independent_oracle`,

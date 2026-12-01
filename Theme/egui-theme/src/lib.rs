@@ -506,7 +506,7 @@ pub fn visuals(t: &ThemePalette) -> Visuals {
     v.menu_corner_radius = radius;
     v.extreme_bg_color = well;
     v.faint_bg_color = surface;
-    v.code_bg_color = well;
+    v.code.bg_color = well;
     v.hyperlink_color = t.link().to_color32();
     v.warn_fg_color = t.warn.to_color32();
     v.error_fg_color = t.danger.to_color32();

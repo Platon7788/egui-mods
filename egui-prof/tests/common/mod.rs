@@ -127,6 +127,9 @@ pub fn frame(
     cfg: &ProfConfig,
     st: &mut ProfState,
 ) -> (FrameOutput, ProfEvents) {
+    // Стенд ждёт затишья при стоящих часах (`settle`): стоковая подсветка
+    // egui 0.38 по часам ввода иначе не затихла бы (см. `Rig::set_instant_animations`).
+    rig.set_instant_animations();
     let theme = ProfTheme::dark();
     let mut ev = ProfEvents::default();
     let out = rig.frame(events, |ui: &mut Ui| {
@@ -261,6 +264,7 @@ pub fn finish(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) ->
 
 /// Кадр без шага часов (ожидание рабочего потока — не время панели).
 pub fn still_frame(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
+    rig.set_instant_animations();
     let theme = ProfTheme::dark();
     rig.frame_dt(0.0, vec![], |ui: &mut Ui| {
         let _ = show_themed(ui, cap, cfg, &theme, st);

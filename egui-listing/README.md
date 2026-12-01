@@ -1,6 +1,6 @@
 # egui-listing
 
-Disassembly listing widget for [egui](https://github.com/emilk/egui) 0.37 —
+Disassembly listing widget for [egui](https://github.com/emilk/egui) 0.38 —
 the IDA/Ghidra-style code view: virtualized over millions of lines,
 xref arrows, token-aware navigation, inline comment/rename editing,
 bookmarks, marks, and an IDA-compatible key map.

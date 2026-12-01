@@ -16,7 +16,7 @@ egui-mods-core = { path = "../egui-mods-core" }
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
 egui-popup = { path = "../egui-popup" }
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
+eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
 # Бэкенд wgpu для демо — как у egui-hex: DX12 (WARP — тот же DX12), без OpenGL.
 wgpu = { workspace = true }
 # Демо показывает скин во всех темах workspace. Цикл dev-зависимости

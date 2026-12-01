@@ -231,7 +231,8 @@ fn hit_test_under_ruler_after_scroll_is_filtered() {
         &rig,
         vec![
             Event::ModifiersChanged(Modifiers::ALT),
-            Event::PointerMoved(body.center()),
+            // Тело ниже края окна стенда (420): указатель — в видимую часть.
+            Event::PointerMoved(pos2(body.center().x, body.top() + 30.0)),
             ev::wheel(vec2(0.0, -7.0), Modifiers::ALT),
         ],
         &cap,

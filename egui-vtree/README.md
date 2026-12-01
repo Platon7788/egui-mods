@@ -1,6 +1,6 @@
 # egui-vtree
 
-Virtual tree for [egui](https://github.com/emilk/egui) 0.37.
+Virtual tree for [egui](https://github.com/emilk/egui) 0.38.
 
 Feature parity with [`egui-vtable`](../egui-vtable/) — same `CellKind`,
 same header (sort, hide menu, resize), same scrollbar, same inline text

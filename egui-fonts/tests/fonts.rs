@@ -2498,6 +2498,7 @@ mod bidi_galley {
                     };
                     job.sections.push(egui::text::LayoutSection {
                         leading_space: 0.0,
+                        wrap_indent: 0.0,
                         byte_range: egui::text::ByteIndex(w[0])..egui::text::ByteIndex(w[1]),
                         format: egui::TextFormat::simple(font, color),
                     });

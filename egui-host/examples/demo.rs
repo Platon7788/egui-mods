@@ -212,9 +212,9 @@ fn parse_cli() -> Cli {
 /// Снимок окна в PPM (`--shot`, `--shot-hidden`), затем выход.
 fn save_shot(ctx: &egui::Context, path: &str, image: &egui::ColorImage) {
     use std::io::Write;
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
-    ppm.extend(image.pixels.iter().flat_map(|p| [p.r(), p.g(), p.b()]));
+    ppm.extend(image.pixels().iter().flat_map(|p| [p.r(), p.g(), p.b()]));
     match std::fs::File::create(path).and_then(|mut f| f.write_all(&ppm)) {
         Ok(()) => println!("DEMO shot={path} size={w}x{h}"),
         Err(e) => eprintln!("demo: снимок {path}: {e}"),

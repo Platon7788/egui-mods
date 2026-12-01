@@ -1,6 +1,6 @@
 # code-editor
 
-A code editor for egui 0.37 built around `TextEdit`. It retains egui's
+A code editor for egui 0.38 built around `TextEdit`. It retains egui's
 input, selection, clipboard, IME and undo machinery, adding syntax highlighting,
 a fixed gutter, markers, navigation, and literal find/replace.
 
@@ -375,8 +375,11 @@ layout change during the same focus session.
 Background viewport passes do not release another viewport's active lease.
 IME tracking follows accepted input/selection transitions (including egui
 0.37 middle-click PRIMARY paste and AccessKit `ReplaceSelectedText`); egui
-0.37.0 keeps its native composition purpose private, so upgrade reviews must verify this
-adapter against the new input implementation. Unknown commands are handled
+keeps its native composition purpose private (still `pub(crate)` in 0.38.0), so upgrade
+reviews must verify this adapter against the new input implementation. Reviewed for
+0.38.0: `TextEdit` now also calls `Memory::interrupt_ime` on a new primary press/click
+and after a middle-click paste — the same transitions this adapter already treats as
+the end of a composition. Unknown commands are handled
 conservatively without guessing that composition ended.
 
 Built-ins are lexical highlighters, not compiler parsers or semantic analyzers.

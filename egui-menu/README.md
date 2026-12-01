@@ -1,6 +1,6 @@
 # egui-menu
 
-A menu bar for [egui](https://github.com/emilk/egui) 0.37 built on top of the
+A menu bar for [egui](https://github.com/emilk/egui) 0.38 built on top of the
 stock `egui::Popup` / `SubMenuButton` — egui already provides drop-down menus,
 submenus, arrow-key navigation inside a menu and AccessKit; this crate adds what
 it lacks:

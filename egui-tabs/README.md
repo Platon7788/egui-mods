@@ -1,6 +1,6 @@
 # egui-tabs
 
-Tab strip for [egui](https://github.com/emilk/egui) 0.37. Ported from a
+Tab strip for [egui](https://github.com/emilk/egui) 0.38. Ported from a
 Dear ImGui reverse-engineering tool, kept idiomatic for egui: the strip
 is a widget that renders itself in one call, and the consumer keeps the
 tab data.

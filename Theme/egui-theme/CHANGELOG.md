@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах); `Visuals::code.bg_color` вместо удалённого `code_bg_color`, канвас — `ColorImage::resolution()`/`pixels()`.
 ### egui 0.37 (2026-10-17)
 
 - Демо: eframe на wgpu (DX12, `wgpu_no_default_features` + wgpu `dx12`/`wgsl`, как у egui-host) вместо glow — OpenGL из графа примеров убран.

@@ -15,7 +15,7 @@ smol_str.workspace = true
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
+eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
 # Бэкенд wgpu для демо — как у egui-host: DX12 (WARP — тот же DX12), без OpenGL.
 wgpu = { workspace = true }
 

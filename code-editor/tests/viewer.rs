@@ -139,6 +139,13 @@ fn baseline_run(read_only: bool, wrap: bool) -> Vec<String> {
 /// Эталон снят на коде до этапа 2 (геометрия, прокрутка без каретки,
 /// загрузка с сохранением вида). Новые возможности выключены — кадры
 /// editable и read-only путей обязаны совпадать с ним побитово.
+///
+/// Переснят 01.12.2026 при переходе на egui 0.38 (код редактора не менялся): у
+/// стокового `TextEdit::singleline` (строка поиска) рамка на 1 px выше и текст на
+/// 0.2 px правее (кадры с открытой строкой поиска и всё ниже неё), бегунок
+/// `ScrollArea` смещён на тысячные доли пикселя, а в переходном кадре прокрутки
+/// к концу — на 1 px; прочие расхождений не дали, кадры покоя interaction-сценария
+/// совпали побитово (сверено пофигурным дампом против egui 0.37 на HEAD e13223c).
 #[test]
 fn zero_impact_baseline_without_new_features() {
     let mut actual = Vec::new();
@@ -156,11 +163,11 @@ fn zero_impact_baseline_without_new_features() {
         "goto2: 42 1d6dc3e457c4b58b 1 0",
         "goto3: 42 b4d6ca4bd6fab47e 1 0",
         "type: 42 5d85c63e0de23f7e 2 0",
-        "search0: 72 47970929a96ebce9 2 0",
-        "search1: 72 dbdc0f04898e95ba 2 0",
-        "down: 73 70257dc080f809b6 2 0",
-        "focused-idle: 70 7e122b3ed14a16e1 2 500",
-        "blurred-idle: 69 c5cde38f447fb5e4 2 4294967295",
+        "search0: 72 e5b8fcb4fe2f2f05 2 0",
+        "search1: 72 103af8ce4ede5064 2 0",
+        "down: 73 43ace8cf2d5c72ba 2 0",
+        "focused-idle: 70 d455c86d60c597ab 2 500",
+        "blurred-idle: 69 eb64d4116af1d0f5 2 4294967295",
         "== read_only=true wrap=false",
         "idle0: 35 27314810960def08 1 0",
         "idle1: 39 a64faa464a0b92ba 1 0",
@@ -170,11 +177,11 @@ fn zero_impact_baseline_without_new_features() {
         "goto2: 42 1d6dc3e457c4b58b 1 0",
         "goto3: 42 b4d6ca4bd6fab47e 1 0",
         "type: 41 4c3ed8977531a4e3 1 0",
-        "search0: 71 c13313c7e5edfc15 1 0",
-        "search1: 71 e35cd9603b71ea8a 1 0",
-        "down: 72 dfe47be6f9dbc60e 1 0",
-        "focused-idle: 70 fae8ff6596acb598 1 4294967295",
-        "blurred-idle: 69 7e790ff149e8d20f 1 4294967295",
+        "search0: 71 05f09e3fa0cff25b 1 0",
+        "search1: 71 9251655e9b8a59cd 1 0",
+        "down: 72 565156571b02a477 1 0",
+        "focused-idle: 70 20b719929569becd 1 4294967295",
+        "blurred-idle: 69 6959743f63de31c8 1 4294967295",
         "== read_only=false wrap=true",
         "idle0: 32 3c739d837b86d1ed 1 0",
         "idle1: 34 ce112098b10785a2 1 0",
@@ -184,11 +191,11 @@ fn zero_impact_baseline_without_new_features() {
         "goto2: 38 5d55675178ae5545 1 0",
         "goto3: 38 e6e7bc6b63feec15 1 0",
         "type: 40 b539db066e736448 2 0",
-        "search0: 68 06f9f34bb49a7fec 2 0",
-        "search1: 69 264ebab2046784ba 2 0",
-        "down: 67 a14dfef79e7ced50 2 0",
-        "focused-idle: 66 84ecaa6e42129aca 2 500",
-        "blurred-idle: 65 38924fee13e3d492 2 4294967295",
+        "search0: 68 b1496bca886ac766 2 0",
+        "search1: 69 c9f5d15a3afab1dd 2 0",
+        "down: 67 9c42740aed0ef54b 2 0",
+        "focused-idle: 66 a2475d2bb5649761 2 500",
+        "blurred-idle: 65 3933b2dc628c0447 2 4294967295",
     ];
     assert_eq!(actual, expected, "\n{}", actual.join("\n"));
 }
@@ -286,6 +293,12 @@ fn interaction_run(read_only: bool, wrap: bool) -> Vec<String> {
 /// сценарием: клики, Shift-клик, двойной и правый клик, колесо, клавиши,
 /// копирование всего документа, Esc, клик по gutter — при выключенных новых
 /// возможностях кадры, каретка, выделение и копия совпадают побитово.
+///
+/// Переснят 01.12.2026 при переходе на egui 0.38 (код редактора не менялся): у
+/// стокового `TextEdit::singleline` (строка поиска) рамка на 1 px выше и текст на
+/// 0.2 px правее, бегунок `ScrollArea` смещён на тысячные доли пикселя, а в
+/// переходном кадре прокрутки к концу — на 1 px; кадры покоя совпали побитово
+/// (сверено пофигурным дампом против egui 0.37 на HEAD e13223c).
 #[test]
 fn zero_impact_interaction_baseline_without_new_features() {
     let mut actual = Vec::new();
@@ -309,13 +322,13 @@ fn zero_impact_interaction_baseline_without_new_features() {
         "wheel-idle: 41 ee4d6db23a86f8f9 1 466 (7, 7) 0 0",
         "pagedown: 41 ee4d6db23a86f8f9 1 0 (7, 7) 0 0",
         "shift-down: 42 1fe0e9be905c1167 1 0 (8, 7) 43 0",
-        "enter: 42 3475801ebbe4ff15 2 0 (8, 0) 0 0",
-        "letter: 42 51a3aafed3b63e74 2 0 (8, 0) 0 0",
-        "ctrl-a: 42 3cb431dc57004334 2 0 (2000, 0) 82770 0",
-        "copy-all: 43 3571bafcd871ec21 2 0 (2000, 0) 82770 82770",
-        "copy-all2: 43 859a5fa7411ac5cc 2 0 (2000, 0) 82770 82770",
-        "escape: 41 12ac46e7848e3317 2 0 (2000, 0) 82770 0",
-        "gutter: 41 169731853404659a 2 0 (2000, 0) 82770 0",
+        "enter: 42 48ad709c1ae4fd2a 2 0 (8, 0) 0 0",
+        "letter: 42 b5708c03188e336b 2 0 (8, 0) 0 0",
+        "ctrl-a: 42 91f8ffec734a215c 2 0 (2000, 0) 82770 0",
+        "copy-all: 43 414aff04d95cc27b 2 0 (2000, 0) 82770 82770",
+        "copy-all2: 43 a0f3cf11806dafac 2 0 (2000, 0) 82770 82770",
+        "escape: 40 24494c636f7aa6a4 2 0 (2000, 0) 82770 0",
+        "gutter: 41 81dd6379691adbdd 2 0 (2000, 0) 82770 0",
         "gutter-idle: 41 4dc577173be8cc06 2 4294967295 (2000, 0) 82770 0",
         "leave: 41 4dc577173be8cc06 2 4294967295 (2000, 0) 82770 0",
         "== read_only=true wrap=false",
@@ -333,13 +346,13 @@ fn zero_impact_interaction_baseline_without_new_features() {
         "wheel-idle: 41 ee4d6db23a86f8f9 1 4294967295 (7, 7) 0 0",
         "pagedown: 41 ee4d6db23a86f8f9 1 0 (7, 7) 0 0",
         "shift-down: 41 1fcb71aefc17f480 1 0 (8, 7) 43 0",
-        "enter: 41 6b2a0a3a3f7df8b3 1 0 (7, 7) 0 0",
-        "letter: 41 d86488ad247635d7 1 0 (7, 7) 0 0",
-        "ctrl-a: 42 a264713b8b67caf1 1 0 (2000, 0) 82812 0",
-        "copy-all: 41 71d0f6854368ba7d 1 0 (2000, 0) 82812 82812",
-        "copy-all2: 41 dbf3b158c1398e1b 1 0 (2000, 0) 82812 82812",
-        "escape: 40 62d1b9428c45e97b 1 0 (2000, 0) 82812 0",
-        "gutter: 40 5e25c9c694dfdad8 1 0 (2000, 0) 82812 0",
+        "enter: 41 24223c673fdb3538 1 0 (7, 7) 0 0",
+        "letter: 41 13389ed56bab6c0f 1 0 (7, 7) 0 0",
+        "ctrl-a: 42 7553ae103cf9b208 1 0 (2000, 0) 82812 0",
+        "copy-all: 41 70f2a8e3841f90fd 1 0 (2000, 0) 82812 82812",
+        "copy-all2: 41 af7e757929a34c78 1 0 (2000, 0) 82812 82812",
+        "escape: 41 59f19a92a4ae6ffc 1 0 (2000, 0) 82812 0",
+        "gutter: 40 90d594e12a256c17 1 0 (2000, 0) 82812 0",
         "gutter-idle: 40 13ff549356d27b24 1 4294967295 (2000, 0) 82812 0",
         "leave: 40 13ff549356d27b24 1 4294967295 (2000, 0) 82812 0",
         "== read_only=false wrap=true",
@@ -357,13 +370,13 @@ fn zero_impact_interaction_baseline_without_new_features() {
         "wheel-idle: 37 49aff90c294ba933 1 466 (6, 4) 0 0",
         "pagedown: 37 49aff90c294ba933 1 0 (6, 4) 0 0",
         "shift-down: 38 92648005031f7193 1 0 (7, 7) 31 0",
-        "enter: 38 0674747108146587 2 0 (7, 0) 0 0",
-        "letter: 39 fa8237683936ee2e 2 0 (7, 0) 0 0",
-        "ctrl-a: 39 3f88ec574169a1be 2 0 (2000, 0) 82782 0",
-        "copy-all: 40 4418c26e0ac97a1b 2 0 (2000, 0) 82782 82782",
-        "copy-all2: 39 e8eccf11fd2f4fc4 2 0 (2000, 0) 82782 82782",
-        "escape: 36 9c98b1b590ae887a 2 0 (2000, 0) 82782 0",
-        "gutter: 38 718bddb230226bf3 2 0 (2000, 0) 82782 0",
+        "enter: 38 c63dde13c3bb3c0a 2 0 (7, 0) 0 0",
+        "letter: 39 4b2eab0de95991b6 2 0 (7, 0) 0 0",
+        "ctrl-a: 39 0e5195a31ba2153c 2 0 (2000, 0) 82782 0",
+        "copy-all: 40 d62c87380fdb32e3 2 0 (2000, 0) 82782 82782",
+        "copy-all2: 39 4035d8151634e9f0 2 0 (2000, 0) 82782 82782",
+        "escape: 36 54d7b23f8c90277c 2 0 (2000, 0) 82782 0",
+        "gutter: 38 c12e770cfc1ea932 2 0 (2000, 0) 82782 0",
         "gutter-idle: 37 f21021b72e6dcda0 2 4294967295 (2000, 0) 82782 0",
         "leave: 37 f21021b72e6dcda0 2 4294967295 (2000, 0) 82782 0",
     ];
@@ -2266,7 +2279,12 @@ fn double_click_on_a_link_activates_without_selecting_the_word() {
         );
         assert_eq!(editor.cursor(), before);
         // Отмена выделения доезжает до экрана: кадр перерисован, дальше тишина.
-        let out = rig.settle(10, |ui| {
+        // egui 0.38: наведение на `ScrollArea` зажигает плавающую полосу с задержкой
+        // и анимацией (`Ui::delayed_highlight`, ~12 кадров по 1/60 с) — ограниченная
+        // анимация egui, не наша перерисовка; ждём её конца. Дальше остаётся лишь
+        // отложенный таймер подсказки (`HoverDelay`, отсчёт `tooltip_delay` с наведения):
+        // после 14 кадров до него ещё > 100 мс (часы стенда детерминированы).
+        let out = rig.settle(14, |ui| {
             let out = editor.show(ui, "editor");
             assert!(out.symbol_activated.is_none());
         });
@@ -2274,7 +2292,12 @@ fn double_click_on_a_link_activates_without_selecting_the_word() {
         if virtual_path {
             // Путь `TextEdit` с фокусом после клика перерисовывается и без
             // слоя диапазонов (проверено без него) — это не наша перерисовка.
-            assert!(out.repaint_delay() > std::time::Duration::from_millis(100));
+            assert!(
+                out.repaint_delay() > std::time::Duration::from_millis(100),
+                "{:?} {:?}",
+                out.repaint_delay(),
+                rig.ctx().repaint_causes()
+            );
         }
         // Двойной клик по символу без ссылки — слово (пауза: иначе egui
         // сочтёт клики продолжением прежних).

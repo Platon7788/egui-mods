@@ -81,7 +81,7 @@ Vailcore берёт наши модули замороженным снимко�
 4. В `apps/vailcore-desktop/Cargo.toml` подключить: `egui-nav.workspace = true`.
 
 Зависимости `egui-nav` — только `egui`, `egui-mods-core` и (за фичей) `serde`;
-версии `egui` в снимке и в Vailcore должны совпадать (0.37). После правок —
+версии `egui` в снимке и в Vailcore должны совпадать (0.38 с 01.12.2026; до того 0.37). После правок —
 обычный гейт Vailcore (`cargo check`, тесты, clippy).
 
 ## 2. Метрики Vailcore

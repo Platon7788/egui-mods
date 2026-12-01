@@ -1,6 +1,6 @@
 # egui-docking
 
-IDE-style (Visual Studio-like) panel docking for **egui 0.37**, built
+IDE-style (Visual Studio-like) panel docking for **egui 0.38**, built
 from workspace components: tab groups are [`egui-tabs`](../egui-tabs/) strips,
 floating windows are [`egui-window`](../egui-window/) windows.
 

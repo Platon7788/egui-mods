@@ -14,23 +14,23 @@ include = ["src/**", "examples/**", "docs/**", "assets/**", "tests/data/**", "to
 
 [dependencies]
 egui.workspace = true
-# Тот же skrifa 0.44, что у epaint 0.37 (один экземпляр в дереве): cmap файлов.
-skrifa = { version = "0.44.0", default-features = false, features = ["std"] }
+# Тот же skrifa 0.49, что у epaint 0.38 (один экземпляр в дереве): cmap файлов.
+skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
 # Только ради фичи `color_fonts` (цветные COLR/растровые глифы epaint, R1).
 epaint = { workspace = true, features = ["color_fonts"], optional = true }
 # Те же версии, что в egui-host (`system-fonts`): один fontique/skrifa в дереве.
-egui_system_font_provider = { version = "0.37.0", optional = true }
+egui_system_font_provider = { version = "0.38.0", optional = true }
 egui-icons = { path = "../egui-icons", optional = true }
 # Только фича `bidi`: уровни и скобочные пары UAX #9 (данные Unicode 16.0); без serde и флагов отладки.
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"], optional = true }
-# Только фича `bidi`: кластеры графем (как режет текст epaint) — тот же 1.13, что у epaint 0.37,
+# Только фича `bidi`: кластеры графем (как режет текст epaint) — тот же 1.13, что у epaint 0.38,
 # новой копии в дереве не добавляет.
-unicode-segmentation = { version = "1.13.0", optional = true }
+unicode-segmentation = { version = "1.13.3", optional = true }
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
 # Демо `fonts-demo`: окно как у остальных демо workspace (DX12/WARP).
-eframe = { version = "0.37.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
+eframe = { version = "0.38.0", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
 wgpu = { workspace = true }
 # Снимки окна (`FONTS_DEMO_SHOT`): уже в дереве (vello_cpu, image).
 png = "0.18.1"

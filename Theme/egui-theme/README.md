@@ -1,6 +1,6 @@
 # egui-theme
 
-Theme core of `egui-custom-mods` for egui 0.37: palette tokens, the pack
+Theme core of `egui-custom-mods` for egui 0.38: palette tokens, the pack
 descriptor and the palette → `egui::Visuals` applicator. The packs
 (`egui-theme-night-rider`, `egui-theme-dark-outlet`, `egui-theme-slate-rider`,
 `egui-theme-day-rider`)

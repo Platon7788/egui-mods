@@ -34,7 +34,7 @@ impl Canvas {
     pub fn load(ctx: &Context, name: impl Into<String>, png: &[u8]) -> Result<Self, String> {
         let max_side = ctx.input(|input| input.max_texture_side);
         let image = decode_png_limited(png, Some(max_side))?;
-        let size = image.size;
+        let size = image.resolution();
         let texture = ctx.load_texture(name, image, TextureOptions::LINEAR_REPEAT);
         Ok(Self { texture, size })
     }
@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn decodes_png_and_reports_size() {
         let img = decode_png(PNG_2X2).expect("валидный PNG");
-        assert_eq!(img.size, [2, 2]);
+        assert_eq!(img.resolution(), [2, 2]);
         assert!(decode_png(b"not a png").is_err());
     }
 
@@ -177,16 +177,16 @@ mod tests {
                 .canvas_png
                 .unwrap_or_else(|| panic!("{}: нет холста", pack.id));
             let img = decode_png(png).unwrap_or_else(|e| panic!("{}: {e}", pack.id));
-            let [w, h] = img.size;
+            let [w, h] = img.resolution();
             assert!(w >= 4 && h >= 4, "{}: {w}×{h}", pack.id);
             let mut sum = [0u64; 3];
-            for px in &img.pixels {
+            for px in img.pixels() {
                 assert_eq!(px.a(), 255, "{}: холст непрозрачный", pack.id);
                 sum[0] += u64::from(px.r());
                 sum[1] += u64::from(px.g());
                 sum[2] += u64::from(px.b());
             }
-            let n = img.pixels.len() as u64;
+            let n = img.pixels().len() as u64;
             let g = pack.palette.ground;
             for (i, want) in [g.0, g.1, g.2].into_iter().enumerate() {
                 let mean = (sum[i] / n) as i32;

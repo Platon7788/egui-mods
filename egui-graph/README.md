@@ -1,6 +1,6 @@
 # egui-graph
 
-A general-purpose graph engine for egui 0.37: layered (Sugiyama) layout with orthogonal edge
+A general-purpose graph engine for egui 0.38: layered (Sugiyama) layout with orthogonal edge
 routing, a camera with smooth zoom towards the cursor, selection, node dragging, keyboard
 navigation, a minimap, pixel-based LOD and crisp native-size text at any zoom, relayout and focus animations,
 DOT/SVG export.

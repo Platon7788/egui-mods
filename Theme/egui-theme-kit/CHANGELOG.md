@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах).
 - **Изменено (визуально):** мост `code-editor`: `code_editor_theme(p)` заполняет `overlay = overlay_skin(p)` (подсказки символов/маркеров, контекстное меню), `occurrence` (акцент, альфа 48/40), `current_line`, `search_match`, `symbol_link` (`link` ≥ 4.5:1 на фоне и подложке вхождений), `inline_text` (`ink_dim` ≥ 4.5:1), `gutter_label` (`ink_dim` с примесью акцента ≥ 4.5:1 на `well`) и `syntax.dim` (`muted` ≥ 3:1). Цвета классов токенов — оттенки пресета, подтянутые `readable_on` до 4.5:1 на фоне и подложках вхождений и строки каретки (на светлых и серых фонах паков часть классов пресета не читалась) — это касается и прежних классов (`keyword`, `type_name`, `string`, `number`, `comment`, `attribute`, `operator`, `punctuation`), а `current_line`/`search_match` теперь из палитры, а не из пресета: у прежних потребителей моста цвета сдвинулись; `plain` ≥ 4.5:1 и на подложке найденного. Фича `code-editor` включает `overlay`. Тест `editor_bridge_colors_are_readable_and_distinct_in_every_pack` — все паки: контраст и попарная различимость классов `function/import/global/local/param/preprocessor/label/plain/dim`. Светлый пресет `code-editor`: `global` отличен от `function` (в светлом листинге они равны).
 
 - Мост `graph`: `GraphTheme::overlay = overlay_skin(p)` (подсказка узла на `egui-hint`), `tooltip_warning` удалено вместе с полем графа; фича `graph` включает `overlay`. Тест `graph_bridge_sets_chrome` проверяет скин.

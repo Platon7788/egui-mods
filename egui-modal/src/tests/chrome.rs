@@ -161,6 +161,10 @@ fn bar_of(out: &FrameOutput) -> (Rect, Bar, CornerRadius) {
 #[test]
 fn card_header_default_is_unchanged() {
     let ctx = Context::default();
+    // Шаг строк egui 0.37 (`item_spacing.y = 3`): с egui 0.38 по умолчанию 4, и
+    // карточка вырастает на 2 px (две строки) — это вход egui, а не наш заголовок.
+    // С прежним шагом геометрия заголовка совпадает побитово.
+    ctx.all_styles_mut(|s| s.spacing.item_spacing.y = 3.0);
     let out = run_modal(&ctx, card_build, short_body);
     assert_eq!(
         Modal::card_rect(&ctx, "probe"),

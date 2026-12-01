@@ -1,6 +1,6 @@
 # egui-theme-day-rider
 
-**Day Rider** — a light theme pack for egui 0.37, companion of Night Rider:
+**Day Rider** — a light theme pack for egui 0.38, companion of Night Rider:
 soft "paper" panels and a sky-steel accent `#3B7AB2`. Text tokens meet WCAG AA
 (≥ 4.5:1 on `ground` / `surface` / `well`).
 

@@ -1,6 +1,6 @@
 # egui-fonts
 
-Font manager for [egui](https://github.com/emilk/egui) 0.37: a catalog of fonts
+Font manager for [egui](https://github.com/emilk/egui) 0.38: a catalog of fonts
 embedded **only when you enable their cargo feature**, a `FontSet` builder and one
 `install(&ctx, &set)` call.
 
@@ -8,7 +8,7 @@ embedded **only when you enable their cargo feature**, a `FontSet` builder and o
 (`catalog()` is empty, `catalog_total_bytes() == 0`). The optional feature `bidi` adds a
 UAX #9 layer: `bidi::layout` lays out logical text with epaint and reorders each wrapped row
 (editable in a `TextEdit`, right-aligned RTL paragraphs), `bidi::visual` turns a string into
-one egui draws in visual order (see "Bidirectional text"; egui 0.37 has no bidi of its own).
+one egui draws in visual order (see "Bidirectional text"; egui 0.38 has no bidi of its own).
 
 ```rust,ignore
 use egui_fonts::{FontSet, UiFont, MonoFont, Script, Cjk, Emoji, install};
@@ -189,7 +189,7 @@ again for the first character used in `Monospace`.
 
 ## Bidirectional text (feature `bidi`)
 
-egui 0.37 (epaint) has no UAX #9. It cuts the text into runs **by font face**, shapes each
+egui 0.38 (epaint) has no UAX #9. It cuts the text into runs **by font face**, shapes each
 run with `harfrust` in the direction of the run's first script letter (Hebrew/Arabic: right
 to left, everything else: left to right) and places the runs left to right. So the letters
 of one RTL word come out right, but the words of a phrase, digits, brackets and mixed
@@ -399,7 +399,7 @@ starting `FontTweak::y_offset_factor` values were kept.
 
 ## Limits
 
-- **No bidirectional text (UAX #9) in egui 0.37.** The letters of one RTL word are
+- **No bidirectional text (UAX #9) in egui 0.38.** The letters of one RTL word are
   shaped right to left (`שלום`, `مرحبا` with Arabic joining forms are correct), but words
   of a phrase and mixed RTL/LTR text are laid out left to right (`שלום עולם` shows
   `שלום` on the left), wrapping, alignment and the cursor are LTR. Test

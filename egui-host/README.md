@@ -7,7 +7,7 @@ Native clipboard smoke test (reads the current nonempty text clipboard without
 changing it or logging its contents):
 `cargo test -p egui-host --test clipboard -- --ignored`.
 
-A shared **Windows host for egui 0.37**: a winit event loop, frame pacing,
+A shared **Windows host for egui 0.38**: a winit event loop, frame pacing,
 rendering on wgpu (DX12 → WARP), a borderless window with a custom frame
 (`chrome`), a tray icon, and waking the UI from any thread. The crate replaces
 the applications' own `event_loop.rs` / `gpu.rs` / `tray.rs` / `pacing.rs` /
@@ -442,8 +442,9 @@ let config = HostConfig::new("App")
   confirmation is open (`Pending`): the confirmation is discarded, `on_exit` is
   called.
 - **The host owns the process-wide handlers** of `TrayIconEvent` and `MenuEvent`
-  (`OnceCell` in `tray-icon` / `muda`). The application **must not** install its
-  own handlers, poll `receiver()` or create its own `muda` icons and menus before
+  (a `OnceCell` in `tray-icon`; in `muda` 0.22 a replaceable `Mutex`, so a foreign
+  `MenuEvent::set_event_handler` silently replaces the host's). The application
+  **must not** install its own handlers, poll `receiver()` or create its own `muda` icons and menus before
   `Host::new`. All of your own tray code has to be removed (see MIGRATION.md).
 - **Registration probe.** `TrayIcon::new` does not report that the shell did not
   accept the icon (for example, Explorer is not running yet), so at the moment of

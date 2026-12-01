@@ -1819,8 +1819,8 @@ impl Viewer {
             self.screenshot_requested = true;
             let done = ctx.clone();
             ctx.request_screenshot(move |image| {
-                let [w, h] = image.size;
-                let rgba: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+                let [w, h] = image.resolution();
+                let rgba: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_array()).collect();
                 let res = image::save_buffer(
                     &path,
                     &rgba,

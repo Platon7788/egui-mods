@@ -94,7 +94,12 @@ impl Stand {
     fn with(nav: Nav<Act>, size: [f32; 2], rail: Rail) -> Self {
         // Без синхронизации модификаторов: она шлёт `ModifiersChanged` каждый
         // кадр, а это ввод — egui просит перерисовку.
-        let rig = Rig::new(size).warmed_up().with_accesskit();
+        // Затишье меряется за пару кадров: стоковая подсветка `ScrollArea` egui 0.38
+        // (`delayed_highlight`) — мгновенно, её затухание проверяет `stock_scroll_hover_fade_settles`.
+        let rig = Rig::new(size)
+            .warmed_up()
+            .with_accesskit()
+            .instant_animations();
         let mut s = Self {
             rig,
             nav,

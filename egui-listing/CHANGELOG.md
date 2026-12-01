@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах), smallvec 1.16.6.
 - **Ломающее (ревью API оверлеев, 2026-11-11):** `Hint`, `HintKind`, `HintLine` — реэкспорт `egui_hint` вместо своей копии: `&mut`-методы `title`/`text`/`dim`/`warning`/`push`/`clear` и поле `lines` сохранены (реализации `ListingSource::hint` собираются без правок), добавлены `kbd`, `font`, `warning_prefix`, `take`; `HintKind`/`HintLine` — `#[non_exhaustive]`, у `HintKind` есть `Kbd`. Строки рисует `Hint::show` (`HintFont::MonoTitle` и значок предупреждения ставит виджет до вызова источника; источник может сменить шрифт — п. 20 `VECTRE-FEEDBACK.md`). Задержка токенов и аннотаций — `egui_hint::HoverDelay` (grace time egui). Исправлено: `Id` подсказки аннотации зависел от (строка, тег) — egui не освобождает слои, каждая наведённая строка заводила свой; теперь `Id` роли. Карточки — `Card::show_in` (подслой слоя листинга). Миграция — `docs/MIGRATION.md`. Тест `annotation_tooltips_of_different_lines_share_one_layer`.
 
 - Подсказки токенов и аннотаций показываются через `egui_hint::HintAt::show_with` (новая зависимость `egui-hint`; зависит только от `egui` и `egui-mods-core`) вместо своей сборки `egui::Tooltip`: рамка, стиль скина и ширина — общие с `egui-hex`; стиль больше не клонируется целиком (`Style::clone`) в каждом кадре показа — скин красит `Ui` подсказки. Вид, строки, задержка, кэш и условия показа прежние (наружная ширина 478 pt = 460 текста + рамка).

@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах); зонд атласа (`glyphs`) — `ColorImage::width()/height()/pixels()` вместо приватных полей; `OverlaySkin` — `Visuals::code.bg_color` вместо удалённого `code_bg_color`.
 ### Скин оверлея в памяти `Context` (2026-11-11)
 
 - **Новое:** `OverlaySkin` реализует `Eq` (чисел с плавающей точкой в нём нет: тень epaint — целые) — темы с полем скина (`EditorTheme` в `code-editor`) остаются `Eq`.

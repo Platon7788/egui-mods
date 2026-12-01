@@ -293,7 +293,7 @@ impl OverlaySkin {
         v.extreme_bg_color = self.field_bg;
         v.text_edit_bg_color = Some(self.field_bg);
         v.faint_bg_color = hover;
-        v.code_bg_color = self.field_bg;
+        v.code.bg_color = self.field_bg;
         v.hyperlink_color = self.accent;
         v.warn_fg_color = self.warn;
         v.error_fg_color = self.danger;

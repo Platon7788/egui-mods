@@ -1,6 +1,6 @@
 # egui-nav
 
-A navigation panel for [egui](https://github.com/emilk/egui) 0.37: `Sidebar`,
+A navigation panel for [egui](https://github.com/emilk/egui) 0.38: `Sidebar`,
 `Rail` and `Switcher` sharing one data model and one icon axis.
 
 Work in progress: `Sidebar` (stage 1) has three modes (`Expanded`, `Mini` icon

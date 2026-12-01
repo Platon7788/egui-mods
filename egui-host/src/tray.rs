@@ -55,15 +55,17 @@ fn forward(ev: TrayEvent) {
 
 /// Ставит обработчики событий `tray-icon` и `muda`.
 ///
-/// Обработчики глобальны для процесса и устанавливаются один раз (`OnceCell`
-/// в библиотеках); повторный вызов лишь ЗАМЕНЯЕТ приёмник. Поэтому в процессе
+/// Обработчики глобальны для процесса и устанавливаются один раз (`Once`
+/// здесь; в `tray-icon` — `OnceCell`, в `muda` 0.22 — заменяемый `Mutex`);
+/// повторный вызов лишь ЗАМЕНЯЕТ приёмник. Поэтому в процессе
 /// существует ровно один `Host`. Обработчики дешёвые и не блокируют: лишние
 /// события (наведение, правая кнопка, двойной клик) отсеиваются внутри, хост
 /// не будится.
 ///
 /// Владение глобальными обработчиками: `egui-host` владеет общепроцессными
-/// обработчиками `TrayIconEvent` и `MenuEvent` (`OnceCell` в `tray-icon`/`muda`).
-/// Приложение не должно ставить свои обработчики и пользоваться `receiver()`,
+/// обработчиками `TrayIconEvent` и `MenuEvent`. Приложение не должно ставить
+/// свои обработчики (в `muda` 0.22 чужой `MenuEvent::set_event_handler`
+/// молча заменит обработчик хоста) и пользоваться `receiver()`,
 /// а также создавать собственные значки трея и меню `muda` до `Host::new`:
 /// чужое событие до установки фиксирует обработчик как `None`. События меню
 /// с чужими id отбрасываются.
@@ -75,11 +77,11 @@ pub(crate) fn install_handlers(sink: TraySink) {
                 forward(ev);
             }
         }));
-        MenuEvent::set_event_handler(Some(|e: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(|e: MenuEvent| {
             if let Some(ev) = menu_event_action(&e.id) {
                 forward(ev);
             }
-        }));
+        })));
     });
 }
 
@@ -135,9 +137,9 @@ impl Tray {
     /// `Always` — значок строится сразу; `OnHide` — при `on_hide`.
     /// Без отдельной иконки и иконки окна трей не строится (предупреждение).
     pub fn new(cfg: TrayConfig, icon: Option<&Icon>) -> Self {
+        let icon = cfg.icon.as_ref().or(icon).cloned();
         let mut t = Self {
             cfg,
-        let icon = cfg.icon.as_ref().or(icon).cloned();
             icon,
             live: None,
         };
@@ -164,8 +166,6 @@ impl Tray {
         }
     }
 
-    /// Новые подписи меню; живому значку применяются сразу.
-    pub fn set_labels(&mut self, restore: String, quit: String) {
     /// Новая иконка: живому значку применяется сразу, отсутствующему — при сборке.
     pub fn set_icon(&mut self, icon: Icon) {
         if let Some(l) = &self.live {
@@ -184,6 +184,8 @@ impl Tray {
         }
     }
 
+    /// Новые подписи меню; живому значку применяются сразу.
+    pub fn set_labels(&mut self, restore: String, quit: String) {
         self.cfg.restore_label = restore;
         self.cfg.quit_label = quit;
         if let Some(l) = &self.live {
@@ -369,7 +371,6 @@ mod tests {
         let always = Tray::new(TrayConfig::new(TrayMode::Always, "x"), None);
         assert!(!always.accepts_events() && !always.is_shown());
     }
-}
     #[test]
     fn tray_icon_override_and_window_fallback() {
         let window = Icon::from_rgba(vec![10, 20, 30, 255], 1, 1).unwrap();
@@ -397,3 +398,4 @@ mod tests {
         tray.on_show();
         assert_eq!(tray.icon.as_ref().unwrap().rgba, [70, 80, 90, 255]);
     }
+}

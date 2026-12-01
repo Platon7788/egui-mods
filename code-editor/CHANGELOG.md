@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах); носитель подсветки — `LayoutSection::wrap_indent: 0.0` (новое поле epaint 0.38). Тесты `viewer`: эталоны `zero_impact_*` пересняты (сверено пофигурно с egui 0.37: строка поиска — стоковый `TextEdit::singleline` выше на 1 px, бегунок `ScrollArea` — субпиксельно; в interaction-сценарии кадры покоя совпали, в baseline строка поиска открыта до конца), двойной клик по ссылке ждёт конца стоковой подсветки `ScrollArea` (egui 0.38 `delayed_highlight`).
 ### Ревью волны просмотрщика (этап 12, 2026-11-11)
 
 - **Исправлено:** зарезервированный Tab (`host_keys`) уводил фокус на первом кадре с фокусом (направление egui уже выставлено в `begin_pass`) — теперь гасится при поглощении; резервация Ctrl+Tab/Shift+Tab/Shift+Esc больше не отнимает у `Virtual` обычные Tab и Esc (была ловушка фокуса). Тесты `tab_as_a_host_key_keeps_focus_even_on_the_first_focused_frame`, `modified_tab_or_escape_host_keys_leave_plain_tab_and_escape_to_egui`.

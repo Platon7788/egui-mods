@@ -155,8 +155,8 @@ mod recreation_regressions {
             let mut values = Vec::new();
             for y in usize::from(uv.min[1])..usize::from(uv.max[1]) {
                 for x in usize::from(uv.min[0])..usize::from(uv.max[0]) {
-                    values.push(if x < image.size[0] && y < image.size[1] {
-                        image.pixels[y * image.size[0] + x].a()
+                    values.push(if x < image.width() && y < image.height() {
+                        image.pixels()[y * image.width() + x].a()
                     } else {
                         0
                     });
