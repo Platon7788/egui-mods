@@ -84,6 +84,18 @@ pub trait TableRow {
         true
     }
 
+    /// Пользовательский egui-контрол в видимой ячейке. `true` заменяет штатные
+    /// рисование, hit-test, подсказку и редактор ячейки; `false` оставляет их.
+    /// При `false` нельзя создавать виджеты или менять состояние UI.
+    /// `ui` ограничен полным content-rect с отступами колонки и обрезан по
+    /// видимой части ячейки; id привязан к ключу строки и номеру колонки.
+    /// Доступность наследует `cell_enabled`. Канонический `cell` остаётся
+    /// источником copy/filter. Изменения модели передавайте наружу через
+    /// контекст или interior mutability и применяйте после вызова таблицы.
+    fn cell_ui(&self, _col: usize, _ui: &mut egui::Ui) -> bool {
+        false
+    }
+
     /// Разрешено ли инлайн-редактирование этой ячейки. Работает только для
     /// [`CellKind::Text`] **и** при `TableConfig::text_editable = true`.
     /// Двойной клик или F2 запускает `TextEdit`; Enter коммитит через
@@ -252,6 +264,10 @@ pub trait TableRowCtx<C: ?Sized> {
     fn cell_enabled(&self, _ctx: &C, _col: usize) -> bool {
         true
     }
+    /// См. [`TableRow::cell_ui`].
+    fn cell_ui(&self, _ctx: &C, _col: usize, _ui: &mut egui::Ui) -> bool {
+        false
+    }
     /// См. [`TableRow::cell_editable`].
     fn cell_editable(&self, _ctx: &C, _col: usize) -> bool {
         false
@@ -308,6 +324,9 @@ pub trait TableRowCtx<C: ?Sized> {
 impl<R: TableRow> TableRowCtx<()> for R {
     fn cell_enabled(&self, _: &(), col: usize) -> bool {
         TableRow::cell_enabled(self, col)
+    }
+    fn cell_ui(&self, _: &(), col: usize, ui: &mut egui::Ui) -> bool {
+        TableRow::cell_ui(self, col, ui)
     }
     crate::forward_unit_ctx_hooks!(TableRow, usize);
 }

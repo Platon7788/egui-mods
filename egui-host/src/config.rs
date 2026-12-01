@@ -28,7 +28,7 @@ impl fmt::Display for IconError {
 impl std::error::Error for IconError {}
 
 /// Иконка окна/трея в формате RGBA8.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Icon {
     pub(crate) rgba: Vec<u8>,
     pub(crate) width: u32,
@@ -182,6 +182,8 @@ pub enum TrayMode {
 /// фиксирует обработчик как `None`. События меню с чужими id отбрасываются.
 #[derive(Debug, Clone)]
 pub struct TrayConfig {
+    /// Отдельная иконка трея; `None` — использовать иконку окна.
+    pub icon: Option<Icon>,
     /// Когда показывать значок.
     pub mode: TrayMode,
     /// Подсказка при наведении на значок.
@@ -204,11 +206,19 @@ impl TrayConfig {
     pub fn new(mode: TrayMode, tooltip: impl Into<String>) -> Self {
         Self {
             mode,
+            icon: None,
             tooltip: tooltip.into(),
             restore_label: "Показать".into(),
             quit_label: "Выход".into(),
             quit_confirms: true,
         }
+    }
+
+    /// Задаёт отдельную иконку трея, не меняя иконку окна.
+    #[must_use]
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
     }
 
     /// Задаёт [`TrayConfig::quit_confirms`].
@@ -224,7 +234,7 @@ impl TrayConfig {
 pub struct HostConfig {
     /// Заголовок окна.
     pub title: String,
-    /// Иконка окна и трея.
+    /// Иконка окна; также используется треем, если `TrayConfig::icon` не задана.
     pub icon: Option<Icon>,
     /// Начальный размер клиентской области, логические пиксели.
     pub size: egui::Vec2,

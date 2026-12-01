@@ -2507,3 +2507,100 @@ VectRE перешёл на официальные API (ветка `stage-adopt-1
   `payload_downcast_to_wrong_type_is_none`, `payload_equality_is_by_identity`, `plain_action_has_no_payload`,
   `info_exposes_actions_with_payload_presence`, `update_and_group_merge_replace_payloads_coherently`,
   `event_clone_shares_the_payload`.
+
+## 2026-11-10 · UI-M1/UI-M2 (VectRE): главное меню на egui-menu, рейка на egui-nav
+
+VectRE перешёл на `egui_menu::MenuBar` в слоте `title_bar_with` (единственный владелец
+глобальных клавиш, Alt/F10) и на `egui_nav::Sidebar` (Mini, мост `nav_theme`). Чего не хватило:
+
+- ☐ 1. **egui-menu · пункт с состоянием (высокий).** `Item::checked(bool)` и группы радио — меню
+  «Вид» должно показывать, какие окна открыты (как `egui::Button::selected`). Из-за этого VectRE
+  держит свой всплывающий список «Окна ▾» рядом с меню.
+- ☐ 2. **egui-menu · счётчик на пункте (средний).** `Item::badge(n)` с тоном warning/critical
+  («Диагностики 12» жёлтым), как `egui_nav::Badge`.
+- ☐ 3. **egui-menu · подсказка пункта (средний).** `Item::hint(text)` на наведение — разбивка
+  диагностик по уровням, причина недоступности пункта.
+- ☐ 4. **egui-menu · своя подпись клавиши (низкий).** `Item::shortcut_text(..)` — у backtick
+  `format_shortcut` пишет «Backtick», на клавише нарисован знак.
+- ☐ 5. **egui-menu · клавиша видна, но не срабатывает (низкий).** Пока листинг в фокусе владеет F3,
+  VectRE убирает у пункта «Граф» сочетание целиком — пропадает и подпись «F3». Нужен способ оставить
+  подпись, отключив только срабатывание. Также — значки у пунктов (глиф egui-icons слева).
+- ☐ 6. **egui-nav · цвет глифа пункта (средний).** `Glyph::color` — у прежней рейки VectRE у каждого
+  раздела был свой смысловой оттенок темы.
+- ☐ 7. **egui-nav · пункт-действие без выбора (средний).** Кнопки «открыть окно» (Настройки, Проект)
+  не должны брать выделение — сейчас на один кадр на них стоит метка выбора.
+
+## 2026-11-10 · UI-B1…B6 (VectRE): тосты агентов, закладки листинга, дерево диагностик, иконки хаба
+
+VectRE перевёл карточки агентов на egui-toast, сохраняет метки/закладки листинга в проект,
+окно диагностик — на egui-vtree, кнопки хаба — на `egui_icons::icon_button`. Чего не хватило:
+
+- ☐ 8. **egui-listing · событие слота закладки (высокий).** Ctrl+Alt+N (слот закладки) не даёт
+  события — слот нельзя сохранить. Нужно `bookmark_changed { addr, slot, label }` (или слот в
+  `bookmark_toggled`).
+- ☐ 9. **egui-listing · удаление закладки из списка Ctrl+K без события (высокий).** `popups.rs`
+  `state.bookmarks.remove` молчит — удалённая там закладка возвращается после переоткрытия проекта.
+  Нужно `bookmark_toggled(addr, false)`.
+- ☐ 10. **egui-toast · свой акцент тоста (средний).** `Toast::accent(Color32)` — у карточек агентов
+  VectRE был цвет агента; сейчас доступна только полоса вида.
+- ☐ 11. **egui-icons · роль у кнопки (средний).** `icon_button` с явной `IconRole`: таблица ролей
+  оставляет нейтральными `ICON_NOTE_ADD`, `ICON_FOLDER_OPEN`, `ICON_CREATE_NEW_FOLDER`,
+  `ICON_LIBRARY_ADD`, `ICON_DRIVE_FILE_MOVE`, `ICON_PLAYLIST_REMOVE`. Плюс размер, подсказка и
+  доступность прямо у кнопки.
+- ☐ 12. **egui-mods-core · `NavigationHistory::retain` (средний).** Закрытие вкладки должно убирать
+  её записи из истории; нужны `retain(|a| …)`, обход, по желанию — общая ёмкость вместо «на
+  направление». Без этого VectRE держит свою историю.
+- ☐ 13. **code-editor · однострочный режим (средний).** Enter не вставляется, а отдаётся как
+  `submitted`; высота в одну строку, без гуттера. И hex-режим для адресов без разбивки на пары
+  байтов (или `hex_auto_space` на поле) — иначе `6CD0000` дробится. Без этого поля hex/адреса VectRE
+  остаются на `TextEdit`.
+
+## 2026-11-10 · Ctrl+K палитра команд (VectRE): `egui_nav::Switcher` в карточке `egui_modal`
+
+VectRE строит палитру из дерева главного меню (`egui_menu::Menu`) и вкладок образцов и показывает
+её `Switcher`'ом в `egui_modal::Modal`. Чего не хватило:
+
+- ☐ 14. **egui-nav · id поля `Switcher` (высокий).** В кадре открытия карточки egui рисует
+  содержимое выключенным (проход измерения Area) и снимает фокус, который `Switcher` ставит по
+  `focus_shortcut`, — палитра открывается без фокуса в поле. `egui_modal` возвращает фокус,
+  заказанный до первого показа, но для этого нужен id поля; VectRE повторяет схему
+  `Id::unique(("egui_nav_switcher", salt)).with("field")`. Нужно `Switcher::field_id(&self) -> Id`
+  (или `Switcher::request_focus(&self, ctx)`) — и, по желанию, чтобы `focus_shortcut` в кадре,
+  где поле выключено, заказывал фокус «на после» сам.
+- ☐ 15. **egui-nav · закрытие по Esc на пустом запросе (средний).** Второй Esc снимает фокус с поля;
+  палитре в модалке нужно «закрыть». VectRE узнаёт это по фокусу до и после `show`. Нужно
+  `NavOutput::dismissed` (Esc на пустом запросе), тогда хозяину не надо следить за фокусом.
+
+## 2026-11-11 · UI-POP (VectRE): меню и подсказки на egui-popup / egui-hint, один скин
+
+VectRE перевёл все свои контекстные меню (hex, имена, граф, Строки, Диагностики, хаб), список
+«Окна ▾» и все подсказки (`on_hover_text`, 34 места) на `OverlaySkin` из моста kit
+`overlay_skin`; штатные попапы и `on_hover_text` в `vect-ui` запрещены тестом. Чего не хватило:
+
+- ☐ 16. **egui-popup · меню у точки и под кнопкой (высокий).** `context_menu` берёт только
+  `Response` с правым кликом, а у VectRE меню открывают события виджетов с позицией
+  (`egui-hex` `context(HexTarget, Pos2)`, `egui-graph` правый клик по узлу, строка
+  `egui-vtable`). Нужно `context_menu_at(ctx, layer, id, pos, open: Option<SetOpenCommand>,
+  close: PopupCloseBehavior, content)` и `menu_below(response, content)` (выпадающий список
+  чипа) в том же скине (`frame` + `apply_menu`). Пока — свои `vect-ui/src/overlay.rs`
+  `menu_at` / `menu_below`; появится — перейти и удалить.
+- ☐ 17. **egui-hint · подсказка выключенного виджета (высокий).** `hint_with_opts` открывает
+  подсказку только при `response.enabled()`, а причина недоступности кнопки — как раз то, что
+  надо показать («Применить» восстановления листинга, кнопки хаба). Нужно
+  `HintOptions::when_disabled(true)` (или `hint_disabled`). Пока VectRE рисует тело `Hint::show`
+  через `on_disabled_hover_ui` со скином.
+- ☐ 18. **egui-menu · выпадающие меню в скине оверлеев (средний).** `MenuBar` рисует выпадающие
+  меню штатным `Popup::menu` в `Visuals` контекста — заливка `window_fill` (у пака `ground`), а
+  не `OverlaySkin::bg` (`surface`), как у `egui_popup::context_menu`. Нужно
+  `MenuBar::skin(&OverlaySkin)` (рамка `frame`, стиль `apply_menu`). Пока VectRE ставит рамку
+  всплывающих слоёв в `Visuals` из скина (`window_fill`, `window_stroke`, `popup_shadow`,
+  `menu_corner_radius`).
+- ☐ 19. **egui-theme · рамка всплывающих слоёв = скин оверлеев (средний).** `style_onto` ставит
+  `window_fill = ground`, `overlay_skin` — `bg = surface`: подсказки и меню, которые рисует сам
+  egui (`ComboBox`, `on_hover_text` у хозяев без egui-hint), выглядят иначе, чем панели
+  egui-popup. Свести в одно (`style_onto` берёт рамку попапа из той же палитры, что
+  `overlay_skin`), тогда хозяину не нужна правка `Visuals`.
+- ☐ 20. **egui-listing · шрифт заголовка подсказки (низкий).** Заголовок подсказки листинга
+  всегда `.monospace()`; у строк данных с типом VectRE заголовок — слова и тип
+  («глобал uintptr_t — доказано»), строки ниже — пропорциональные. Нужна опция
+  (`ListingConfig::hint_title_monospace` или вид строки `HintKind::TitleText`).

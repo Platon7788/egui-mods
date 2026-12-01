@@ -133,11 +133,12 @@ impl Live {
 
 impl Tray {
     /// `Always` — значок строится сразу; `OnHide` — при `on_hide`.
-    /// Без иконки окна трей не строится (предупреждение).
+    /// Без отдельной иконки и иконки окна трей не строится (предупреждение).
     pub fn new(cfg: TrayConfig, icon: Option<&Icon>) -> Self {
         let mut t = Self {
             cfg,
-            icon: icon.cloned(),
+        let icon = cfg.icon.as_ref().or(icon).cloned();
+            icon,
             live: None,
         };
         if t.cfg.mode == TrayMode::Always {
@@ -165,6 +166,24 @@ impl Tray {
 
     /// Новые подписи меню; живому значку применяются сразу.
     pub fn set_labels(&mut self, restore: String, quit: String) {
+    /// Новая иконка: живому значку применяется сразу, отсутствующему — при сборке.
+    pub fn set_icon(&mut self, icon: Icon) {
+        if let Some(l) = &self.live {
+            match tray_icon::Icon::from_rgba(icon.rgba.clone(), icon.width, icon.height) {
+                Ok(native) => {
+                    if let Err(e) = l.tray.set_icon(Some(native)) {
+                        tracing::warn!("иконка трея не обновлена: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("иконка трея не обновлена: {e}"),
+            }
+        }
+        self.icon = Some(icon);
+        if self.cfg.mode == TrayMode::Always && self.live.is_none() {
+            self.build();
+        }
+    }
+
         self.cfg.restore_label = restore;
         self.cfg.quit_label = quit;
         if let Some(l) = &self.live {
@@ -197,7 +216,7 @@ impl Tray {
             return;
         }
         let Some(icon) = &self.icon else {
-            tracing::warn!("трей не создан: у окна нет иконки");
+            tracing::warn!("трей не создан: нет иконки трея или окна");
             return;
         };
         match build_live(&self.cfg, icon) {
@@ -351,3 +370,30 @@ mod tests {
         assert!(!always.accepts_events() && !always.is_shown());
     }
 }
+    #[test]
+    fn tray_icon_override_and_window_fallback() {
+        let window = Icon::from_rgba(vec![10, 20, 30, 255], 1, 1).unwrap();
+        let custom = Icon::from_rgba(vec![40, 50, 60, 255], 1, 1).unwrap();
+        let default = TrayConfig::new(TrayMode::OnHide, "x");
+        assert!(default.icon.is_none());
+        let fallback = Tray::new(default, Some(&window));
+        assert_eq!(fallback.icon.unwrap().rgba, [10, 20, 30, 255]);
+        for window in [Some(&window), None] {
+            let tray = Tray::new(
+                TrayConfig::new(TrayMode::OnHide, "x").icon(custom.clone()),
+                window,
+            );
+            assert_eq!(tray.icon.unwrap().rgba, [40, 50, 60, 255]);
+            assert!(tray.live.is_none());
+        }
+    }
+
+    #[test]
+    fn runtime_icon_is_retained_while_on_hide_tray_is_absent() {
+        let mut tray = Tray::new(TrayConfig::new(TrayMode::OnHide, "x"), None);
+        tray.set_icon(Icon::from_rgba(vec![70, 80, 90, 255], 1, 1).unwrap());
+        assert_eq!(tray.icon.as_ref().unwrap().rgba, [70, 80, 90, 255]);
+        assert!(!tray.accepts_events());
+        tray.on_show();
+        assert_eq!(tray.icon.as_ref().unwrap().rgba, [70, 80, 90, 255]);
+    }

@@ -250,6 +250,9 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     let cfg = &guarded_cfg;
 
     // ── (8) Видимые строки. ─────────────────────────────────────────────
+    // Popup может закрыться Enter/Esc при рисовании custom-контрола: тот же
+    // key event не должен затем активировать строку или двигать курсор таблицы.
+    let popup_owned_input = egui::Popup::is_any_open(ui.ctx());
     state.edit_drawn = false;
     let drag_from = draw_body(
         ui,
@@ -320,6 +323,10 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     frame::paint_scrollbar(ui, id, &painter, &g, theme, &mut state.scroll_row);
 
     // ── (11) Клавиатура. Гейт через флаг `keyboard_nav`.
+    let has_focus = has_focus
+        && !popup_owned_input
+        && !egui::Popup::is_any_open(ui.ctx())
+        && ui.memory(|m| m.has_focus(id));
     if has_focus && n > 0 && cfg.keyboard_nav {
         crate::navigation::handle_keyboard(
             ui,
@@ -483,23 +490,16 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
     accessibility: bool,
     events: &mut TableEvents,
 ) -> Option<usize> {
-    // Редактор может открыться в этом же проходе и изменить min_rect родителя.
-    // Поэтому editable путь и AccessKit сохраняют собственный body Ui.
+    // Изолируем auto-id пользовательских контролов от UI потребителя:
+    // число видимых ячеек и переключение AccessKit/edit не меняют следующий host-id.
     let body_clip = rect.intersect(ui.clip_rect());
-    let mut body_ui = if accessibility || cfg.text_editable || state.editing.is_some() {
-        Some(
-            ui.new_child(
-                egui::UiBuilder::new()
-                    .scope_id(id.with("body-input"))
-                    .accessibility_parent(id)
-                    .max_rect(rect),
-            ),
-        )
-    } else {
-        ui.skip_ahead_auto_ids(1);
-        None
-    };
-    paint::with_clip_rect(body_ui.as_mut().unwrap_or(ui), body_clip, |ui| {
+    let mut body_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .scope_id(id.with("body-input"))
+            .accessibility_parent(id)
+            .max_rect(rect),
+    );
+    paint::with_clip_rect(&mut body_ui, body_clip, |ui| {
         let body_clip = ui.clip_rect();
         // Отдельный Ui строки нужен для accessibility-иерархии. Без неё
         // явные id и временный clip дают тот же ввод без аллокации UiStack.
@@ -651,6 +651,10 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                 let x0 = col_xs[slot];
                 let x1 = col_xs[slot + 1];
                 let cell_rect = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+                let cell_clip = cell_rect.intersect(row_clip);
+                if !cell_clip.is_positive() {
+                    continue;
+                }
                 let cell_style = row.cell_style(ctx, c).unwrap_or_default();
                 let cell_hovered = is_hover && hover_pos.is_some_and(|p| cell_rect.contains(p));
                 let custom_tooltip = cell_hovered && row.has_hover_ui(ctx, c);
@@ -669,6 +673,37 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                     &theme.font_ui
                 };
                 let kind = row.cell_kind(ctx, c);
+                let pad = col.content_padding(x1 - x0);
+                let content_rect =
+                    Rect::from_min_max(Pos2::new(x0 + pad, y0), Pos2::new(x1 - pad, y1));
+                let mut custom_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .scope_id(row_id.with(("custom-cell", c)))
+                        .max_rect(content_rect)
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                );
+                custom_ui.set_clip_rect(cell_clip);
+                if !actions || !row.cell_enabled(ctx, c) {
+                    custom_ui.disable();
+                }
+                if row.cell_ui(ctx, c, &mut custom_ui) {
+                    if slot == 0 {
+                        cell_buf.clear();
+                        row.cell(ctx, c, &mut cell_buf);
+                        paint::row_semantics(
+                            ui,
+                            &row_resp,
+                            &cell_buf,
+                            state.is_selected(src_i),
+                            display_i,
+                            view.len(),
+                            None,
+                            None,
+                            accessibility,
+                        );
+                    }
+                    continue;
+                }
 
                 if actions
                     && row.cell_enabled(ctx, c)
@@ -719,7 +754,6 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                 }
 
                 cell_buf.clear();
-                let pad = col.content_padding(x1 - x0);
                 let texture = if matches!(kind, CellKind::Text | CellKind::Icon) {
                     row.cell_texture(ctx, c)
                 } else {

@@ -1228,6 +1228,7 @@ where
                     window.request_user_attention(Some(UserAttentionType::Informational));
                 }
                 Command::SetTrayLabels { restore, quit } => self.set_tray_labels(restore, quit),
+                Command::SetTrayIcon(icon) => self.set_tray_icon(icon),
                 Command::Close => win32::close_self(self.hwnd),
                 Command::Exit => {
                     self.exit_loop(el);
@@ -1368,6 +1369,16 @@ where
 
     #[cfg(not(feature = "tray"))]
     fn set_tray_labels(&mut self, _restore: String, _quit: String) {}
+
+    #[cfg(feature = "tray")]
+    fn set_tray_icon(&mut self, icon: Icon) {
+        if let Some(t) = self.tray.as_mut() {
+            t.set_icon(icon);
+        }
+    }
+
+    #[cfg(not(feature = "tray"))]
+    fn set_tray_icon(&mut self, _icon: Icon) {}
 
     /// Событие AccessKit. Отравленный хост его игнорирует; кадр идёт обычным
     /// путём `request_frame`, поэтому скрытое окно (пейсер не рисует) его

@@ -2,6 +2,8 @@
 
 ## Не выпущено
 
+- `TableRow[Ctx]::cell_ui`: настоящий egui-контрол в видимой ячейке, стабильный id строки/колонки, content-rect и clip; `true` заменяет штатные painter/hit-test/editor. `cell` по-прежнему задаёт канонический текст copy/filter, `cell_enabled` отключает контрол.
+
 - Добавлен `TableRow[Ctx]::cell_enabled`: disabled checkbox/button сохраняют геометрию, отключают ввод и приглушаются.
 
 - Opt-in `TableTheme::button_height`, `header_separators` и `CellKind::ActionLink` для компактных consumer-таблиц: крупная область кнопки, спокойная шапка и текстовые действия. Default Button geometry сохранена; новый тип поддерживает подсказки таблицы/дерева и курсор-руку.

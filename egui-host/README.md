@@ -426,6 +426,12 @@ let config = HostConfig::new("App")
 
 - `TrayMode::Always` — the icon is always visible; `OnHide` — only while the
   window is hidden by the `hide_to_tray()` command.
+- `TrayConfig::icon(Icon)` overrides the window icon for the tray only; omitted,
+  it falls back to `HostConfig::icon`. A tray icon can be supplied without a window
+  icon. `WindowCtl::set_tray_icon(Icon)` (also available on `Frame`) queues a
+  runtime replacement, keeping only the last update per frame. Hidden `OnHide`
+  trays retain it until the next hide. Without a configured tray/the `tray`
+  feature the command is ignored. Native update failures are logged.
 - Menu: "Show" / "Quit" (the labels come from `TrayConfig` or
   `set_tray_labels`; the defaults are Russian). Menu events with foreign ids are
   dropped.

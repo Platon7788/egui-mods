@@ -639,3 +639,36 @@ Per-cell controls can be disabled through `TableRow::cell_enabled` (or
 `TableRowCtx::cell_enabled`). Geometry and IDs remain stable; disabled controls
 are dimmed and do not accept pointer or keyboard activation. Row selection and
 reason tooltips remain available. The default is `true`.
+
+
+### Custom egui controls in cells
+
+`TableRow::cell_ui(col, ui) -> bool` (or `TableRowCtx::cell_ui(ctx, col, ui)`)
+can place a real `egui::ComboBox`, slider or other control inside a visible cell.
+Return `true` to replace the default cell renderer, input, tooltip and inline editor.
+Return `false` without constructing widgets or mutating the UI to keep existing behavior.
+The child UI has the full column content rectangle (with column padding), clipped to
+its visible portion, and a stable row/column ID. Supply a stable `key()` for identity
+across reorder/filter/version changes. Fully clipped rows/columns are not called.
+`cell_enabled` also disables custom controls. Row selection, navigation and canonical
+`cell` text for clipboard export remain available in the other cells.
+
+```rust,ignore
+fn cell_ui(&self, ctx: &PolicyContext, col: usize, ui: &mut egui::Ui) -> bool {
+    if col != 2 { return false; }
+    let mut policy = ctx.policy_for(self.key);
+    egui::ComboBox::from_id_salt("policy")
+        .selected_text(policy.label())
+        .width(ui.available_width())
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut policy, Policy::Direct, "Direct");
+            ui.selectable_value(&mut policy, Policy::Tunnel(1), "Tunnel 1");
+        });
+    ctx.queue_policy(self.key, policy); // apply model changes after virtual_table_with
+    true
+}
+```
+
+The callback receives `&self`: stage actions through the context/interior mutability
+rather than changing the source snapshot during painting. Popups and their input are
+owned by the real egui control, not by a table-level overlay.

@@ -89,3 +89,23 @@ fn resize_zones_follow_maximized() {
         assert_eq!(resizing, expect, "maximized={maximized}");
     }
 }
+
+#[test]
+fn last_tray_icon_update_wins_without_losing_menu_labels() {
+    let mut frame = Frame::detached(true, false);
+    let first = egui_host::Icon::from_rgba(vec![10, 20, 30, 255], 1, 1).unwrap();
+    let last = egui_host::Icon::from_rgba(vec![40, 50, 60, 255], 1, 1).unwrap();
+    frame.set_tray_icon(first);
+    frame.set_tray_labels("Show", "Quit");
+    frame.set_tray_icon(last.clone());
+    assert_eq!(
+        frame.commands(),
+        vec![
+            Command::SetTrayLabels {
+                restore: "Show".into(),
+                quit: "Quit".into()
+            },
+            Command::SetTrayIcon(last),
+        ]
+    );
+}

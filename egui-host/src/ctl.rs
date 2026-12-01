@@ -4,7 +4,7 @@
 use std::mem::discriminant;
 use std::ops::{Deref, DerefMut};
 
-use crate::{GpuInfo, HostStats, Presence};
+use crate::{GpuInfo, HostStats, Icon, Presence};
 
 /// Направление изменения размера окна за край или угол.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +57,8 @@ pub enum Command {
         /// Пункт «выход».
         quit: String,
     },
+    /// [`WindowCtl::set_tray_icon`].
+    SetTrayIcon(Icon),
     /// [`WindowCtl::close`].
     Close,
     /// [`WindowCtl::exit`].
@@ -189,6 +191,12 @@ impl WindowCtl {
             restore: restore.into(),
             quit: quit.into(),
         });
+    }
+
+    /// Меняет только иконку трея после кадра; без трея команда игнорируется.
+    /// Для скрытого `OnHide` значка сохраняется до следующего сворачивания.
+    pub fn set_tray_icon(&mut self, icon: Icon) {
+        self.cmds.push(Command::SetTrayIcon(icon));
     }
 
     /// Закрывает окно: запрос идёт через `CloseRequested` в

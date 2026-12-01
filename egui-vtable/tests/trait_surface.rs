@@ -64,6 +64,9 @@ impl TableRow for Full {
             fg: None,
         })
     }
+    fn cell_ui(&self, col: usize, _ui: &mut egui::Ui) -> bool {
+        col == 1
+    }
     fn cell_enabled(&self, col: usize) -> bool {
         col != 1
     }
@@ -155,6 +158,9 @@ impl TableRowCtx<u8> for Direct {
     fn cell_kind(&self, _ctx: &u8, _col: usize) -> CellKind {
         CellKind::Text
     }
+    fn cell_ui(&self, _ctx: &u8, col: usize, _ui: &mut egui::Ui) -> bool {
+        col == 1
+    }
     fn cell_editable(&self, _ctx: &u8, _col: usize) -> bool {
         true
     }
@@ -245,6 +251,8 @@ fn table_row_bridge_forwards_every_overridden_hook() {
         assert!(matches!(TableRowCtx::cell_kind(&f, c, 1), CellKind::Icon));
         assert!(!TableRowCtx::cell_enabled(&f, c, 1));
         assert!(TableRowCtx::cell_enabled(&f, c, 0));
+        assert!(TableRowCtx::cell_ui(&f, c, 1, ui));
+        assert!(!TableRowCtx::cell_ui(&f, c, 0, ui));
         assert!(TableRowCtx::cell_editable(&f, c, 0));
         assert_eq!(TableRowCtx::compare(&f, c, &g, 0), Ordering::Greater);
         // compare_dir переопределён: «0 всегда последним».
