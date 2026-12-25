@@ -298,6 +298,14 @@ pub(crate) struct PreparedTree {
     pub(crate) mask: Option<(u64, Arc<[bool]>)>,
 }
 
+#[cfg(test)]
+impl PreparedTree {
+    /// Время под корнями.
+    pub(crate) fn total_ns(&self) -> u64 {
+        self.total_ns
+    }
+}
+
 pub(crate) fn prepare_tree(
     top: CallTree,
     bottom_up: bool,
@@ -970,7 +978,7 @@ mod pilot_tests {
                 range: cap.time_range(),
                 thread: None,
                 include_open: true,
-                now_ns: cap.end_ns(),
+                now_ns: cap.last_event_ns(),
             },
             &mut tree,
         );
@@ -1146,7 +1154,7 @@ mod pilot_tests {
                 range: cap.time_range(),
                 thread: None,
                 include_open: true,
-                now_ns: cap.end_ns(),
+                now_ns: cap.last_event_ns(),
             },
             &mut tree,
         );
@@ -1381,7 +1389,7 @@ mod pilot_tests {
                 range: cap.time_range(),
                 thread: None,
                 include_open: true,
-                now_ns: cap.end_ns(),
+                now_ns: cap.last_event_ns(),
             };
             for bottom_up in [false, true] {
                 let t = std::time::Instant::now();

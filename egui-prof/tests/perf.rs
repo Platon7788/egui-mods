@@ -760,7 +760,7 @@ fn selection_views_on_a_million_zones_in_background() {
             range,
             thread: None,
             include_open: true,
-            now_ns: cap.end_ns(),
+            now_ns: cap.last_event_ns(),
         },
         &mut tree,
     );

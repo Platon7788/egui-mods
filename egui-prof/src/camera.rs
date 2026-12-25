@@ -188,7 +188,8 @@ impl AxisCamera {
         }
     }
 
-    fn clamp_span(&self, span: f64) -> f64 {
+    /// Длина окна в пределах камеры.
+    pub fn clamp_span(&self, span: f64) -> f64 {
         span.clamp(self.min_span, self.max_span)
     }
 

@@ -29,7 +29,7 @@ pub(crate) fn goto_zone(
     zone: ZoneRef,
 ) {
     let (location, end) = cap.find(zone).map_or((None, zone.start_ns), |(_, z)| {
-        (Some(z.location), z.end_or(cap.end_ns()))
+        (Some(z.location), z.end_or(cap.last_event_ns()))
     });
     if let Some(prefs) = st.lane(zone.thread_id)
         && prefs.hidden

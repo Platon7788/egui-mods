@@ -636,7 +636,7 @@ mod tests {
             range: cap.time_range(),
             thread: Some(thread),
             include_open: true,
-            now_ns: cap.end_ns(),
+            now_ns: cap.last_event_ns(),
             order: StatsOrder::SelfDesc,
         };
         let mut expected = Vec::new();

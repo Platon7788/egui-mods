@@ -496,7 +496,7 @@ fn run(
                 range: *range,
                 thread: *thread,
                 include_open: true,
-                now_ns: cap.end_ns(),
+                now_ns: cap.last_event_ns(),
                 order: StatsOrder::SelfDesc,
             };
             let mut out = Vec::new();
@@ -508,7 +508,7 @@ fn run(
                 range: *range,
                 thread: *thread,
                 include_open: true,
-                now_ns: cap.end_ns(),
+                now_ns: cap.last_event_ns(),
             };
             let mut tree = CallTree::default();
             cap.call_tree_into(&q, &mut tree);
@@ -525,7 +525,7 @@ fn run(
                 range: *range,
                 thread: *thread,
                 include_open: true,
-                now_ns: cap.end_ns(),
+                now_ns: cap.last_event_ns(),
             };
             let mut tree = CallTree::default();
             cap.call_tree_into(&query, &mut tree);
@@ -818,5 +818,55 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(matches!(jobs.take(Slot::Stats, id), Some(Output::Stats(rows)) if rows.is_empty()));
+    }
+
+    /// Аннотация программы кончается через час: открытая зона в статистике
+    /// и обоих деревьях тянется до последнего события, а не до неё.
+    #[test]
+    fn future_annotation_does_not_stretch_an_open_zone() {
+        use prof_core::LocationId;
+        const MS: u64 = 1_000_000;
+        let (open, tick) = (LocationId::from_raw(1), LocationId::from_raw(2));
+        let mut w = prof_core::format::BlockWriter::new();
+        w.begin(Vec::new(), 1, 0, 0);
+        w.zone_begin(0, open);
+        w.zone_begin(499 * MS, tick);
+        w.zone_end(500 * MS, false);
+        w.annotation(500 * MS, 3_600_500 * MS, None, "план");
+        let mut cap = Capture::new();
+        cap.ingest_block(&w.finish());
+        assert_eq!(cap.last_event_ns(), 500 * MS);
+        assert_eq!(cap.end_ns(), 3_600_500 * MS);
+
+        let run = |task: &Task| {
+            run(
+                &cap,
+                task,
+                &mut StatsScratch::new(),
+                &mut search_mask::Scratch::default(),
+                &|| true,
+            )
+        };
+        let (range, thread) = (cap.time_range(), None);
+        let Output::Stats(rows) = run(&Task::Stats { range, thread }) else {
+            panic!("статистика");
+        };
+        let row = rows.iter().find(|r| r.location == open).expect("open");
+        assert_eq!((row.total_ns, row.self_ns), (500 * MS, 499 * MS));
+        let Output::Tree(tree) = run(&Task::Tree { range, thread }) else {
+            panic!("дерево");
+        };
+        assert_eq!(tree.total_ns(), 500 * MS, "дерево флейм-графа");
+        let prepared = run(&Task::PreparedTree {
+            range,
+            thread,
+            bottom_up: false,
+            toggled: Arc::default(),
+            mask: None,
+        });
+        let Output::PreparedTree(tree) = prepared else {
+            panic!("подготовленное дерево");
+        };
+        assert_eq!(tree.total_ns(), 500 * MS, "дерево вызовов");
     }
 }

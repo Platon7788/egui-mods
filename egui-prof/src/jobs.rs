@@ -136,7 +136,7 @@ pub(crate) enum Output {
     Insights(Report),
     Find(FindResult),
     Compare(CaptureDiff),
-    Locks(Vec<prof_core::analysis::LockSummary>),
+    Locks(crate::locks_view::LockReport),
     Memory(Box<MemoryOut>),
     Hot(Box<HotOut>),
     /// Расчёт упал (паника анализа) — текст паники.
@@ -548,11 +548,9 @@ fn worker(q: &Mailbox<Job, Done, KINDS>, ctx: &egui::Context) {
             Request::Compare(base, options) => {
                 Output::Compare(compare(&base, &job.capture, &options))
             }
-            Request::Locks { range, by_name } => Output::Locks(prof_core::analysis::lock_report(
-                &job.capture,
-                range,
-                by_name,
-            )),
+            Request::Locks { range, by_name } => {
+                Output::Locks(crate::locks_view::lock_job(&job.capture, range, by_name))
+            }
             Request::Memory(m) => {
                 Output::Memory(Box::new(memory_job(&mut mem_cache, &job.capture, &m)))
             }

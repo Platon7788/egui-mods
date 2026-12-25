@@ -2744,7 +2744,7 @@ struct ListCtx<'a> {
     theme: &'a ProfTheme,
     /// Начало оси времени панели.
     origin: u64,
-    /// Конец истории снимка (время жизни живых — «не меньше»).
+    /// Последнее событие снимка (время жизни живых — «не меньше»).
     end_ns: u64,
     /// Ячеек отдано за кадр (проверка `O(видимых строк)`).
     cells: Cell<usize>,
@@ -2906,7 +2906,7 @@ fn allocs_ui(
         names: &names,
         theme,
         origin: cap.start_ns(),
-        end_ns: list.cap.end_ns(),
+        end_ns: list.cap.last_event_ns(),
         cells: Cell::new(0),
     };
     // Выбранное выделение — по ключу (момент, адрес) в снимке списка.

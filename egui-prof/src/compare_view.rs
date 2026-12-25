@@ -292,7 +292,8 @@ pub(crate) fn show(
         let label = format!(
             "{} ({})",
             theme.strings.baseline_snapshot,
-            crate::fmt::duration(cap.time_range().len())
+            // Записанное время: аннотация из будущего его не удлиняет.
+            crate::fmt::duration(cap.last_event_ns().saturating_sub(cap.start_ns()))
         );
         st.set_baseline_retiring(ui.ctx(), Some((Arc::new(cap.clone()), label)));
     }

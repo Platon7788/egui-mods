@@ -871,7 +871,7 @@ pub fn prof_workspace(
                                         ));
                                         let range = prof_core::TimeRange {
                                             start_ns: zone.start_ns,
-                                            end_ns: zone.end_or(capture.end_ns()),
+                                            end_ns: zone.end_or(capture.last_event_ns()),
                                         };
                                         ui.label(format!(
                                             "{}: {}",
@@ -888,7 +888,7 @@ pub fn prof_workspace(
                                                 state.show_source(&location.file, location.line);
                                             }
                                         }
-                                        let inclusive = zone.duration_or(capture.end_ns());
+                                        let inclusive = zone.duration_or(capture.last_event_ns());
                                         ui.horizontal_wrapped(|ui| {
                                             ui.label(format!(
                                                 "{}: {}",
@@ -899,7 +899,7 @@ pub fn prof_workspace(
                                                 "{}: {}",
                                                 s.workspace_self_time,
                                                 crate::fmt::duration(
-                                                    zone.self_ns(capture.end_ns())
+                                                    zone.self_ns(capture.last_event_ns())
                                                 )
                                             ));
                                         });

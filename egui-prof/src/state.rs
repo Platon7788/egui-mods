@@ -293,6 +293,8 @@ pub struct ProfState {
     pub(crate) window_gen: u64,
     /// Окно целиком вне хранимой истории (плашка).
     pub(crate) evicted: bool,
+    /// Длина окна, допустимая сверх предела конфига ([`Self::kept_span`]).
+    span_kept: f64,
     pub(crate) window_init: bool,
     pub(crate) paused: bool,
 
@@ -500,6 +502,7 @@ impl ProfState {
             prev_live_view: LiveView::Following,
             window_gen: u64::MAX,
             evicted: false,
+            span_kept: 0.0,
             window_init: false,
             paused: false,
             selected_zone: None,
@@ -2081,6 +2084,8 @@ impl ProfState {
         self.menu_target = None;
         self.last_generation = 0;
         self.window_gen = u64::MAX;
+        // Длинное окно — по прежней истории.
+        self.span_kept = 0.0;
         // Анализ — по прежнему захвату: задачи, результаты, запросы и
         // выделение прочь (ключи видов — поколение, у другого захвата оно
         // может совпасть); настройки видов (строка и режим поиска,
@@ -2390,8 +2395,10 @@ impl ProfState {
 
     fn sync_window(&mut self, cap: &Capture, cfg: &ProfConfig) {
         self.cam.sanitize(cfg.default_span_ns);
-        self.cam.set_limits(cfg.min_span_ns, cfg.max_span_ns);
         self.cam.bounds = (!cap.is_empty()).then(|| (cap.start_ns() as f64, cap.end_ns() as f64));
+        self.span_kept = self.kept_span();
+        self.cam
+            .set_limits(cfg.min_span_ns, cfg.max_span_ns.max(self.span_kept));
         if !self.window_init {
             self.cam.set(self.cam.start, cfg.default_span_ns);
             if !cap.is_empty() {
@@ -2404,7 +2411,7 @@ impl ProfState {
                 }
             }
         }
-        if !(cfg.min_span_ns..=cfg.max_span_ns).contains(&self.cam.span) {
+        if !(self.cam.min_span..=self.cam.max_span).contains(&self.cam.span) {
             let (s, l) = (self.cam.start, self.cam.span);
             self.cam.set(s, l);
         }
@@ -2421,7 +2428,9 @@ impl ProfState {
         // начинается вовсе: пауза, удержание, пустая история).
         let live_anim = std::mem::take(&mut self.live_anim);
         if self.follow && !self.held && !self.paused && !cap.is_empty() {
-            let end = cap.end_ns() as f64;
+            let end = cap.last_event_ns() as f64;
+            // Событий ещё нет — одни аннотации: показать хотя бы их.
+            let end = if end > 0.0 { end } else { cap.end_ns() as f64 };
             if live_anim && p.animate {
                 let span = self.cam.goal().1;
                 self.cam.animate_to_end(end, span, &p);
@@ -2447,8 +2456,10 @@ impl ProfState {
         let moving = (self.follow && !self.held && !self.paused) || self.cam.is_animating();
         // Данные окна ещё могут прийти (отстающие потоки; память — до
         // водяного знака `settle_ns`) или уходят удержанием истории.
-        let unsettled =
-            cap.end_ns() < w.end_ns.saturating_add(cap.settle_ns()) || cap.start_ns() > w.start_ns;
+        // Конец — последнего события: аннотация из будущего данных не
+        // завершает.
+        let unsettled = cap.last_event_ns() < w.end_ns.saturating_add(cap.settle_ns())
+            || cap.start_ns() > w.start_ns;
         if moving || unsettled || self.window_gen == u64::MAX {
             self.window_gen = cap.generation();
         }
@@ -2531,12 +2542,47 @@ impl ProfState {
         match to {
             Some(a) => {
                 let p = self.cam_params;
-                self.cam.fit_exact(a.start_ns, a.span_ns.max(1.0), true, &p);
+                let (start, span) = self.within_history(a);
+                self.cam.fit_exact(start, span, true, &p);
                 self.detach();
                 true
             }
             None => false,
         }
+    }
+
+    /// Окно из истории переходов в нынешних границах: длина — в пределах
+    /// камеры, а окно не короче истории (бывшее «вся история» после среза
+    /// удержанием) сдвинуто так, чтобы история была в нём целиком.
+    fn within_history(&self, a: ViewWindow) -> (f64, f64) {
+        let span = self.cam.clamp_span(a.span_ns.max(1.0));
+        let start = match self.cam.bounds {
+            Some((from, to)) if span >= to - from => a.start_ns.max(to - span).min(from),
+            _ => a.start_ns,
+        };
+        (start, span)
+    }
+
+    /// Допустимая длина окна помимо предела конфига: вся история, а если её
+    /// срезало удержание — показанное (или цель перехода), пока оно длиннее:
+    /// срез не сжимает окно, а приблизив, дальше истории не отъехать.
+    fn kept_span(&self) -> f64 {
+        let history = self.cam.bounds.map_or(0.0, |(a, b)| b - a);
+        let shown = self.cam.span.max(self.cam.goal().1);
+        // Запас — на округление шагов анимации.
+        if shown <= self.span_kept * (1.0 + 1e-9) {
+            history.max(shown)
+        } else {
+            history
+        }
+    }
+
+    /// Наибольшая длина окна: предел конфига, но не меньше всей истории —
+    /// её всегда можно показать целиком (и вернуться к ней колесом).
+    fn max_span(&self, cfg: &ProfConfig) -> f64 {
+        self.cam
+            .bounds
+            .map_or(cfg.max_span_ns, |(a, b)| cfg.max_span_ns.max(b - a))
     }
 
     /// Показать диапазон с полями `pad` доли по краям (переход: прошлое
@@ -2546,7 +2592,7 @@ impl ProfState {
             self.remember();
         }
         let len = (t1.saturating_sub(t0) as f64).max(1.0);
-        let span = (len * (1.0 + 2.0 * pad)).clamp(cfg.min_span_ns, cfg.max_span_ns);
+        let span = (len * (1.0 + 2.0 * pad)).clamp(cfg.min_span_ns, self.max_span(cfg));
         let start = t0 as f64 + len / 2.0 - span / 2.0;
         let p = CamParams::of(cfg);
         let animate = self.window_init;
@@ -2562,7 +2608,8 @@ impl ProfState {
             self.remember();
         }
         let len = (t1.saturating_sub(t0) as f64).max(1.0);
-        let span = len * (1.0 + 2.0 * pad);
+        // Предел — до расчёта начала: иначе окно съедет от середины.
+        let span = self.cam.clamp_span(len * (1.0 + 2.0 * pad));
         let start = t0 as f64 + len / 2.0 - span / 2.0;
         let p = self.cam_params;
         let animate = self.window_init;
@@ -2627,8 +2674,8 @@ impl ProfState {
             self.sel_gen = u64::MAX;
             return;
         };
-        let unsettled =
-            cap.end_ns() < s.end_ns.saturating_add(cap.settle_ns()) || cap.start_ns() > s.start_ns;
+        let unsettled = cap.last_event_ns() < s.end_ns.saturating_add(cap.settle_ns())
+            || cap.start_ns() > s.start_ns;
         if unsettled || self.sel_gen == u64::MAX {
             self.sel_gen = cap.generation();
         }
@@ -3729,5 +3776,16 @@ mod tests {
                 .iter()
                 .all(|t| !t.contains(theme.strings.result_stale.as_ref()))
         );
+    }
+
+    /// Диапазон с полями длиннее предела камеры — посередине окна, а не у
+    /// его края.
+    #[test]
+    fn fit_raw_keeps_the_range_centred_at_the_limit() {
+        let day = 86_400_000_000_000u64;
+        let mut st = ProfState::new();
+        st.cam.set_limits(100.0, day as f64);
+        st.fit_raw(0, day, 0.1);
+        assert_eq!(st.window(), TimeRange::new(0, day));
     }
 }

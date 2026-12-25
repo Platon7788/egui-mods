@@ -69,7 +69,7 @@ fn camera_controls(
     let zone = st
         .selected_zone
         .and_then(|z| cap.find(z))
-        .map(|(_, z)| (z.start_ns, z.end_or(cap.end_ns())));
+        .map(|(_, z)| (z.start_ns, z.end_or(cap.last_event_ns())));
     if ui
         .add_enabled(
             zone.is_some(),

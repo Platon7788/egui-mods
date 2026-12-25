@@ -49,7 +49,7 @@ fn click_at(
 
 fn tail_gap(st: &ProfState, cap: &Capture) -> f64 {
     let (s, span) = st.window_f64();
-    (s + span - cap.end_ns() as f64).abs()
+    (s + span - cap.last_event_ns() as f64).abs()
 }
 
 // ── Обращённые тесты аудита ─────────────────────────────────────────────
@@ -88,7 +88,7 @@ fn d1_selected_zone_stays_in_view_while_recording() {
     assert!(live.cap().zone_count() > zones, "запись идёт");
     assert_eq!(st.window_f64(), w, "окно стоит");
     let (_, zz) = live.cap().find(z).expect("зона в истории");
-    let end = zz.end_or(live.cap().end_ns()) as f64;
+    let end = zz.end_or(live.cap().last_event_ns()) as f64;
     assert!(
         end > w.0 && (z.start_ns as f64) < w.0 + w.1,
         "выбранная зона в окне"
@@ -773,4 +773,730 @@ fn plot_scale_follows_the_window_and_history_mode_is_available() {
         fixed.iter().any(|t| t == "50") && fixed.iter().any(|t| t == "-5"),
         "{fixed:?}"
     );
+}
+
+// ── Аннотация из будущего: «сейчас» — последнее событие ─────────────────
+
+const HOUR: u64 = 3_600_000 * MS;
+
+/// Аннотация программы от «сейчас» на `ahead` нс вперёд.
+fn annotate_ahead(live: &mut Live, ahead: u64) {
+    let now = live.p.now_ticks();
+    live.p.annotate(now, now + ahead, None, "план");
+    let _ = live.c.update();
+}
+
+/// Зона «open» открыта 500 мс (последнее событие — конец вложенной
+/// «tick»), аннотация кончается ещё через `ahead` нс.
+fn open_zone_with_annotation(ahead: u64) -> (Capture, prof_core::ZoneRef, LocationId) {
+    let p = manual();
+    let mut s = Slots::default();
+    let id = s.id("open");
+    let mut col = prof_core::Collector::new(p.clone());
+    let guard = p.zone_id(id);
+    p.advance(499 * MS);
+    zone(&p, &mut s, "tick", MS);
+    let now = p.now_ticks();
+    p.annotate(now, now + ahead, None, "план");
+    let _ = col.update();
+    let cap = col.capture().clone();
+    drop(guard);
+    let (lane, depth, z) = cap.open_zones().next().expect("открытая зона");
+    assert_eq!(cap.last_event_ns() - z.start_ns, 500 * MS);
+    assert_eq!(cap.end_ns() - cap.last_event_ns(), ahead);
+    let zone = prof_core::ZoneRef {
+        thread_id: lane.thread_id(),
+        depth: u16::try_from(depth).unwrap(),
+        start_ns: z.start_ns,
+    };
+    (cap, zone, id)
+}
+
+fn file_cfg() -> ProfConfig {
+    ProfConfig {
+        live: false,
+        ..ProfConfig::default()
+    }
+}
+
+/// Окно в секунду от начала открытой зоны: её конец — на середине.
+fn second_from(zone: prof_core::ZoneRef) -> TimeRange {
+    TimeRange::new(zone.start_ns, zone.start_ns + 1000 * MS)
+}
+
+/// Навести и подержать указатель дольше задержки подсказки.
+fn hold(rig: &Rig, at: Pos2, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
+    let _ = frame(rig, hover(at), cap, cfg, st);
+    rig.set_dt(0.6);
+    let _ = frame(rig, vec![], cap, cfg, st);
+    let (out, _) = frame(rig, vec![], cap, cfg, st);
+    rig.set_dt(1.0 / 60.0);
+    out
+}
+
+/// Клик по надписи `text` (последней из одинаковых).
+fn click_text(rig: &Rig, text: &str, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) {
+    let (out, _) = frame(rig, vec![], cap, cfg, st);
+    let hit = out
+        .text_hits()
+        .into_iter()
+        .rfind(|h| h.text == text)
+        .unwrap_or_else(|| panic!("нет «{text}»: {:?}", out.texts()));
+    let at = hit.pos + hit.galley.rect.center().to_vec2();
+    let _ = frame(rig, hover(at), cap, cfg, st);
+    let _ = frame(rig, ev::click(at, Modifiers::NONE), cap, cfg, st);
+}
+
+/// Статистика, дерево, «Найти зону», подсказка и карточка объекта дают
+/// открытой зоне 500 мс, а не час до конца аннотации.
+#[test]
+fn future_annotation_does_not_stretch_an_open_zone() {
+    let (cap, zone, id) = open_zone_with_annotation(HOUR);
+    let cfg = file_cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1500.0, 1000.0]);
+    let state = |view| {
+        let mut st = ProfState::new();
+        st.set_view(view);
+        st.set_window(second_from(zone));
+        st.set_selection(Some(cap.time_range()));
+        st.set_stats_scope(egui_prof::ViewScope::Selection);
+        st.set_tree_scope(egui_prof::ViewScope::Selection);
+        st.set_find_scope(egui_prof::ViewScope::Selection);
+        st
+    };
+
+    let mut st = state(ProfView::Stats);
+    let _ = common::settle(&rig, &cap, &cfg, &mut st);
+    let row = st.stats_rows().find(|r| r.location == id).expect("строка");
+    assert_eq!(row.total_ns, 500 * MS, "статистика");
+
+    let mut st = state(ProfView::CallTree);
+    let out = common::settle(&rig, &cap, &cfg, &mut st);
+    let detail = st.detail_rect();
+    let cells: Vec<_> = out
+        .text_hits()
+        .into_iter()
+        .filter(|h| detail.contains(h.pos + h.galley.rect.center().to_vec2()))
+        .collect();
+    let name = cells.iter().find(|h| h.text == "open").expect("узел open");
+    assert!(
+        cells
+            .iter()
+            .any(|h| h.text == "500 ms" && (h.pos.y - name.pos.y).abs() < 8.0),
+        "дерево: {:?}",
+        out.texts()
+    );
+
+    let mut st = state(ProfView::FindZone);
+    st.select_location(Some(id));
+    let _ = common::settle(&rig, &cap, &cfg, &mut st);
+    let hits = &st.find_result().expect("поиск").hits;
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].duration_ns, 500 * MS, "поиск");
+
+    // Подсказка над зоной и карточка выбранной.
+    let mut st = state(ProfView::Timeline);
+    st.select_zone(Some(zone));
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let body = st.timeline_rect();
+    let y = row_y(&st, &cap, &cfg, 0);
+    let at = pos2(body.left() + body.width() * 0.25, y);
+    let texts = hold(&rig, at, &cap, &cfg, &mut st).texts();
+    let s = &theme.strings;
+    let tip = format!("{} 500 ms · {} 499 ms", s.total, s.self_time);
+    assert!(texts.iter().any(|t| t.starts_with(&tip)), "{texts:?}");
+    let has = |want: &str| texts.iter().any(|t| t == want);
+    assert!(
+        has(&format!("{}: 500 ms", s.workspace_inclusive)),
+        "{texts:?}"
+    );
+    assert!(
+        has(&format!("{}: 499 ms", s.workspace_self_time)),
+        "{texts:?}"
+    );
+    assert!(
+        has(&format!("{}: 0.000000 s – 0.500000 s", s.workspace_range)),
+        "{texts:?}"
+    );
+
+    // На таймлайне правее последнего события зоны нет.
+    let after = pos2(body.left() + body.width() * 0.75, y);
+    let _ = frame(&rig, hover(after), &cap, &cfg, &mut st);
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert_eq!(st.hovered_zone(), None, "зона кончилась на середине окна");
+    let _ = frame(&rig, hover(at), &cap, &cfg, &mut st);
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert_eq!(st.hovered_zone(), Some(zone));
+}
+
+/// Все пути «приблизить зону» показывают её, а не час пустоты.
+#[test]
+fn zooming_to_an_open_zone_stops_at_the_last_event() {
+    let (cap, zone, id) = open_zone_with_annotation(HOUR);
+    let cfg = file_cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1500.0, 1000.0]);
+    // Зону выбираем до замера: её карточка сдвигает таймлайн вниз.
+    let start = |selected| {
+        let mut st = ProfState::new();
+        st.set_window(second_from(zone));
+        st.select_zone(selected);
+        let _ = frame(&rig, vec![Event::PointerGone], &cap, &cfg, &mut st);
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        let body = st.timeline_rect();
+        let at = pos2(body.left() + body.width() * 0.25, row_y(&st, &cap, &cfg, 0));
+        (st, at)
+    };
+    let check = |st: &mut ProfState, what: &str| {
+        let _ = common::finish(&rig, &cap, &cfg, st);
+        let w = st.window();
+        assert!(
+            w.start_ns <= zone.start_ns && w.end_ns >= cap.last_event_ns(),
+            "{what}: зона в окне {w:?}"
+        );
+        assert!(w.len() <= 1001 * MS, "{what}: окно {w:?}");
+    };
+
+    let (mut st, at) = start(Some(zone));
+    let _ = frame(&rig, hover(at), &cap, &cfg, &mut st);
+    assert_eq!(st.hovered_zone(), Some(zone), "курсор на зоне");
+    let key = ev::key(egui::Key::F, Modifiers::NONE);
+    let _ = frame(&rig, key, &cap, &cfg, &mut st);
+    check(&mut st, "клавиша F");
+    assert!(st.window().len() < 600 * MS, "F вписал зону");
+
+    let (mut st, at) = start(None);
+    let _ = frame(&rig, hover(at), &cap, &cfg, &mut st);
+    let events = ev::double_click(at, Modifiers::NONE);
+    let _ = frame(&rig, events, &cap, &cfg, &mut st);
+    check(&mut st, "двойной клик");
+    assert!(st.window().len() < 600 * MS, "двойной клик вписал зону");
+
+    let (mut st, at) = start(None);
+    let _ = frame(&rig, hover(at), &cap, &cfg, &mut st);
+    let events = ev::right_click(at, Modifiers::NONE);
+    let _ = frame(&rig, events, &cap, &cfg, &mut st);
+    click_text(&rig, &theme.strings.zoom_to, &cap, &cfg, &mut st);
+    check(&mut st, "меню зоны");
+    assert!(st.window().len() < 600 * MS, "меню вписало зону");
+
+    // F3: зона помещается в окно — окно той же длины, зона посередине.
+    let (mut st, at) = start(None);
+    st.set_search("open");
+    let _ = common::settle(&rig, &cap, &cfg, &mut st);
+    let _ = frame(&rig, hover(at), &cap, &cfg, &mut st);
+    let key = ev::key(egui::Key::F3, Modifiers::NONE);
+    let _ = frame(&rig, key, &cap, &cfg, &mut st);
+    let _ = common::settle(&rig, &cap, &cfg, &mut st);
+    assert_eq!(st.selected_zone(), Some(zone), "поиск нашёл зону");
+    check(&mut st, "следующее совпадение");
+
+    // «Найти зону»: предыдущий экземпляр от середины окна.
+    let (mut st, _) = start(None);
+    st.set_view(ProfView::FindZone);
+    st.select_location(Some(id));
+    let _ = common::settle(&rig, &cap, &cfg, &mut st);
+    let prev = egui_icons::icons::ICON_CHEVRON_LEFT.codepoint;
+    click_text(&rig, prev, &cap, &cfg, &mut st);
+    assert_eq!(st.selected_zone(), Some(zone), "переход к экземпляру");
+    check(&mut st, "«Найти зону»");
+    assert!(st.window().len() < 600 * MS, "переход вписал зону");
+
+    // Кнопка «К зоне» блока навигации.
+    let (mut st, _) = start(Some(zone));
+    common::open_navigation(&rig, &cap, &cfg, &mut st);
+    click_text(&rig, &theme.strings.fit_selection, &cap, &cfg, &mut st);
+    check(&mut st, "кнопка «К зоне»");
+    assert!(st.window().len() < 600 * MS, "кнопка вписала зону");
+}
+
+/// Живой вид стоит у последнего события, а не у конца аннотации; «+Δ»
+/// отцеплённого вида — насколько ушла запись.
+#[test]
+fn following_and_lag_ignore_a_future_annotation() {
+    let mut live = Live::new();
+    live.frames(20);
+    annotate_ahead(&mut live, HOUR);
+    let cfg = ProfConfig::default();
+    let rig = Rig::new([1200.0, 700.0]);
+    let mut st = ProfState::new();
+    for _ in 0..3 {
+        let _ = draw(&rig, vec![], &live, &cfg, &mut st);
+        assert_eq!(st.live_view(), LiveView::Following);
+        assert!(tail_gap(&st, live.cap()) < 1.0, "{:?}", st.window());
+        assert!(st.debug().bars > 0, "новые кадры видны");
+        live.frames(5);
+    }
+    let _ = draw(&rig, vec![], &live, &cfg, &mut st);
+    st.detach();
+    live.frames(10); // +160 мс
+    let (out, _) = draw(&rig, vec![], &live, &cfg, &mut st);
+    assert!(out.has_text("+160 ms"), "{:?}", out.texts());
+}
+
+/// Стоящее окно, чьи данные ещё приходят, не считается осевшим из-за
+/// аннотации в будущем: статистика окна и выделения обновляется.
+#[test]
+fn future_annotation_does_not_freeze_unfinished_views() {
+    use egui_prof::ViewScope;
+    for scope in [ViewScope::Window, ViewScope::Selection] {
+        let mut live = Live::new();
+        let work = live.s.id("work");
+        live.frames(20); // 320 мс
+        annotate_ahead(&mut live, HOUR);
+        let cfg = ProfConfig::default();
+        let rig = Rig::new([1200.0, 800.0]).dt(0.5);
+        let mut st = ProfState::new();
+        st.set_view(ProfView::Stats);
+        st.set_stats_scope(scope);
+        let start = live.cap().start_ns();
+        let range = TimeRange::new(start, start + 1000 * MS);
+        if scope == ViewScope::Window {
+            st.set_window(range);
+        } else {
+            // Окно — другое: обновиться должно само выделение.
+            st.set_window(TimeRange::new(start, start + MS));
+            st.set_selection(Some(range));
+        }
+        let count = |st: &ProfState| {
+            let row = st.stats_rows().find(|r| r.location == work);
+            row.map(|r| r.count)
+        };
+        let _ = common::settle(&rig, live.cap(), &cfg, &mut st);
+        assert_eq!(count(&st), Some(20), "{scope:?}");
+        live.frames(10);
+        for _ in 0..2 {
+            let _ = draw(&rig, vec![], &live, &cfg, &mut st);
+            let _ = common::settle(&rig, live.cap(), &cfg, &mut st);
+        }
+        assert_eq!(st.live_view(), LiveView::Detached);
+        assert_eq!(count(&st), Some(30), "{scope:?}: новые данные учтены");
+    }
+}
+
+/// До аннотации можно дойти: «вся история» всеми способами включает её,
+/// миникарта доходит до неё, а окно у неё не «вне истории».
+#[test]
+fn future_annotation_stays_reachable() {
+    let (cap, zone, _) = open_zone_with_annotation(HOUR);
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1200.0, 700.0]);
+    let all = cap.time_range();
+    assert_eq!(all.end_ns, cap.end_ns());
+
+    // Файл открывается всей историей; End — к её концу.
+    let cfg = file_cfg();
+    let mut st = ProfState::new();
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert_eq!(st.window(), all, "файл — вся история");
+    st.set_window(second_from(zone));
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let _ = frame(
+        &rig,
+        hover(st.timeline_rect().center()),
+        &cap,
+        &cfg,
+        &mut st,
+    );
+    let key = ev::key(egui::Key::End, Modifiers::NONE);
+    let _ = frame(&rig, key, &cap, &cfg, &mut st);
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
+    assert_eq!(st.window().end_ns, all.end_ns, "End");
+
+    let cfg = ProfConfig::default();
+    let start = || {
+        let mut st = ProfState::new();
+        st.set_window(second_from(zone));
+        let _ = frame(&rig, vec![Event::PointerGone], &cap, &cfg, &mut st);
+        st
+    };
+    let mut st = start();
+    let _ = frame(
+        &rig,
+        hover(st.timeline_rect().center()),
+        &cap,
+        &cfg,
+        &mut st,
+    );
+    let key = ev::key(egui::Key::Z, Modifiers::NONE);
+    let _ = frame(&rig, key, &cap, &cfg, &mut st);
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
+    assert_eq!(st.window(), all, "Z");
+
+    let mut st = start();
+    common::open_navigation(&rig, &cap, &cfg, &mut st);
+    click_text(&rig, &theme.strings.fit, &cap, &cfg, &mut st);
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
+    assert_eq!(st.window(), all, "кнопка «Вся история»");
+
+    // Область «История» карточки — вместе с аннотацией.
+    let mut st = start();
+    st.set_view(ProfView::Stats);
+    st.set_stats_scope(egui_prof::ViewScope::History);
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let range = &theme.strings.workspace_range;
+    let label = format!("{range}: 0.000000 s – 3600.500000 s");
+    assert!(out.has_text(&label), "{:?}", out.texts());
+
+    // Миникарта: край — время аннотации, щелчок ведёт к ней, двойной —
+    // вся история.
+    let mut st = start();
+    let map = st.minimap_rect();
+    let edge = pos2(map.right() - 1.0, map.center().y);
+    let near = all.len() as f64 / 300.0;
+    let _ = frame(&rig, hover(edge), &cap, &cfg, &mut st);
+    let t = st.hover_time().expect("курсор над миникартой");
+    assert!((all.end_ns as f64 - t).abs() < near, "курсор у края: {t}");
+    let events = ev::click(edge, Modifiers::NONE);
+    let _ = frame(&rig, events, &cap, &cfg, &mut st);
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
+    let (s, l) = st.window_f64();
+    assert!((all.end_ns as f64 - (s + l / 2.0)).abs() < near, "щелчок");
+    let mut st = start();
+    let events = ev::double_click(edge, Modifiers::NONE);
+    let _ = frame(&rig, events, &cap, &cfg, &mut st);
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
+    assert_eq!(st.window(), all, "двойной щелчок по миникарте");
+
+    // Окно между последним событием и концом аннотации — в истории, и
+    // перетаскивание не возвращает его к последнему событию.
+    let mut st = ProfState::new();
+    let late = TimeRange::new(all.end_ns - 1000 * MS, all.end_ns);
+    st.set_window(late);
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert!(!st.window_evicted(), "до аннотации дойти можно");
+    let from = st.timeline_rect().center();
+    let _ = rig.drag(from, from + vec2(20.0, 0.0), 30, Modifiers::NONE, |ui| {
+        let _ = common::show(ui, &cap, &cfg, &mut st);
+    });
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
+    let w = st.window();
+    assert!(
+        w.start_ns.abs_diff(late.start_ns) < 1000 * MS,
+        "окно осталось у аннотации: {w:?}"
+    );
+
+    // Позже аннотации истории нет; «Вся история» плашки включает её.
+    let mut st = ProfState::new();
+    let past = TimeRange::new(all.end_ns + 1000 * MS, all.end_ns + 2000 * MS);
+    st.set_window(past);
+    let _ = frame(&rig, vec![Event::PointerGone], &cap, &cfg, &mut st);
+    assert!(st.window_evicted());
+    click_text(&rig, &theme.strings.fit, &cap, &cfg, &mut st);
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
+    assert_eq!(st.window(), all, "«Вся история» плашки");
+}
+
+/// Возраст живого выделения («≥») — до последнего события.
+#[test]
+fn age_of_a_live_allocation_ignores_a_future_annotation() {
+    let mut w = BlockWriter::new();
+    w.begin(Vec::new(), 1, 0, 0);
+    w.zone_begin(0, LocationId::from_raw(1));
+    let record = AllocRecord {
+        ptr: 0x10_0000,
+        size: 1024,
+        align: 8,
+        ..AllocRecord::default()
+    };
+    w.mem_alloc(MS, &record);
+    w.zone_end(501 * MS, false);
+    w.annotation(501 * MS, 501 * MS + HOUR, None, "план");
+    let mut snap = prof_core::Snapshot::new();
+    snap.blocks.push(prof_core::WireBlock {
+        stream_id: 1,
+        bytes: w.finish(),
+        ..prof_core::WireBlock::default()
+    });
+    let mut cap = Capture::new();
+    cap.set_settle_ns(0);
+    cap.ingest(&snap);
+    assert_eq!(cap.end_ns() - cap.last_event_ns(), HOUR);
+    let cfg = file_cfg();
+    let rig = Rig::new([1500.0, 1000.0]);
+    let mut st = ProfState::new();
+    st.set_view(ProfView::Memory);
+    st.set_memory_tab(egui_prof::MemoryTab::Allocations);
+    let out = common::settle(&rig, &cap, &cfg, &mut st);
+    assert_eq!(st.memory_alloc_count(), Some(1));
+    assert!(out.has_text("≥500 ms"), "{:?}", out.texts());
+}
+
+/// История длиннее `max_span_ns` (сутки против часа) видна целиком: и
+/// «вся история», и отъезд колесом; следующий жест не прыгает, а
+/// наносекунды в конце суток стоят на своих пикселях.
+#[test]
+fn history_longer_than_max_span_is_shown_whole() {
+    let mut w = BlockWriter::new();
+    let id = LocationId::from_raw(1);
+    let day = 24 * HOUR;
+    w.begin(Vec::new(), 1, 0, 0);
+    w.zone_begin(0, id);
+    w.zone_end(MS, false);
+    w.zone_begin(day - 1000, id);
+    w.zone_end(day, false);
+    let mut cap = Capture::new();
+    cap.ingest_block(&w.finish());
+    let all = TimeRange::new(0, day);
+    assert_eq!(cap.time_range(), all);
+    let rig = Rig::new([1200.0, 700.0]);
+
+    // Файл открывается целиком, и второй кадр окно не сжимает.
+    let mut st = ProfState::new();
+    for _ in 0..2 {
+        let _ = frame(&rig, vec![], &cap, &file_cfg(), &mut st);
+        assert_eq!(st.window(), all, "файл");
+    }
+
+    let cfg = ProfConfig::default();
+    assert!(cfg.max_span_ns < day as f64);
+    let mut st = ProfState::new();
+    st.set_window(TimeRange::new(day / 2, day / 2 + MS));
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let at = st.timeline_rect().center();
+    let _ = frame(&rig, hover(at), &cap, &cfg, &mut st);
+    let key = ev::key(egui::Key::Z, Modifiers::NONE);
+    let _ = frame(&rig, key, &cap, &cfg, &mut st);
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
+    assert_eq!(st.window(), all, "Z");
+
+    // Один щелчок колеса — плавно от суток, а не прыжок к часу.
+    let wheel = |st: &mut ProfState, dy: f32| {
+        let e = ev::wheel(vec2(0.0, dy), Modifiers::NONE);
+        let _ = frame(&rig, vec![e], &cap, &cfg, st);
+        let _ = common::finish(&rig, &cap, &cfg, st);
+        st.window_f64().1
+    };
+    let near = wheel(&mut st, 50.0);
+    assert!(near < day as f64 && near > day as f64 * 0.5, "{near}");
+    for _ in 0..20 {
+        let _ = wheel(&mut st, 200.0);
+    }
+    assert!(st.window_f64().1 < cfg.max_span_ns);
+    for _ in 0..40 {
+        let _ = wheel(&mut st, -200.0);
+    }
+    assert!(
+        (st.window_f64().1 - day as f64).abs() < 1.0,
+        "колесо вернуло сутки"
+    );
+
+    // Микросекунда в конце суток: края зоны — с точностью до пикселя.
+    st.set_window(TimeRange::new(day - 2000, day));
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let r = st.timeline_rect();
+    let x = st.x_at_time((day - 1000) as f64).expect("в окне");
+    assert!(
+        (x - r.center().x).abs() < 0.5,
+        "{x} против {}",
+        r.center().x
+    );
+    let t = st.time_at_x(r.center().x).expect("в окне");
+    assert!((t - (day - 1000) as f64).abs() < 1.0, "{t}");
+    let y = row_y(&st, &cap, &cfg, 0);
+    let mut hit = |x: f32| {
+        let _ = frame(&rig, hover(pos2(x, y)), &cap, &cfg, &mut st);
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        st.hovered_zone().map(|z| z.start_ns)
+    };
+    assert_eq!(hit(r.center().x - 2.0), None);
+    assert_eq!(hit(r.center().x + 2.0), Some(day - 1000));
+}
+
+/// Удержание срезало историю посреди перехода «вся история»: окно доезжает
+/// до показанного и не сжимается, пока масштаб не сменит пользователь.
+#[test]
+fn eviction_does_not_shrink_the_shown_window() {
+    let mut live = Live::new();
+    live.c.set_retention(Retention {
+        max_age_ns: None,
+        max_zones: None,
+    });
+    for _ in 0..3 {
+        live.frames(1);
+        live.p.advance(HOUR);
+    }
+    live.frames(1);
+    let all = live.cap().time_range();
+    assert!(all.len() > 3 * HOUR);
+    let cfg = ProfConfig::default();
+    let rig = Rig::new([1200.0, 700.0]);
+    let mut st = ProfState::new();
+    st.set_window(TimeRange::new(all.end_ns - 1000 * MS, all.end_ns));
+    let _ = draw(&rig, vec![], &live, &cfg, &mut st);
+    let at = st.timeline_rect().center();
+    let _ = draw(&rig, hover(at), &live, &cfg, &mut st);
+    let key = ev::key(egui::Key::Z, Modifiers::NONE);
+    let _ = draw(&rig, key, &live, &cfg, &mut st);
+    let _ = draw(&rig, vec![], &live, &cfg, &mut st);
+    assert!(st.is_animating());
+
+    live.c.set_retention(Retention {
+        max_age_ns: Some(3 * HOUR / 2),
+        max_zones: None,
+    });
+    live.frames(1);
+    let left = live.cap().time_range().len();
+    assert!(left > HOUR && left < 2 * HOUR, "срезано: {left}");
+    let _ = draw(&rig, vec![], &live, &cfg, &mut st);
+    assert!(st.is_animating(), "переход продолжается");
+    let _ = common::finish(&rig, live.cap(), &cfg, &mut st);
+    assert_eq!(st.window(), all, "показано то, что просили");
+    live.frames(1);
+    let _ = draw(&rig, vec![], &live, &cfg, &mut st);
+    assert_eq!(st.window(), all, "и стоит дальше");
+
+    // Пользователь приблизил и отъехал: предел — нынешняя история.
+    let left = live.cap().time_range().len();
+    for dy in [600.0, -200.0, -200.0, -200.0, -200.0, -200.0, -200.0] {
+        let e = ev::wheel(vec2(0.0, dy), Modifiers::NONE);
+        let _ = draw(&rig, vec![e], &live, &cfg, &mut st);
+        let _ = common::finish(&rig, live.cap(), &cfg, &mut st);
+    }
+    let len = st.window_f64().1;
+    assert!((len - left as f64).abs() < 1.0, "{len} против {left}");
+}
+
+/// «Назад» к окну «вся история», которую с тех пор срезало удержание, —
+/// снова вся нынешняя история, с хвостом.
+#[test]
+fn going_back_to_the_whole_history_shows_all_that_is_left() {
+    let mut live = Live::new();
+    let retention = |max_age_ns| Retention {
+        max_age_ns,
+        max_zones: None,
+    };
+    live.c.set_retention(retention(None));
+    for _ in 0..3 {
+        live.frames(1);
+        live.p.advance(HOUR);
+    }
+    live.frames(1);
+    let all = live.cap().time_range();
+    let cfg = ProfConfig::default();
+    let rig = Rig::new([1200.0, 700.0]);
+    let mut st = ProfState::new();
+    st.set_window(all);
+    let _ = draw(&rig, vec![], &live, &cfg, &mut st);
+    st.set_window(all);
+    let _ = draw(&rig, vec![], &live, &cfg, &mut st);
+    assert_eq!(st.window(), all);
+
+    live.c.set_retention(retention(Some(3 * HOUR / 2)));
+    live.frames(1);
+    let at = st.timeline_rect().center();
+    let _ = draw(&rig, hover(at), &live, &cfg, &mut st);
+    let e = ev::wheel(vec2(0.0, 600.0), Modifiers::NONE);
+    let _ = draw(&rig, vec![e], &live, &cfg, &mut st);
+    let _ = common::finish(&rig, live.cap(), &cfg, &mut st);
+    assert!(st.window().len() < HOUR, "приблизили");
+
+    let left = live.cap().time_range();
+    assert!(left.start_ns > all.start_ns && left.len() < 2 * HOUR);
+    let key = ev::key(egui::Key::ArrowLeft, Modifiers::ALT);
+    let _ = draw(&rig, key, &live, &cfg, &mut st);
+    let _ = common::finish(&rig, live.cap(), &cfg, &mut st);
+    assert_eq!(st.window(), left, "вся нынешняя история");
+}
+
+/// Другой, короткий захват в том же состоянии: предел окна — его, а не
+/// прежней суточной истории.
+#[test]
+fn another_capture_does_not_keep_the_long_window() {
+    let mut w = BlockWriter::new();
+    w.begin(Vec::new(), 1, 0, 0);
+    w.zone_begin(0, LocationId::from_raw(1));
+    w.zone_end(24 * HOUR, false);
+    let mut long = Capture::new();
+    long.ingest_block(&w.finish());
+    let (short, _, _) = open_zone_with_annotation(MS);
+    let cfg = file_cfg();
+    let rig = Rig::new([1200.0, 700.0]);
+    let mut st = ProfState::new();
+    let _ = frame(&rig, vec![], &long, &cfg, &mut st);
+    assert_eq!(st.window(), long.time_range());
+    st.invalidate();
+    let _ = frame(&rig, vec![], &short, &cfg, &mut st);
+    let len = st.window_f64().1;
+    assert!(len <= cfg.max_span_ns, "{len}");
+}
+
+/// Окно целиком правее последнего события: открытой зоны (и контура
+/// выбранной) в нём нет, даже полоской у края.
+#[test]
+fn window_after_the_last_event_shows_no_open_zone() {
+    let (cap, zone, id) = open_zone_with_annotation(HOUR);
+    let cfg = file_cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1200.0, 700.0]);
+    let outlined = |out: &FrameOutput, color| {
+        out.rects()
+            .iter()
+            .any(|r| r.stroke.color == color && r.stroke.width > 0.0)
+    };
+    let now = cap.last_event_ns();
+    for (from, visible) in [(now - MS, true), (now, false), (now + 100 * MS, false)] {
+        for by_location in [false, true] {
+            let mut st = ProfState::new();
+            st.set_window(TimeRange::new(from, from + 1000 * MS));
+            if by_location {
+                st.select_location(Some(id));
+            } else {
+                st.select_zone(Some(zone));
+            }
+            let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+            let y = row_y(&st, &cap, &cfg, 0);
+            let left = pos2(st.timeline_rect().left() + 0.5, y);
+            let _ = frame(&rig, hover(left), &cap, &cfg, &mut st);
+            let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+            let what = format!("окно с {from}, по колсайту: {by_location}");
+            assert_eq!(st.debug().bars > 0, visible, "{what}");
+            assert_eq!(st.hovered_zone(), visible.then_some(zone), "{what}");
+            let color = if by_location {
+                theme.location_outline
+            } else {
+                theme.selected_outline
+            };
+            assert_eq!(outlined(&out, color), visible, "{what}: контур");
+        }
+    }
+}
+
+/// Событий ещё нет, есть только аннотации: живой вид показывает их, а
+/// виды, меряющие «сейчас», не ломаются.
+#[test]
+fn a_record_of_annotations_only_is_shown() {
+    let mut w = BlockWriter::new();
+    w.begin(Vec::new(), 1, 0, 0);
+    w.annotation(10_000 * MS, 10_050 * MS, None, "план");
+    let mut cap = Capture::new();
+    cap.ingest_block(&w.finish());
+    assert!(!cap.is_empty());
+    assert_eq!((cap.last_event_ns(), cap.end_ns()), (0, 10_050 * MS));
+    let rig = Rig::new([1200.0, 700.0]);
+    let mut st = ProfState::new();
+    let cfg = ProfConfig::default();
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert_eq!(st.live_view(), LiveView::Following);
+    assert_eq!(st.window().end_ns, 10_050 * MS, "аннотация в окне");
+    // Первое событие: вид идёт за записью, а не за аннотацией.
+    let mut later = cap.clone();
+    w.begin(Vec::new(), 1, 0, 0);
+    w.zone_begin(5_000 * MS, LocationId::from_raw(1));
+    w.zone_end(5_010 * MS, false);
+    later.ingest_block(&w.finish());
+    assert_eq!(later.last_event_ns(), 5_010 * MS);
+    let _ = frame(&rig, vec![], &later, &cfg, &mut st);
+    assert_eq!(st.live_view(), LiveView::Following);
+    assert!(tail_gap(&st, &later) < 1.0, "{:?}", st.window());
+    // Дорожка потока раскрывается с анимацией.
+    let _ = common::settle(&rig, &later, &cfg, &mut st);
+    assert!(st.debug().bars > 0, "событие видно");
+    for view in ProfView::ALL {
+        let mut st = ProfState::new();
+        st.set_view(view);
+        let _ = common::settle(&rig, &cap, &file_cfg(), &mut st);
+        assert_eq!(st.window(), cap.time_range(), "{view:?}");
+    }
 }

@@ -352,3 +352,222 @@ fn locks_view_is_idle_after_computing_and_keeps_selection_on_recompute() {
         .count();
     assert_eq!(names, 2, "строка таблицы и подробности: {:?}", out.texts());
 }
+
+/// Поток 1 ждёт «assets» с 1 мс и до сих пор; последнее событие — 501 мс,
+/// аннотация программы кончается через час.
+fn ongoing_wait() -> Capture {
+    use prof_core::format::{BlockWriter, LockOp};
+    use prof_core::{Location, LocationId};
+    const MS: u64 = 1_000_000;
+    let (lock, zone) = (LocationId::from_raw(1), LocationId::from_raw(2));
+    let mut c = Capture::new();
+    let mut w = BlockWriter::new();
+    w.begin(Vec::new(), 0, 0, 0);
+    w.def_callsite(lock, &Location::new("assets", "locks.rs", 1, "locks"));
+    w.def_callsite(zone, &Location::new("use", "locks.rs", 2, "locks"));
+    c.ingest_block(&w.finish());
+    w.begin(Vec::new(), 1, 0, 0);
+    w.zone_begin(0, zone);
+    w.lock(LockOp::Wait, MS, lock, 1);
+    c.ingest_block(&w.finish());
+    w.begin(Vec::new(), 2, 0, 0);
+    w.zone_begin(0, zone);
+    w.zone_end(501 * MS, false);
+    w.annotation(501 * MS, 3_600_501 * MS, None, "план");
+    c.ingest_block(&w.finish());
+    assert_eq!(c.locks()[0].ongoing_waits().len(), 1);
+    assert_eq!(c.last_event_ns(), 501 * MS);
+    c
+}
+
+/// Идущее ожидание тянется до последнего события: и в подсказке полосы, и
+/// в «худшем ожидании», а переход по нему — окно на ожидание, не на век.
+#[test]
+fn ongoing_wait_lasts_until_the_last_event() {
+    let cap = ongoing_wait();
+    let cfg = cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1400.0, 900.0]);
+    let second = TimeRange::new(0, 1_000_000_000);
+    let want = format!("500 ms · {}", theme.strings.ongoing);
+
+    let mut st = ProfState::new();
+    st.set_window(second);
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let r = st.timeline_rect();
+    let y = st.lane_top(1).expect("дорожка ждущего") + cfg.lane_header_h - 1.5;
+    let at = pos2(r.left() + r.width() * 0.25, y);
+    let _ = frame(&rig, common::hover(at), &cap, &cfg, &mut st);
+    rig.set_dt(0.6); // дольше задержки подсказки
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    rig.set_dt(1.0 / 60.0);
+    let texts = out.texts();
+    assert!(texts.iter().any(|t| t.ends_with(&want)), "{texts:?}");
+
+    let mut st = ProfState::new();
+    st.set_view(ProfView::Locks);
+    st.set_window(second);
+    let out = settle(&rig, &cap, &cfg, &mut st);
+    let head = format!("1 · 1 {} · ", theme.strings.with_contention);
+    assert!(
+        out.texts().iter().any(|t| t.starts_with(&head)),
+        "шапка: {:?}",
+        out.texts()
+    );
+    let center = |h: &egui_test_rig::TextHit| h.pos + h.galley.rect.center().to_vec2();
+    let row = out
+        .text_hits()
+        .into_iter()
+        .rfind(|h| h.text == "assets")
+        .unwrap_or_else(|| panic!("строка в таблице: {:?}", out.texts()));
+    let _ = click(&rig, &cap, &cfg, &mut st, center(&row));
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let link = out
+        .text_hits()
+        .into_iter()
+        .find(|h| h.text.starts_with(theme.strings.worst_wait.as_ref()))
+        .unwrap_or_else(|| panic!("худшее ожидание: {:?}", out.texts()));
+    assert!(link.text.contains(&want), "{}", link.text);
+    // Держателя не видно — это сказано, а не пропущено.
+    assert!(out.has_text(&theme.strings.blockers), "{:?}", out.texts());
+    let going = &theme.strings.ongoing_waits;
+    let unknown = format!("{} — 0×, {going}: 1 · 500 ms", theme.strings.unknown_holder);
+    assert!(out.has_text(&unknown), "{:?}", out.texts());
+    let _ = click(&rig, &cap, &cfg, &mut st, center(&link));
+    let w = st.window();
+    assert!(w.end_ns >= 501_000_000 && w.len() < 600_000_000, "{w:?}");
+}
+
+/// Окно целиком правее последнего события: идущего ожидания в нём нет —
+/// ни полоски у края, ни подсказки, ни перехода по щелчку.
+#[test]
+fn window_after_the_last_event_shows_no_ongoing_wait() {
+    let cap = ongoing_wait();
+    let cfg = cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1400.0, 900.0]);
+    let now = cap.last_event_ns();
+    for (from, visible) in [
+        (now - 1_000_000, true),
+        (now, false),
+        (now + 99_000_000, false),
+    ] {
+        let window = TimeRange::new(from, from + 1_000_000_000);
+        let mut st = ProfState::new();
+        st.set_window(window);
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        let y = st.lane_top(1).expect("дорожка ждущего") + cfg.lane_header_h - 1.5;
+        let at = pos2(st.timeline_rect().left() + 1.0, y);
+        let _ = frame(&rig, common::hover(at), &cap, &cfg, &mut st);
+        rig.set_dt(0.6);
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+        rig.set_dt(1.0 / 60.0);
+        let texts = out.texts();
+        let tip = texts
+            .iter()
+            .any(|t| t.ends_with(theme.strings.ongoing.as_ref()));
+        assert_eq!(tip, visible, "подсказка, окно с {from}: {texts:?}");
+        let _ = click(&rig, &cap, &cfg, &mut st, at);
+        assert_eq!(st.window() != window, visible, "щелчок, окно с {from}");
+    }
+}
+
+/// «assets»: поток 1 ждал десять раз (1…10 мс) в десяти местах из-за десяти
+/// потоков; с 400 мс блокировку держит поток 30, и поток 1 ждёт её с
+/// 401 мс в десятом месте до сих пор (последнее событие — 501 мс).
+fn crowded() -> Capture {
+    use prof_core::format::{BlockWriter, LockOp};
+    use prof_core::{Location, LocationId};
+    const MS: u64 = 1_000_000;
+    let lock = LocationId::from_raw(1);
+    let site = |i: u32| LocationId::from_raw(10 + i);
+    let obtain = LockOp::Obtain { shared: false };
+    let mut c = Capture::new();
+    let mut w = BlockWriter::new();
+    w.begin(Vec::new(), 0, 0, 0);
+    w.def_callsite(lock, &Location::new("assets", "locks.rs", 1, "locks"));
+    for i in 0..10 {
+        w.def_callsite(site(i), &Location::new("wait", "wait.rs", 1 + i, "locks"));
+    }
+    c.ingest_block(&w.finish());
+    for i in 0..10u32 {
+        let at = u64::from(i) * 20 * MS;
+        w.begin(Vec::new(), 11 + i, 0, 0);
+        w.lock(obtain, at, lock, 1);
+        w.lock(LockOp::Release, at + MS + u64::from(i + 1) * MS, lock, 1);
+        c.ingest_block(&w.finish());
+    }
+    w.begin(Vec::new(), 30, 0, 0);
+    w.lock(obtain, 400 * MS, lock, 1);
+    c.ingest_block(&w.finish());
+    w.begin(Vec::new(), 1, 0, 0);
+    for i in 0..10u32 {
+        let at = u64::from(i) * 20 * MS + MS;
+        w.lock(LockOp::Wait, at, lock, 1);
+        w.lock(LockOp::Mark { site: site(i) }, at, lock, 1);
+        w.lock(obtain, at + u64::from(i + 1) * MS, lock, 1);
+        w.lock(LockOp::Release, at + u64::from(i + 1) * MS, lock, 1);
+    }
+    w.lock(LockOp::Wait, 401 * MS, lock, 1);
+    w.lock(LockOp::Mark { site: site(9) }, 401 * MS, lock, 1);
+    c.ingest_block(&w.finish());
+    w.begin(Vec::new(), 2, 0, 0);
+    w.zone_begin(500 * MS, LocationId::from_raw(2));
+    w.zone_end(501 * MS, false);
+    c.ingest_block(&w.finish());
+    c
+}
+
+/// Таблица, «Где ждали» и «Из-за кого ждали» считают ожидания одинаково
+/// (закончившиеся и отдельно идущие), длинные списки кончаются остатком, а
+/// идущее удержание помечено.
+#[test]
+fn lock_details_count_alike_and_say_what_is_left_out() {
+    let cap = crowded();
+    let cfg = cfg();
+    let theme = ProfTheme::dark();
+    let s = &theme.strings;
+    let rig = Rig::new([1400.0, 900.0]);
+    let mut st = ProfState::new();
+    st.set_view(ProfView::Locks);
+    st.set_window(TimeRange::new(0, 1_000_000_000));
+    let out = settle(&rig, &cap, &cfg, &mut st);
+    let row = out
+        .text_hits()
+        .into_iter()
+        .rfind(|h| h.text == "assets")
+        .unwrap_or_else(|| panic!("строка в таблице: {:?}", out.texts()));
+    let at = row.pos + row.galley.rect.center().to_vec2();
+    let _ = click(&rig, &cap, &cfg, &mut st, at);
+    // Подробности выше своей области: собрать надписи, прокручивая.
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let mut texts = out.texts();
+    let bottom = st.detail_rect().center_bottom() - egui::vec2(0.0, 40.0);
+    let _ = frame(&rig, common::hover(bottom), &cap, &cfg, &mut st);
+    for _ in 0..40 {
+        let e = ev::wheel(egui::vec2(0.0, -40.0), Modifiers::NONE);
+        texts.extend(frame(&rig, vec![e], &cap, &cfg, &mut st).0.texts());
+    }
+    let has = |want: &str| assert!(texts.iter().any(|t| t == want), "нет «{want}»: {texts:?}");
+    let going = &s.ongoing_waits;
+    let report = prof_core::analysis::lock_report(&cap, TimeRange::new(0, 1_000_000_000), true);
+    assert_eq!((report[0].contended, report[0].ongoing_waits), (10, 1));
+    let ratio = report[0].contention_ratio() * 100.0;
+    has(&format!("10 ({ratio:.1}%), {going}: 1"));
+    has(&format!("wait.rs:10 — 1×, {going}: 1 · 110 ms"));
+    has("wait.rs:9 — 1× · 9.00 ms");
+    has(&format!("{}: 2 — 2× · 3.00 ms", s.more_wait_sites));
+    has("thread 30 — 100 ms");
+    has(&format!("{}: 3 — 6.00 ms", s.more_blockers));
+    let unknown = texts
+        .iter()
+        .any(|t| t.starts_with(s.unknown_holder.as_ref()));
+    assert!(!unknown, "все держатели известны: {texts:?}");
+    let hold = format!("{}: 101 ms · {}", s.longest_hold, s.ongoing);
+    assert!(
+        texts.iter().any(|t| t.starts_with(&hold)),
+        "нет «{hold}»: {texts:?}"
+    );
+}

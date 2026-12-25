@@ -424,7 +424,7 @@ pub(crate) fn show(
         q.range = key.window.unwrap_or_else(TimeRange::all);
         q.thread = key.thread;
         q.include_open = true;
-        q.now_ns = cap.end_ns();
+        q.now_ns = cap.last_event_ns();
         fv.requested = Some((key, data_gen));
         fv.requested_at = now;
         st.submit_job(ui.ctx(), cap, Request::Find(Box::new(q)));

@@ -404,7 +404,7 @@ pub(crate) fn show(
 
     let xf = Xf::new(body, st.cam.start, st.cam.span);
     let win = xf.range();
-    let now = cap.end_ns();
+    let now = cap.last_event_ns();
     let pointer = resp
         .hover_pos()
         .filter(|p| body.contains(*p) && !resp.dragged());
@@ -1854,6 +1854,11 @@ fn draw_zone(
     st: &mut ProfState,
     selected_rect: &mut Option<Rect>,
 ) {
+    // Открытая зона тянется до последнего события: окно целиком правее его
+    // не видит ни полосы, ни контура выбранной.
+    if z.is_open() && z.start_ns < c.win.start_ns && c.now <= c.win.start_ns {
+        return;
+    }
     let clip_l = c.body.left() - 2.0;
     let clip_r = c.body.right() + 2.0;
     let rx0 = x0.max(clip_l);
@@ -2217,7 +2222,7 @@ fn draw_plot(c: &Ctx<'_>, cap: &Capture, si: usize, row: Row, mesh: &mut Mesh, s
         prev_y = Some(y1);
     }
     if step && let Some(py) = prev_y {
-        // Счётчик держит значение до конца истории.
+        // Счётчик держит значение до последнего события.
         line.push(x_of(c.now).min(f64::from(rect.right())), py);
     }
     let points = line.finish();
@@ -2501,7 +2506,8 @@ fn draw_mem(
             Stroke::NONE,
         ));
     }
-    // Заголовок: имя и занято на конец окна (не дальше конца истории).
+    // Заголовок: имя и занято на конец окна (не дальше последнего
+    // события).
     let throttle = f64::from(c.cfg.stats_throttle_ms) / 1000.0;
     let now = st.now_time;
     let value = series.value_at(c.win.end_ns.min(c.now));
@@ -2623,7 +2629,7 @@ fn handle_clicks(
         match hover {
             Some(Hit::Zone { zone, .. }) => {
                 if let Some((_, z)) = cap.find(zone) {
-                    st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
+                    st.fit(z.start_ns, z.end_or(cap.last_event_ns()), 0.05, cfg);
                     ev.window_changed = Some(st.window_target());
                 }
             }
@@ -2711,7 +2717,7 @@ fn timeline_keys(
         if let Some(zone) = st.selected_zone
             && let Some((_, z)) = cap.find(zone)
         {
-            st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
+            st.fit(z.start_ns, z.end_or(cap.last_event_ns()), 0.05, cfg);
             ev.window_changed = Some(st.window_target());
         } else if st.fit_selection() {
             ev.window_changed = Some(st.window_target());
@@ -3036,7 +3042,7 @@ fn live_overlay(
                     }
                 };
                 let mut parts = vec![go];
-                let ahead = cap.end_ns().saturating_sub(st.window().end_ns);
+                let ahead = cap.last_event_ns().saturating_sub(st.window().end_ns);
                 if ahead > 0 {
                     let tl = &mut st.timeline;
                     let stale = tl.pill_glyphs.validate(&painter, &theme.font_ui);
@@ -3158,7 +3164,7 @@ fn live_overlay(
 }
 
 fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
-    let now = cap.end_ns();
+    let now = cap.last_event_ns();
     let mut s = String::new();
     match st.hover {
         Some(Hit::Zone { zone, .. }) => {
@@ -3294,8 +3300,11 @@ fn draw_lock_waits(
     let mut runs = waits.runs(c.win, merge_ns);
     for run in runs.by_ref() {
         // Идущее ожидание (взаимоблокировка, долгая конкуренция) — до
-        // конца истории.
+        // последнего события; окно целиком правее его не видит.
         let end_ns = run.end_ns.min(c.now);
+        if run.start_ns < c.win.start_ns && end_ns <= c.win.start_ns {
+            continue;
+        }
         let x0 = c.xf.x(run.start_ns).max(band.left());
         let x1 = c.xf.x(end_ns).min(band.right()).max(x0 + 2.0);
         let r = Rect::from_min_max(pos2(x0, band.top()), pos2(x1, band.bottom()));
@@ -3370,7 +3379,7 @@ fn lock_wait_tooltip(
         theme.strings.quoted(name),
         t.key().instance
     );
-    write_duration(&mut s, w.duration_or(cap.end_ns()));
+    write_duration(&mut s, w.duration_or(cap.last_event_ns()));
     if w.is_ongoing() {
         let _ = write!(s, " · {}", theme.strings.ongoing);
     }
@@ -3509,7 +3518,7 @@ fn context_menu(
             };
             let z = *z;
             if ui.button(theme.strings.zoom_to.as_ref()).clicked() {
-                st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
+                st.fit(z.start_ns, z.end_or(cap.last_event_ns()), 0.05, cfg);
                 ev.window_changed = Some(st.window_target());
                 ui.close();
             }

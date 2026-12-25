@@ -64,7 +64,7 @@ impl Minimap {
             full.start_ns as f64,
             full.len().max(1) as f64,
         );
-        let now = cap.end_ns();
+        let now = cap.last_event_ns();
         let mut lanes = 0usize;
         for lane in cap.lanes() {
             let zones = lane.zones(0);
@@ -319,5 +319,30 @@ pub(crate) fn show(
                 theme.minimap_handle,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Миникарта доходит до аннотации из будущего, но активность открытой
+    /// зоны кончается последним событием.
+    #[test]
+    fn open_zone_does_not_fill_the_map_up_to_a_future_annotation() {
+        use prof_core::LocationId;
+        const MS: u64 = 1_000_000;
+        let mut w = prof_core::format::BlockWriter::new();
+        w.begin(Vec::new(), 1, 0, 0);
+        w.zone_begin(0, LocationId::from_raw(1));
+        w.zone_begin(499 * MS, LocationId::from_raw(2));
+        w.zone_end(500 * MS, false);
+        w.annotation(500 * MS, 100_000 * MS, None, "план");
+        let mut cap = Capture::new();
+        cap.ingest_block(&w.finish());
+        let mut map = Minimap::default();
+        map.rebuild(&cap, cap.time_range(), 100.0);
+        assert!(map.cols[0] > 0.0, "зона видна");
+        assert!(map.cols[1..].iter().all(|&c| c == 0.0), "{:?}", map.cols);
     }
 }

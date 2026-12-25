@@ -400,3 +400,29 @@ fn insight_selection_survives_recompute_with_new_numbers() {
     let shown = out.texts().iter().filter(|t| **t == fresh.title).count();
     assert_eq!(shown, 2, "подробности — того же вывода: {:?}", out.texts());
 }
+
+/// Подпись снимка-базы — сколько записано, а не сколько до конца
+/// аннотации из будущего.
+#[test]
+fn baseline_label_ignores_a_future_annotation() {
+    use prof_core::LocationId;
+    let mut w = prof_core::format::BlockWriter::new();
+    w.begin(Vec::new(), 1, 0, 0);
+    w.zone_begin(0, LocationId::from_raw(1));
+    w.zone_end(500_000_000, false);
+    w.annotation(500_000_000, 3_600_500_000_000, None, "план");
+    let mut cap = Capture::new();
+    cap.ingest_block(&w.finish());
+    let (cfg, theme) = (cfg(), ProfTheme::dark());
+    let rig = Rig::new([1400.0, 900.0]);
+    let mut st = ProfState::new();
+    st.set_view(ProfView::Compare);
+    let _ = click_text(&rig, &cap, &cfg, &mut st, &theme.strings.baseline_current);
+    let out = settle(&rig, &cap, &cfg, &mut st);
+    let want = format!("{} (500 ms)", theme.strings.baseline_snapshot);
+    assert!(
+        out.texts().iter().any(|t| t.contains(&want)),
+        "{:?}",
+        out.texts()
+    );
+}

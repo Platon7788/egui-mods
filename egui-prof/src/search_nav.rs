@@ -257,7 +257,7 @@ pub(crate) fn poll(ctx: &egui::Context, cap: &Capture, st: &mut ProfState, ev: &
         start_ns,
     };
     let Some((_, z)) = cap.find(zone) else { return };
-    let (location, end) = (z.location, z.end_or(cap.end_ns()));
+    let (location, end) = (z.location, z.end_or(cap.last_event_ns()));
     st.search_cur = Some(found);
     st.pick_zone(Some(zone), Some(location), ev);
     let len = end.saturating_sub(start_ns) as f64;

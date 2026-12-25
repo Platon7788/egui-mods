@@ -541,7 +541,7 @@ tool" list in the card (or `ProfState::set_view` /
 | Insights | rule results of `prof_core::insights` (`ProfState::set_budgets`): severity badge, rule, title; the selected row shows the detail and evidence links (frame / window / call site / zone / thread) that jump on the timeline |
 | Find zone | every instance of the selected call site (or of names containing a substring), window or whole history, per thread: summary with p50/p90/p95/p99, log-scale duration histogram (drag selects a range, click clears), instance table (click → zone), ◀ / ▶ previous / next instance around the window centre |
 | Compare | history vs a baseline: frame line (mean, p95, hitches) and a call-site table (base, now, Δ, Δ %, Δ calls, verdict badge). Baseline — a loaded capture (`ProfEvents::baseline_requested` → `ProfState::replace_baseline`) or **the current history in one click** (snapshots are cheap), so before / after works inside a live session |
-| Locks | `prof_core::sync::{Mutex, RwLock}` summary (`analysis::lock_report`), window or whole history, by name or per instance: acquisitions, contended (%), wait Σ / max, hold Σ / max; the selected row shows the worst wait (who waited, who held, where — a link to the timeline), the longest hold, acquiring call sites and blocking threads |
+| Locks | `prof_core::sync::{Mutex, RwLock}` summary (`analysis::lock_report`), window or whole history, by name or per instance: acquisitions, contended (%, plus "ongoing: N" for waits still in progress — counted the same way in every list), wait Σ / max, hold Σ / max; the selected row shows the worst wait (who waited, who held, where — a link to the timeline), the longest hold, acquiring call sites and blocking threads (waits with an unknown holder are a separate "unknown" row); past eight rows the rest is summed up as "more sites: N" / "more threads: N" |
 | Memory | memory accounting of `prof_core::mem` / `prof-alloc` (`analysis::memory_report`), window or whole history, all pools or one, all threads or one — see below |
 | Stack / Source | the call stack of the selected object (zone, message, lock wait, allocation, leak group) with function names, `file:line` and inline frames; hot stacks of a call site / messages / lock waits; the source file from disk with the frame's line highlighted and per-line counters — see [Call stacks and source](#call-stacks-and-source) |
 
@@ -687,7 +687,7 @@ whole history, window rectangle; click/drag moves the window).
 Timeline: lanes in stable first-seen order (pinned first), height from
 `Lane::max_depth()` (never jumps), header with name and zone count
 (click = collapse; right-click: collapse / pin / hide; "Threads" menu to
-show again), open zones extend to `capture.end_ns()` with a marker, frame
+show again), open zones extend to `capture.last_event_ns()` with a marker, frame
 markers (LOD-thinned, labelled when wide), message markers colored by
 level, plot/counter lanes (min/max per pixel, step lines for counters),
 memory lanes (see "Memory view").
@@ -1022,7 +1022,8 @@ belongs to `egui-theme-kit`.
 Heights (`row_h` 18, `lane_header_h` 20, `lane_gap` 4, `plot_h` 44,
 `ruler_h` 22, `frame_bar_h` 56, `minimap_h` 26), `lod_px` 2,
 `min_label_px` 28, `min_tick_px` 80, spans (`min_span_ns` 100,
-`max_span_ns` 1 h, `default_span_ns` 100 ms), `wheel_mode`,
+`max_span_ns` 1 h — or the whole history when it is longer,
+`default_span_ns` 100 ms), `wheel_mode`,
 `wheel_zoom_speed` 0.004, `key_zoom_rate` 3/s, `key_pan_rate` 1/s,
 `repaint_fps` 30 (throttle of event-driven repaints, not a timer),
 `stats_throttle_ms` 150, `analysis_refresh_ms` 2000 (insights / find /

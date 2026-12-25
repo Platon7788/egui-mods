@@ -549,7 +549,7 @@ pub(crate) fn hot_stacks(cap: &Capture, query: HotStacksQuery, range: TimeRange)
 /// `lock` (сводка «по имени»), — как `lock_wait_stacks`, но по нескольким
 /// экземплярам.
 fn lock_name_stacks(cap: &Capture, lock: LocationId, range: TimeRange) -> HotStacks {
-    let now = cap.end_ns();
+    let now = cap.last_event_ns();
     let mut groups: HashMap<u32, (HotStack, Vec<u32>)> = HashMap::new();
     let mut out = HotStacks::default();
     for track in cap.locks().iter().filter(|t| t.key().lock == lock) {
@@ -2358,5 +2358,30 @@ mod tests {
         assert_eq!(f.line(0).len(), line.len(), "полная строка — для поиска");
         let f = SourceFile::parse(PathBuf::from("b.rs"), b"short");
         assert_eq!(f.shown_line(0), ("short", false));
+    }
+
+    /// Идущее ожидание в горячих стеках — до последнего события, а не до
+    /// аннотации из будущего.
+    #[test]
+    fn ongoing_wait_of_a_lock_name_ends_at_the_last_event() {
+        use prof_core::format::{BlockWriter, LockOp};
+        const MS: u64 = 1_000_000;
+        let lock = LocationId::from_raw(1);
+        let mut w = BlockWriter::new();
+        w.begin(Vec::new(), 1, 0, 0);
+        w.zone_begin(0, LocationId::from_raw(2));
+        w.lock(LockOp::Wait, MS, lock, 1);
+        let mut cap = Capture::new();
+        cap.ingest_block(&w.finish());
+        w.begin(Vec::new(), 2, 0, 0);
+        w.zone_begin(0, LocationId::from_raw(2));
+        w.zone_end(501 * MS, false);
+        w.annotation(501 * MS, 3_600_000 * MS, None, "план");
+        cap.ingest_block(&w.finish());
+        let query = HotStacksQuery::LockWaits {
+            lock: Some(LockKey { lock, instance: 0 }),
+        };
+        let hot = hot_stacks(&cap, query, cap.time_range());
+        assert_eq!((hot.total, hot.total_ns), (1, 500 * MS));
     }
 }
