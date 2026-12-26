@@ -49,7 +49,7 @@ fn click_at(
 
 fn tail_gap(st: &ProfState, cap: &Capture) -> f64 {
     let (s, span) = st.window_f64();
-    (s + span - cap.last_event_ns() as f64).abs()
+    (s + span - (cap.last_event_ns() + 1) as f64).abs()
 }
 
 // ── Обращённые тесты аудита ─────────────────────────────────────────────
@@ -1252,6 +1252,49 @@ fn whole_history_window_holds_the_last_event() {
     assert_eq!(cap.stats(st.window())[0].count, 1, "End");
 }
 
+/// Живой вид за хвостом, а программа замолчала: последнее событие в окне,
+/// и пауза его не теряет. Окно при этом стоит, а с новыми событиями едет
+/// ровно на прошедшее время, не меняя ширины.
+#[test]
+fn following_window_holds_the_last_event() {
+    let mut w = BlockWriter::new();
+    let id = LocationId::from_raw(1);
+    w.begin(Vec::new(), 1, 0, 0);
+    for t in [499 * MS, 500 * MS] {
+        w.zone_begin(t, id);
+        w.zone_end(t, false);
+    }
+    let mut cap = Capture::new();
+    cap.ingest_block(&w.finish());
+    let (cfg, rig) = (ProfConfig::default(), Rig::new([1200.0, 700.0]));
+    let mut st = ProfState::new();
+    let _ = common::settle(&rig, &cap, &cfg, &mut st);
+    let shown = st.window_f64();
+    for _ in 0..5 {
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        assert_eq!(st.live_view(), LiveView::Following);
+        assert_eq!(st.window_f64(), shown, "тишина");
+        assert_eq!(cap.stats(st.window())[0].count, 2, "тишина");
+    }
+    for (seq, t) in [(1, 501 * MS), (2, 501 * MS + 1), (3, 520 * MS)] {
+        w.begin(Vec::new(), 1, seq, 0);
+        w.zone_begin(t, id);
+        w.zone_end(t, false);
+        cap.ingest_block(&w.finish());
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        let moved = (t - 500 * MS) as f64;
+        assert_eq!(st.window_f64(), (shown.0 + moved, shown.1), "{t}");
+        assert_eq!(cap.stats(st.window())[0].count, 2 + seq, "{t}");
+    }
+    let shown = st.window_f64();
+    st.set_paused(true);
+    for _ in 0..5 {
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        assert_eq!(st.window_f64(), shown, "пауза");
+        assert_eq!(cap.stats(st.window())[0].count, 5, "пауза");
+    }
+}
+
 /// История длиннее `max_span_ns` (сутки против часа) видна целиком: и
 /// «вся история», и отъезд колесом; следующий жест не прыгает, а
 /// наносекунды в конце суток стоят на своих пикселях.
@@ -1508,7 +1551,7 @@ fn a_record_of_annotations_only_is_shown() {
     let cfg = ProfConfig::default();
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
     assert_eq!(st.live_view(), LiveView::Following);
-    assert_eq!(st.window().end_ns, 10_050 * MS, "аннотация в окне");
+    assert_eq!(st.window().end_ns, 10_050 * MS + 1, "аннотация в окне");
     // Первое событие: вид идёт за записью, а не за аннотацией.
     let mut later = cap.clone();
     w.begin(Vec::new(), 1, 0, 0);

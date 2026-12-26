@@ -2435,9 +2435,13 @@ impl ProfState {
         // начинается вовсе: пауза, удержание, пустая история).
         let live_anim = std::mem::take(&mut self.live_anim);
         if self.follow && !self.held && !self.paused && !cap.is_empty() {
-            let end = cap.last_event_ns() as f64;
-            // Событий ещё нет — одни аннотации: показать хотя бы их.
-            let end = if end > 0.0 { end } else { cap.end_ns() as f64 };
+            // Окно полуоткрыто: край — на 1 нс позже последнего события,
+            // иначе виды по окну его не считают. Событий ещё нет — одни
+            // аннотации: показать хотя бы их.
+            let end = match cap.last_event_ns() {
+                0 => history.end_ns,
+                last => last.saturating_add(1),
+            } as f64;
             if live_anim && p.animate {
                 let span = self.cam.goal().1;
                 self.cam.animate_to_end(end, span, &p);

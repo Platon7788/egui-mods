@@ -68,7 +68,7 @@ fn slow_drag(
 
 fn tail_gap(st: &ProfState, cap: &Capture) -> f64 {
     let (s, span) = st.window_f64();
-    (s + span - cap.last_event_ns() as f64).abs()
+    (s + span - (cap.last_event_ns() + 1) as f64).abs()
 }
 
 // ── Колесо ──────────────────────────────────────────────────────────────

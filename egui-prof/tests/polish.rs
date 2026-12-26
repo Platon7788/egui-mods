@@ -1032,7 +1032,7 @@ fn smooth_following_catches_up_and_goes_quiet() {
         let _ = finish(&rig, live.cap(), cfg, &mut st);
         live.frames(2);
         let _ = frame(&rig, vec![], live.cap(), cfg, &mut st);
-        let tail = live.cap().last_event_ns() as f64;
+        let tail = (live.cap().last_event_ns() + 1) as f64;
         let (s, l) = st.window_f64();
         (st, tail - (s + l))
     };
@@ -1053,7 +1053,7 @@ fn smooth_following_catches_up_and_goes_quiet() {
     }
     let (s, l) = st.window_f64();
     assert!(
-        (live.cap().last_event_ns() as f64 - (s + l)).abs() < 1.0,
+        ((live.cap().last_event_ns() + 1) as f64 - (s + l)).abs() < 1.0,
         "догнало"
     );
     let mut out = frame(&rig, vec![], live.cap(), &smooth, &mut st).0;
