@@ -705,10 +705,7 @@ pub fn prof_workspace(
                             let range = match workspace.scope {
                                 ViewScope::Window => Some(state.window()),
                                 ViewScope::Selection => state.selection(),
-                                ViewScope::History => Some(prof_core::TimeRange {
-                                    start_ns: capture.start_ns(),
-                                    end_ns: capture.end_ns(),
-                                }),
+                                ViewScope::History => Some(capture.time_range()),
                             };
                             if let Some(range) = range {
                                 ui.label(format!(

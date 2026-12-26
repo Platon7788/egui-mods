@@ -416,7 +416,7 @@ pub(crate) fn navigation(
     focus_search: bool,
 ) {
     if ui.button(theme.strings.fit.as_ref()).clicked() && !cap.is_empty() {
-        st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
+        st.fit_history(cap, cfg);
         ev.window_changed = Some(st.window_target());
     }
     camera_controls(ui, cap, cfg, theme, st, ev);

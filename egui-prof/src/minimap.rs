@@ -125,7 +125,7 @@ pub(crate) fn show(
     resp.widget_info(|| {
         WidgetInfo::labeled(Role::Canvas, true, theme.strings.a11y_minimap.as_ref())
     });
-    let full = TimeRange::new(cap.start_ns(), cap.end_ns().max(cap.start_ns() + 1));
+    let full = cap.time_range();
     let xf = Xf::new(rect, full.start_ns as f64, full.len() as f64);
 
     let key = (cap.generation(), rect.width().to_bits());
@@ -219,7 +219,7 @@ pub(crate) fn show(
         moved = true;
     }
     if resp.double_clicked() {
-        st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
+        st.fit_history(cap, cfg);
         moved = true;
     }
     if resp.contains_pointer() {

@@ -2739,7 +2739,7 @@ fn timeline_keys(
             st.go_live();
         } else {
             let span = st.cam.goal().1;
-            st.center_on(cap.end_ns() as f64 - span / 2.0);
+            st.center_on(cap.time_range().end_ns as f64 - span / 2.0);
             ev.window_changed = Some(st.window_target());
         }
     }
@@ -2754,7 +2754,7 @@ fn timeline_keys(
         st.add_flag(t.round() as u64, String::new());
     }
     if z && !cap.is_empty() {
-        st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
+        st.fit_history(cap, cfg);
         ev.window_changed = Some(st.window_target());
     }
     // Shift+Z — прежнее окно (история окон назад, как Alt+←).
@@ -3158,7 +3158,7 @@ fn live_overlay(
         .interact(r, id.with("evicted-fit"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     if resp.clicked() {
-        st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
+        st.fit_history(cap, cfg);
         ev.window_changed = Some(st.window_target());
     }
 }

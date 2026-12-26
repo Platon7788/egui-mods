@@ -1572,6 +1572,12 @@ impl ProfState {
         }
     }
 
+    /// Вписать всю историю в окно — вместе с её последним событием.
+    pub(crate) fn fit_history(&mut self, cap: &Capture, cfg: &ProfConfig) {
+        let r = cap.time_range();
+        self.fit(r.start_ns, r.end_ns, 0.0, cfg);
+    }
+
     /// Вписать выделенный диапазон в окно (анимированно, прежнее окно — в
     /// историю; отцепляет от хвоста). `false` — выделения нет.
     pub fn fit_selection(&mut self) -> bool {
@@ -2395,7 +2401,9 @@ impl ProfState {
 
     fn sync_window(&mut self, cap: &Capture, cfg: &ProfConfig) {
         self.cam.sanitize(cfg.default_span_ns);
-        self.cam.bounds = (!cap.is_empty()).then(|| (cap.start_ns() as f64, cap.end_ns() as f64));
+        let history = cap.time_range();
+        self.cam.bounds =
+            (!cap.is_empty()).then_some((history.start_ns as f64, history.end_ns as f64));
         self.span_kept = self.kept_span();
         self.cam
             .set_limits(cfg.min_span_ns, cfg.max_span_ns.max(self.span_kept));
@@ -2405,8 +2413,7 @@ impl ProfState {
                 self.window_init = true;
                 if !cfg.live {
                     // Файл — вся история, без следования.
-                    let len = (cap.end_ns().saturating_sub(cap.start_ns()) as f64).max(1.0);
-                    self.cam.set(cap.start_ns() as f64, len);
+                    self.cam.set(history.start_ns as f64, history.len() as f64);
                     self.follow = false;
                 }
             }
@@ -2465,7 +2472,7 @@ impl ProfState {
         }
         self.evicted = !cap.is_empty()
             && !(cfg.live && self.follow)
-            && (w.end_ns <= cap.start_ns() || w.start_ns >= cap.end_ns());
+            && (w.end_ns <= cap.start_ns() || w.start_ns >= cap.time_range().end_ns);
     }
 
     /// Поколение данных для ключа вида: по окну (`windowed`) — поколение
@@ -2701,7 +2708,7 @@ impl ProfState {
             && !cap.is_empty()
         {
             let r = self.minimap_rect;
-            let len = cap.end_ns().saturating_sub(cap.start_ns()).max(1) as f64;
+            let len = cap.time_range().len() as f64;
             let f = f64::from(((p.x - r.left()) / r.width()).clamp(0.0, 1.0));
             self.hover_time = Some(cap.start_ns() as f64 + f * len);
         }

@@ -704,7 +704,8 @@ fn frame_keys_and_home_end_navigate() {
     let _ = frame(&rig, key(Key::End, Modifiers::NONE), &cap, &cfg, &mut st);
     let _ = finish(&rig, &cap, &cfg, &mut st);
     let (s, l) = st.window_f64();
-    assert!((s + l - cap.end_ns() as f64).abs() < 1.0, "End");
+    let end = cap.time_range().end_ns as f64;
+    assert!((s + l - end).abs() < 1.0, "End");
 }
 
 // ── Флажки ──────────────────────────────────────────────────────────────

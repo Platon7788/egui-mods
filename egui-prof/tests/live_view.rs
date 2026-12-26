@@ -218,7 +218,7 @@ fn d9_file_opens_fitted_to_the_whole_history() {
     let mut st = ProfState::new();
     let _ = draw(&rig, vec![], &live, &cfg, &mut st);
     let cap = live.cap();
-    assert_eq!(st.window(), TimeRange::new(cap.start_ns(), cap.end_ns()));
+    assert_eq!(st.window(), cap.time_range());
     assert!(
         st.live_view() == LiveView::Detached,
         "файл не следует за хвостом"
@@ -1083,7 +1083,7 @@ fn future_annotation_stays_reachable() {
     let theme = ProfTheme::dark();
     let rig = Rig::new([1200.0, 700.0]);
     let all = cap.time_range();
-    assert_eq!(all.end_ns, cap.end_ns());
+    assert_eq!(all.end_ns, cap.end_ns() + 1, "конец входит");
 
     // Файл открывается всей историей; End — к её концу.
     let cfg = file_cfg();
@@ -1223,6 +1223,35 @@ fn age_of_a_live_allocation_ignores_a_future_annotation() {
     assert!(out.has_text("≥500 ms"), "{:?}", out.texts());
 }
 
+/// Событие в самый последний момент истории — внутри «всей истории»: и
+/// окно открытого файла, и `End` его захватывают.
+#[test]
+fn whole_history_window_holds_the_last_event() {
+    let mut w = BlockWriter::new();
+    let id = LocationId::from_raw(1);
+    w.begin(Vec::new(), 1, 0, 0);
+    for t in [0, 500 * MS] {
+        w.zone_begin(t, id);
+        w.zone_end(t, false);
+    }
+    let mut cap = Capture::new();
+    cap.ingest_block(&w.finish());
+    assert_eq!(cap.end_ns(), 500 * MS);
+    let (cfg, rig) = (file_cfg(), Rig::new([1200.0, 700.0]));
+    let mut st = ProfState::new();
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert_eq!(cap.stats(st.window())[0].count, 2, "файл");
+
+    st.set_window(TimeRange::new(0, 10 * MS));
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let at = st.timeline_rect().center();
+    let _ = frame(&rig, hover(at), &cap, &cfg, &mut st);
+    let key = ev::key(egui::Key::End, Modifiers::NONE);
+    let _ = frame(&rig, key, &cap, &cfg, &mut st);
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
+    assert_eq!(cap.stats(st.window())[0].count, 1, "End");
+}
+
 /// История длиннее `max_span_ns` (сутки против часа) видна целиком: и
 /// «вся история», и отъезд колесом; следующий жест не прыгает, а
 /// наносекунды в конце суток стоят на своих пикселях.
@@ -1238,7 +1267,7 @@ fn history_longer_than_max_span_is_shown_whole() {
     w.zone_end(day, false);
     let mut cap = Capture::new();
     cap.ingest_block(&w.finish());
-    let all = TimeRange::new(0, day);
+    let all = TimeRange::new(0, day + 1);
     assert_eq!(cap.time_range(), all);
     let rig = Rig::new([1200.0, 700.0]);
 
@@ -1278,7 +1307,7 @@ fn history_longer_than_max_span_is_shown_whole() {
         let _ = wheel(&mut st, -200.0);
     }
     assert!(
-        (st.window_f64().1 - day as f64).abs() < 1.0,
+        (st.window_f64().1 - all.len() as f64).abs() < 1.0,
         "колесо вернуло сутки"
     );
 
