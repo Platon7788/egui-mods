@@ -90,6 +90,11 @@ fn fingerprint(kind: u8) -> (u64, usize) {
         out.flat_clipped(),
         out2.flat_clipped()
     );
+    // `max_rows` без ограничения — `usize::MAX`: эталон снят там, где usize — 64 бита.
+    let text = text.replace(
+        &format!("max_rows: {}", usize::MAX),
+        &format!("max_rows: {}", u64::MAX),
+    );
     (fnv(&text), text.len())
 }
 

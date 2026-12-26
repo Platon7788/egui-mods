@@ -6,7 +6,12 @@
 //!
 //! Отдельный бинарь: глобальный аллокатор и `install` — один на процесс.
 
-#![cfg(all(windows, target_env = "msvc"))]
+// Стеки prof-stack пишет только на x86-64 и AArch64.
+#![cfg(all(
+    windows,
+    target_env = "msvc",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 
 mod common;
 

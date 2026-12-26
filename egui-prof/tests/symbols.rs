@@ -11,7 +11,12 @@
 //! Свой процесс: установленный профайлер — один на процесс; запись —
 //! один раз на все тесты файла.
 
-#![cfg(all(windows, target_env = "msvc"))]
+// Стеки prof-stack пишет только на x86-64 и AArch64.
+#![cfg(all(
+    windows,
+    target_env = "msvc",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 
 mod common;
 

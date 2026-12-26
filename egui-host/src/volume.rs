@@ -216,6 +216,8 @@ mod tests {
     }
 
     #[test]
+    // Старших битов у wparam нет, где usize — 32 бита.
+    #[cfg(target_pointer_width = "64")]
     fn wparam_is_compared_in_full_width() {
         // Старшие биты wparam не должны обрезаться до совпадения.
         let w = (1usize << 32) | DBT_DEVICEARRIVAL as usize;

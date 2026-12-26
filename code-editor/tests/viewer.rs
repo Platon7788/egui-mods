@@ -44,17 +44,37 @@ fn document_2000() -> String {
     text
 }
 
+/// `DefaultHasher`, у которого `usize` и `isize` занимают 64 бита на любой
+/// цели: эталоны сняты на x86-64.
+#[derive(Default)]
+struct WideHasher(DefaultHasher);
+
+impl Hasher for WideHasher {
+    fn finish(&self) -> u64 {
+        self.0.finish()
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.write(bytes);
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0.write_u64(n as u64);
+    }
+    fn write_isize(&mut self, n: isize) {
+        self.0.write_i64(n as i64);
+    }
+}
+
 /// Отпечаток кадра: число фигур и хэш их вида (клип, вид фигуры, границы,
 /// позиция/текст/цвет для текста, заливка для прямоугольников и кругов).
 /// `DefaultHasher::new()` детерминирован в пределах одной версии Rust.
 fn fingerprint(output: &FrameOutput) -> (usize, u64) {
-    fn rect(h: &mut DefaultHasher, r: egui::Rect) {
+    fn rect(h: &mut WideHasher, r: egui::Rect) {
         for v in [r.min.x, r.min.y, r.max.x, r.max.y] {
             v.to_bits().hash(h);
         }
     }
     let shapes = output.flat_clipped();
-    let mut h = DefaultHasher::new();
+    let mut h = WideHasher::default();
     for (clip, shape) in &shapes {
         rect(&mut h, *clip);
         std::mem::discriminant(shape).hash(&mut h);
