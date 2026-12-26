@@ -124,7 +124,7 @@ bash scripts/check.sh --quick  # fmt + clippy + tests
 ```
 
 The gate needs the sibling `../useful-lib` checkout (profiler crates) and, for `prof-shm`,
-the C core `xipc` (`XIPC_SOURCE_DIR` or `XIPC_SDK_PREFIX`; by default the script looks
+the C core `xipc` 3.x (`XIPC_SOURCE_DIR` or `XIPC_SDK_PREFIX`; by default the script looks
 for `../../VsProjects/xhook/ipc`). It also checks that `egui-radial` and `egui-nav`
 stay independent of each other. `scripts/audit-dependencies.ps1` checks the registry dependencies against crates.io.
 The disk is shared with other projects: the script cleans `target` above

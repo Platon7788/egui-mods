@@ -25,6 +25,9 @@
 //! имена функций в подсказках, виде «Стек / Исходник» (меню зоны «Стек
 //! зоны» / «Стеки вызова…»), «Памяти», сообщениях и блокировках.
 //!
+//! С `--shm` верхняя строка говорит, что с передачей во внешний вьюер: ждёт
+//! его, идёт, вьюер отказал и почему, последняя ошибка.
+//!
 //! ```text
 //! cargo run -p egui-prof --example prof-demo --release
 //! cargo run -p egui-prof --example prof-demo --release -- --alloc        # с учётом памяти
@@ -69,7 +72,7 @@ struct Demo {
     /// `--shm`: запись уходит и во внешний `prof-viewer` (лобби
     /// `PROF_SHM_LOBBY` / `prof.lobby`).
     #[cfg(windows)]
-    _shm: Option<prof_shm::ShmProducer>,
+    shm: Option<Result<prof_shm::ShmProducer, prof_shm::ShmError>>,
     /// Панель «под ключ»: живая история (`LiveCollector`, приём в потоке
     /// `prof-ingest`), событийная перерисовка, фоновые сохранение,
     /// экспорт и база сравнения.
@@ -122,8 +125,7 @@ impl Demo {
         #[cfg(windows)]
         let shm = std::env::args()
             .any(|a| a == "--shm")
-            .then(|| prof_shm::ShmProducer::start(&profiler, prof_shm::ShmConfig::default()).ok())
-            .flatten();
+            .then(|| prof_shm::ShmProducer::start(&profiler, prof_shm::ShmConfig::default()));
         let mut panel = ProfPanel::new(egui::Id::unique("demo-profiler")).with_live(live);
         // Символы стеков: локально (PDB рядом с exe), событийно.
         match ProfSymbols::local() {
@@ -132,7 +134,7 @@ impl Demo {
         }
         Self {
             #[cfg(windows)]
-            _shm: shm,
+            shm,
             panel,
             dark: true,
             english: false,
@@ -171,6 +173,11 @@ impl eframe::App for Demo {
             // ни приём, ни UI; показ подключает снова.
             ui.checkbox(&mut hidden, "Скрыть / Hide");
             ui.label(&self.status);
+            #[cfg(windows)]
+            if let Some(shm) = &self.shm {
+                ui.separator();
+                ui.label(shm_line(shm, self.english));
+            }
         });
         // Тема и язык — только при смене (не пересобирать каждый кадр).
         if self.theme_key != (self.dark, self.english) {
@@ -227,6 +234,61 @@ impl eframe::App for Demo {
             self.status = format!("IDE: {}:{}", jump.file, jump.line);
         }
     }
+}
+
+/// Что с передачей во внешний вьюер. Счётчик отказов и последняя ошибка
+/// остаются и после переподключения, поэтому состояние — впереди. Событий у
+/// продюсера нет: строка обновляется только вместе с кадром демо.
+#[cfg(windows)]
+fn shm_line(shm: &Result<prof_shm::ShmProducer, prof_shm::ShmError>, english: bool) -> String {
+    use prof_shm::ByeReason;
+    let tr = |ru: &'static str, en: &'static str| if english { en } else { ru };
+    // `Display` у ошибки только русский.
+    let text = |e: &prof_shm::ShmError| {
+        if english {
+            format!("{e:?}")
+        } else {
+            e.to_string()
+        }
+    };
+    let shm = match shm {
+        Ok(shm) => shm,
+        Err(e) => return format!("{}: {}", tr("передачи нет", "no streaming"), text(e)),
+    };
+    let stats = shm.stats();
+    let state = if stats.halted {
+        tr("передача остановлена", "streaming halted")
+    } else if stats.connected {
+        tr("вьюер подключён", "viewer connected")
+    } else {
+        tr("вьюер не подключён", "no viewer connected")
+    };
+    let mut line = state.to_owned();
+    if stats.rejections > 0 {
+        let reason = match stats.last_rejection {
+            None => tr("не пустил", "did not admit"),
+            Some(ByeReason::Revision) => {
+                tr("другая ревизия протокола", "another protocol revision")
+            }
+            Some(ByeReason::Closed) => tr("вкладку закрыли", "the tab was closed"),
+            Some(ByeReason::Error) => tr("ошибка вьюера", "viewer error"),
+            Some(ByeReason::Protocol) => tr("нарушен протокол", "protocol violation"),
+            Some(_) => tr("причина неизвестна", "unknown reason"),
+        };
+        line.push_str(&format!(
+            " · {} {}: {reason}",
+            tr("отказов вьюера", "viewer rejections"),
+            stats.rejections
+        ));
+    }
+    if let Some(e) = shm.last_error() {
+        line.push_str(&format!(
+            " · {}: {}",
+            tr("последняя ошибка", "last error"),
+            text(&e)
+        ));
+    }
+    line
 }
 
 /// Запуск фоновой операции: ошибка — в строку статуса сразу.

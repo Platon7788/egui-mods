@@ -5,6 +5,8 @@
 //!   вкладкой само, с историей до подключения. Точка вкладки: зелёная —
 //!   поток идёт, серая — приложение вышло, красная — процесс умер.
 //!   История завершившейся сессии остаётся для анализа и сохранения.
+//!   Лобби поднимается в фоне: после гибели прежнего вьюера это до 6,3 с.
+//!   Верхняя полоса говорит, запускается оно, работает или нет и почему.
 //! - **Файлы** `.prof`: «Открыть…» или аргументы командной строки;
 //!   загрузка — в фоне.
 //! - В каждой вкладке — панель `egui-prof` (таймлайн, флейм-граф,
@@ -132,17 +134,22 @@ impl TabItem for Tab {
     fn status(&self) -> TabStatus {
         match &self.source {
             #[cfg(windows)]
-            Source::Session(s) => match s.status() {
-                prof_shm::SessionStatus::Streaming => TabStatus::Active,
-                prof_shm::SessionStatus::Exited => TabStatus::Inactive,
-                prof_shm::SessionStatus::Crashed => TabStatus::Error,
-            },
+            Source::Session(s) => session_tab_status(s.status()),
             Source::File(_) => TabStatus::Inactive,
         }
     }
 
     fn tooltip(&self) -> Option<&str> {
         Some(&self.tooltip)
+    }
+}
+
+#[cfg(windows)]
+fn session_tab_status(status: prof_shm::SessionStatus) -> TabStatus {
+    match status {
+        prof_shm::SessionStatus::Streaming => TabStatus::Active,
+        prof_shm::SessionStatus::Exited => TabStatus::Inactive,
+        prof_shm::SessionStatus::Crashed => TabStatus::Error,
     }
 }
 
@@ -353,6 +360,209 @@ fn publish_repaint(ctx: egui::Context, shown: Arc<AtomicBool>) -> impl Fn() + Se
             ctx.request_repaint_after(LIVE_REPAINT);
         }
     }
+}
+
+/// Итог `ShmServer::start` из фонового потока.
+#[cfg(windows)]
+type LobbyStarted = Result<prof_shm::ShmServer, prof_shm::ShmError>;
+
+/// Кадр при любом выходе из потока, в том числе по панике.
+#[cfg(windows)]
+struct RepaintOnExit(egui::Context);
+
+#[cfg(windows)]
+impl Drop for RepaintOnExit {
+    fn drop(&mut self) {
+        self.0.request_repaint();
+    }
+}
+
+/// Поднять лобби в фоне: после гибели прежнего вьюера `start` ждёт до 6,3 с
+/// и не отменяется. Итог — в канал, затем кадр.
+#[cfg(windows)]
+fn spawn_lobby(
+    ctx: &egui::Context,
+    start: impl FnOnce() -> LobbyStarted + Send + 'static,
+) -> std::io::Result<Receiver<LobbyStarted>> {
+    let (tx, rx) = channel();
+    let ctx = ctx.clone();
+    prof_core::mem::spawn_internal(
+        std::thread::Builder::new().name("prof-viewer-lobby".into()),
+        move || {
+            // Порядок важен: сначала закрывается канал, потом кадр. Иначе
+            // кадр после паники застал бы канал открытым, а следующего нет.
+            let _wake = RepaintOnExit(ctx);
+            let tx = tx;
+            // Окно закрыли раньше — сервер освобождается здесь же.
+            let _ = tx.send(start());
+        },
+    )
+    .map(|_| rx)
+}
+
+/// Почему лобби не поднялось.
+enum LobbyError {
+    #[cfg(windows)]
+    Shm(prof_shm::ShmError),
+    /// Готовый текст: нет потока запуска или другая ОС.
+    Text(String),
+}
+
+/// Состояние лобби для пользователя.
+enum LobbyState<'a> {
+    #[cfg(windows)]
+    Starting,
+    NotStarted(&'a LobbyError),
+    /// Транспорт отказал, этот сервер больше никого не примет.
+    #[cfg(windows)]
+    Failed(Arc<prof_shm::ShmError>),
+    /// `fault` — последний отказ, который лобби пережило.
+    #[cfg(windows)]
+    Running {
+        live: usize,
+        fault: Option<Arc<prof_shm::ShmError>>,
+    },
+}
+
+/// Что говорит о себе поднятый сервер.
+#[cfg(windows)]
+struct ServerHealth {
+    live: usize,
+    failure: Option<Arc<prof_shm::ShmError>>,
+    fault: Option<Arc<prof_shm::ShmError>>,
+}
+
+/// Что показать. Остановка важнее пережитого отказа: он в прошлом.
+#[cfg(windows)]
+fn choose_lobby_state(
+    starting: bool,
+    error: Option<&LobbyError>,
+    server: Option<ServerHealth>,
+) -> Option<LobbyState<'_>> {
+    if starting {
+        return Some(LobbyState::Starting);
+    }
+    if let Some(error) = error {
+        return Some(LobbyState::NotStarted(error));
+    }
+    let server = server?;
+    Some(match server.failure {
+        Some(error) => LobbyState::Failed(error),
+        None => LobbyState::Running {
+            live: server.live,
+            fault: server.fault,
+        },
+    })
+}
+
+impl LobbyState<'_> {
+    fn color(&self, theme: &ProfTheme) -> egui::Color32 {
+        match self {
+            #[cfg(windows)]
+            Self::Starting | Self::Running { fault: None, .. } => theme.text_weak,
+            #[cfg(windows)]
+            Self::Running { fault: Some(_), .. } => theme.msg_warn,
+            #[cfg(windows)]
+            Self::Failed(_) => theme.msg_error,
+            Self::NotStarted(_) => theme.msg_error,
+        }
+    }
+
+    /// Строка состояния; имя и готовый текст — не длиннее `limit` байт.
+    fn text(&self, lobby: &str, l: Lang, limit: usize) -> String {
+        let head = format!(
+            "{} {}",
+            tr!(l, "лобби", "lobby"),
+            bounded_prefix(lobby, limit)
+        );
+        match self {
+            #[cfg(windows)]
+            Self::Starting => format!("{head} {}", tr!(l, "запускается…", "is starting…")),
+            Self::NotStarted(error) => {
+                let why = match error {
+                    #[cfg(windows)]
+                    LobbyError::Shm(error) => shm_error_text(error, l),
+                    LobbyError::Text(text) => bounded_prefix(text, limit).to_owned(),
+                };
+                format!("{head} {}: {why}", tr!(l, "не запущено", "did not start"))
+            }
+            #[cfg(windows)]
+            Self::Failed(error) => format!(
+                "{head} {}: {}. {}",
+                tr!(l, "остановилось", "has stopped"),
+                shm_error_text(error, l),
+                tr!(
+                    l,
+                    "Новые приложения не подключатся: перезапустите вьюер",
+                    "New apps cannot connect: restart the viewer"
+                )
+            ),
+            #[cfg(windows)]
+            Self::Running { live, fault } => {
+                let mut text = format!("{head} · {} {live}", tr!(l, "приложений", "apps"));
+                if let Some(error) = fault {
+                    text.push_str(tr!(l, " · был сбой: ", " · there was a fault: "));
+                    text.push_str(&shm_error_text(error, l));
+                    text.push_str(tr!(
+                        l,
+                        "; лобби работает, новые приложения могли подключиться не сразу",
+                        "; the lobby works, new apps may have connected late"
+                    ));
+                }
+                text
+            }
+        }
+    }
+}
+
+/// Ошибка `prof-shm` для пользователя: что случилось и что делать. Прочие —
+/// как есть: `Display` у них только русский, поэтому по-английски — `Debug`.
+#[cfg(windows)]
+fn shm_error_text(error: &prof_shm::ShmError, l: Lang) -> String {
+    use prof_shm::ShmError as E;
+    match error {
+        E::WorkerFailed(cause) => return shm_error_text(cause, l),
+        E::KernelCall { status } => {
+            return format!(
+                "{} (NTSTATUS {status:#010x})",
+                tr!(l, "отказ Windows", "Windows refused")
+            );
+        }
+        E::NameCollision => tr!(
+            l,
+            "имя занято: закройте другой вьюер или повторите чуть позже",
+            "the name is taken: close the other viewer or retry a little later"
+        ),
+        E::SecurityMismatch => tr!(
+            l,
+            "имя ещё держит программа с другими правами доступа: закройте её",
+            "a program with other access rights still holds the name: close it"
+        ),
+        E::VersionMismatch => tr!(
+            l,
+            "имя держит программа на прежней версии xshm: закройте и обновите её",
+            "a program with an older xshm holds the name: close and update it"
+        ),
+        E::AccessDenied | E::Untrusted => tr!(
+            l,
+            "нет доступа: имя держит программа другого пользователя либо не хватает прав на «Global\\»; выберите другое имя (--lobby)",
+            "no access: a program of another user holds the name, or rights for “Global\\” are missing; choose a different name (--lobby)"
+        ),
+        E::ObjectTypeMismatch => tr!(
+            l,
+            "имя занято посторонней программой: выберите другое (--lobby)",
+            "another program uses the name: choose a different one (--lobby)"
+        ),
+        E::InvalidArgument | E::NameTooLong | E::NameContainsNul(_) => tr!(
+            l,
+            "недопустимое имя: выберите другое (--lobby)",
+            "invalid name: choose a different one (--lobby)"
+        ),
+        E::Allocation => tr!(l, "не хватило памяти", "out of memory"),
+        other if l == Lang::En => return format!("{other:?}"),
+        other => return other.to_string(),
+    }
+    .to_owned()
 }
 
 /// Отметить, какая вкладка на экране (её публикации заказывают кадры).
@@ -682,6 +892,9 @@ struct Viewer {
     shutdown: Option<ViewerShutdown>,
     #[cfg(windows)]
     server: Option<Arc<prof_shm::ShmServer>>,
+    /// Лобби запускается в фоне.
+    #[cfg(windows)]
+    starting: Option<Receiver<LobbyStarted>>,
     /// Настройки (символы, исходники, IDE) и их файл.
     settings: Settings,
     settings_path: PathBuf,
@@ -707,7 +920,7 @@ struct Viewer {
     /// `PROF_VIEWER_HOT_ZONE`.
     hot_zone: Option<String>,
     lobby: String,
-    lobby_error: Option<String>,
+    lobby_error: Option<LobbyError>,
     tabs: TabControl<Tab>,
     #[cfg(windows)]
     known: std::collections::HashSet<u32>,
@@ -772,6 +985,8 @@ impl Viewer {
             shutdown: None,
             #[cfg(windows)]
             server: None,
+            #[cfg(windows)]
+            starting: None,
             settings,
             settings_path,
             settings_error,
@@ -1028,29 +1243,64 @@ impl Viewer {
         new_state(self.symbols.as_ref(), &self.settings.source_map)
     }
 
+    /// Поднять лобби: при открытии окна и по «Повторить». Пока одно
+    /// запускается или работает, второго не будет.
     #[cfg(windows)]
     fn start_server(&mut self, ctx: &egui::Context) {
-        match prof_shm::ShmServer::start(&self.lobby) {
+        if self.starting.is_some() || self.server.is_some() {
+            return;
+        }
+        self.lobby_error = None;
+        let lobby = self.lobby.clone();
+        match spawn_lobby(ctx, move || prof_shm::ShmServer::start(&lobby)) {
+            Ok(started) => self.starting = Some(started),
+            Err(e) => {
+                self.lobby_error = Some(LobbyError::Text(format!(
+                    "{}: {e}",
+                    tr!(self.lang(), "нет потока запуска", "no thread to start it")
+                )));
+            }
+        }
+    }
+
+    /// Принять запущенное лобби или причину, почему его нет. Сессии и
+    /// `failure()` читаются после этого в том же кадре: случившееся до
+    /// `set_on_change` событием уже не придёт.
+    #[cfg(windows)]
+    fn poll_lobby(&mut self) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(started) = &self.starting else {
+            return;
+        };
+        let started = match started.try_recv() {
+            Ok(started) => started.map_err(LobbyError::Shm),
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(LobbyError::Text(
+                tr!(self.lang(), "запуск оборвался", "the start was cut short").into(),
+            )),
+        };
+        self.starting = None;
+        match started {
             Ok(server) => {
-                // Новая сессия / смена состояния — кадр.
-                let ctx = ctx.clone();
+                // Новая сессия, смена состояния, отказ — кадр.
+                let ctx = self.ctx.clone();
                 server.set_on_change(Some(Arc::new(move || ctx.request_repaint())));
                 self.server = Some(Arc::new(server));
             }
-            Err(e) => self.lobby_error = Some(e.to_string()),
+            Err(e) => self.lobby_error = Some(e),
         }
     }
 
     #[cfg(not(windows))]
     fn start_server(&mut self, _ctx: &egui::Context) {
-        self.lobby_error = Some(
+        self.lobby_error = Some(LobbyError::Text(
             tr!(
                 self.lang(),
                 "живые сессии — только Windows (xshm)",
                 "live sessions — Windows only (xshm)"
             )
             .into(),
-        );
+        ));
     }
 
     /// Сменить пак: палитра, темы вкладок и панели — сразу, выбор — в
@@ -1364,13 +1614,28 @@ impl Viewer {
             ui.selectable_value(&mut lang, Lang::En, "EN");
             self.set_lang(lang);
             ui.separator();
-            let lobby_line = self.lobby_line();
-            message_label(ui, &lobby_line, self.theme.text_weak, l, || {
-                match &self.lobby_error {
-                    Some(error) => format!("{}: {error}", self.lobby),
-                    None => self.lobby.clone(),
+            #[cfg(windows)]
+            let mut retry = false;
+            if let Some(state) = self.lobby_state() {
+                #[cfg(windows)]
+                if matches!(state, LobbyState::Starting) {
+                    ui.spinner();
                 }
-            });
+                let line = state.text(&self.lobby, l, HEADER_TEXT_BYTES);
+                message_label(ui, &line, state.color(&self.theme), l, || {
+                    state.text(&self.lobby, l, usize::MAX)
+                });
+                // Не после `Failed`: новый сервер считает сессии заново, и
+                // прежние вкладки приняли бы чужие номера за свои.
+                #[cfg(windows)]
+                if matches!(state, LobbyState::NotStarted(_)) {
+                    retry = ui.button(tr!(l, "Повторить", "Retry")).clicked();
+                }
+            }
+            #[cfg(windows)]
+            if retry {
+                self.start_server(&ctx);
+            }
             if self.io.busy() > 0 {
                 ui.spinner();
             }
@@ -1566,31 +1831,23 @@ impl Viewer {
         }
     }
 
-    fn lobby_line(&self) -> String {
-        if let Some(e) = &self.lobby_error {
-            return format!(
-                "{} {}: {}",
-                tr!(self.lang(), "лобби", "lobby"),
-                bounded_prefix(&self.lobby, HEADER_TEXT_BYTES),
-                bounded_prefix(e, HEADER_TEXT_BYTES)
-            );
-        }
-        #[cfg(windows)]
-        if let Some(s) = &self.server {
-            let live = s
+    #[cfg(windows)]
+    fn lobby_state(&self) -> Option<LobbyState<'_>> {
+        let server = self.server.as_ref().map(|server| ServerHealth {
+            live: server
                 .sessions()
                 .iter()
-                .filter(|x| x.status() == prof_shm::SessionStatus::Streaming)
-                .count();
-            let l = self.lang();
-            return format!(
-                "{} {} · {} {live}",
-                tr!(l, "лобби", "lobby"),
-                bounded_prefix(&self.lobby, HEADER_TEXT_BYTES),
-                tr!(l, "приложений", "apps")
-            );
-        }
-        String::new()
+                .filter(|s| s.status() == prof_shm::SessionStatus::Streaming)
+                .count(),
+            failure: server.failure(),
+            fault: server.last_fault(),
+        });
+        choose_lobby_state(self.starting.is_some(), self.lobby_error.as_ref(), server)
+    }
+
+    #[cfg(not(windows))]
+    fn lobby_state(&self) -> Option<LobbyState<'_>> {
+        self.lobby_error.as_ref().map(LobbyState::NotStarted)
     }
 
     /// Снимок истории активной вкладки.
@@ -1643,25 +1900,40 @@ impl Viewer {
         }
         mark_shown(&mut self.tabs);
         let Some(active) = self.tabs.active() else {
+            let l = self.lang();
+            // Без лобби приложение само не появится: сказать почему.
+            let down = match self.lobby_state() {
+                #[cfg(windows)]
+                Some(LobbyState::Running { .. }) => None,
+                state => state.map(|state| state.text(&self.lobby, l, HEADER_TEXT_BYTES)),
+            };
+            let hint = match down {
+                Some(down) => format!(
+                    "{}\n{down}\n{}",
+                    tr!(l, "Нет вкладок.", "No tabs."),
+                    tr!(
+                        l,
+                        "Файл .prof можно открыть и сейчас: «Открыть…».",
+                        "A .prof file can be opened now: “Open…”."
+                    )
+                ),
+                None => format!(
+                    "{}{}{}",
+                    tr!(
+                        l,
+                        "Нет вкладок.\nПриложение с prof_shm::ShmProducer (лобби «",
+                        "No tabs.\nAn app with prof_shm::ShmProducer (lobby “"
+                    ),
+                    self.lobby,
+                    tr!(
+                        l,
+                        "») появится здесь само;\nили «Открыть…» файл .prof.",
+                        "”) appears here by itself;\nor “Open…” a .prof file."
+                    )
+                ),
+            };
             ui.centered_and_justified(|ui| {
-                let l = self.lang();
-                ui.label(
-                    RichText::new(format!(
-                        "{}{}{}",
-                        tr!(
-                            l,
-                            "Нет вкладок.\nПриложение с prof_shm::ShmProducer (лобби «",
-                            "No tabs.\nAn app with prof_shm::ShmProducer (lobby “"
-                        ),
-                        self.lobby,
-                        tr!(
-                            l,
-                            "») появится здесь само;\nили «Открыть…» файл .prof.",
-                            "”) appears here by itself;\nor “Open…” a .prof file."
-                        )
-                    ))
-                    .color(self.theme.text_weak),
-                );
+                ui.label(RichText::new(hint).color(self.theme.text_weak));
             });
             return;
         };
@@ -1780,9 +2052,11 @@ impl Viewer {
             if let Some((id, state)) = ev.callsite_state
                 && let Err(e) = s.send_control(prof_shm::Control::CallsiteState(id, state))
             {
+                let l = self.lang();
                 self.status = format!(
-                    "{}: {e}",
-                    tr!(self.lang(), "команда не отправлена", "command not sent")
+                    "{}: {}",
+                    tr!(l, "команда не отправлена", "command not sent"),
+                    shm_error_text(&e, l)
                 );
             }
         }
@@ -1854,6 +2128,10 @@ impl Drop for Viewer {
         }
         #[cfg(windows)]
         let server = self.server.take();
+        // Запуск лобби не ждём. Готовый, но не принятый сервер освободится
+        // вместе с каналом, тоже в фоне.
+        #[cfg(windows)]
+        let starting = self.starting.take();
         #[cfg(windows)]
         if let Some(server) = &server {
             server.set_on_change(None);
@@ -1862,6 +2140,7 @@ impl Drop for Viewer {
         #[cfg(windows)]
         let values = (
             server,
+            starting,
             tabs,
             self.symbols.take(),
             self.pending_symbols.take(),
@@ -1918,6 +2197,8 @@ impl Viewer {
     fn frame_ui(&mut self, ui: &mut egui::Ui) {
         self.screenshot(&ui.ctx().clone());
         self.poll_done();
+        #[cfg(windows)]
+        self.poll_lobby();
         #[cfg(windows)]
         self.sync_sessions(&ui.ctx().clone());
         egui::Frame::new()
@@ -2252,6 +2533,304 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    fn wait_lobby(viewer: &mut Viewer) {
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while viewer.starting.is_some() {
+            viewer.poll_lobby();
+            assert!(std::time::Instant::now() < until, "лобби не запустилось");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn session_end_is_told_from_a_crash() {
+        use prof_shm::SessionStatus;
+        assert_eq!(
+            session_tab_status(SessionStatus::Streaming),
+            TabStatus::Active
+        );
+        assert_eq!(
+            session_tab_status(SessionStatus::Exited),
+            TabStatus::Inactive
+        );
+        assert_eq!(session_tab_status(SessionStatus::Crashed), TabStatus::Error);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lobby_errors_are_explained_in_both_languages() {
+        use prof_shm::ShmError as E;
+        const NO_RESOURCES: i32 = -1_073_741_670; // 0xC000009A
+        let errors = [
+            E::NameCollision,
+            E::SecurityMismatch,
+            E::VersionMismatch,
+            E::Untrusted,
+            E::ObjectTypeMismatch,
+            E::NameTooLong,
+            E::Allocation,
+            E::KernelCall {
+                status: NO_RESOURCES,
+            },
+            E::InvalidConfig,
+        ];
+        for l in [Lang::Ru, Lang::En] {
+            let texts: std::collections::HashSet<_> =
+                errors.iter().map(|e| shm_error_text(e, l)).collect();
+            assert_eq!(texts.len(), errors.len(), "у каждой ошибки своя строка");
+            for text in &texts {
+                assert_eq!(lang::no_cyrillic(text), l == Lang::En, "{text}");
+            }
+        }
+        // Причина отказа рабочего потока, а не «отказал рабочий поток».
+        let failed = E::WorkerFailed(Arc::new(E::KernelCall {
+            status: NO_RESOURCES,
+        }));
+        assert!(shm_error_text(&failed, Lang::En).contains("0xc000009a"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_bad_lobby_name_is_explained() {
+        let bad = tr!(Lang::En, "недопустимое имя", "invalid name");
+        for name in ["", "prof-viewer-bad\\", "prof-viewer\0bad"] {
+            let error = prof_shm::ShmServer::start(name).unwrap_err();
+            let text = shm_error_text(&error, Lang::En);
+            assert!(text.contains(bad), "{name:?}: {text}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_worst_lobby_state_is_shown() {
+        use prof_shm::ShmError as E;
+        let health = |failed: bool, faulted: bool| {
+            Some(ServerHealth {
+                live: 2,
+                failure: failed.then(|| Arc::new(E::Allocation)),
+                fault: faulted.then(|| Arc::new(E::InvalidConfig)),
+            })
+        };
+        let error = LobbyError::Shm(E::NameCollision);
+        assert!(choose_lobby_state(false, None, None).is_none());
+        assert!(matches!(
+            choose_lobby_state(true, Some(&error), None),
+            Some(LobbyState::Starting)
+        ));
+        assert!(matches!(
+            choose_lobby_state(false, Some(&error), None),
+            Some(LobbyState::NotStarted(_))
+        ));
+        assert!(matches!(
+            choose_lobby_state(false, None, health(false, false)),
+            Some(LobbyState::Running {
+                live: 2,
+                fault: None
+            })
+        ));
+        assert!(matches!(
+            choose_lobby_state(false, None, health(false, true)),
+            Some(LobbyState::Running { fault: Some(_), .. })
+        ));
+        let dead = choose_lobby_state(false, None, health(true, true));
+        assert!(
+            matches!(dead, Some(LobbyState::Failed(e)) if matches!(*e, E::Allocation)),
+            "остановка важнее пережитого отказа"
+        );
+    }
+
+    /// Кадр после запуска обязан застать итог в канале: другого не будет.
+    #[cfg(windows)]
+    #[test]
+    fn the_window_wakes_after_a_start_and_after_a_panic() {
+        use std::sync::mpsc::TryRecvError;
+        let start = |panics: bool| {
+            // Поток запуска стоит в обработчике кадра, пока тест смотрит в канал.
+            let (woken_tx, woken) = channel::<()>();
+            let (seen, gate) = channel::<()>();
+            let gate = Mutex::new(gate);
+            let ctx = egui::Context::default();
+            ctx.set_request_repaint_callback(move |_| {
+                let _ = woken_tx.send(());
+                let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(10));
+            });
+            let lobby = format!("prof-viewer-wake-{}", std::process::id());
+            let started = spawn_lobby(&ctx, move || {
+                assert!(!panics, "проверка: запуск оборвался");
+                prof_shm::ShmServer::start(&lobby)
+            })
+            .unwrap();
+            woken
+                .recv_timeout(Duration::from_secs(20))
+                .expect("окно разбужено");
+            let result = started.try_recv();
+            seen.send(()).unwrap();
+            (started, result)
+        };
+        let (_, started) = start(false);
+        assert!(matches!(started, Ok(Ok(_))), "сервер уже в канале");
+        drop(started);
+
+        let (started, result) = start(true);
+        assert!(matches!(result, Err(TryRecvError::Disconnected)));
+        let mut viewer = Viewer::new(
+            &egui::Context::default(),
+            format!("prof-viewer-panic-{}", std::process::id()),
+            Vec::new(),
+        );
+        viewer.starting = Some(started);
+        viewer.poll_lobby();
+        assert!(matches!(viewer.lobby_error, Some(LobbyError::Text(_))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dead_lobby_is_told_from_one_that_survived_a_fault() {
+        use prof_shm::ShmError as E;
+        let theme = ProfTheme::dark();
+        let works = LobbyState::Running {
+            live: 0,
+            fault: None,
+        };
+        let survived = LobbyState::Running {
+            live: 3,
+            fault: Some(Arc::new(E::Allocation)),
+        };
+        let dead = LobbyState::Failed(Arc::new(E::Allocation));
+        for l in [Lang::Ru, Lang::En] {
+            let why = shm_error_text(&E::Allocation, l);
+            let restart = tr!(l, "перезапустите вьюер", "restart the viewer");
+            let text = |state: &LobbyState<'_>| state.text("lobby", l, usize::MAX);
+            assert!(!text(&works).contains(&why));
+            assert!(text(&survived).contains(&why) && text(&survived).contains(" 3 "));
+            assert!(!text(&survived).contains(restart));
+            assert!(text(&dead).contains(&why) && text(&dead).contains(restart));
+        }
+        assert_eq!(works.color(&theme), theme.text_weak);
+        assert_eq!(survived.color(&theme), theme.msg_warn);
+        assert_eq!(dead.color(&theme), theme.msg_error);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_taken_lobby_is_shown_in_the_window() {
+        use egui_test_rig::Rig;
+        let lobby = format!("prof-viewer-taken-{}", std::process::id());
+        let _other = prof_shm::ShmServer::start(&lobby).unwrap();
+        let rig = Rig::new([1200.0, 480.0]).warmed_up();
+        let mut viewer = Viewer::new(rig.ctx(), lobby, Vec::new());
+        wait_lobby(&mut viewer);
+        assert!(viewer.server.is_none());
+        for l in [Lang::Ru, Lang::En] {
+            viewer.settings.language = l;
+            let why = shm_error_text(&prof_shm::ShmError::NameCollision, l);
+            let top = rig.frame(vec![], |ui| viewer.top_bar(ui));
+            assert!(top.texts().iter().any(|t| t.contains(&why)));
+            let body = rig.frame(vec![], |ui| viewer.body(ui));
+            assert!(body.texts().iter().any(|t| t.contains(&why)));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn retry_starts_the_lobby_once_the_name_is_free() {
+        use egui_test_rig::{Rig, ev};
+        let lobby = format!("prof-viewer-retry-{}", std::process::id());
+        let other = prof_shm::ShmServer::start(&lobby).unwrap();
+        let rig = Rig::new([1200.0, 480.0]).warmed_up();
+        let mut viewer = Viewer::new(rig.ctx(), lobby, Vec::new());
+        viewer.settings.language = Lang::En;
+        wait_lobby(&mut viewer);
+        assert!(viewer.server.is_none());
+
+        drop(other);
+        let button = rig
+            .frame(vec![], |ui| viewer.top_bar(ui))
+            .find_text("Retry")
+            .expect("кнопка есть после неудачного запуска");
+        rig.frame(
+            ev::click(button.pos + egui::vec2(4.0, 4.0), egui::Modifiers::NONE),
+            |ui| viewer.top_bar(ui),
+        );
+        assert!(viewer.starting.is_some(), "щелчок запускает лобби");
+        wait_lobby(&mut viewer);
+        assert!(viewer.lobby_error.is_none());
+        assert!(matches!(
+            viewer.lobby_state(),
+            Some(LobbyState::Running { .. })
+        ));
+        let bar = rig.frame(vec![], |ui| viewer.top_bar(ui));
+        assert!(bar.find_text("Retry").is_none(), "повторять больше нечего");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_click_does_not_start_a_second_lobby() {
+        let ctx = egui::Context::default();
+        let lobby = format!("prof-viewer-double-{}", std::process::id());
+        let mut viewer = Viewer::new(&ctx, lobby, Vec::new());
+        wait_lobby(&mut viewer);
+        viewer.server = None;
+        // Первый запуск узнаётся по ошибке, которой настоящий не вернёт.
+        let (go, gate) = channel::<()>();
+        viewer.starting = Some(
+            spawn_lobby(&ctx, move || {
+                let _ = gate.recv_timeout(Duration::from_secs(10));
+                Err(prof_shm::ShmError::Cancelled)
+            })
+            .unwrap(),
+        );
+        viewer.start_server(&ctx);
+        go.send(()).unwrap();
+        wait_lobby(&mut viewer);
+        assert!(viewer.server.is_none(), "запустился второй сервер");
+        assert!(matches!(
+            viewer.lobby_error,
+            Some(LobbyError::Shm(prof_shm::ShmError::Cancelled))
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn closing_during_the_start_does_not_wait_and_leaves_no_lobby() {
+        let ctx = egui::Context::default();
+        let lobby = format!("prof-viewer-closing-{}", std::process::id());
+        let mut viewer = Viewer::new(&ctx, format!("{lobby}-own"), Vec::new());
+        let (go, gate) = channel::<()>();
+        let (started_tx, started) = channel();
+        let name = lobby.clone();
+        viewer.starting = Some(
+            spawn_lobby(&ctx, move || {
+                // Срок — чтобы ждущее закрытие провалило тест, а не повисло.
+                let _ = gate.recv_timeout(Duration::from_secs(10));
+                let server = prof_shm::ShmServer::start(&name);
+                started_tx.send(server.is_ok()).unwrap();
+                server
+            })
+            .unwrap(),
+        );
+        viewer.poll_lobby();
+        assert!(matches!(viewer.lobby_state(), Some(LobbyState::Starting)));
+
+        let shutdown = ViewerShutdown::default();
+        viewer.register_shutdown(shutdown.clone());
+        drop(viewer);
+        shutdown.wait();
+        assert!(started.try_recv().is_err(), "закрытие ждало запуска");
+
+        // Опоздавший сервер никому не нужен: имя снова свободно.
+        go.send(()).unwrap();
+        assert!(started.recv_timeout(Duration::from_secs(20)).unwrap());
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while let Err(e) = prof_shm::ShmServer::start(&lobby) {
+            assert!(matches!(e, prof_shm::ShmError::NameCollision), "{e}");
+            assert!(std::time::Instant::now() < until, "сервер остался");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn large_unicode_header_is_bounded_and_full_text_remains_copyable() {
         use egui_test_rig::{Rig, ev};
@@ -2265,7 +2844,11 @@ mod tests {
         viewer.settings.language = Lang::En;
         viewer.status = message.clone();
         viewer.lobby = message.clone();
-        viewer.lobby_error = Some(message.clone());
+        #[cfg(windows)]
+        {
+            viewer.starting = None;
+        }
+        viewer.lobby_error = Some(LobbyError::Text(message.clone()));
         viewer.notifications.push_back(message.clone());
         let mut height = 0.0;
         let header = rig.frame(vec![], |ui| {
@@ -2678,7 +3261,11 @@ mod tests {
         let ctx = egui::Context::default();
         let dir = std::env::temp_dir().join(format!("prof-viewer-apply-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let mut v = Viewer::new(&ctx, "prof-viewer-test-lobby".into(), Vec::new());
+        let mut v = Viewer::new(
+            &ctx,
+            format!("prof-viewer-test-lobby-{}", std::process::id()),
+            Vec::new(),
+        );
         v.settings_path = dir.join("settings.txt");
         let old = Arc::downgrade(v.symbols.as_ref().expect("символы"));
         let t = std::time::Instant::now();
@@ -2800,7 +3387,11 @@ mod tests {
         let ctx = egui::Context::default();
         let dir = std::env::temp_dir().join(format!("prof-viewer-lang-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let mut v = Viewer::new(&ctx, "prof-viewer-test-lobby-lang".into(), Vec::new());
+        let mut v = Viewer::new(
+            &ctx,
+            format!("prof-viewer-test-lobby-lang-{}", std::process::id()),
+            Vec::new(),
+        );
         v.settings_path = dir.join("settings.txt");
         v.settings_error = None;
         // Язык из настроек пользователя может быть любым: сперва — русский.
@@ -2841,7 +3432,11 @@ mod tests {
             let mut f = std::fs::File::create(&file).unwrap();
             prof_core::export::save_capture(&Capture::new(), &mut f).unwrap();
         }
-        let mut v = Viewer::new(&ctx, "prof-viewer-test-lobby-io".into(), Vec::new());
+        let mut v = Viewer::new(
+            &ctx,
+            format!("prof-viewer-test-lobby-io-{}", std::process::id()),
+            Vec::new(),
+        );
         let before = repaints.load(Ordering::Relaxed);
         v.load(file.clone(), Purpose::Open);
         let deadline = std::time::Instant::now() + Duration::from_secs(10);

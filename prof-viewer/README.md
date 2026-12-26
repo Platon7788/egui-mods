@@ -14,7 +14,7 @@ viewer language).
 cargo run -p prof-viewer --release -- [--lobby NAME] [FILE.prof …]
 ```
 
-Building needs the shared xipc C core under `xshm` 1.1 (via `prof-shm`):
+Building needs the shared xipc C core 3.x under `xshm` 2.0 (via `prof-shm`):
 set exactly one of `XIPC_SOURCE_DIR` (sources, `xhook/ipc`; CMake + MSVC)
 or `XIPC_SDK_PREFIX` (an installed SDK), see `useful-lib/prof-shm/README.md`.
 `scripts/check.sh` falls back to the sibling checkout
@@ -30,11 +30,27 @@ let _shm = prof_shm::ShmProducer::start(&profiler, prof_shm::ShmConfig::default(
 ```
 
 appears as a tab by itself — with its recent history (the producer keeps
-32 MiB by default), in any start order (the producer sleeps on the lobby
-beacon until a viewer exists). The lobby name: `--lobby`, else
+32 MiB by default), in any start order (the producer sleeps until a viewer
+appears). The lobby name: `--lobby`, else
 `PROF_SHM_LOBBY`, else `prof.lobby` (`Local\`; `Global\...` for another
 session). Try it with the panel demo:
 `cargo run -p egui-prof --example prof-demo --release -- --shm`.
+
+**Update the viewer and the applications together.** A viewer built with
+xshm 1.x and an application built with 2.0, or the other way round, do not
+connect, and the viewer cannot tell: the tab just does not appear. A 2.0
+application knows (`ShmProducer::last_error`: `VersionMismatch`), an older one
+keeps waiting for a viewer.
+
+The top bar tells the state of the lobby:
+
+| Line | Meaning |
+|---|---|
+| "is starting…" | The lobby starts in the background. Right after a previous viewer was killed this takes up to 6.3 s; the window works meanwhile and can be closed |
+| "apps N" | Works, N applications are streaming |
+| "there was a fault: …; the lobby works" | The last fault it survived, no memory for the next application, say; new applications may have connected late. The line stays after everything works again |
+| "did not start: …" | The name is taken by another viewer, held by a program with an older xshm or with other access rights, and so on. "Retry" next to it starts the lobby again. Files still open |
+| "has stopped: …" | The transport failed: no new applications. Restart the viewer; the histories stay until you close it |
 
 The tab dot: green — streaming, grey — the application exited, red — its
 process died (noticed by xshm within milliseconds). The history of a

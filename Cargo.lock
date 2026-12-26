@@ -5107,7 +5107,7 @@ checksum = "163b33ed8786455e2fa5d72f554057ce3f3182425434f756cd39c99839d88e23"
 
 [[package]]
 name = "xipc-sys"
-version = "2.0.1"
+version = "3.0.0"
 
 [[package]]
 name = "xkbcommon-dl"
@@ -5130,7 +5130,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xshm"
-version = "1.2.1"
+version = "2.0.0"
 dependencies = [
  "thiserror 2.0.21",
  "xipc-sys",

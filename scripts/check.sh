@@ -37,7 +37,7 @@ fi
 # а устаревшие артефакты cargo сам не удаляет: при превышении лимита — clean.
 export CARGO_INCREMENTAL=0
 
-# prof-shm → xshm 1.1 собирает общее C-ядро xipc: нужен ровно один из
+# prof-shm → xshm 2.0 собирает общее C-ядро xipc 3.x: нужен ровно один из
 # XIPC_SOURCE_DIR / XIPC_SDK_PREFIX. Не задано — соседний checkout xhook.
 if [[ -z "${XIPC_SOURCE_DIR:-}" && -z "${XIPC_SDK_PREFIX:-}" ]]; then
     xipc_src="$(cd .. && pwd)/../VsProjects/xhook/ipc"

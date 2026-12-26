@@ -1213,8 +1213,11 @@ theme contrast in `tests/units.rs`.
 - Following the tail steps with each portion of data by default; smooth
   following (`follow_smooth_ms`) is opt-in because it requests frames
   between data portions (the "Go live" transition is always animated).
-- Flags live in `ProfState` and are not written to `.prof` (the core has
-  no annotation section for them yet).
+- Flags live in `ProfState` and are not written to `.prof`, though the
+  format has a section for user annotations.
+- Annotations of the application (`Capture::annotations`) count towards the
+  length of the history but are not drawn; the only one shown is the
+  "history detached" band.
 - Chart cameras of the analysis views (churn, sizes, Find zone) animate
   only while their view is shown; they are not part of
   `ProfState::is_animating`.
