@@ -332,8 +332,8 @@ pub(crate) fn capture_char_selection(
     if source.version() != version || source.line_count() != count {
         failure = Some(BulkFailure::SourceChanged);
     }
-    let (range, address, kind) = cached.map_or_else(
-        || (0..0, None, crate::LineKind::Blank),
+    let (range, address, kind) = cached.map_or(
+        (0..0, None, crate::LineKind::Blank),
         |(line, code, _, _)| {
             (
                 code.logical_byte_range(selection.start, selection.end),

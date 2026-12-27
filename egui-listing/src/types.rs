@@ -492,6 +492,29 @@ impl AddrFormat {
     }
 }
 
+/// Видимое окно листинга — аргумент [`crate::ListingSource::line_arrows`].
+///
+/// Кроме диапазона строк несёт диапазон адресов: источникам, у которых
+/// стрелки лежат по адресу, не нужно маппить оба конца каждого перехода
+/// в индексы строк — достаточно отсечь всё, что вне окна.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisibleLines {
+    /// Индексы видимых строк `[first, last)`.
+    pub lines: std::ops::Range<usize>,
+    /// Минимальный и максимальный адрес окна (конец включительно), независимо
+    /// от порядка адресов строк. `None` — ни у одной строки окна адреса нет.
+    pub addresses: Option<std::ops::RangeInclusive<u64>>,
+}
+
+impl VisibleLines {
+    /// Попадает ли адрес в видимое окно. Если адресов нет — `true`
+    /// (фильтровать не по чему, решает потребитель).
+    #[must_use]
+    pub fn contains_address(&self, addr: u64) -> bool {
+        self.addresses.as_ref().is_none_or(|r| r.contains(&addr))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -542,28 +565,5 @@ mod tests {
         l.clear();
         assert!(l.operands.is_empty());
         assert_eq!(l.operands.capacity(), cap);
-    }
-}
-
-/// Видимое окно листинга — аргумент [`crate::ListingSource::line_arrows`].
-///
-/// Кроме диапазона строк несёт диапазон адресов: источникам, у которых
-/// стрелки лежат по адресу, не нужно маппить оба конца каждого перехода
-/// в индексы строк — достаточно отсечь всё, что вне окна.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VisibleLines {
-    /// Индексы видимых строк `[first, last)`.
-    pub lines: std::ops::Range<usize>,
-    /// Минимальный и максимальный адрес окна (конец включительно), независимо
-    /// от порядка адресов строк. `None` — ни у одной строки окна адреса нет.
-    pub addresses: Option<std::ops::RangeInclusive<u64>>,
-}
-
-impl VisibleLines {
-    /// Попадает ли адрес в видимое окно. Если адресов нет — `true`
-    /// (фильтровать не по чему, решает потребитель).
-    #[must_use]
-    pub fn contains_address(&self, addr: u64) -> bool {
-        self.addresses.as_ref().is_none_or(|r| r.contains(&addr))
     }
 }

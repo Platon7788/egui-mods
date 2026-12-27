@@ -2749,7 +2749,7 @@ fn timeline_keys(
     if m {
         let t = st
             .hover_time
-            .unwrap_or_else(|| st.cam.start + st.cam.span / 2.0)
+            .unwrap_or(st.cam.start + st.cam.span / 2.0)
             .max(0.0);
         st.add_flag(t.round() as u64, String::new());
     }

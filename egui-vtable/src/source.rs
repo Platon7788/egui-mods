@@ -67,7 +67,7 @@ impl<R> TableSource for Vec<R> {
         Vec::len(self)
     }
     fn get(&self, index: usize) -> Option<&R> {
-        self.as_slice().get(index)
+        <[R]>::get(self, index)
     }
 }
 impl<R, const N: usize> TableSource for [R; N] {
