@@ -107,7 +107,7 @@ Check out `useful-lib` next to this repository.
 ## Stack
 
 - Rust 1.100+ (edition 2024, resolver 3; Rust 1.101.0 is pinned in `rust-toolchain.toml`)
-- `egui = "0.38.0"`, `epaint = "0.38.0"`, `emath = "0.38.0"` (consumer must pin `=0.38.0`)
+- `egui = "0.38.1"`, `epaint = "0.38.1"`, `emath = "0.38.1"` (a consumer pinned to `=0.38.0` must move to 0.38.1)
 - `unsafe_code = "deny"` by default; narrowly scoped exceptions require a concrete
   benefit over a safe alternative and documented safety invariants (see `AGENTS.md`)
 

@@ -2,7 +2,7 @@
 
 ## Не выпущено
 
-- Зависимости обновлены 27.12.2026: tray-icon 0.29 (muda 0.22.3). windows-sys по-прежнему 0.61.2 — та же версия, что у egui-winit 0.38, tray-icon и muda. Публичный API не менялся.
+- Зависимости обновлены 27.12.2026: egui/epaint/emath, egui-winit, egui-wgpu и egui_system_font_provider 0.38.1 (нижняя граница: `=0.38.0` у потребителя больше не подходит); tray-icon 0.29 (muda 0.22.3). windows-sys по-прежнему 0.61.2 — та же версия, что у egui-winit 0.38, tray-icon и muda. Публичный API не менялся.
 
 - Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (egui-winit/egui-wgpu/egui_system_font_provider 0.38; fontique 0.13 и skrifa 0.49 — те же, что у egui_system_font_provider/epaint 0.38), tray-icon 0.27 (muda 0.22: обработчик `MenuEvent` — `Arc<dyn Fn>` в заменяемом `Mutex`; чужой `MenuEvent::set_event_handler` молча заменит обработчик хоста — README, MIGRATION), pollster 1.0.3. windows-sys остаётся 0.61.2 — та же версия, что у egui-winit/eframe 0.38, tray-icon 0.27 и muda 0.22: 0.101 дал бы потребителю вторую копию windows-sys/windows-link (`cargo deny`, `multiple-versions = "deny"`). Пример `demo` — `ColorImage::resolution()`/`pixels()` (поля стали приватными).
 - `TrayConfig::icon(Icon)` / поле `icon: Option<Icon>`: отдельная иконка трея, по умолчанию прежняя иконка окна. `WindowCtl::set_tray_icon(Icon)` / `Frame` обновляет её через очередь команд, не меняя окно и обработчики событий; `OnHide` сохраняет обновление до следующего скрытия.

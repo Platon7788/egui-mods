@@ -734,7 +734,7 @@ impl CodeEditor {
     }
 
     /// TextEdit завершает composition также обычной selection mutation.
-    /// В egui 0.37.0 и 0.38.0 нет public accessor cursor_purpose: синхронизируем
+    /// В egui 0.37.0–0.38.1 нет public accessor cursor_purpose: синхронизируем
     /// принятые события в их порядке; незнакомые команды не угадываем.
     /// egui 0.38 сам прерывает IME (`Memory::interrupt_ime`) на новом нажатии/клике
     /// по полю и после вставки средней кнопкой — ровно там, где ниже сбрасываем.

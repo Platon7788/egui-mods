@@ -375,9 +375,9 @@ layout change during the same focus session.
 Background viewport passes do not release another viewport's active lease.
 IME tracking follows accepted input/selection transitions (including egui
 0.37 middle-click PRIMARY paste and AccessKit `ReplaceSelectedText`); egui
-keeps its native composition purpose private (still `pub(crate)` in 0.38.0), so upgrade
+keeps its native composition purpose private (still `pub(crate)` in 0.38.1), so upgrade
 reviews must verify this adapter against the new input implementation. Reviewed for
-0.38.0: `TextEdit` now also calls `Memory::interrupt_ime` on a new primary press/click
+0.38.1 (its `TextEdit` is the same as in 0.38.0): `TextEdit` now also calls `Memory::interrupt_ime` on a new primary press/click
 and after a middle-click paste — the same transitions this adapter already treats as
 the end of a composition. Unknown commands are handled
 conservatively without guessing that composition ended.
