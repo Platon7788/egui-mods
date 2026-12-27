@@ -280,6 +280,7 @@ mod tests {
             rect: Rect::default(),
             button,
             button_state: state,
+            activation_token: None,
         }
     }
 

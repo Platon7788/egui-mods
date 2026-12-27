@@ -55,8 +55,8 @@ foldhash            = "0.2.0"
 # без heap, длинные — Arc<str>. Выбран вместо compact_str/smartstring как
 # самый лёгкий и проверенный (rust-analyzer).
 smol_str            = "0.3.7"
-smallvec            = "1.16.6"
-serde_json          = "1.0.154"
+smallvec            = "1.16.7"
+serde_json          = "1.0.157"
 # Бэкенд wgpu: хост (egui-host) и dev-зависимость демо/тестов — DX12 (WARP), без OpenGL.
 wgpu                = { version = "30.0.2", default-features = false, features = ["dx12", "wgsl"] }
 

@@ -12,7 +12,7 @@ publish.workspace      = true
 [dependencies]
 egui.workspace = true
 egui-mods-core = { path = "../egui-mods-core" }
-serde          = { version = "1.0.229", features = ["derive"], optional = true }
+serde          = { version = "1.0.230", features = ["derive"], optional = true }
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }

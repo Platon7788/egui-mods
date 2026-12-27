@@ -16,7 +16,7 @@ egui-mods-core   = { path = "../egui-mods-core" }
 egui-popup       = { path = "../egui-popup" }
 egui-tabs        = { path = "../egui-tabs" }
 egui-window      = { path = "../egui-window" }
-serde            = { version = "1.0.229", features = ["derive"], optional = true }
+serde            = { version = "1.0.230", features = ["derive"], optional = true }
 
 [features]
 # Serialize/Deserialize для снимка раскладки `DockLayout` (id панелей,

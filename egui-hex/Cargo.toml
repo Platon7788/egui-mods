@@ -20,7 +20,7 @@ egui-hint          = { path = "../egui-hint" }
 foldhash.workspace = true
 smol_str.workspace = true
 smallvec.workspace = true
-serde              = { version = "1.0.229", features = ["derive"], optional = true }
+serde              = { version = "1.0.230", features = ["derive"], optional = true }
 
 [features]
 # Сериализация закладок, патчей и конфигурации (`HexConfig` и вложенные типы).

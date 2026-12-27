@@ -25,7 +25,7 @@ egui-icons = { path = "../egui-icons", optional = true }
 unicode-bidi = { version = "0.3.18", default-features = false, features = ["std", "hardcoded-data"], optional = true }
 # Только фича `bidi`: кластеры графем (как режет текст epaint) — тот же 1.13, что у epaint 0.38,
 # новой копии в дереве не добавляет.
-unicode-segmentation = { version = "1.13.3", optional = true }
+unicode-segmentation = { version = "1.14.0", optional = true }
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }

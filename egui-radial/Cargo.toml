@@ -16,7 +16,7 @@ smallvec.workspace = true
 # Разовое предупреждение отладочной сборки (слоёв egui в окне слишком много,
 # `place::layer`); уже есть в дереве через `egui`.
 log            = "0.4"
-serde          = { version = "1.0.229", features = ["derive"], optional = true }
+serde          = { version = "1.0.230", features = ["derive"], optional = true }
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
