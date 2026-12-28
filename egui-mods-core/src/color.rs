@@ -156,6 +156,19 @@ pub fn mix_toward(c: Color32, target: Color32, t: f32) -> Color32 {
     )
 }
 
+/// Умножить каналы цвета на `factor` с насыщением, альфа сохраняется —
+/// подсветка крестика при наведении (`egui-modal`, `egui-toast`). Рассчитано
+/// на непрозрачные цвета; неконечный или отрицательный множитель — `c` без
+/// изменений.
+#[must_use]
+pub fn brighten(c: Color32, factor: f32) -> Color32 {
+    if !factor.is_finite() || factor < 0.0 {
+        return c;
+    }
+    let f = |v: u8| (f32::from(v) * factor).round().min(255.0) as u8;
+    Color32::from_rgba_premultiplied(f(c.r()), f(c.g()), f(c.b()), c.a())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +203,16 @@ mod tests {
         assert_eq!(m, Color32::from_rgb(50, 25, 0));
         let a = Color32::from_rgba_premultiplied(40, 40, 40, 128);
         assert_eq!(mix_toward(a, Color32::WHITE, 0.5).a(), 128, "альфа своя");
+    }
+
+    #[test]
+    fn brighten_saturates_and_ignores_bad_factors() {
+        let c = Color32::from_rgb(220, 90, 90);
+        assert_eq!(brighten(c, 1.2), Color32::from_rgb(255, 108, 108));
+        assert_eq!(brighten(c, 1.0), c);
+        for bad in [f32::NAN, f32::INFINITY, -1.0] {
+            assert_eq!(brighten(c, bad), c);
+        }
     }
 
     #[test]

@@ -123,6 +123,22 @@ back-stack entry that is otherwise deduplicated.
 `set_capacity` changes the limit in each direction (`0` becomes `1`). Shrinking
 keeps the nearest back and forward destinations in their original order;
 growing preserves the stored history without restoring discarded anchors.
+`set_total_capacity(Some(n))` caps both directions together instead (off by
+default; the farthest points of the longer side go first).
+`retain(|a| …)` drops points from both directions — for example those of a
+closed tab. `iter()` walks every point in visiting order, `iter_back()` /
+`iter_forward()` start from the nearest one.
+`back_resolved` / `forward_resolved` step to the nearest point that still
+resolves. Skipped points move to the other side, so they come back when their
+address does; when nothing resolves the history is left unchanged.
+
+### `scroll` — wheel hand-off and autoscroll
+
+`wheel_leftover` / `wheel_rest` compute how much of the wheel delta a virtual
+list leaves to an outer `ScrollArea` (nothing inside its range, the unscrolled
+rest at an edge); `leave_wheel_y` / `leave_wheel_x` store it back.
+`autoscroll_rows(ui, rows_per_sec)` is the drag-autoscroll step for this frame:
+time-based, so the speed does not depend on the frame rate.
 
 ### `Bookmarks` / `BookmarkEntry`
 
@@ -197,7 +213,8 @@ address cannot be reused by another mask (no ABA); equality is `Arc::ptr_eq`.
 - Mixing: `blend_opaque(base, over)` (opaque result, `over`'s alpha as the
   mix share), `with_alpha(c, a)` (same sRGB color, new alpha),
   `mix_toward(c, target, t)` (per-channel move towards `target`, keeps `c`'s
-  alpha; `t ≤ 0` / NaN → unchanged, `t > 1` → 1).
+  alpha; `t ≤ 0` / NaN → unchanged, `t > 1` → 1), `brighten(c, factor)`
+  (multiplies channels with saturation).
 
 ### `text` — single-row text
 

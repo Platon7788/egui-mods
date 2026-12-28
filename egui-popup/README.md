@@ -18,7 +18,8 @@ the sibling crate `egui-hint`.
 | Use for | small forms and detail panels opened by a click | goto / search / bookmark panels inside a view |
 
 `CardStack` lays cards out vertically: every next card sits under the previous one plus
-`OverlayMetrics::gap` (`push_in(ui, ..)` / `push(ctx, ..)`).
+`OverlayMetrics::gap` (`push_in(ui, ..)` / `push(ctx, ..)`). Under an area shown elsewhere:
+`next_y_in(ui, id, fallback)` for `show_in` cards, `next_y(ctx, ..)` (global) for `show`.
 
 All overlay widths are **outer** widths (frame included): `Popup::width`,
 `OverlayMetrics::card_width`, `OverlayMetrics::hint_max_width`. `OverlayMetrics::content_width` /

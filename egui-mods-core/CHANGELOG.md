@@ -2,6 +2,9 @@
 
 ## Не выпущено
 
+- `color::brighten(c, factor)`: умножение каналов с насыщением — общая вместо копий в `egui-modal` и `egui-toast`.
+- `NavigationHistory`: `retain(|a| …)` (убрать точки закрытой вкладки), обход `iter` / `iter_back` / `iter_forward`, необязательный общий предел обеих сторон `set_total_capacity(Some(n))` / `total_capacity` (по умолчанию — прежний предел на сторону), шаги с пропуском недоступных точек `back_resolved` / `forward_resolved` — пропущенные уходят на другую сторону и не теряются. Тесты `retain_removes_points_from_both_directions_and_keeps_order`, `total_capacity_limits_both_directions_together`, `resolved_steps_skip_dead_points_without_losing_them`.
+- Новый модуль `scroll`: остаток колеса для внешней прокрутки (`wheel_leftover`, перенесён из `egui-vtable`, `wheel_rest`, `leave_wheel_y`/`leave_wheel_x`) и автопрокрутка по времени (`frame_dt`, `autoscroll_rows`). Тест `autoscroll_distance_depends_on_time_not_on_frame_count`.
 - Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах); зонд атласа (`glyphs`) — `ColorImage::width()/height()/pixels()` вместо приватных полей; `OverlaySkin` — `Visuals::code.bg_color` вместо удалённого `code_bg_color`.
 ### Скин оверлея в памяти `Context` (2026-11-11)
 

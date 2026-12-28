@@ -199,6 +199,13 @@ impl<'a> Card<'a> {
     }
 }
 
+/// Перевод глобальных координат в координаты слоя `ui`.
+fn from_global(ui: &Ui) -> TSTransform {
+    ui.ctx()
+        .layer_transform_from_global(ui.layer_id())
+        .unwrap_or(TSTransform::IDENTITY)
+}
+
 /// Вертикальная раскладка карточек в углу региона: каждая следующая — под
 /// предыдущей через [`OverlayMetrics::gap`].
 ///
@@ -268,11 +275,7 @@ impl CardStack {
             .metrics(self.metrics)
             .top_right_at(self.y)
             .show_in(ui, content);
-        let from_global = ui
-            .ctx()
-            .layer_transform_from_global(ui.layer_id())
-            .unwrap_or(TSTransform::IDENTITY);
-        self.advance(from_global, out.response.rect);
+        self.advance(from_global(ui), out.response.rect);
         out
     }
 
@@ -285,8 +288,22 @@ impl CardStack {
     /// Верх карточки под областью `last_area_id`, показанной раньше (по её
     /// прямоугольнику из памяти egui): низ плюс `gap`. Области ещё нет
     /// (первый кадр) — `fallback`, оценку задаёт вызывающий.
+    ///
+    /// Результат — в глобальных координатах, для карточек через
+    /// [`Card::show`]. Для [`Card::show_in`] в слое с трансформацией берите
+    /// [`Self::next_y_in`].
     pub fn next_y(&self, ctx: &Context, last_area_id: Id, fallback: f32) -> f32 {
         ctx.memory(|m| m.area_rect(last_area_id))
             .map_or(fallback, |r| r.bottom() + self.metrics.gap)
+    }
+
+    /// [`Self::next_y`] в координатах слоя `ui` — для карточек, показанных
+    /// через [`Card::show_in`]: egui хранит прямоугольник области в
+    /// глобальных координатах, здесь он переводится обратно.
+    pub fn next_y_in(&self, ui: &Ui, last_area_id: Id, fallback: f32) -> f32 {
+        let from_global = from_global(ui);
+        ui.ctx()
+            .memory(|m| m.area_rect(last_area_id))
+            .map_or(fallback, |r| (from_global * r).bottom() + self.metrics.gap)
     }
 }

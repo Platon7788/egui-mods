@@ -1360,3 +1360,42 @@ fn popup_title_is_its_accessible_name() {
         "у панели нет имени"
     );
 }
+
+/// Слой со сдвигом: `next_y_in` даёт высоту в координатах слоя, и карточка
+/// через `show_in` встаёт ровно под предыдущей.
+#[test]
+fn stack_next_y_in_undoes_the_layer_transform() {
+    let rig = rig();
+    let skin = skin();
+    let m = OverlayMetrics::default();
+    let area = Id::unique("moved-layer");
+    rig.ctx().set_transform_layer(
+        egui::LayerId::new(egui::Order::Middle, area),
+        egui::emath::TSTransform::from_translation(vec2(20.0, 100.0)),
+    );
+    let rects = Cell::new((Rect::NOTHING, Rect::NOTHING));
+    for _ in 0..4 {
+        let _ = rig.frame(vec![], |ui| {
+            egui::Area::new(area)
+                .order(egui::Order::Middle)
+                .fixed_pos(Pos2::ZERO)
+                .show(ui.ctx(), |ui| {
+                    let region = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+                    let card = |id: &str, y: f32, ui: &egui::Ui| {
+                        Card::new(Id::unique(id), &skin)
+                            .region(region)
+                            .top_right_at(y)
+                            .show_in(ui, |ui| ui.label("x"))
+                            .response
+                            .rect
+                    };
+                    let stack = CardStack::new(8.0, m);
+                    let a = card("na", stack.y(), ui);
+                    let y = stack.next_y_in(ui, Id::unique("na"), 60.0);
+                    rects.set((a, card("nb", y, ui)));
+                });
+        });
+    }
+    let (a, b) = rects.get();
+    assert!((b.top() - a.bottom() - m.gap).abs() < 0.1, "{a:?} {b:?}");
+}

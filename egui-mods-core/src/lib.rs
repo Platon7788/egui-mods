@@ -19,6 +19,8 @@
 //!   докрутка, кэш позиции курсора);
 //! - [`mod@pointer`] — первое отпускание кнопки мыши в кадре (общее правило
 //!   жестов, drag-and-drop и ресайза);
+//! - [`scroll`] — остаток колеса для внешней прокрутки и автопрокрутка по
+//!   времени;
 //! - [`mask`] — внешние маски строк (`Arc<[bool]>`), сравнение по указателю;
 //! - [`glyphs`] — контроль пересоздания атласа глифов для кэшей галлей;
 //! - [`input`] — semantic Copy после ownership gates и фильтр keyboard fake-click кнопок;
@@ -66,6 +68,7 @@ pub mod paint;
 pub mod pointer;
 pub mod ring;
 pub mod sanitize;
+pub mod scroll;
 pub mod selection;
 pub mod shortcut;
 pub mod text;
