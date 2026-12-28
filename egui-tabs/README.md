@@ -161,11 +161,16 @@ let mut views: TabControl<ViewTab> =
   `TextEdit` is focused). With strip focus only: ← / → (neighbour in
   visual order, wrapping) and Home / End (first / last); the focused strip
   keeps ← / → from moving egui focus. Focus comes from Tab or
-  `request_focus()` — a mouse click does not take it, so neighbouring
+  `request_focus()` (Shift+F10 or the Menu key then opens the active tab's
+  context menu) — a mouse click does not take it, so neighbouring
   widgets with hover-driven keys keep working; `TabResponse::has_focus()`
   reports it.
 - **Long-hover activation** (`hover_activate_secs`, off by default).
-- **Context menu** — `TabResponse::context_menu_requested()` or the
+- **Context menu** — right click, or Shift+F10 / the Menu key on a focused
+  strip (the menu of the active tab, placed under it: `context_menu_anchor()`;
+  focus goes to its first enabled item, ↑ / ↓ move, Esc returns focus to the
+  strip; for your own `egui::Popup` menu use `menu_focus::{enter, leave}`).
+  `TabResponse::context_menu_requested()` or the
   built-in `show_with_context_menu` (`show_with_context_menu_and_owner`
   assigns the shortcut owner), plus helpers `close_others` / `close_to_right`
   and their query-only twins `others_closable` / `to_right_closable`. The
@@ -174,7 +179,8 @@ let mut views: TabControl<ViewTab> =
   while the menu is open; also available as `TabControl::menu_info(id)`), so
   "Close others" / "Close to the right" can be disabled at zero.
 - **AccessKit** — the strip is a `TabList`, tabs are `Tab` nodes with
-  their title and selected state; close / `+` / `▾` buttons are labelled.
+  their title, selected state and a `Click` action; close / `+` / `‹` / `›` /
+  `▾` buttons are labelled.
 
 ## Theming
 
@@ -321,7 +327,7 @@ after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 | `middle_click_close`    | `true`      | middle click closes a tab |
 | `add_on_double_click`   | `false`     | double click on empty strip → `AddRequested` (always on with `show_add_button`) |
 | `close_activation`      | `Mru`       | successor of a closed active tab: `Mru` / `Neighbor` |
-| `close_label`, `add_label`, `overflow_label` | Russian | AccessKit labels (and `+` / `▾` tooltips) |
+| `close_label`, `add_label`, `scroll_left_label`, `scroll_right_label`, `overflow_label` | Russian | AccessKit labels (and `+` / `▾` tooltips) |
 | `preview`               | `None`      | hover preview (`PreviewConfig`: `delay_secs` 0.5, `max_size` 370×250, `max_scale` 0.5, `min_scale` 0.2, `mode` Throttled, `fps` 10, `fade_secs` 0.12, `gap` 6) |
 | `pulse_status`          | `true`      | pulse `Warning` / `Error` dots |
 | `close_on_hover_only`   | `true`      | cross only on active / hovered tabs |

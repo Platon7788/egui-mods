@@ -341,6 +341,12 @@ pub enum DockEvent {
     /// `+` или двойной клик по пустому месту ленты группы
     /// (`TabControlConfig::show_add_button` / `add_on_double_click`).
     AddRequested(GroupId),
+    /// Панель в фокусе ([`crate::DockState::focused_panel`]) сменилась за
+    /// кадр: клик или клавиатура перевели фокус в другую группу, в группе
+    /// фокуса сменилась активная вкладка, панель закрыли. Не больше одного
+    /// за кадр, последним. Раскладку не меняет. Смены, сделанные самим
+    /// приложением между кадрами, не сообщаются.
+    FocusChanged(Option<PanelId>),
 }
 
 /// Итог кадра [`crate::dock_area`].
@@ -401,7 +407,9 @@ impl DockEvents {
 
     pub(crate) fn push(&mut self, e: DockEvent) {
         match e {
-            DockEvent::AddRequested(_) | DockEvent::CloseRequested(_) => {}
+            DockEvent::AddRequested(_)
+            | DockEvent::CloseRequested(_)
+            | DockEvent::FocusChanged(_) => {}
             _ => self.layout_changed = true,
         }
         self.list.push(e);

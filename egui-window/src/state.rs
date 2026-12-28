@@ -3,6 +3,7 @@
 
 use egui::{Context, Id, Pos2, Rect, Vec2};
 
+use crate::VIEWPORT_MARGIN;
 use crate::geom::{clamp_pos, fit_to_viewport, max_visible, maximized_rect};
 
 /// Снимок состояния окна — для сохранения раскладки самим приложением
@@ -107,6 +108,35 @@ impl From<Geom> for WindowState {
             maximized: g.maximized,
         }
     }
+}
+
+/// Сдвиг окна с `auto_height` под нижний край области. Прирост высоты
+/// содержимого поднимает окно ровно на вылезшее за край (не больше самого
+/// прироста — окно, которое пользователь увёл за край, остаётся там), а
+/// убыль возвращает на ту же величину. `lift` — сколько окно поднято сейчас.
+/// Возвращает новый верх; `top` — нарисованный.
+pub(crate) fn follow_growth(
+    lift: &mut f32,
+    top: f32,
+    before: f32,
+    after: f32,
+    bounds: Rect,
+) -> Option<f32> {
+    let grown = after - before;
+    if grown > 0.0 {
+        let overflow = top + after - (bounds.bottom() - VIEWPORT_MARGIN);
+        let room = top - (bounds.top() + VIEWPORT_MARGIN);
+        let up = grown.min(overflow).min(room);
+        if up > 0.0 {
+            *lift += up;
+            return Some(top - up);
+        }
+    } else if grown < 0.0 && *lift > 0.0 {
+        let down = lift.min(-grown);
+        *lift -= down;
+        return Some(top + down);
+    }
+    None
 }
 
 /// Ключ окна в текущем viewport: состояние, слой и служебные ключи у

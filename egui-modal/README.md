@@ -114,7 +114,9 @@ match out.action {
   ink is chosen by maximum WCAG contrast (`egui_mods_core::color`); hover
   never drops contrast below 4.5:1.
 - **Accessibility**: an AccessKit node with role `Dialog`, the modal flag and
-  a label taken from the title.
+  a label taken from the title. Footer buttons and the close cross are `Button`
+  nodes with a name and enabled state; the cross is named by
+  `.close_label(..)` (`"Закрыть"` by default).
 
 ## Paint order and app hotkeys
 

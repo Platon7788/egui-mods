@@ -839,3 +839,65 @@ fn icon_glyph_is_never_larger_than_16() {
     let hit = out.find_text("Q").unwrap();
     assert_eq!(hit.galley.job.sections[0].format.font_id.size, 12.0);
 }
+
+#[test]
+fn drag_zones_are_not_tab_stops() {
+    let rig = Rig::new([500.0, 200.0]).warmed_up();
+    let style = ChromeStyle::default();
+    let mut frame = Frame::new(WindowState::default());
+    let mut clicked = false;
+    let mut stops = Vec::new();
+    for i in 0..9 {
+        let events = if i < 3 {
+            vec![]
+        } else {
+            ev::key(egui::Key::Tab, egui::Modifiers::NONE)
+        };
+        rig.frame(events, |ui| {
+            slot_bar(ui, &mut frame, &style, &mut clicked);
+        });
+        if i >= 3 {
+            stops.extend(rig.ctx().memory(|m| m.focused()));
+        }
+    }
+    stops.sort_by_key(|id| id.value());
+    stops.dedup();
+    assert_eq!(stops.len(), 4, "меню и три кнопки окна, без зон переноса");
+}
+
+#[test]
+fn restore_glyph_differs_from_maximize_by_a_visible_bar() {
+    let fills = |maximized: bool| {
+        let rig = Rig::new([500.0, 200.0]).warmed_up();
+        let style = ChromeStyle::default();
+        let mut frame = Frame::new(WindowState {
+            maximized,
+            ..WindowState::default()
+        });
+        let mut out = None;
+        for _ in 0..3 {
+            out = Some(rig.frame(vec![], |ui| {
+                title_bar(ui, &mut frame, &TitleBar::new("t", &style));
+            }));
+        }
+        // Полоса: закрашенный прямоугольник без контура уже кнопки.
+        out.unwrap()
+            .rects()
+            .into_iter()
+            .filter(|r| r.fill.a() > 0 && r.rect.width() < 20.0)
+            .map(|r| r.rect)
+            .collect::<Vec<_>>()
+    };
+    assert!(fills(false).is_empty(), "«развернуть» — только контур");
+    let bars = fills(true);
+    assert_eq!(bars.len(), 1);
+    let bar = bars[0];
+    assert!(
+        bar.height() >= 3.0 - 1e-3,
+        "полоса видна при 100 %: {bar:?}"
+    );
+    assert!(
+        bar.height() < bar.width() * 0.7,
+        "под полосой есть поле окна"
+    );
+}

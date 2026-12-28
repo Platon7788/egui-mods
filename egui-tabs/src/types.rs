@@ -415,6 +415,10 @@ pub struct TabControlConfig {
     pub close_label: String,
     /// Подпись кнопки `+` (AccessKit).
     pub add_label: String,
+    /// Подпись кнопки `‹` ([`Self::scroll_buttons`]; AccessKit).
+    pub scroll_left_label: String,
+    /// Подпись кнопки `›` ([`Self::scroll_buttons`]; AccessKit).
+    pub scroll_right_label: String,
     /// Подпись кнопки `▾` (AccessKit и подсказка).
     pub overflow_label: String,
     /// Превью содержимого вкладки при наведении (`None` — выключено).
@@ -505,6 +509,8 @@ impl Default for TabControlConfig {
             close_activation: CloseActivation::Mru,
             close_label: "Закрыть вкладку".to_owned(),
             add_label: "Новая вкладка".to_owned(),
+            scroll_left_label: "Прокрутить влево".to_owned(),
+            scroll_right_label: "Прокрутить вправо".to_owned(),
             overflow_label: "Все вкладки".to_owned(),
             preview: None,
             pulse_status: true,

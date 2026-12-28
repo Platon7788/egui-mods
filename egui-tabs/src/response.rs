@@ -18,6 +18,7 @@ pub struct TabResponse {
     len: usize,
     pub(crate) hovered: Option<TabId>,
     pub(crate) context_menu: Option<TabId>,
+    pub(crate) menu_anchor: Option<Rect>,
     pub(crate) dragging: Option<TabId>,
     pub(crate) deactivated: Option<TabId>,
     pub(crate) preview: Option<TabId>,
@@ -32,6 +33,7 @@ impl Default for TabResponse {
             len: 0,
             hovered: None,
             context_menu: None,
+            menu_anchor: None,
             dragging: None,
             deactivated: None,
             preview: None,
@@ -72,11 +74,19 @@ impl TabResponse {
         self.hovered
     }
 
-    /// Правый клик по вкладке на этом кадре — сигнал открыть контекстное
-    /// меню (своё или через [`crate::TabControl::show_with_context_menu`]).
+    /// Правый клик по вкладке или Shift+F10 / клавиша меню на ленте в фокусе
+    /// (тогда — активная вкладка) — сигнал открыть контекстное меню (своё или через [`crate::TabControl::show_with_context_menu`]).
     #[must_use]
     pub fn context_menu_requested(&self) -> Option<TabId> {
         self.context_menu
+    }
+
+    /// Куда поставить меню, запрошенное с клавиатуры: видимая часть вкладки
+    /// в экранных координатах (`egui::PopupAnchor::ParentRect`). `None` —
+    /// меню у курсора или в этом кадре не запрошено.
+    #[must_use]
+    pub fn context_menu_anchor(&self) -> Option<Rect> {
+        self.menu_anchor
     }
 
     /// Перетаскиваемая вкладка (порог drag пройден).

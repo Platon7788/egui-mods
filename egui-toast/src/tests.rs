@@ -648,3 +648,75 @@ fn click_right_after_relayout_hits_cross() {
 
 mod adopt1;
 mod adopt2;
+
+#[test]
+fn huge_finite_durations_do_not_panic() {
+    let rig = rig();
+    let mut toasts = Toasts::new().default_duration(f32::MAX);
+    toasts.push(Toast::info("default"));
+    let own = toasts.push(Toast::info("own").duration(f32::MAX));
+    let id = toasts.push(Toast::info("set").duration(1.0));
+    assert!(toasts.update(id, |t| t.set_duration(f32::MAX)));
+    run(&rig, &mut toasts, 6);
+    let (_, delay) = step(&rig, &mut toasts, vec![]);
+    assert_eq!(
+        delay,
+        Duration::MAX,
+        "срок дальше Duration — будить незачем"
+    );
+    assert!(toasts.update(id, |t| t.extend_timer(f32::MAX)));
+    let ev = run(&rig, &mut toasts, 4);
+    assert!(ev.dismissed.is_empty());
+    assert!(
+        toasts
+            .queued()
+            .any(|i| i.id == own && i.remaining.is_some())
+    );
+}
+
+#[test]
+fn keyboard_focus_on_card_button_pauses_expiry() {
+    let rig = rig();
+    for action in [false, true] {
+        let mut toasts = Toasts::new();
+        let id = toasts.push(Toast::info("a").action(7, "Undo").duration(1.0));
+        run(&rig, &mut toasts, 4);
+        // Tab обходит карточку: сначала кнопка действия, затем крестик.
+        for _ in 0..if action { 1 } else { 2 } {
+            step(&rig, &mut toasts, ev::key(egui::Key::Tab, Modifiers::NONE));
+        }
+        let button = rig.ctx().memory(|m| m.focused()).expect("фокус");
+        assert_eq!(button != toasts.close_button_id(id), action);
+        run(&rig, &mut toasts, 3);
+        let (_, delay) = step(&rig, &mut toasts, vec![]);
+        assert_eq!(delay, Duration::MAX, "в фокусе таймер не нужен");
+        let ev = run(&rig, &mut toasts, 30);
+        assert!(ev.dismissed.is_empty(), "в фокусе не истекает");
+        rig.ctx().memory_mut(|m| m.surrender_focus(button));
+        let ev = run(&rig, &mut toasts, 15);
+        assert_eq!(ev.dismissed, vec![(id, ToastDismissReason::Expired)]);
+    }
+}
+
+#[test]
+fn accent_overrides_the_kind_colour_of_the_stripe() {
+    let rig = rig();
+    let accent = Color32::from_rgb(1, 200, 77);
+    let has = |toasts: &mut Toasts| {
+        let mut found = false;
+        for _ in 0..4 {
+            let out = rig.frame(vec![], |ui| {
+                toasts.show(ui.ctx());
+            });
+            found = out.rects().iter().any(|r| r.fill == accent);
+        }
+        found
+    };
+    let mut toasts = Toasts::new();
+    let id = toasts.push(Toast::info("a").sticky().group_key("g"));
+    assert!(!has(&mut toasts), "по умолчанию — цвет вида");
+    toasts.push(Toast::info("a").sticky().group_key("g").accent(accent));
+    assert!(has(&mut toasts), "повтор группы приносит свой акцент");
+    assert!(toasts.update(id, |t| t.set_accent(None)));
+    assert!(!has(&mut toasts), "None возвращает цвет вида");
+}

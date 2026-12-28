@@ -458,7 +458,20 @@ impl<T: TabItem> DockState<T> {
             }
             _ => DockTarget::Root(DropZone::Center),
         };
-        self.move_panel_with(pid, target, fracs).map(|(_, ev)| ev)
+        let (gid, ev) = self.move_panel_with(pid, target, fracs)?;
+        self.reveal(gid);
+        Ok(ev)
+    }
+
+    /// Группу `gid` дерева закрывает другая развёрнутая группа — снять
+    /// разворот: иначе панель, которую просят показать, осталась бы невидимой.
+    fn reveal(&mut self, gid: GroupId) {
+        if self.maximized.is_some_and(|m| m != gid)
+            && self.root.as_ref().and_then(|r| r.find(gid)).is_some()
+        {
+            self.maximized = None;
+            self.cache.restored = true;
+        }
     }
 
     /// Удалить панель и вернуть её. Опустевшая группа убирается.
@@ -474,7 +487,9 @@ impl<T: TabItem> DockState<T> {
     /// Сделать панель активной в её группе и группу — фокусной; окно
     /// поднимается при ближайшем показе (перестановка слоёв даёт
     /// `layout_changed` в следующем кадре). Операция идемпотентна: для уже
-    /// активной панели это `Ok` без структурных изменений.
+    /// активной панели это `Ok` без структурных изменений. Если панель в
+    /// дереве скрыта другой развёрнутой группой, разворот снимается, а
+    /// ближайший кадр сообщает [`DockEvent::MaximizeToggled`]`(None)`.
     ///
     /// # Errors
     /// [`DockError::UnknownPanel`] — панели нет.
@@ -484,6 +499,7 @@ impl<T: TabItem> DockState<T> {
             grp.tabs.set_active(t);
         }
         self.focused = Some(g);
+        self.reveal(g);
         if let Some(f) = self.floating.iter_mut().find(|f| f.group.id == g) {
             f.pending_front = true;
         }

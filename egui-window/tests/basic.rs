@@ -1744,3 +1744,94 @@ fn body_frame_corner_radius_stays_independent() {
     };
     assert_eq!(theme.body_frame_corner_radius, 4);
 }
+
+/// Кадры окна с `auto_height` высотой содержимого `h`; возвращает итог.
+fn grow_frames(rig: &Rig, h: f32, n: usize) -> Rect {
+    let mut rect = Rect::ZERO;
+    for _ in 0..n {
+        rig.frame(|ctx| {
+            rect = WindowPanel::new("grow_edge")
+                .default_pos([100.0, 480.0])
+                .default_size([300.0, 80.0])
+                .snap(0.0)
+                .auto_height(true)
+                .show(ctx, |ui| {
+                    ui.allocate_space(Vec2::new(50.0, h));
+                })
+                .rect;
+        });
+    }
+    rect
+}
+
+#[test]
+fn auto_height_growth_past_the_bottom_edge_shifts_the_window_up() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let small = grow_frames(&rig, 30.0, 3);
+    assert_eq!(small.top(), 480.0);
+    let big = grow_frames(&rig, 300.0, 3);
+    assert!(big.height() > 300.0);
+    assert!(big.bottom() <= 600.0, "выросшее окно за краем: {big:?}");
+    // Содержимое сжалось — окно возвращается туда, где его поставили.
+    let back = grow_frames(&rig, 30.0, 3);
+    assert_eq!(back, small);
+    // Повторы не уводят окно.
+    for _ in 0..3 {
+        assert_eq!(grow_frames(&rig, 300.0, 3), big);
+        assert_eq!(grow_frames(&rig, 30.0, 3), small);
+    }
+}
+
+#[test]
+fn auto_height_window_dragged_partly_off_screen_stays_there() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let start = grow_frames(&rig, 100.0, 3);
+    let grab = start.min + Vec2::new(60.0, 10.0);
+    let mut last = start;
+    for events in [
+        press(grab),
+        move_to(grab + Vec2::new(0.0, 60.0)),
+        move_to(grab + Vec2::new(0.0, 90.0)),
+        release(grab + Vec2::new(0.0, 90.0)),
+        Vec::new(),
+        Vec::new(),
+    ] {
+        rig.frame_ev(events, |ctx| {
+            last = WindowPanel::new("grow_edge")
+                .snap(0.0)
+                .auto_height(true)
+                .show(ctx, |ui| {
+                    ui.allocate_space(Vec2::new(50.0, 100.0));
+                })
+                .rect;
+        });
+    }
+    assert_eq!(last.top(), start.top() + 90.0);
+    assert!(last.bottom() > 600.0, "перенос за край разрешён: {last:?}");
+    // Рост поднимает только на прирост: видимый край остаётся на месте.
+    let grown = grow_frames(&rig, 140.0, 3);
+    assert_eq!(grown.bottom(), last.bottom());
+}
+
+#[test]
+fn resizing_one_edge_keeps_the_requested_size_of_the_other_axis() {
+    let rig = Rig::new(Vec2::new(600.0, 300.0));
+    let mut rect = Rect::ZERO;
+    let mut show = |ctx: &egui::Context| {
+        rect = WindowPanel::new("axis")
+            .default_pos([50.0, 20.0])
+            .default_size([300.0, 500.0])
+            .snap(0.0)
+            .show(ctx, |_| {})
+            .rect;
+    };
+    rig.frame(&mut show);
+    rig.frame(&mut show);
+    let edge = Pos2::new(350.0, 150.0);
+    rig.frame_ev(press(edge), &mut show);
+    rig.frame_ev(move_to(edge + Vec2::new(40.0, 0.0)), &mut show);
+    rig.frame_ev(release(edge + Vec2::new(40.0, 0.0)), &mut show);
+    assert!(rect.height() < 300.0, "на экране высота урезана");
+    let st = WindowPanel::state(rig.ctx(), "axis").unwrap();
+    assert_eq!(st.size, Some(Vec2::new(340.0, 500.0)));
+}

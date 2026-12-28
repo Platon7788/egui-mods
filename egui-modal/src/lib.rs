@@ -166,6 +166,7 @@ pub struct Modal<'a> {
     esc_when_typing: bool,
     enter_confirms_danger: bool,
     close_button: bool,
+    close_label: String,
     busy: bool,
     fade: bool,
     initial_focus: InitialFocus,
@@ -195,6 +196,7 @@ impl<'a> Modal<'a> {
             esc_when_typing: false,
             enter_confirms_danger: false,
             close_button: false,
+            close_label: "Закрыть".to_owned(),
             busy: false,
             fade: true,
             initial_focus: InitialFocus::Auto,
@@ -334,6 +336,14 @@ impl<'a> Modal<'a> {
     #[must_use]
     pub fn close_button(mut self, on: bool) -> Self {
         self.close_button = on;
+        self
+    }
+
+    /// Доступное имя крестика ([`Self::close_button`]) для экранного
+    /// диктора. По умолчанию — «Закрыть».
+    #[must_use]
+    pub fn close_label(mut self, label: impl Into<String>) -> Self {
+        self.close_label = label.into();
         self
     }
 
@@ -699,6 +709,7 @@ impl<'a> Modal<'a> {
                                     icon: self.icon,
                                     title_icon: self.title_icon.as_ref(),
                                     close_id: self.close_button.then(|| close_id(card_id)),
+                                    close_label: &self.close_label,
                                     busy: self.busy,
                                 };
                                 cross_clicked = if window_header {
@@ -1139,6 +1150,7 @@ impl<'b> ButtonHandle<'b> {
         } else {
             egui_mods_core::input::filter_button_activation(self.ui, &mut resp);
         }
+        name_button(&resp, self.enabled, self.galley.text());
         paint_button(
             self.ui,
             self.theme,
@@ -1387,6 +1399,7 @@ fn header(ui: &mut Ui, theme: &ModalTheme, parts: &HeaderParts<'_>) -> bool {
         icon,
         title_icon,
         close_id,
+        close_label,
         busy,
     } = *parts;
     let mut cross_clicked = false;
@@ -1442,7 +1455,8 @@ fn header(ui: &mut Ui, theme: &ModalTheme, parts: &HeaderParts<'_>) -> bool {
                 if close_id.is_some() || busy {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(id) = close_id {
-                            cross_clicked = close_cross(ui, theme, id, !busy).clicked();
+                            cross_clicked =
+                                close_cross(ui, theme, id, close_label, !busy).clicked();
                         }
                         if busy {
                             ui.add(egui::Spinner::new().size(14.0));
@@ -1467,6 +1481,8 @@ struct HeaderParts<'p> {
     title_icon: Option<&'p (String, FontId)>,
     /// Показать крестик с этим id.
     close_id: Option<Id>,
+    /// Доступное имя крестика.
+    close_label: &'p str,
     busy: bool,
 }
 
@@ -1479,6 +1495,7 @@ fn window_header_bar(ui: &mut Ui, theme: &ModalTheme, parts: &HeaderParts<'_>) -
         icon,
         title_icon,
         close_id,
+        close_label,
         busy,
     } = *parts;
     // Полоса вплотную к телу: без межстрочного зазора после неё.
@@ -1511,6 +1528,7 @@ fn window_header_bar(ui: &mut Ui, theme: &ModalTheme, parts: &HeaderParts<'_>) -
         let resp = ui
             .interact(cross_rect, id, sense)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        name_button(&resp, enabled, close_label);
         if resp.has_focus() {
             chrome::focus_ring(ui.painter(), cross_rect, theme.focus_ring);
         }
@@ -1581,9 +1599,15 @@ fn window_header_bar(ui: &mut Ui, theme: &ModalTheme, parts: &HeaderParts<'_>) -
     cross_clicked
 }
 
+/// Роль «кнопка» и доступное имя для экранного диктора: голый `interact`
+/// даёт узел без имени.
+fn name_button(resp: &Response, enabled: bool, label: &str) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+}
+
 /// Крестик закрытия: две диагонали без подложки, +20 % яркости на hover
 /// и при клавиатурном фокусе.
-fn close_cross(ui: &mut Ui, theme: &ModalTheme, id: Id, enabled: bool) -> Response {
+fn close_cross(ui: &mut Ui, theme: &ModalTheme, id: Id, label: &str, enabled: bool) -> Response {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(CLOSE_HIT), Sense::hover());
     let sense = if enabled {
         Sense::click()
@@ -1593,10 +1617,11 @@ fn close_cross(ui: &mut Ui, theme: &ModalTheme, id: Id, enabled: bool) -> Respon
     let resp = ui
         .interact(rect, id, sense)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    name_button(&resp, enabled, label);
     let color = if !enabled {
         theme.close.gamma_multiply(0.5)
     } else if resp.hovered() || resp.has_focus() {
-        brighten(theme.close, 1.2)
+        egui_mods_core::color::brighten(theme.close, 1.2)
     } else {
         theme.close
     };
@@ -1631,12 +1656,6 @@ fn draw_icon(ui: &mut Ui, theme: &ModalTheme, icon: ModalIcon) {
     let (glyph, font) = icon_glyph(icon, 15.0);
     ui.painter()
         .text(rect.center(), Align2::CENTER_CENTER, glyph, font, fg);
-}
-
-/// Умножить каналы (непрозрачного) цвета, с насыщением.
-fn brighten(c: Color32, factor: f32) -> Color32 {
-    let f = |v: u8| (f32::from(v) * factor).round().clamp(0.0, 255.0) as u8;
-    Color32::from_rgba_premultiplied(f(c.r()), f(c.g()), f(c.b()), c.a())
 }
 
 #[cfg(test)]

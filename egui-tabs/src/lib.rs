@@ -31,6 +31,7 @@
 
 mod geom;
 mod layout;
+pub mod menu_focus;
 mod paint;
 mod preview;
 mod response;

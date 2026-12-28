@@ -996,7 +996,8 @@ fn double_click_and_menu_are_off_by_default() {
     let (mut h, a, b) = Harness::two_columns(DockConfig::default());
     h.rig.set_dt(0.05);
     let e = h.frame(ev::double_click(first_tab(&h, b), Modifiers::NONE));
-    assert!(e.events().is_empty(), "{e:?}");
+    // Только фокус: клик пришёлся в другую группу.
+    assert_eq!(e.events(), [DockEvent::FocusChanged(Some(pid("b1")))]);
     assert!(!e.layout_changed());
     assert_eq!(h.dock.maximized(), None);
     // Правый клик не открывает меню: в кадре нет его пунктов.
@@ -2340,4 +2341,151 @@ fn tab_menu_uses_overlay_skin() {
     assert_eq!(v.clicked, vec![pid("a1")]);
     let (_, texts) = viewer_frame(&mut h, &mut v, vec![]);
     assert!(!texts.iter().any(|t| t == "Дублировать"));
+}
+
+// ─── Фокус, разворот и меню с клавиатуры ────────────────────────────────
+
+#[test]
+fn set_active_in_another_group_restores_the_maximized_layout() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::default());
+    h.dock.set_maximized(Some(b)).unwrap();
+    h.settle(2);
+    // Панель самой развёрнутой группы разворот не снимает.
+    h.dock.set_active(pid("b1")).unwrap();
+    assert_eq!(h.dock.maximized(), Some(b));
+    h.dock.set_active(pid("a2")).unwrap();
+    let e = h.frame(vec![]);
+    assert_eq!(h.dock.maximized(), None);
+    assert!(e.events().contains(&DockEvent::MaximizeToggled(None)));
+    assert!(h.dock.group_rect(a).is_some(), "группа снова видна");
+    assert!(h.frame(vec![]).events().is_empty(), "событие одно");
+}
+
+#[test]
+fn dock_back_into_a_hidden_group_restores_the_maximized_layout() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::docking());
+    let at = Rect::from_min_size(Pos2::new(200.0, 200.0), Vec2::new(250.0, 200.0));
+    h.dock.float_panel(pid("a1"), at).unwrap();
+    h.dock.set_maximized(Some(b)).unwrap();
+    h.settle(4);
+    let f = h.dock.group_of(pid("a1")).unwrap();
+    h.frame(ev::right_click(first_tab(&h, f), Modifiers::NONE));
+    let out = {
+        let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+        h.rig.frame(vec![], |ui| {
+            dock_area(ui, "dock", dock, cfg, theme, |_, _, _| {});
+        })
+    };
+    let item = out.find_text("Вернуть в док").expect("пункт меню");
+    let p = item.pos + item.galley.size() * 0.5;
+    let e = h.frame(ev::click(p, Modifiers::NONE));
+    assert!(e.events().contains(&DockEvent::Docked(pid("a1"))), "{e:?}");
+    assert!(
+        e.events().contains(&DockEvent::MaximizeToggled(None)),
+        "{e:?}"
+    );
+    assert_eq!(h.dock.group_of(pid("a1")), Some(a));
+    assert_eq!(h.dock.maximized(), None);
+}
+
+#[test]
+fn focus_change_is_reported_once_and_does_not_touch_the_layout() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::default());
+    h.dock.set_active(pid("a1")).unwrap();
+    assert!(
+        h.frame(vec![]).events().is_empty(),
+        "смена приложением между кадрами не сообщается"
+    );
+    let body = h.dock.group_rect(b).unwrap().center();
+    let e = h.frame(ev::click(body, Modifiers::NONE));
+    assert_eq!(e.events(), [DockEvent::FocusChanged(Some(pid("b1")))]);
+    assert!(!e.layout_changed());
+    assert!(h.frame(vec![]).events().is_empty());
+    let e = h.frame(ev::click(first_tab(&h, a), Modifiers::NONE));
+    assert_eq!(
+        e.events().last(),
+        Some(&DockEvent::FocusChanged(Some(pid("a1"))))
+    );
+}
+
+#[test]
+fn closing_the_last_tab_of_a_group_does_not_focus_the_removed_group() {
+    let mut cfg = DockConfig::default();
+    cfg.tabs.close_on_hover_only = false;
+    let (mut h, _, b) = Harness::two_columns(cfg);
+    h.dock.set_active(pid("a1")).unwrap();
+    h.settle(2);
+    // Средняя кнопка закрывает; основная в том же кадре фокусирует группу.
+    let tab = first_tab(&h, b);
+    let mut events = ev::press(tab, Modifiers::NONE);
+    events.extend(ev::release(tab, Modifiers::NONE));
+    for pressed in [true, false] {
+        events.push(ev::pointer_button(
+            tab,
+            egui::PointerButton::Middle,
+            pressed,
+            Modifiers::NONE,
+        ));
+    }
+    let e = h.frame(events);
+    assert!(e.events().contains(&DockEvent::Closed(pid("b1"))), "{e:?}");
+    assert_eq!(h.dock.focused_panel(), Some(pid("a1")), "{e:?}");
+}
+
+#[test]
+fn shift_f10_opens_the_dock_tab_menu_under_the_tab() {
+    let (mut h, a, _) = Harness::two_columns(menu_cfg());
+    // Tab доводит фокус до первой ленты.
+    let mut found = None;
+    for _ in 0..12 {
+        h.frame(ev::key(egui::Key::Tab, Modifiers::NONE));
+        h.frame(ev::key(egui::Key::F10, Modifiers::SHIFT));
+        let out = {
+            let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+            h.rig.frame(vec![], |ui| {
+                dock_area(ui, "dock", dock, cfg, theme, |_, _, _| {});
+            })
+        };
+        if let Some(t) = out.find_text(&h.cfg.labels.maximize) {
+            found = Some(t.pos);
+            break;
+        }
+    }
+    let pos = found.expect("меню открыто с клавиатуры");
+    let g = h.dock.focused_group().unwrap();
+    assert_eq!(g, a);
+    let strip = h.dock.strip_rect(g).unwrap();
+    assert!(pos.y > strip.top() + 10.0 && pos.y < strip.bottom() + 40.0);
+    assert!(pos.x < strip.left() + 60.0, "у вкладки: {pos:?} {strip:?}");
+}
+
+#[test]
+fn keyboard_dock_menu_is_usable_and_escape_returns_focus_to_the_strip() {
+    let (mut h, a, _) = Harness::two_columns(menu_cfg());
+    let focused = |h: &Harness| h.rig.ctx().memory(|m| m.focused());
+    h.frame(ev::key(egui::Key::Tab, Modifiers::NONE));
+    h.settle(1);
+    let strip = focused(&h).expect("лента в фокусе");
+    let open = |h: &mut Harness| {
+        h.frame(ev::key(egui::Key::F10, Modifiers::SHIFT));
+        h.settle(3);
+        let item = focused(h).expect("пункт в фокусе");
+        assert_ne!(item, strip);
+        item
+    };
+    let first = open(&mut h);
+    h.frame(ev::key(egui::Key::ArrowDown, Modifiers::NONE));
+    h.settle(1);
+    let second = focused(&h).unwrap();
+    assert!(second != first && second != strip);
+    h.frame(ev::key(egui::Key::Escape, Modifiers::NONE));
+    h.settle(1);
+    assert_eq!(focused(&h), Some(strip));
+    // Первый пункт встроенного меню (без докинга) — «развернуть».
+    assert_eq!(open(&mut h), first);
+    let e = h.frame(ev::key(egui::Key::Enter, Modifiers::NONE));
+    assert!(
+        e.events().contains(&DockEvent::MaximizeToggled(Some(a))),
+        "{e:?}"
+    );
 }

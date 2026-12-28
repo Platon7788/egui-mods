@@ -21,8 +21,9 @@ top on click, each with its own position, size and collapsed state.
   never goes above the area. This clamp is the only source of truth (the
   underlying `egui::Area` runs with `constrain(false)`).
 - **Area** — by default `ctx.content_rect()` (screen minus safe-area; it
-  does **not** exclude panels). Use `.constrain_to(ctx.available_rect())`
-  after your panels to keep windows off them. The area drives clamping,
+  does **not** exclude panels). After your panels, pass
+  what is left of the root `Ui` — `.constrain_to(ui.available_rect_before_wrap())`
+  — to keep windows off them. The area drives clamping,
   centering, maximize and paint clipping.
 - **Double-click on title bar** toggles collapse.
 - **Resizable** from all four edges and all four corners; like dragging,
@@ -311,8 +312,11 @@ included). The stored size is the **requested**
 one: clamping to the area happens only while drawing, so a window first
 shown on a small screen (or pushed off-screen by a shrinking viewport) gets
 its full size and position back when there is room again. Dragging stores
-only the position, a user resize stores what the user saw, `auto_height`
-stores only the height. State is written only when it changes.
+only the position, a user resize stores only the axes of the dragged edges
+(the other axis keeps its requested size), `auto_height` stores the height —
+and the position, when content growth pushes the window past the bottom edge:
+it moves up by the overflow (never more than the growth, so a window dragged
+partly off-screen stays there) and comes back when the content shrinks. State is written only when it changes.
 
 A window that is closed from the very first frame stores only its "closed"
 flag — its default position is computed when it is first opened, in the

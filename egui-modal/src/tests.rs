@@ -1851,3 +1851,44 @@ fn card_id_is_single_source() {
 
 mod chrome;
 mod focus;
+
+#[test]
+fn accesskit_buttons_and_close_cross_have_role_and_name() {
+    use egui::accesskit::Role as AkRole;
+    for window_header in [false, true] {
+        for busy in [false, true] {
+            let rig = Rig::new(SCREEN).untimed().with_accesskit();
+            let mut open = true;
+            let mut out = None;
+            for _ in 0..3 {
+                out = Some(rig.frame(vec![], |ui| {
+                    let mut theme = ModalTheme::from_visuals(&egui::Visuals::dark());
+                    if window_header {
+                        theme.header = ModalHeader::Window;
+                    }
+                    let m = Modal::new("ak_buttons")
+                        .theme(&theme)
+                        .title("Т")
+                        .busy(busy)
+                        .close_button(true)
+                        .close_label("Close me")
+                        .open(&mut open);
+                    let _ = m.show(ui.ctx(), |ui, m| {
+                        let _ = m.button(ui, "Готово", ButtonKind::Primary).primary();
+                    });
+                }));
+            }
+            let out = out.unwrap();
+            let update = out.accesskit_update().expect("AccessKit");
+            for name in ["Готово", "Close me"] {
+                let node = update
+                    .nodes
+                    .iter()
+                    .map(|(_, n)| n)
+                    .find(|n| n.role() == AkRole::Button && n.label() == Some(name))
+                    .unwrap_or_else(|| panic!("нет кнопки {name}, окно: {window_header}"));
+                assert_eq!(node.is_disabled(), busy, "{name}");
+            }
+        }
+    }
+}

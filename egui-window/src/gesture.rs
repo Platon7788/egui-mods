@@ -31,6 +31,8 @@ pub(crate) struct Params {
 pub(crate) struct Outcome {
     pub moved: bool,
     pub resized: bool,
+    /// Оси тянущихся краёв при [`Self::resized`].
+    pub resized_axes: egui::Vec2b,
     pub dragging: bool,
     pub resizing: bool,
     pub drag_finished: bool,
@@ -197,6 +199,8 @@ pub(crate) fn step(ctx: &Context, p: &Params, draw: &mut Geom) -> Outcome {
                     draw.pos = geom::clamp_pos(rect.min, rect.width(), p.bounds);
                     draw.size = rect.size();
                     out.resized = true;
+                    out.resized_axes =
+                        egui::Vec2b::new(edges.left || edges.right, edges.top || edges.bottom);
                     out.resizing = active;
                     out.resize_finished = stopped && release.is_some();
                     ctx.move_to_top(LayerId::new(Order::Middle, p.id));

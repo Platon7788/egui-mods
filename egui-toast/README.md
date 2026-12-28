@@ -33,7 +33,10 @@ if let Some(ToastActionEvent { id: OPEN_HEAPS, .. }) = events.action {
 - **Lifetime**: default 5 s (`Toasts::default_duration`), `.duration(secs)`,
   `.sticky()`. A timer starts when the toast becomes **visible** (toasts
   beyond `Toasts::max_visible` wait in the queue).
-- **Pause**: while the pointer is over **any** toast the deadlines of the whole
+- **Accent**: `.accent(color)` replaces the stripe color of the kind;
+  `t.set_accent(None)` in `update` brings it back.
+- **Pause**: while the pointer is over **any** toast, or keyboard focus is on
+  an action button or the close cross, the deadlines of the whole
   stack stand still and no timer is armed; on leaving, the remaining time
   resumes. Deadlines also stand while the window is unfocused
   (`InputState::focused`), and a frame that arrives more than 1 s after the
@@ -85,7 +88,7 @@ if let Some(ToastActionEvent { id: OPEN_HEAPS, .. }) = events.action {
   detail" with an id stable per toast; the close cross is a button labelled by
   `ToastLabels` (`ru()` by default, `en()`).
 - **Repaints**: none when the queue is empty or every visible toast is sticky
-  or the pointer is over the stack; otherwise one `request_repaint_after` for
+  or the stack is paused (pointer or keyboard focus); otherwise one `request_repaint_after` for
   the nearest deadline. A new card is measured and laid out within the same
   frame (`request_discard`, or one more frame if egui allows no more passes);
   a card closed by click requests one more frame. `Toasts::push` does not wake

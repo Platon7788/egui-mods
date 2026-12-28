@@ -9,6 +9,7 @@ use super::*;
 struct Effects {
     moved: bool,
     resized_by_user: bool,
+    resized_axes: egui::Vec2b,
     reset_size: bool,
     auto_h: Option<f32>,
     close_clicked: bool,
@@ -130,7 +131,7 @@ impl<'a> WindowPanel<'a> {
         }
 
         // Область окна. `content_rect` — экран минус safe-area; панели он
-        // НЕ вычитает — для этого `.constrain_to(ctx.available_rect())`.
+        // НЕ вычитает — для этого `.constrain_to(ui.available_rect_before_wrap())`.
         // Кламп ниже — единственный источник правды о позиции: `Area`
         // работает с `constrain(false)`, иначе её кламп «целиком внутрь»
         // расходился бы с нашим «частично за краем».
@@ -265,6 +266,7 @@ impl<'a> WindowPanel<'a> {
         );
         fx.moved = input.moved;
         fx.resized_by_user = input.resized;
+        fx.resized_axes = input.resized_axes;
         out.dragged = input.dragging;
         out.resized = input.resizing;
         out.drag_finished = input.drag_finished;
@@ -666,19 +668,42 @@ impl<'a> WindowPanel<'a> {
 
         // ── Пост-обработка: сохраняем ЗАПРОШЕННОЕ состояние. ───
         if fx.moved || fx.resized_by_user {
-            state.pos = draw.pos;
+            // Ресайз меняет только свои оси: вторая на экране может быть
+            // урезана областью, и эта картинка не должна стать запрошенной.
+            for axis in 0..2 {
+                if fx.moved || fx.resized_axes[axis] {
+                    state.pos[axis] = draw.pos[axis];
+                }
+                if fx.resized_axes[axis] {
+                    state.size[axis] = draw.size[axis];
+                }
+            }
             if fit_active {
                 ctx.data_mut(|d| d.remove::<bool>(fit_key(id)));
             }
         }
-        if fx.resized_by_user {
-            state.size = draw.size;
-        }
         if fx.reset_size {
             state.size = default_size;
         }
+        let by_user = fx.moved || fx.resized_by_user || fx.reset_size;
+        if by_user {
+            // Место выбрал пользователь — возвращать больше некуда.
+            ctx.data_mut(|d| d.remove::<f32>(lift_key(id)));
+        }
         if let Some(h) = fx.auto_h {
             state.size.y = h;
+            // `fit_restored` и «во весь экран» держат окно внутри сами.
+            if !by_user && !fit_active && !draw.maximized {
+                let stored = ctx.data(|d| d.get_temp::<f32>(lift_key(id)));
+                let mut lift = stored.unwrap_or(0.0);
+                let before = requested_h.min(max_visible(bounds).y);
+                if let Some(top) =
+                    state::follow_growth(&mut lift, draw.pos.y, before, draw.size.y, bounds)
+                {
+                    state.pos.y = top;
+                    ctx.data_mut(|d| d.insert_temp(lift_key(id), lift));
+                }
+            }
         }
         state.collapsed = draw.collapsed;
         state.size = clamp_size(state.size, min_size, max_size);

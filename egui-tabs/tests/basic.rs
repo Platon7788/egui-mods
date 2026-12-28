@@ -2185,3 +2185,196 @@ fn overflow_dropdown_scrolls_when_there_are_many_tabs() {
         ids.len()
     );
 }
+
+/// Запрос «нажать» от экранного диктора к узлу `node`.
+fn ak_click(node: egui::accesskit::NodeId) -> egui::Event {
+    egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Click,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: node,
+        data: None,
+    })
+}
+
+#[test]
+fn accesskit_click_activates_and_closes_tabs() {
+    let (mut tabs, ids) = tabs_of(&["a", "b"], classic_cfg());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    rig.ctx().enable_accesskit();
+    let _ = frame(&rig, &mut tabs);
+    let find = |out: &Out, label: &str| {
+        let upd = out.accesskit_update().expect("AccessKit включён");
+        upd.nodes
+            .iter()
+            .find(|(_, n)| {
+                n.label() == Some(label) && n.supports_action(egui::accesskit::Action::Click)
+            })
+            .map(|(id, _)| *id)
+            .expect("узел с действием Click")
+    };
+    let out = frame(&rig, &mut tabs);
+    let b = find(&out, "b");
+    let mut r = TabResponse::default();
+    let _ = rig.full(vec![ak_click(b)], egui::Modifiers::NONE, |ui| {
+        r = tabs.show(ui);
+    });
+    assert_eq!(r.activated(), Some(ids[1]));
+    let out = frame(&rig, &mut tabs);
+    let close = find(&out, "Закрыть вкладку");
+    let _ = rig.full(vec![ak_click(close)], egui::Modifiers::NONE, |ui| {
+        r = tabs.show(ui);
+    });
+    assert_eq!(r.closed().count(), 1);
+}
+
+#[test]
+fn shift_f10_opens_the_menu_at_the_active_tab_only_in_focus() {
+    for (k, m) in [
+        (egui::Key::F10, egui::Modifiers::SHIFT),
+        (egui::Key::Menu, egui::Modifiers::NONE),
+    ] {
+        let (mut tabs, ids) = tabs_of(&["a", "b"], classic_cfg());
+        let rig = warm_rig(Vec2::new(400.0, 300.0));
+        let menu = std::cell::Cell::new((None, Rect::NOTHING));
+        let mut r = TabResponse::default();
+        let mut step = |tabs: &mut TabControl<Tb>, events: Vec<egui::Event>, m| {
+            menu.set((None, Rect::NOTHING));
+            let _ = rig.full(events, m, |ui| {
+                r = tabs
+                    .show_with_context_menu(ui, |ui, info| {
+                        ui.label("item");
+                        menu.set((Some(info.id), ui.min_rect()));
+                    })
+                    .0;
+            });
+            r
+        };
+        step(&mut tabs, Vec::new(), egui::Modifiers::NONE);
+        let r = step(&mut tabs, vec![key(k, m)], m);
+        assert_eq!(r.context_menu_requested(), None, "лента не в фокусе");
+        tabs.set_active(ids[1]);
+        tabs.request_focus();
+        step(&mut tabs, Vec::new(), egui::Modifiers::NONE);
+        let r = step(&mut tabs, vec![key(k, m)], m);
+        assert_eq!(r.context_menu_requested(), Some(ids[1]));
+        let anchor = r.context_menu_anchor().expect("якорь у вкладки");
+        for _ in 0..3 {
+            step(&mut tabs, Vec::new(), egui::Modifiers::NONE);
+        }
+        let (id, rect) = menu.get();
+        assert_eq!(id, Some(ids[1]), "меню остаётся открытым");
+        assert!(rect.top() >= anchor.bottom() - 1.0, "{rect:?} {anchor:?}");
+        assert!((rect.left() - anchor.left()).abs() < 20.0);
+    }
+}
+
+#[test]
+fn scroll_buttons_have_accessible_names() {
+    let names: Vec<String> = (0..12).map(|i| format!("tab number {i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut cfg = classic_cfg();
+    cfg.scroll_buttons = true;
+    cfg.scroll_right_label = "Next tabs".to_owned();
+    let (mut tabs, _) = tabs_of(&names, cfg);
+    let rig = warm_rig(Vec2::new(300.0, 80.0));
+    rig.ctx().enable_accesskit();
+    let _ = frame(&rig, &mut tabs);
+    let out = frame(&rig, &mut tabs);
+    let upd = out.accesskit_update().expect("AccessKit включён");
+    for label in ["Прокрутить влево", "Next tabs"] {
+        assert!(
+            upd.nodes.iter().any(|(_, n)| n.label() == Some(label)
+                && n.role() == egui::accesskit::Role::Button),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn keyboard_menu_takes_focus_and_escape_returns_it_to_the_strip() {
+    let none = egui::Modifiers::NONE;
+    let (mut tabs, _) = tabs_of(&["a", "b"], classic_cfg());
+    let rig = warm_rig(Vec2::new(400.0, 300.0));
+    let clicked = std::cell::Cell::new(0);
+    // (id второго, id третьего пункта), пока меню нарисовано.
+    let items = std::cell::Cell::new(None);
+    let step = |tabs: &mut TabControl<Tb>, events: Vec<egui::Event>, m| {
+        items.set(None);
+        let _ = rig.full(events, m, |ui| {
+            let _ = tabs.show_with_context_menu(ui, |ui, _| {
+                ui.label("title");
+                ui.add_enabled(false, egui::Button::new("off"));
+                let b = ui.button("one");
+                let c = ui.button("two");
+                if c.clicked() {
+                    clicked.set(clicked.get() + 1);
+                }
+                items.set(Some((b.id, c.id)));
+            });
+            // Соседи под меню: фокус не должен уйти к ним.
+            ui.add_space(20.0);
+            let _ = ui.button("neighbour");
+        });
+        rig.ctx().memory(|m| m.focused())
+    };
+    step(&mut tabs, vec![], none);
+    let strip = tabs.strip_id().expect("лента показана");
+    let shift = egui::Modifiers::SHIFT;
+    let open = |tabs: &mut TabControl<Tb>| {
+        tabs.request_focus();
+        step(tabs, vec![], none);
+        step(tabs, vec![key(egui::Key::F10, shift)], shift);
+        step(tabs, vec![], none);
+        step(tabs, vec![], none);
+        step(tabs, vec![], none)
+    };
+    let focused = open(&mut tabs);
+    let (one, two) = items.get().expect("меню открыто");
+    assert_eq!(focused, Some(one), "первый включённый пункт");
+    for (k, want) in [
+        (egui::Key::ArrowDown, two),
+        (egui::Key::ArrowDown, one),
+        (egui::Key::ArrowUp, two),
+        (egui::Key::ArrowLeft, two),
+    ] {
+        step(&mut tabs, vec![key(k, none)], none);
+        assert_eq!(step(&mut tabs, vec![], none), Some(want), "{k:?}");
+    }
+    step(&mut tabs, vec![key(egui::Key::Escape, none)], none);
+    assert_eq!(step(&mut tabs, vec![], none), Some(strip));
+    assert!(items.get().is_none(), "меню закрыто");
+    // Повторное открытие и выбор с клавиатуры.
+    assert_eq!(open(&mut tabs), Some(one));
+    step(&mut tabs, vec![key(egui::Key::ArrowDown, none)], none);
+    step(&mut tabs, vec![], none);
+    step(&mut tabs, vec![key(egui::Key::Enter, none)], none);
+    assert_eq!(clicked.get(), 1);
+}
+
+#[test]
+fn mouse_menu_does_not_touch_focus() {
+    let none = egui::Modifiers::NONE;
+    let (mut tabs, _) = tabs_of(&["a", "b"], classic_cfg());
+    let rig = warm_rig(Vec2::new(400.0, 300.0));
+    let open = std::cell::Cell::new(false);
+    let step = |tabs: &mut TabControl<Tb>, events: Vec<egui::Event>| {
+        open.set(false);
+        let _ = rig.full(events, none, |ui| {
+            let _ = tabs.show_with_context_menu(ui, |ui, _| {
+                open.set(true);
+                let _ = ui.button("one");
+            });
+        });
+        rig.ctx().memory(|m| m.focused())
+    };
+    step(&mut tabs, vec![]);
+    let at = Pos2::new(100.0, 12.0);
+    step(&mut tabs, click_ev(at, egui::PointerButton::Secondary));
+    for _ in 0..3 {
+        assert_eq!(step(&mut tabs, vec![]), None);
+    }
+    assert!(open.get());
+    step(&mut tabs, vec![key(egui::Key::Escape, none)]);
+    assert_eq!(step(&mut tabs, vec![]), None, "Esc не отдаёт фокус ленте");
+    assert!(!open.get());
+}

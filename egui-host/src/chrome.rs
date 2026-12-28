@@ -498,7 +498,10 @@ fn title_bar_impl(
     let double_click_maximizes = layout.double_click_maximize.unwrap_or(buttons.maximize);
     for (i, zone) in zones.into_iter().enumerate() {
         if zone.is_finite() && zone.width() > 0.0 {
-            let drag = ui.interact(zone, base.with(("drag", i)), Sense::click_and_drag());
+            // Не `click_and_drag()`: он делает зону фокусируемой, и Tab
+            // останавливался бы на безымянной пустоте.
+            let sense = Sense::CLICK | Sense::DRAG;
+            let drag = ui.interact(zone, base.with(("drag", i)), sense);
             if drag.double_clicked() {
                 if double_click_maximizes {
                     frame.toggle_maximize();
@@ -732,13 +735,20 @@ fn draw_maximize(p: &Painter, c: Pos2, r: f32, stroke: Stroke) {
     );
 }
 
-/// «Восстановить»: контур окна с тонкой закрашенной полосой вдоль верхней
-/// кромки (как в E-NxT), а не каскад из двух квадратов.
+/// Наименьшая толщина полосы знака «восстановить», pt.
+const RESTORE_BAR_MIN: f32 = 3.0;
+
+/// «Восстановить»: контур окна с закрашенной полосой вдоль верхней кромки
+/// (как в E-NxT), а не каскад из двух квадратов. Полоса не тоньше
+/// [`RESTORE_BAR_MIN`]: тонкая при 100 % сливалась с контуром, и знак не
+/// отличался от «развернуть».
 fn draw_restore(p: &Painter, c: Pos2, r: f32, stroke: Stroke, fill: Color32) {
     let h = r * 0.72;
     let rect = Rect::from_center_size(c, Vec2::splat(h * 2.0));
     p.rect_stroke(rect, CornerRadius::ZERO, stroke, StrokeKind::Middle);
-    let bar = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + r * 0.30));
+    // Под полосой всегда остаётся пустое поле окна.
+    let bar_h = (r * 0.5).max(RESTORE_BAR_MIN).min(rect.height() * 0.6);
+    let bar = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + bar_h));
     p.rect_filled(bar, CornerRadius::ZERO, fill);
 }
 

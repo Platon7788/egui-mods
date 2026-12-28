@@ -77,6 +77,9 @@ pub(crate) struct FrameCache {
     /// Группа, чья лента держала клавиатурный фокус на прошлом кадре: фокус
     /// дока следует за переходом, а не перетирает позднейший клик.
     pub kb_focus: Option<GroupId>,
+    /// Разворот снят, чтобы показать панель другой группы
+    /// (`DockState::reveal`): ближайший кадр сообщит `MaximizeToggled(None)`.
+    pub restored: bool,
     /// Плавающие окна от заднего к переднему по порядку слоёв egui на
     /// последнем кадре (пусто, пока окна не показывались).
     pub z_order: Vec<GroupId>,
@@ -108,6 +111,7 @@ impl Default for FrameCache {
             split_dirty: false,
             split_origin: None,
             kb_focus: None,
+            restored: false,
             z_order: Vec::new(),
             z_scratch: Vec::new(),
             z_raise: false,

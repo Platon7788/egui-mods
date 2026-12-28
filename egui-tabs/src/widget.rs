@@ -113,6 +113,8 @@ pub struct TabControl<T: TabItem> {
     /// Вкладка открытого контекстного меню
     /// ([`Self::show_with_context_menu`]).
     menu_tab: Option<TabId>,
+    /// Якорь меню, открытого с клавиатуры (`None` — у курсора).
+    menu_anchor: Option<Rect>,
     /// Id ленты последнего кадра (от `ui.make_persistent_id`).
     base_id: Id,
     /// Запрошен клавиатурный фокус ленте ([`Self::request_focus`]).
@@ -287,6 +289,7 @@ impl<T: TabItem> TabControl<T> {
             drag_gen: 0,
             hover_since: None,
             menu_tab: None,
+            menu_anchor: None,
             base_id: Id::NULL,
             focus_pending: false,
             pv: PreviewState::default(),
@@ -839,12 +842,26 @@ impl<T: TabItem> TabControl<T> {
         // полобласти.
         if scroll_btns {
             let speed = clamp_or(self.config.scroll_speed, 0.0, 20_000.0, 600.0);
-            for (dir, x0, glyph, key) in [
-                (-1.0f32, pinned_right, "‹", "scroll_left"),
-                (1.0, region.right(), "›", "scroll_right"),
+            let cfg = &self.config;
+            for (dir, x0, glyph, key, label) in [
+                (
+                    -1.0f32,
+                    pinned_right,
+                    "‹",
+                    "scroll_left",
+                    &cfg.scroll_left_label,
+                ),
+                (
+                    1.0,
+                    region.right(),
+                    "›",
+                    "scroll_right",
+                    &cfg.scroll_right_label,
+                ),
             ] {
                 let r = Rect::from_min_size(Pos2::new(x0 + 2.0, top + 2.0), Vec2::splat(btn_size));
                 let resp = ui.interact(r, base_id.with(key), Sense::click_and_drag());
+                resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), label));
                 if resp.clicked() {
                     self.scroll_target += dir * region.width() * 0.5;
                 }
@@ -1047,6 +1064,31 @@ impl<T: TabItem> TabControl<T> {
             && ui.input(|i| i.raw.focused)
             && ctx.memory(|m| m.is_above_modal_layer(ui.layer_id()))
         {
+            // Shift+F10 / клавиша меню — меню активной вкладки у неё самой.
+            if focused
+                && out.context_menu.is_none()
+                && let Some(id) = self.active
+                && let Some(h) = self.hits.iter().find(|h| h.id == id && !h.inert)
+                && ui.input_mut(|i| {
+                    i.consume_key(Modifiers::SHIFT, Key::F10)
+                        || i.consume_key(Modifiers::NONE, Key::Menu)
+                })
+            {
+                let seen = if h.pinned {
+                    h.rect
+                } else {
+                    h.rect.intersect(region)
+                };
+                // Вкладка прокручена за край — у начала ленты.
+                let rect = if seen.is_positive() { seen } else { region };
+                let to_global = ctx
+                    .layer_transform_to_global(ui.layer_id())
+                    .unwrap_or_default();
+                out.context_menu = Some(id);
+                out.menu_anchor = Some(to_global * rect);
+                self.context_tab = Some(id);
+                self.open_context_menu = true;
+            }
             self.handle_keys(ui, focused, &mut out, &mut want_activate, &mut want_close);
         }
 
@@ -1206,6 +1248,18 @@ impl<T: TabItem> TabControl<T> {
         // (8) Hover-виджеты вкладок: tooltip верхней + AccessKit. Пока
         // видно превью, текстовая подсказка не показывается.
         let preview_on = out.preview.is_some();
+        // «Нажатие» экранного диктора: у вкладок `Sense::hover()` (клики
+        // ведёт лента), поэтому действие объявляем и разбираем сами.
+        let ak_enabled =
+            !in_preview && ui.is_enabled() && ctx.memory(|m| m.is_above_modal_layer(ui.layer_id()));
+        let ak_click = |id: egui::Id| {
+            use egui::accesskit::Action;
+            if !ak_enabled {
+                return false;
+            }
+            ctx.accesskit_node_builder(id, |n| n.add_action(Action::Click));
+            ui.input(|i| i.has_accesskit_action_request(id, Action::Click))
+        };
         for (i, h) in self.hits.iter().enumerate() {
             let e = &self.entries[h.idx];
             let r = if h.pinned {
@@ -1224,6 +1278,9 @@ impl<T: TabItem> TabControl<T> {
                 n.set_role(egui::accesskit::Role::Tab);
                 n.set_selected(is_active);
             });
+            if ak_click(resp.id) {
+                want_activate = Some(h.id);
+            }
             if hovered_hit == Some(i)
                 && !preview_on
                 && let Some(tt) = e.item.tooltip()
@@ -1235,6 +1292,9 @@ impl<T: TabItem> TabControl<T> {
                 cresp.widget_info(|| {
                     WidgetInfo::labeled(Role::Button, true, &self.config.close_label)
                 });
+                if ak_click(cresp.id) {
+                    want_close[0] = Some(h.id);
+                }
             }
         }
 
@@ -1263,7 +1323,10 @@ impl<T: TabItem> TabControl<T> {
 
     /// [`Self::show`] + встроенное контекстное меню вкладки.
     ///
-    /// Меню открывается правым кликом по вкладке у курсора;
+    /// Меню открывается правым кликом по вкладке у курсора, а на ленте в
+    /// фокусе — Shift+F10 или клавишей меню (активная вкладка, под ней):
+    /// тогда фокус переходит на первый включённый пункт (дальше ↑ / ↓), а
+    /// Esc возвращает его ленте;
     /// `add_contents(ui, info)` рисует пункты и возвращает значение
     /// (например, команду), которое отдаётся вторым элементом, пока меню
     /// открыто. Закрывается кликом по пункту / мимо, Esc или исчезновением
@@ -1296,6 +1359,7 @@ impl<T: TabItem> TabControl<T> {
         let popup_id = self.base_id.with("context_menu");
         if let Some(id) = resp.context_menu {
             self.menu_tab = Some(id);
+            self.menu_anchor = resp.menu_anchor;
         }
         // Снимок считается только при открытом меню (иначе — выход выше).
         let Some(info) = self.menu_tab.and_then(|t| self.menu_info(t)) else {
@@ -1303,17 +1367,26 @@ impl<T: TabItem> TabControl<T> {
             Popup::close_id(ui.ctx(), popup_id);
             return (resp, None);
         };
-        let shown = Popup::new(
+        let mut popup = Popup::new(
             popup_id,
             ui.ctx().clone(),
-            PopupAnchor::PointerFixed,
+            self.menu_anchor
+                .map_or(PopupAnchor::PointerFixed, PopupAnchor::ParentRect),
             ui.layer_id(),
         )
         .kind(PopupKind::Menu)
         .layout(egui::Layout::top_down_justified(egui::Align::Min))
         .style(egui::containers::menu::menu_style)
-        .open_memory(resp.context_menu.map(|_| SetOpenCommand::Bool(true)))
-        .show(|ui| add_contents(ui, info));
+        .open_memory(resp.context_menu.map(|_| SetOpenCommand::Bool(true)));
+        // Меню с клавиатуры: фокус — на первый пункт, по Esc — обратно.
+        let owner = self.strip_id().filter(|_| self.menu_anchor.is_some());
+        if let Some(owner) = owner {
+            popup = crate::menu_focus::enter(popup, owner, resp.context_menu.is_some());
+        }
+        let shown = popup.show(|ui| add_contents(ui, info));
+        if let Some(owner) = owner {
+            crate::menu_focus::leave(ui.ctx(), popup_id, owner);
+        }
         if shown.is_none() {
             self.menu_tab = None;
         }

@@ -121,6 +121,7 @@ use egui::{
     Align, Align2, Color32, Context, CornerRadius, Frame, Id, Margin, Order, Rect, RichText, Sense,
     Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
 };
+use egui_mods_core::color::brighten;
 use egui_mods_core::sanitize::{finite_or, non_negative_or, positive_or};
 
 /// Цвет крестика по умолчанию — единый по workspace (`egui-modal`,
@@ -259,6 +260,8 @@ pub struct Toast {
     keep_on_action: bool,
     /// Ключ группировки ([`Toast::group_key`]).
     group: Option<u64>,
+    /// Свой цвет полосы ([`Toast::accent`]).
+    accent: Option<Color32>,
 }
 
 impl Toast {
@@ -274,6 +277,7 @@ impl Toast {
             close_button: true,
             keep_on_action: false,
             group: None,
+            accent: None,
         }
     }
 
@@ -301,6 +305,14 @@ impl Toast {
     #[must_use]
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    /// Цвет полосы вместо цвета вида — например, цвет агента. Вид
+    /// по-прежнему определяет, что и как срочно скажет скринридер.
+    #[must_use]
+    pub fn accent(mut self, color: Color32) -> Self {
+        self.accent = Some(color);
         self
     }
 
@@ -342,7 +354,8 @@ impl Toast {
         self
     }
 
-    /// Закрыть само через `secs` секунд видимости (пауза под курсором).
+    /// Закрыть само через `secs` секунд видимости (пауза под курсором и при
+    /// клавиатурном фокусе на кнопке уведомления).
     #[must_use]
     pub fn duration(mut self, secs: f32) -> Self {
         self.duration = ToastDuration::Secs(secs);
@@ -589,6 +602,11 @@ impl ToastEdit<'_> {
         });
     }
 
+    /// Цвет полосы (как [`Toast::accent`]); `None` — цвет вида.
+    pub fn set_accent(&mut self, color: Option<Color32>) {
+        self.toast.accent = color;
+    }
+
     /// Убрать все кнопки действий (вместе с их данными).
     pub fn clear_actions(&mut self) {
         self.toast.actions.clear();
@@ -633,8 +651,9 @@ struct Entry {
     /// Момент закрытия (время egui, секунды); `None` — ещё не показано или
     /// липкое.
     deadline: Option<f64>,
-    /// Было ли под курсором в прошлом проходе (пауза таймера всего стека).
-    hovered: bool,
+    /// Было ли под курсором или с клавиатурным фокусом на своей кнопке в
+    /// прошлом проходе (пауза таймера всего стека).
+    held: bool,
     /// Причина закрытия, если оно уже решено (код или клик): уйдёт из
     /// очереди в ближайшем `show`.
     closing: Option<ToastDismissReason>,
@@ -649,7 +668,7 @@ impl Entry {
             toast,
             count: 1,
             deadline: None,
-            hovered: false,
+            held: false,
             closing: None,
             height: None,
         }
@@ -666,7 +685,7 @@ impl Entry {
             actions: self.toast.actions.clone(),
             remaining: self
                 .deadline
-                .map(|d| Duration::from_secs_f64((d - now).max(0.0))),
+                .map(|d| wait(d - now).unwrap_or(Duration::MAX)),
             count: self.count,
             shown,
         }
@@ -1067,14 +1086,14 @@ impl Toasts {
         let mut events = ToastEvents::default();
         let (now, focused) = ctx.input(|i| (i.time, i.focused));
 
-        // 1) Пауза: пока курсор над любой карточкой, окно не в фокусе или
+        // 1) Пауза: пока курсор над любой карточкой, её кнопка в клавиатурном фокусе, окно не в фокусе или
         // кадр пришёл много позже заказанного пробуждения (свёрнутое окно,
         // остановка процесса), сроки всего стека стоят.
         let elapsed = non_negative_or(now - self.last_seen.unwrap_or(now), 0.0);
         let vis = self.items.len().min(self.max_visible);
-        let hovered = self.items[..vis].iter().any(|e| e.hovered);
+        let held = self.items[..vis].iter().any(|e| e.held);
         let stalled = elapsed > MAX_GAP && self.wake.is_none_or(|w| now - w > MAX_GAP);
-        if elapsed > 0.0 && (hovered || !focused || stalled) {
+        if elapsed > 0.0 && (held || !focused || stalled) {
             for d in self.items.iter_mut().filter_map(|e| e.deadline.as_mut()) {
                 *d += elapsed;
             }
@@ -1110,7 +1129,7 @@ impl Toasts {
         // стеком и окно в фокусе.
         let vis = self.items.len().min(self.max_visible);
         self.wake = None;
-        if focused && !self.items[..vis].iter().any(|e| e.hovered) {
+        if focused && !self.items[..vis].iter().any(|e| e.held) {
             let next = self.items[..vis]
                 .iter()
                 .filter_map(|e| e.deadline)
@@ -1118,9 +1137,11 @@ impl Toasts {
                 .fold(None, |acc: Option<f64>, r| {
                     Some(acc.map_or(r, |a| a.min(r)))
                 });
-            if let Some(rem) = next {
+            if let Some(rem) = next
+                && let Some(delay) = wait(rem + WAKE_SLACK)
+            {
                 self.wake = Some(now + rem);
-                ctx.request_repaint_after(Duration::from_secs_f64(rem + WAKE_SLACK));
+                ctx.request_repaint_after(delay);
             }
         }
         events
@@ -1178,7 +1199,7 @@ impl Toasts {
                 .sense(Sense::hover())
                 .show(ctx, |ui| card(ui, e, theme, &cfg))
                 .inner;
-            e.hovered = r.hovered;
+            e.held = r.held;
             // Первый показ: Area меряет карточку невидимым проходом, поэтому
             // перекладываем сразу, а не кадром позже.
             moved |= e.height.is_none() || (r.height - used).abs() > HEIGHT_EPS;
@@ -1236,7 +1257,7 @@ fn card_width(width: f32) -> f32 {
 fn card(ui: &mut Ui, e: &Entry, theme: &ToastTheme, cfg: &CardCfg<'_>) -> CardResult {
     let mut out = CardResult::default();
     let t = &e.toast;
-    let accent = theme.kind_color(t.kind);
+    let accent = t.accent.unwrap_or_else(|| theme.kind_color(t.kind));
     let urgent = matches!(t.kind, ToastKind::Warning | ToastKind::Error);
     let close_pad = if t.close_button { CLOSE_HIT } else { 0.0 };
     let inner_w = (cfg.width - f32::from(PAD) * 2.0 - STRIPE_W).max(40.0);
@@ -1331,7 +1352,9 @@ fn card(ui: &mut Ui, e: &Entry, theme: &ToastTheme, cfg: &CardCfg<'_>) -> CardRe
                                     )
                                     .fill(theme.action_fill)
                                     .stroke(Stroke::NONE);
-                                    if ui.add(btn).clicked() {
+                                    let r = ui.add(btn);
+                                    out.held |= r.has_focus();
+                                    if r.clicked() {
                                         out.action = Some(k);
                                     }
                                 }
@@ -1360,7 +1383,7 @@ fn card(ui: &mut Ui, e: &Entry, theme: &ToastTheme, cfg: &CardCfg<'_>) -> CardRe
     // Ответ карточки — по нему читают rect; наведение — по указателю.
     // Регистрируется до крестика, чтобы тот оставался сверху.
     let _ = ui.interact(rect, card_id_of(cfg.id_salt, e.id), Sense::hover());
-    out.hovered = ui.rect_contains_pointer(rect);
+    out.held |= ui.rect_contains_pointer(rect);
 
     // Крестик — поверх правого верхнего угла.
     if t.close_button {
@@ -1385,6 +1408,7 @@ fn card(ui: &mut Ui, e: &Entry, theme: &ToastTheme, cfg: &CardCfg<'_>) -> CardRe
             CLOSE_GLYPH * 0.5,
             Stroke::new(1.4, color),
         );
+        out.held |= resp.has_focus();
         out.close = resp.clicked();
     }
 
@@ -1396,14 +1420,15 @@ struct CardResult {
     /// Индекс нажатой кнопки в `Toast::actions`.
     action: Option<usize>,
     close: bool,
-    hovered: bool,
+    /// Курсор над карточкой или клавиатурный фокус на её кнопке.
+    held: bool,
     height: f32,
 }
 
-/// Умножить каналы (непрозрачного) цвета, с насыщением.
-fn brighten(c: Color32, factor: f32) -> Color32 {
-    let f = |v: u8| (f32::from(v) * factor).round().clamp(0.0, 255.0) as u8;
-    Color32::from_rgba_premultiplied(f(c.r()), f(c.g()), f(c.b()), c.a())
+/// Ожидание `secs` секунд; `None` — срок не помещается в [`Duration`]
+/// (`f32::MAX` как «никогда»): такой не истечёт, будить кадр незачем.
+fn wait(secs: f64) -> Option<Duration> {
+    Duration::try_from_secs_f64(secs.max(0.0)).ok()
 }
 
 #[cfg(test)]

@@ -117,6 +117,7 @@ pub fn dock_area_with<T: TabItem, V: DockViewer<T> + ?Sized>(
     viewer: &mut V,
 ) -> DockEvents {
     let area_id = ui.make_persistent_id(id_salt);
+    let focused_before = state.focused_panel();
     let splits_enabled = config.resizable_splits && splits_input_ready(ui);
     let release = primary_release(ui.ctx());
     if splits_enabled && let Some(owner) = state.cache.split_owner {
@@ -234,7 +235,7 @@ pub fn dock_area_with<T: TabItem, V: DockViewer<T> + ?Sized>(
         m: Metrics::new(config),
         docking,
         visible,
-        focused: state.focused,
+        focused: state.focused_group(),
         // Клик этого кадра снимает фокус с чужой ленты (egui), поэтому он
         // первый; далее лента с клавиатурным фокусом, затем запасные.
         shortcut_owner: clicked_owner.or(kb_group).or_else(|| {
@@ -341,6 +342,13 @@ pub fn dock_area_with<T: TabItem, V: DockViewer<T> + ?Sized>(
         }
     }
     state.tab_config_cache = Some(tabs_cache);
+    if std::mem::take(&mut state.cache.restored) && state.maximized.is_none() {
+        ev.push(DockEvent::MaximizeToggled(None));
+    }
+    let focused = state.focused_panel();
+    if focused != focused_before {
+        ev.push(DockEvent::FocusChanged(focused));
+    }
     ev
 }
 
@@ -858,6 +866,9 @@ fn panel_ctx(pid: PanelId, gid: GroupId, floating: bool, body: Rect, env: &Env<'
     }
 }
 
+/// Вкладка открытого меню и его якорь (`None` — у курсора).
+type MenuAt = (TabId, Option<Rect>);
+
 /// Контекстное меню вкладки в скине `DockTheme::overlay` (своя `Popup`, чтобы
 /// пункты видели флаги панели без копирования).
 fn context_menu<T: TabItem, V: DockViewer<T> + ?Sized>(
@@ -874,17 +885,18 @@ fn context_menu<T: TabItem, V: DockViewer<T> + ?Sized>(
     let requested = resp.context_menu_requested();
     let mem_id = popup_id.with("tab");
     if let Some(t) = requested {
-        ctx.data_mut(|d| d.insert_temp(mem_id, t));
+        ctx.data_mut(|d| d.insert_temp::<MenuAt>(mem_id, (t, resp.context_menu_anchor())));
     }
-    let tab: Option<TabId> = ctx
-        .data(|d| d.get_temp::<TabId>(mem_id))
-        .filter(|&t| g.tabs.get(t).is_some());
-    let Some(tab) = tab else {
-        ctx.data_mut(|d| d.remove::<TabId>(mem_id));
+    let open = ctx
+        .data(|d| d.get_temp::<MenuAt>(mem_id))
+        .filter(|&(t, _)| g.tabs.get(t).is_some());
+    let Some((tab, anchor)) = open else {
+        ctx.data_mut(|d| d.remove::<MenuAt>(mem_id));
         Popup::close_id(ctx, popup_id);
         return;
     };
     let gid = g.id;
+    let strip = g.tabs.strip_id();
     let Some(p) = g.tabs.get_mut(tab) else {
         return;
     };
@@ -893,15 +905,20 @@ fn context_menu<T: TabItem, V: DockViewer<T> + ?Sized>(
     let pctx = panel_ctx(pid, gid, floating, body, env);
     let is_max = env.maximized == Some(gid);
     let labels = &env.cfg.labels;
-    let shown = Popup::new(
+    let mut popup = Popup::new(
         popup_id,
         ctx.clone(),
-        PopupAnchor::PointerFixed,
+        anchor.map_or(PopupAnchor::PointerFixed, PopupAnchor::ParentRect),
         gui.layer_id(),
     )
     .skin_menu(&env.theme.overlay)
-    .open_memory(requested.map(|_| SetOpenCommand::Bool(true)))
-    .show(|ui| {
+    .open_memory(requested.map(|_| SetOpenCommand::Bool(true)));
+    // Меню с клавиатуры: фокус — на первый пункт, по Esc — обратно ленте.
+    let owner = strip.filter(|_| anchor.is_some());
+    if let Some(owner) = owner {
+        popup = egui_tabs::menu_focus::enter(popup, owner, requested.is_some());
+    }
+    let shown = popup.show(|ui| {
         // Свои пункты вьюера — перед встроенными; разделитель только если
         // вьюер что-то добавил.
         let before = ui.min_rect();
@@ -947,8 +964,11 @@ fn context_menu<T: TabItem, V: DockViewer<T> + ?Sized>(
         }
         cmd
     });
+    if let Some(owner) = owner {
+        egui_tabs::menu_focus::leave(ctx, popup_id, owner);
+    }
     match shown {
-        None => ctx.data_mut(|d| d.remove::<TabId>(mem_id)),
+        None => ctx.data_mut(|d| d.remove::<MenuAt>(mem_id)),
         Some(r) => match r.inner {
             Some(MenuCmd::Float) => sink.ops.push(Op::Float(pid)),
             Some(MenuCmd::DockBack) => sink.ops.push(Op::DockBack(pid)),
@@ -1412,7 +1432,13 @@ fn apply_op<T: TabItem>(
     ev: &mut DockEvents,
 ) {
     match op {
-        Op::Focus(g) => state.focused = Some(g),
+        // Группу могла убрать операция этого же кадра (закрыли последнюю
+        // вкладку): фокус на пустоту перетёр бы живой.
+        Op::Focus(g) => {
+            if state.group(g).is_some() {
+                state.focused = Some(g);
+            }
+        }
         Op::Close(pid) => {
             if state.panel(pid).is_some_and(crate::DockPanel::can_close)
                 && state.remove_panel(pid).is_some()

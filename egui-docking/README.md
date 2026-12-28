@@ -117,6 +117,7 @@ being dragged over drop targets). `DockEvent` is `#[non_exhaustive]`:
 | `Docked(PanelId)` | returned from a floating window into the tree |
 | `MaximizeToggled(Option<GroupId>)` | the maximized group changed (`None` = restored) |
 | `AddRequested(GroupId)` | `+` button or double click on empty strip space (`tabs.show_add_button` / `add_on_double_click`) |
+| `FocusChanged(Option<PanelId>)` | the focused panel changed during the frame (last event, at most one; not a layout change) |
 
 ### Custom context-menu items
 
@@ -201,7 +202,10 @@ idle.
 
 Independent of `docking_enabled` and the panel flags — these are the
 application's own decisions. Programmatic operations never emit `DockEvent`s
-(events come from user actions in `dock_area`). On failure the dock is left
+(events come from user actions in `dock_area`), with one exception: when
+`set_active` / `dock_panel_back` targets a group hidden behind another
+maximized one, the layout is restored and the next frame reports
+`MaximizeToggled(None)`. On failure the dock is left
 unchanged.
 
 | Operation | Returns |

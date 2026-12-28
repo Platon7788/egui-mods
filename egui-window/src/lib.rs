@@ -393,8 +393,19 @@ impl<'a> WindowPanel<'a> {
     /// Область, в которой живёт окно: кламп позиции, «во весь экран»,
     /// центр по умолчанию, клип рисования. По умолчанию —
     /// `ctx.content_rect()` (весь экран минус safe-area, **без** вычета
-    /// панелей): чтобы окна не заезжали под панели, передайте
-    /// `ctx.available_rect()` после них.
+    /// панелей): чтобы окна не заезжали под панели, передайте остаток
+    /// корневого `Ui` после них — `ui.available_rect_before_wrap()`
+    /// (`Context::available_rect` в egui 0.38 нет).
+    ///
+    /// ```
+    /// # egui::__run_test_ui(|ui| {
+    /// egui::Panel::left("side").show(ui, |ui| ui.label("side"));
+    /// let free = ui.available_rect_before_wrap();
+    /// egui_window::WindowPanel::new("tools")
+    ///     .constrain_to(free)
+    ///     .show(ui.ctx(), |ui| ui.label("body"));
+    /// # });
+    /// ```
     #[must_use]
     pub fn constrain_to(mut self, rect: Rect) -> Self {
         self.constrain = Some(rect);
@@ -424,7 +435,10 @@ impl<'a> WindowPanel<'a> {
         let _ = gesture::cancel(ctx, scoped);
         state::store(ctx, id, state.sanitized());
         // Метка для `fit_restored`: действует до первого движения пользователем.
-        ctx.data_mut(|d| d.insert_temp(fit_key(scoped), true));
+        ctx.data_mut(|d| {
+            d.insert_temp(fit_key(scoped), true);
+            d.remove::<f32>(lift_key(scoped));
+        });
     }
 
     /// Слой окна в текущем viewport — тот же, что рисует [`Self::show`]. Для
@@ -488,6 +502,7 @@ impl<'a> WindowPanel<'a> {
             d.remove::<WindowState>(id);
             d.remove::<bool>(front_key(id));
             d.remove::<bool>(fit_key(id));
+            d.remove::<f32>(lift_key(id));
         });
         egui::Popup::close_id(ctx, id.with("overflow").with("popup"));
         previous
@@ -615,6 +630,12 @@ fn front_key(id: Id) -> Id {
 /// Метка «окно восстановлено через `set_state`, подогнать под область».
 fn fit_key(id: Id) -> Id {
     id.with("fit_restored")
+}
+
+/// Насколько окно с `auto_height` поднято из-за роста содержимого
+/// ([`state::follow_growth`]).
+fn lift_key(id: Id) -> Id {
+    id.with("auto_height_lift")
 }
 
 #[cfg(test)]
