@@ -62,7 +62,9 @@ fn draw_header_inner(
             out.sort_clicked = Some(c);
         }
         if any_hideable {
-            resp.context_menu(|ui| columns_menu(ui, menu_title, cols, hidden));
+            resp.context_menu(|ui| {
+                out.hidden_changed |= columns_menu(ui, menu_title, cols, hidden);
+            });
         }
         // Шрифт заголовка — всегда UI: mono-колонка с кириллической
         // подписью иначе шла fallback-глифами.
@@ -107,7 +109,9 @@ fn draw_header_inner(
             id.with("hdr-empty"),
             Sense::click(),
         );
-        resp.context_menu(|ui| columns_menu(ui, menu_title, cols, hidden));
+        resp.context_menu(|ui| {
+            out.hidden_changed |= columns_menu(ui, menu_title, cols, hidden);
+        });
     }
 
     // Жест ресайза живёт только пока кнопка зажата: без зажатой кнопки
@@ -153,7 +157,9 @@ fn draw_header_inner(
 }
 
 /// Меню показа/скрытия колонок (правый клик по заголовку).
-fn columns_menu(ui: &mut Ui, title: &str, cols: &[ColumnDef], hidden: &mut Vec<bool>) {
+/// `true` — видимость какой-то колонки изменилась.
+fn columns_menu(ui: &mut Ui, title: &str, cols: &[ColumnDef], hidden: &mut Vec<bool>) -> bool {
+    let mut changed = false;
     // Локальная плотность меню не меняет style хоста и размеры самой таблицы.
     ui.spacing_mut().item_spacing.y = 2.0;
     ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
@@ -194,8 +200,10 @@ fn columns_menu(ui: &mut Ui, title: &str, cols: &[ColumnDef], hidden: &mut Vec<b
                 hidden.resize(i + 1, false);
             }
             hidden[i] = !visible;
+            changed = true;
         }
     }
+    changed
 }
 
 /// Треугольник сортировки в заголовке (~8×4 px).

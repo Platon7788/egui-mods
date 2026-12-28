@@ -198,3 +198,56 @@ fn width_limits_apply_to_fixed_stretch_and_state_overrides_and_sanitize_bad_numb
         (80.0, 80.0)
     );
 }
+
+#[test]
+fn columns_changed_fires_once_per_resize_and_on_menu_toggle() {
+    let rig = Rig::new([480.0, 180.0]).warmed_up();
+    let cols = [
+        ColumnDef::new("Name").fixed(160.0),
+        ColumnDef::new("Data").stretch(1.0),
+    ];
+    let mut state = TableState::default();
+    let mut frame = |input: Vec<Event>| {
+        let mut changed = false;
+        let out = rig.frame(input, |ui| {
+            changed = virtual_table(
+                ui,
+                Id::unique("columns-changed"),
+                &[Row],
+                1,
+                &cols,
+                &TableConfig::default(),
+                &TableTheme::default(),
+                &mut state,
+            )
+            .columns_changed;
+        });
+        (changed, out)
+    };
+    let at = |x| Pos2::new(x, 10.0);
+    assert!(!frame(vec![]).0);
+    assert!(!frame(ev::press(at(160.0), Modifiers::NONE)).0);
+    assert!(!frame(vec![Event::PointerMoved(at(180.0))]).0, "ещё тянут");
+    assert!(!frame(vec![Event::PointerMoved(at(200.0))]).0);
+    assert!(frame(ev::release(at(200.0), Modifiers::NONE)).0);
+    assert!(!frame(vec![]).0, "одно событие на жест");
+    // Клик по разделителю без движения ширину не меняет.
+    frame(ev::press(at(200.0), Modifiers::NONE));
+    assert!(!frame(ev::release(at(200.0), Modifiers::NONE)).0);
+
+    // Меню шапки: скрыть «Data».
+    assert!(!frame(ev::right_click(at(60.0), Modifiers::NONE)).0);
+    frame(vec![]);
+    let (_, out) = frame(vec![]);
+    let item = out
+        .text_hits()
+        .into_iter()
+        .filter(|t| t.text == "Data")
+        .max_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+        .expect("пункт меню");
+    let p = item.pos + egui::vec2(5.0, 5.0);
+    frame(vec![Event::PointerMoved(p)]);
+    assert!(frame(ev::click(p, Modifiers::NONE)).0);
+    assert!(!frame(vec![]).0);
+    assert!(state.is_column_hidden(1));
+}

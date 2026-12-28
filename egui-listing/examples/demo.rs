@@ -965,8 +965,11 @@ impl eframe::App for App {
                 if let Some(f) = ev.copied {
                     self.last_event = format!("copied as {f:?}");
                 }
-                if let Some((a, on)) = ev.bookmark_toggled {
-                    self.last_event = format!("bookmark 0x{a:X} = {on}");
+                for c in ev.bookmark_changes {
+                    self.last_event = match c.entry {
+                        Some(e) => format!("bookmark 0x{:X}, slot {:?}", c.addr, e.slot),
+                        None => format!("bookmark 0x{:X} removed", c.addr),
+                    };
                 }
                 if let Some(m) = ev.mark_changed {
                     self.last_event = match m.mark {

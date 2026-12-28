@@ -831,15 +831,11 @@ pub fn autoscroll(
     if at_limit {
         return false;
     }
-    let dt = f64::from(egui_mods_core::sanitize::finite_or(
-        ui.input(|i| i.stable_dt),
-        0.0,
-    ))
-    .clamp(0.0, 0.1);
     let t = f64::from(depth.clamp(0.0, 1.0));
     let speed = AUTOSCROLL_MIN_RPS + (AUTOSCROLL_MAX_RPS - AUTOSCROLL_MIN_RPS) * t;
     let before = *scroll_row;
-    *scroll_row = (*scroll_row + dir * speed * dt).clamp(0.0, max_scroll_row);
+    *scroll_row = (*scroll_row + egui_mods_core::scroll::autoscroll_rows(ui, dir * speed))
+        .clamp(0.0, max_scroll_row);
     if *scroll_row == before {
         return false;
     }

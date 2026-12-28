@@ -2,6 +2,10 @@
 
 ## Не выпущено
 
+- `TableEvents::columns_changed`: пользователь скрыл/показал колонку в меню шапки или закончил менять ширину (одно событие по отпусканию). Тест `columns_changed_fires_once_per_resize_and_on_menu_toggle`.
+- Исправлено: при смене `rows_version` со сдвигом строк якорь Shift-диапазона прыгал на курсор. Теперь он едет со своей строкой по ключу; строка исчезла — встаёт на курсор. После `replace_selection` якорь (первая строка набора) тоже сохраняется. Тест `shift_anchor_follows_its_row_and_falls_back_to_the_cursor`.
+- Производительность: снимок ключей выделения обновляется по разнице — ключ спрашивается только у новых строк, а не у всех выделенных. Тест `growing_a_large_selection_asks_keys_only_for_new_rows`.
+- `layout::wheel_leftover` переехал в `egui_mods_core::scroll` (прежний путь — реэкспорт). Скрытая `frame::draw_header` получила параметр `columns_changed`.
 - Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах); эталоны `frame_snapshot` пересняты: хеш берётся с `Debug` фигур, а epaint 0.38 добавил поля; без них все 42 кадра совпали с 0.37 символ в символ.
 - `TableRow[Ctx]::cell_ui`: настоящий egui-контрол в видимой ячейке, стабильный id строки/колонки, content-rect и clip; `true` заменяет штатные painter/hit-test/editor. `cell` по-прежнему задаёт канонический текст copy/filter, `cell_enabled` отключает контрол.
 

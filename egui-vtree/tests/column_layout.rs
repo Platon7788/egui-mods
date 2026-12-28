@@ -127,3 +127,37 @@ fn locked_tree_column_does_not_resize_and_neighbour_stops_at_maximum() {
     );
     assert_eq!(size, Some(150.0), "max ограничивает resize");
 }
+
+#[test]
+fn columns_changed_fires_once_when_the_resize_ends() {
+    let rig = Rig::new([480.0, 180.0]).warmed_up();
+    let mut arena = nested();
+    let cols = [
+        ColumnDef::new("Name").fixed(160.0),
+        ColumnDef::new("Data").stretch(1.0),
+    ];
+    let mut state = TreeState::new();
+    let mut frame = |input: Vec<Event>| {
+        let mut changed = false;
+        rig.frame(input, |ui| {
+            changed = virtual_tree(
+                ui,
+                Id::unique("tree-columns-changed"),
+                &mut arena,
+                &cols,
+                &TreeConfig::default(),
+                &theme(),
+                &mut state,
+            )
+            .columns_changed;
+        });
+        changed
+    };
+    let at = |x| Pos2::new(x, 10.0);
+    frame(vec![]);
+    assert!(!frame(ev::press(at(160.0), Modifiers::NONE)));
+    assert!(!frame(vec![Event::PointerMoved(at(200.0))]));
+    assert!(frame(ev::release(at(200.0), Modifiers::NONE)));
+    assert!(!frame(vec![]));
+    assert_eq!(state.column_width_override(0), Some(200.0));
+}

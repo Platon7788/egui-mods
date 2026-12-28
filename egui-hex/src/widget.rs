@@ -58,6 +58,7 @@ pub fn hex_view(
     // Значки поиска и предупреждений — из egui-icons.
     egui_icons::install(ui.ctx());
     let mut events = HexEvents::default();
+    let before = (state.cursor, state.sel, state.font_size);
 
     // ── (0) Площадь. ────────────────────────────────────────────────────
     let outer_size = ui.available_size_before_wrap().max(Vec2::new(80.0, 24.0));
@@ -175,6 +176,7 @@ pub fn hex_view(
         apply_pending(
             p,
             &g,
+            source,
             cfg,
             state,
             &mut events,
@@ -190,11 +192,24 @@ pub fn hex_view(
     let outer_hovered = ui.rect_contains_pointer(outer);
     if input_allowed && outer_hovered && !state.overlay_open() && !ui.input(|i| i.modifiers.command)
     {
-        let d = ui.input(|i| i.smooth_scroll_delta);
-        if d.y.abs() > 0.0 {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.0 {
             state.scroll_anim = None;
             // Сдвиг — малая величина в `f64`, позиция — точная строка.
-            state.scroll = state.scroll.add_rows(-f64::from(d.y / g.row_h));
+            let before = state.scroll.min(max_scroll);
+            let after = before.add_rows(-f64::from(dy / g.row_h)).min(max_scroll);
+            state.scroll = after;
+            if after != before {
+                // Как вложенный `ScrollArea`: родителю — только остаток у края.
+                let at_edge = after == ScrollPos::ZERO || after == max_scroll;
+                let rest = egui_mods_core::scroll::wheel_rest(
+                    dy,
+                    after.rows_since(before),
+                    at_edge,
+                    g.row_h,
+                );
+                egui_mods_core::scroll::leave_wheel_y(ui, rest);
+            }
         }
     }
 
@@ -229,7 +244,8 @@ pub fn hex_view(
             m.set_focus_lock_filter(
                 id,
                 egui::EventFilter {
-                    tab: true,
+                    // Tab удерживается, только пока он переключает колонку.
+                    tab: cfg.text_column && keymap.switch_column.logical_key == egui::Key::Tab,
                     horizontal_arrows: true,
                     vertical_arrows: true,
                     escape: true,
@@ -276,6 +292,7 @@ pub fn hex_view(
         apply_pending(
             p,
             &g,
+            source,
             cfg,
             state,
             &mut events,
@@ -345,6 +362,9 @@ pub fn hex_view(
 
     // ── (10) Отрисовка кусков. ──────────────────────────────────────────
     let body_painter = painter.with_clip_rect(g.body);
+    // Мигает только курсор, который принимает ввод: иначе он ровный, и кадры
+    // в простое не нужны.
+    let blinks = state.has_focus && input_allowed && !state.overlay_open();
     let mk_ctx = |g0: u64, g1: u64, d0: u64, off: u64| RenderCtx {
         g: &g,
         cfg,
@@ -359,6 +379,7 @@ pub fn hex_view(
         len,
         base,
         now,
+        blinks,
         view,
     };
     let mut slot = 0usize;
@@ -503,8 +524,11 @@ pub fn hex_view(
             base,
         );
     }
-    if state.flash.is_some() || state.editing.is_some() {
+    if state.flash.is_some() {
         ui.ctx().request_repaint_after(Duration::from_millis(40));
+    } else if state.editing.is_some() && blinks {
+        ui.ctx()
+            .request_repaint_after(crate::render::next_blink_edge(now, state.last_edit_time));
     }
 
     // ── (12) Overlays. ──────────────────────────────────────────────────
@@ -536,6 +560,14 @@ pub fn hex_view(
     {
         events.hovered = Some(base.wrapping_add(offset));
     }
+    // Любое изменение за кадр — от ввода, undo/redo, F2, Tab, смены источника —
+    // видно хосту, даже если отдельная ветка о нём не сообщила.
+    let (cursor, sel, font) = before;
+    if state.cursor != cursor && events.cursor_moved.is_none() {
+        events.cursor_moved = Some(base.wrapping_add(state.cursor));
+    }
+    events.selection_changed |= state.sel != sel;
+    events.view_changed |= state.font_size != font;
     events.shown_rows = rows_visible.min(usize::try_from(total_rows - first).unwrap_or(usize::MAX));
     // AccessKit/скринридеры: что это за виджет и где курсор. Строка
     // собирается, только если egui её запросит.
@@ -691,6 +723,7 @@ pub(crate) fn scroll_to_row(state: &mut HexState, cfg: &HexConfig, target: Scrol
 fn apply_pending(
     p: Pending,
     g: &Geometry,
+    source: &dyn HexSource,
     cfg: &HexConfig,
     state: &mut HexState,
     events: &mut HexEvents,
@@ -715,6 +748,8 @@ fn apply_pending(
                 events.goto_out_of_range = Some(base.wrapping_add(offset));
                 return;
             }
+            // Недопечатанный байт записывается, как при уходе стрелкой.
+            input::commit_nibble(source, cfg, len, now, state, events);
             // Адрес в дырке при сжатии: ближайший читаемый.
             let offset = match map {
                 Some(m) => m.snap_nearest(offset).min(len - 1),

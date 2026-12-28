@@ -26,6 +26,7 @@ pub mod paint;
 mod pointer_gesture;
 #[cfg(test)]
 mod row_metadata_tests;
+mod sel_keys;
 mod source;
 mod state;
 mod stream_queue;

@@ -95,9 +95,13 @@ pub(crate) fn show<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> 
     if state.seen_version != Some(rows_version) {
         if state.seen_version.is_some()
             && state.fifo_window.is_none()
-            && (!state.sel_keys.is_empty() || state.cursor_key.is_some())
+            && (!state.sel_keys.entries().is_empty()
+                || state.cursor_key.is_some()
+                || state.anchor_key.is_some())
         {
             events.selection_changed |= remap_by_keys(rows, ctx, state);
+        } else {
+            state.sel_keys.mark_stale();
         }
         state.seen_version = Some(rows_version);
     }
@@ -229,6 +233,7 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
             &mut state.columns,
             &mut state.sort,
             &mut events.sort_changed,
+            &mut events.columns_changed,
             theme,
             accessibility,
         );
@@ -368,27 +373,33 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     state.at_bottom = g.at_bottom(state.scroll_row);
 
     // ── (12) Снимок ключей выделения — для переноса при смене версии.
-    if state.sel_keys_gen != Some(state.selection.generation()) {
-        state.sel_keys_gen = Some(state.selection.generation());
+    if state.fifo_window.is_some() {
+        // Позиции FIFO переносит сертификат окна, снимок не нужен.
         state.sel_keys.clear();
-        for i in state.selection.iter().take(if state.fifo_window.is_some() {
-            0
-        } else {
-            usize::MAX
-        }) {
-            if let Some(k) = crate::source::row_key(rows, i, ctx) {
-                state.sel_keys.push((i, k));
-            }
-        }
+    } else {
+        let TableState {
+            sel_keys,
+            selection,
+            ..
+        } = state;
+        sel_keys.sync(selection, |i| crate::source::row_key(rows, i, ctx));
     }
-    state.cursor_key = state
-        .cursor
-        .and_then(|i| crate::source::row_key(rows, i, ctx).map(|k| (i, k)));
+    let keyed =
+        |i: Option<usize>| i.and_then(|i| crate::source::row_key(rows, i, ctx).map(|k| (i, k)));
+    state.cursor_key = keyed(state.cursor);
+    let anchor = state.selection.anchor();
+    state.anchor_key = if anchor == state.cursor {
+        state.cursor_key
+    } else {
+        keyed(anchor)
+    };
     state.layout_scratch = scratch;
 }
 
-/// Перенести выделение и курсор по ключам при смене `rows_version`. Возвращает
-/// `true`, если выделение или курсор действительно изменились.
+/// Перенести выделение, курсор и якорь Shift-диапазона по ключам при смене
+/// `rows_version`. Возвращает `true`, если выделение или курсор действительно
+/// изменились (перенос одного якоря — не изменение). Якорь, чья строка исчезла,
+/// встаёт на курсор.
 ///
 /// Снимок ключей применяется, только пока он описывает **текущие**
 /// выделение/курсор: если хост успел вызвать `select()` и т. п. после
@@ -401,15 +412,19 @@ fn remap_by_keys<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + 
     ctx: &C,
     state: &mut TableState,
 ) -> bool {
-    let sel_fresh = state.sel_keys_gen == Some(state.selection.generation());
+    let sel_fresh = state.sel_keys.is_fresh(&state.selection);
     let cursor_snapshot = state.cursor_key.filter(|&(i, _)| state.cursor == Some(i));
-    if (!sel_fresh || state.sel_keys.is_empty()) && cursor_snapshot.is_none() {
-        return false;
-    }
+    let anchor_snapshot = state
+        .anchor_key
+        .filter(|&(i, _)| state.selection.anchor() == Some(i));
     let still_there = |&(i, k): &(usize, u64)| crate::source::row_key(rows, i, ctx) == Some(k);
-    if (!sel_fresh || state.sel_keys.iter().all(still_there))
+    if (!sel_fresh || state.sel_keys.entries().iter().all(still_there))
         && cursor_snapshot.as_ref().is_none_or(still_there)
+        && anchor_snapshot.as_ref().is_none_or(still_there)
     {
+        if !sel_fresh || !state.sel_keys.is_complete() {
+            state.sel_keys.mark_stale();
+        }
         return false;
     }
     let mut map: std::collections::HashMap<
@@ -418,11 +433,11 @@ fn remap_by_keys<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + 
         foldhash::fast::RandomState,
     > = std::collections::HashMap::with_hasher(foldhash::fast::RandomState::default());
     if sel_fresh {
-        for &(_, key) in &state.sel_keys {
+        for &(_, key) in state.sel_keys.entries() {
             map.entry(key).or_insert((None, false));
         }
     }
-    if let Some((_, key)) = cursor_snapshot {
+    for (_, key) in cursor_snapshot.into_iter().chain(anchor_snapshot) {
         map.entry(key).or_insert((None, false));
     }
     for (i, r) in rows.iter().enumerate() {
@@ -444,6 +459,7 @@ fn remap_by_keys<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + 
     if sel_fresh {
         let mut next: Vec<usize> = state
             .sel_keys
+            .entries()
             .iter()
             .filter_map(|(_, key)| unique(key))
             .collect();
@@ -462,6 +478,11 @@ fn remap_by_keys<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + 
             state.selection.set_anchor(Some(c));
         }
     }
+    if let Some(a) = anchor_snapshot.and_then(|(_, key)| unique(&key)) {
+        state.selection.set_anchor(Some(a));
+    }
+    // Пары «строка — ключ» описывали прежний порядок: снимок собирается заново.
+    state.sel_keys.clear();
     changed
 }
 

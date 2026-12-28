@@ -2,6 +2,14 @@
 
 ## Не выпущено
 
+- История: адреса, которых в источнике сейчас нет, пропускаются и не теряются (раньше шаг тратился на отказ, а точка пропадала); если нет ни одного — история на месте и `follow_failed` с ближайшим. Тест `history_skips_missing_addresses_and_reports_when_none_resolve`.
+- **Новое поле** `ListingEvents::view_changed`: пользователь сменил размер шрифта или видимость колонок «Адрес»/«Байты». Структура не `#[non_exhaustive]`: полный литерал `ListingEvents { … }` вне крейта потребует поля. Тест `zoom_reset_and_column_menu_report_view_changed`.
+- Колесо не прокручивает одновременно и листинг, и внешний `ScrollArea`: пока листинг движется, дельта его; у края — родителя. Тест `wheel_scrolls_the_listing_or_the_parent_but_not_both`.
+- Автопрокрутка при выделении — по времени (60 строк/с за каждую строку расстояния до края, до 300), а не по кадрам; у предела кадров не просит. Тест `drag_autoscroll_speed_does_not_depend_on_the_frame_rate`.
+- Доступность: цвета маркера подписаны (имя, выбран ли), у строк списков, крестиков и цветов виден фокус клавиатуры. Тест `mark_swatches_are_named_and_popup_rows_show_keyboard_focus`.
+- Шрифт заголовка подсказки выбирает источник: `out.font(HintFont::Proportional)` в `ListingSource::hint` (п. 20 `VECTRE-FEEDBACK.md`; работало и раньше, теперь закреплено тестом `hint_title_font_is_the_sources_choice`).
+- Стопка панелей берёт высоту через `CardStack::next_y_in`: верное место при трансформации слоя листинга.
+- Закладки: `ListingEvents::bookmark_changes: Vec<BookmarkChange { addr, entry }>` — каждое изменение закладки пользователем с подписью и слотом (`None` — удалена); перенос слота сообщает и прежний адрес (п. 8 `VECTRE-FEEDBACK.md`). Исправлено: удаление из списка `Ctrl+K` и слот на новом адресе (`Ctrl+Alt+N`) не давали `bookmark_toggled`, и приложение теряло эти действия (п. 9).
 - Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах), smallvec 1.16.6.
 - **Ломающее (ревью API оверлеев, 2026-11-11):** `Hint`, `HintKind`, `HintLine` — реэкспорт `egui_hint` вместо своей копии: `&mut`-методы `title`/`text`/`dim`/`warning`/`push`/`clear` и поле `lines` сохранены (реализации `ListingSource::hint` собираются без правок), добавлены `kbd`, `font`, `warning_prefix`, `take`; `HintKind`/`HintLine` — `#[non_exhaustive]`, у `HintKind` есть `Kbd`. Строки рисует `Hint::show` (`HintFont::MonoTitle` и значок предупреждения ставит виджет до вызова источника; источник может сменить шрифт — п. 20 `VECTRE-FEEDBACK.md`). Задержка токенов и аннотаций — `egui_hint::HoverDelay` (grace time egui). Исправлено: `Id` подсказки аннотации зависел от (строка, тег) — egui не освобождает слои, каждая наведённая строка заводила свой; теперь `Id` роли. Карточки — `Card::show_in` (подслой слоя листинга). Миграция — `docs/MIGRATION.md`. Тест `annotation_tooltips_of_different_lines_share_one_layer`.
 

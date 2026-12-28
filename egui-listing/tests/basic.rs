@@ -6368,3 +6368,353 @@ fn panels_and_context_menu_use_overlay_skin() {
         "текст меню в overlay.fg"
     );
 }
+
+/// Каждое действие пользователя с закладкой доходит до приложения: слот
+/// (со снятием с прежнего адреса), повтор без эффекта, удаление из списка.
+#[test]
+fn bookmark_changes_report_slots_and_list_removal() {
+    let source = Fake::new(100, 0x1000);
+    let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+    rig.rig = TestRig::new(rig.size)
+        .sync_modifiers(ModifierSync::FromKeys)
+        .with_accesskit();
+    let mut state = ListingState::new();
+    rig.frame(&source, &mut state, vec![]);
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("t")));
+    let set_slot = |state: &mut ListingState, addr: u64| {
+        state.goto_address(addr);
+        rig.frame(&source, state, vec![]);
+        rig.frame(
+            &source,
+            state,
+            key(Key::Num1, Modifiers::COMMAND | Modifiers::ALT),
+        )
+        .0
+    };
+    let summary = |ev: &egui_listing::ListingEvents| -> Vec<(u64, Option<Option<u8>>)> {
+        ev.bookmark_changes
+            .iter()
+            .map(|c| (c.addr, c.entry.as_ref().map(|e| e.slot)))
+            .collect()
+    };
+
+    let ev = set_slot(&mut state, 0x1008);
+    assert_eq!(ev.bookmark_toggled, Some((0x1008, true)));
+    assert_eq!(summary(&ev), [(0x1008, Some(Some(1)))]);
+    // Тот же слот на том же адресе — изменения нет.
+    let ev = set_slot(&mut state, 0x1008);
+    assert_eq!(ev.bookmark_toggled, None);
+    assert!(ev.bookmark_changes.is_empty());
+    // Перенос: прежний адрес остался закладкой без слота.
+    let ev = set_slot(&mut state, 0x1010);
+    assert_eq!(
+        summary(&ev),
+        [(0x1008, Some(None)), (0x1010, Some(Some(1)))]
+    );
+
+    state.bookmark_popup = true;
+    let mut out = rig
+        .frame_out(Id::unique("t"), &source, &mut state, vec![])
+        .1;
+    for _ in 0..3 {
+        out = rig
+            .frame_out(Id::unique("t"), &source, &mut state, vec![])
+            .1;
+    }
+    let update = out.accesskit_update().expect("AccessKit");
+    let bounds = update
+        .nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some("Удалить закладку"))
+        .and_then(|(_, n)| n.bounds())
+        .expect("крестик первой закладки");
+    let at = Pos2::new(
+        ((bounds.x0 + bounds.x1) / 2.0) as f32,
+        ((bounds.y0 + bounds.y1) / 2.0) as f32,
+    );
+    let mut removed = Vec::new();
+    let mut toggled = None;
+    for events in [vec![Event::PointerMoved(at)], click(at), vec![]] {
+        let (ev, _) = rig.frame(&source, &mut state, events);
+        removed.extend(summary(&ev));
+        toggled = toggled.or(ev.bookmark_toggled);
+    }
+    assert_eq!(removed, [(0x1008, None)]);
+    assert_eq!(toggled, Some((0x1008, false)));
+    assert!(!state.bookmarks.contains(0x1008));
+}
+
+#[test]
+fn history_skips_missing_addresses_and_reports_when_none_resolve() {
+    let mut src = Fake::new(1000, 0x1000);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, 100.0)));
+    let addr = |line: u64| 0x1000 + line * 4;
+    for line in [5, 900, 10] {
+        st.goto_address(addr(line));
+        rig.frame(&src, &mut st, vec![]);
+    }
+    // Строк стало меньше: 900-й больше нет.
+    src.n = 100;
+    src.version += 1;
+    rig.frame(&src, &mut st, vec![]);
+    let (ev, _) = rig.frame(&src, &mut st, key(Key::ArrowLeft, Modifiers::ALT));
+    assert_eq!(ev.navigated, Some(addr(5)));
+    assert!(ev.follow_failed.is_none());
+    // Адрес вернулся — точка не потерялась.
+    src.n = 1000;
+    src.version += 1;
+    rig.frame(&src, &mut st, vec![]);
+    let (ev, _) = rig.frame(&src, &mut st, key(Key::ArrowRight, Modifiers::ALT));
+    assert_eq!(ev.navigated, Some(addr(900)));
+    // Осталась одна недоступная точка: отказ, история на месте.
+    st.goto_address(addr(10));
+    rig.frame(&src, &mut st, vec![]);
+    st.history.retain(|a| a.address == addr(900));
+    src.n = 100;
+    src.version += 1;
+    rig.frame(&src, &mut st, vec![]);
+    for _ in 0..2 {
+        let (ev, _) = rig.frame(&src, &mut st, key(Key::ArrowLeft, Modifiers::ALT));
+        assert_eq!(
+            ev.follow_failed,
+            Some(egui_listing::LinkTarget::Address(addr(900)))
+        );
+        assert_eq!(st.cursor_line(), Some(10));
+        assert_eq!(st.history.len(), 1);
+    }
+}
+
+#[test]
+fn zoom_reset_and_column_menu_report_view_changed() {
+    let src = Fake::new(100, 0x1000);
+    let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+    rig.cfg.font_zoom = true;
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let p = Pos2::new(400.0, 100.0);
+    rig.frame(&src, &mut st, click(p));
+    let (ev, _) = rig.frame(
+        &src,
+        &mut st,
+        vec![Event::PointerMoved(p), Event::Zoom(1.2)],
+    );
+    assert!(ev.view_changed && st.font_size.is_some());
+    assert!(!rig.frame(&src, &mut st, vec![]).0.view_changed);
+    let (ev, _) = rig.frame(&src, &mut st, key(Key::Num0, Modifiers::COMMAND));
+    assert!(ev.view_changed && st.font_size.is_none());
+    // Программная смена, даже `NaN`, — не событие пользователя.
+    st.font_size = Some(f32::NAN);
+    assert!(!rig.frame(&src, &mut st, vec![]).0.view_changed);
+    st.font_size = None;
+
+    // Контекстное меню → «Колонки» → «Байты».
+    rig.frame(&src, &mut st, ev::right_click(p, Modifiers::NONE));
+    let mut changed = 0;
+    for label in ["Колонки", "Байты"] {
+        let mut at = None;
+        for _ in 0..20 {
+            let (ev, out) = rig.frame_out(Id::unique("t"), &src, &mut st, vec![]);
+            assert!(!ev.view_changed);
+            at = out
+                .text_hits()
+                .into_iter()
+                .filter(|h| h.text.starts_with(label))
+                .max_by(|a, b| a.pos.y.total_cmp(&b.pos.y));
+        }
+        let at = at.unwrap_or_else(|| panic!("нет пункта {label}")).pos + Vec2::splat(4.0);
+        rig.frame(&src, &mut st, vec![Event::PointerMoved(at)]);
+        changed += u32::from(rig.frame(&src, &mut st, click(at)).0.view_changed);
+    }
+    assert!(st.hide_bytes);
+    assert_eq!(changed, 1);
+}
+
+#[test]
+fn drag_autoscroll_speed_does_not_depend_on_the_frame_rate() {
+    let distance = |fps: usize| {
+        let src = Fake::new(10_000, 0x1000);
+        let mut rig = Rig::new(Vec2::new(900.0, 300.0));
+        rig.cfg.snap_scroll = false;
+        let mut st = ListingState::new();
+        rig.frame(&src, &mut st, vec![]);
+        rig.frame(&src, &mut st, press(Pos2::new(400.0, 100.0)));
+        for y in [150.0, 250.0, 320.0] {
+            rig.frame(
+                &src,
+                &mut st,
+                vec![Event::PointerMoved(Pos2::new(420.0, y))],
+            );
+        }
+        rig.rig.set_dt(1.0 / fps as f64);
+        rig.rig.set_predicted_dt(1.0 / fps as f32);
+        rig.frame(&src, &mut st, vec![]);
+        let start = st.scroll_row;
+        for _ in 0..fps / 2 {
+            rig.frame(&src, &mut st, vec![]);
+        }
+        st.scroll_row - start
+    };
+    let (slow, fast) = (distance(30), distance(240));
+    assert!(slow > 20.0, "{slow}");
+    assert!((slow - fast).abs() < slow * 0.05, "{slow} и {fast}");
+}
+
+#[test]
+fn wheel_scrolls_the_listing_or_the_parent_but_not_both() {
+    let src = Fake::new(1000, 0x1000);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    let show = |st: &mut ListingState, events: Vec<Event>| {
+        let mut outer = 0.0;
+        rig.rig.frame(events, |ui| {
+            outer = egui::ScrollArea::vertical()
+                .animated(false)
+                .show(ui, |ui| {
+                    ui.allocate_ui(Vec2::new(700.0, 200.0), |ui| {
+                        listing(
+                            ui,
+                            Id::unique("wheel"),
+                            &src,
+                            &rig.cfg,
+                            &rig.theme,
+                            &rig.keymap,
+                            st,
+                        );
+                    });
+                    ui.allocate_space(Vec2::new(10.0, 2000.0));
+                })
+                .state
+                .clamped_offset()
+                .y;
+        });
+        outer
+    };
+    let wheel = |st: &mut ListingState| {
+        let mut outer = show(
+            st,
+            vec![
+                Event::PointerMoved(Pos2::new(300.0, 100.0)),
+                ev::wheel(Vec2::new(0.0, -60.0), Modifiers::NONE),
+            ],
+        );
+        for _ in 0..30 {
+            outer = show(st, vec![]);
+        }
+        outer
+    };
+    show(&mut st, vec![]);
+    let outer = wheel(&mut st);
+    assert!(st.scroll_row > 1.0);
+    assert_eq!(outer, 0.0, "родитель стоит");
+    // У нижнего края колесо остаётся родителю.
+    st.scroll_row = f64::MAX;
+    show(&mut st, vec![]);
+    let bottom = st.scroll_row;
+    let outer = wheel(&mut st);
+    assert_eq!(st.scroll_row, bottom);
+    assert!(outer > 30.0, "{outer}");
+}
+
+#[test]
+fn hint_title_font_is_the_sources_choice() {
+    struct Src(Fake, Option<egui_hint::HintFont>);
+    impl ListingSource for Src {
+        fn line_count(&self) -> usize {
+            self.0.line_count()
+        }
+        fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+            self.0.build_line(i, out);
+        }
+        fn find_by_address(&self, a: u64) -> Option<usize> {
+            self.0.find_by_address(a)
+        }
+        fn version(&self) -> u64 {
+            1
+        }
+        fn hint(&self, _: &egui_listing::LineContext<'_>, out: &mut egui_listing::Hint) -> bool {
+            if let Some(font) = self.1 {
+                out.font(font);
+            }
+            out.title("Прокси-заголовок");
+            true
+        }
+    }
+    for (font, family) in [
+        (None, egui::FontFamily::Monospace),
+        (
+            Some(egui_hint::HintFont::Proportional),
+            egui::FontFamily::Proportional,
+        ),
+    ] {
+        let mut rig = Rig::new(Vec2::new(900.0, 400.0));
+        rig.cfg.tooltip_delay = 0.0;
+        let src = Src(Fake::new(100, 0x1000), font);
+        let mut st = ListingState::new();
+        rig.frame(&src, &mut st, vec![]);
+        let row_h = rig.cfg.row_height(rig.cfg.font_size);
+        let p = hover_token_on_line(&rig, &src, &mut st, 1.5 * row_h, |(l, _)| l == 1);
+        let title = (0..30)
+            .find_map(|_| {
+                let (_, out) =
+                    rig.frame_out(Id::unique("t"), &src, &mut st, vec![Event::PointerMoved(p)]);
+                out.find_text("Прокси-заголовок")
+            })
+            .expect("подсказка");
+        assert_eq!(title.galley.job.sections[0].format.font_id.family, family);
+    }
+}
+
+#[test]
+fn mark_swatches_are_named_and_popup_rows_show_keyboard_focus() {
+    let src = Fake::new(100, 0x1000);
+    let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+    rig.rig = TestRig::new(rig.size)
+        .sync_modifiers(ModifierSync::FromKeys)
+        .with_accesskit();
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, 100.0)));
+    rig.frame(&src, &mut st, key(Key::M, Modifiers::NONE));
+    let mut out = FrameOutput::default();
+    for _ in 0..3 {
+        out = rig.frame_out(Id::unique("t"), &src, &mut st, vec![]).1;
+    }
+    let update = out.accesskit_update().expect("accesskit");
+    for (name, _) in rig.theme.mark_palette {
+        let node = update
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(name))
+            .unwrap_or_else(|| panic!("нет цвета {name}"));
+        assert_eq!(node.1.role(), egui::accesskit::Role::RadioButton);
+    }
+
+    // Список закладок: Tab доходит до строки, рамка акцентом внутри неё.
+    st.close_overlays();
+    st.bookmarks.toggle(0x1010, "метка");
+    st.bookmark_popup = true;
+    let accent = rig.theme.overlay.accent;
+    let ringed = |out: &FrameOutput| {
+        out.rects()
+            .iter()
+            .any(|r| r.stroke.color == accent && r.stroke.width == 1.0 && r.rect.width() > 200.0)
+    };
+    rig.frame(&src, &mut st, vec![]);
+    rig.rig.ctx().memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    let mut seen = false;
+    for _ in 0..12 {
+        rig.frame(&src, &mut st, key(Key::Tab, Modifiers::NONE));
+        out = rig.frame_out(Id::unique("t"), &src, &mut st, vec![]).1;
+        seen |= ringed(&out);
+    }
+    assert!(seen, "фокус строки списка не виден");
+}

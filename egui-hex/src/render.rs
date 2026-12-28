@@ -42,7 +42,31 @@ pub(crate) struct RenderCtx<'a> {
     pub len: u64,
     pub base: u64,
     pub now: f64,
+    /// Мигает ли курсор правки: без фокуса он рисуется ровно.
+    pub blinks: bool,
     pub view: &'a dyn HexView,
+}
+
+/// Сколько после правки курсор виден без мигания (с).
+const BLINK_HOLD: f64 = 0.5;
+/// Половина периода мигания (с).
+const BLINK_HALF: f64 = 0.25;
+
+/// Виден ли мигающий курсор правки в момент `now`.
+fn blink_visible(now: f64, last_edit: f64) -> bool {
+    now - last_edit < BLINK_HOLD || (now / BLINK_HALF).rem_euclid(2.0) < 1.0
+}
+
+/// Через сколько курсор может сменить видимость. Запас 1 мс — чтобы кадр не
+/// пришёл чуть раньше границы и не потребовал ещё одного.
+pub(crate) fn next_blink_edge(now: f64, last_edit: f64) -> std::time::Duration {
+    let since = now - last_edit;
+    let left = if since < BLINK_HOLD {
+        BLINK_HOLD - since
+    } else {
+        BLINK_HALF - now.rem_euclid(BLINK_HALF)
+    };
+    std::time::Duration::from_secs_f64(left.clamp(0.0, BLINK_HOLD) + 0.001)
 }
 
 /// Радиус торцов полос регионов.
@@ -234,9 +258,8 @@ pub(crate) fn paint_rows(ctx: &RenderCtx<'_>, state: &mut HexState) {
     let editing = state.editing;
     let cursor = state.cursor;
     let cursor_col = state.column;
-    // Мигание курсора при правке: 1 Гц, первые 0.5 с после правки — всегда виден.
-    let blink_on = editing.is_some()
-        && ((ctx.now - state.last_edit_time) < 0.5 || (ctx.now * 2.0).fract() < 0.5);
+    let blink_on =
+        editing.is_some() && (!ctx.blinks || blink_visible(ctx.now, state.last_edit_time));
 
     for row in ctx.first..ctx.last {
         let y = ctx.row_y(row);

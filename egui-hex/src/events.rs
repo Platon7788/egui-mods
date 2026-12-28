@@ -97,6 +97,8 @@ pub struct HexEvents {
     /// указателе, кнопка в инспекторе). Значение — целевой адрес.
     pub follow: Option<u64>,
     /// Goto на адрес вне источника — потребитель может перезакрепить окно.
+    /// Так же сообщает шаг по истории, если ни одна её точка в этой стороне
+    /// сейчас недоступна (адрес — ближайшей).
     pub goto_out_of_range: Option<u64>,
     /// Совершён переход (goto/история/поиск/закладка) — на адрес.
     pub navigated: Option<u64>,
@@ -125,6 +127,9 @@ pub struct HexEvents {
     /// содержит символ, непредставимый в кодировке текста.
     pub paste_rejected: bool,
     pub bookmarks_changed: bool,
+    /// Пользователь изменил размер шрифта (Ctrl+колесо, сброс) — повод
+    /// сохранить [`crate::HexState::font_size`].
+    pub view_changed: bool,
     /// Строк нарисовано.
     pub shown_rows: usize,
 }

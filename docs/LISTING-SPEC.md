@@ -216,10 +216,11 @@ cache: LineCache                     // окно рендера (не перси
 `cursor_moved`, `selection_changed`, `clicked`, `double_clicked`,
 `navigated(u64)`, `follow_failed(LinkTarget)`, `comment_edited { line,
 address, text }`, `symbol_renamed { symbol, address, old, new }`,
-`bookmark_toggled(u64, bool)`, `find_requested`, `find_next_requested`,
+`bookmark_toggled(u64, bool)`, `bookmark_changes: Vec<BookmarkChange { addr,
+entry: Option<BookmarkEntry> }>`, `find_requested`, `find_next_requested`,
 `find_prev_requested`, `copied(CopyFormat)`, `context(line, pos)`,
 `context_action(id, ContextInfo)`, `xrefs_shown(u64)`, `hovered_token(line,
-TokenRef)`, `edit_interrupted`, `mark_changed` batches, `bulk_completed`
+TokenRef)`, `view_changed`, `edit_interrupted`, `mark_changed` batches, `bulk_completed`
 entries и `xrefs_requested` tokens. Изменения комментариев и
 символов применяет приложение; библиотека не изменяет Source автоматически.
 

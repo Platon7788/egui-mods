@@ -291,6 +291,7 @@ fn listing_impl(
     // Значки подсказок и окон (предупреждение, стрелки, Enter) — egui-icons.
     egui_icons::install(ui.ctx());
     let mut events = ListingEvents::default();
+    let view_before = view_settings(state);
     state.mark_palette = theme.mark_palette.map(|(_, color)| color);
     // Проверка до ранних возвратов: закрытый/заменённый popup и новая
     // версия источника должны отзывать capability даже без видимого body.
@@ -445,12 +446,14 @@ fn listing_impl(
     //       полосой прокрутки, а не только над строками.
     let outer_hovered = ui.rect_contains_pointer(outer_rect);
     let mut wheel_rows = 0.0;
+    let mut wheel_x = None;
     if outer_hovered && !state.overlay_open_blocking_scroll() {
         let d = ui.input(|i| i.smooth_scroll_delta);
         if d.y.abs() > 0.0 {
             wheel_rows = -f64::from(d.y / g.row_h);
         }
         if cfg.horizontal_scroll && d.x.abs() > 0.0 {
+            wheel_x = Some((d.x, state.scroll_x));
             state.scroll_x -= d.x;
         }
     }
@@ -607,6 +610,11 @@ fn listing_impl(
             width = next_width;
         }
     }
+    // Как вложенный `ScrollArea`: сдвинулись — колесо наше, внешняя прокрутка
+    // его не видит; стоим у края — вся дельта остаётся ей.
+    if wheel_rows != 0.0 && state.scroll_row != scroll_baseline.clamp(0.0, max_scroll_row) {
+        egui_mods_core::scroll::leave_wheel_y(ui, 0.0);
+    }
     compute_stripes(state);
     state.at_bottom = state.scroll_row >= max_scroll_row;
     build_galleys(&painter, &g, cfg, theme, state, fingerprint);
@@ -627,6 +635,19 @@ fn listing_impl(
     };
     state.scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
     g.scroll_x = state.scroll_x;
+    if let Some((dx, before)) = wheel_x {
+        let (before, after) = (before.min(max_scroll_x), state.scroll_x);
+        if before != after {
+            let rest = egui_mods_core::scroll::wheel_leftover(
+                dx,
+                f64::from(before),
+                f64::from(after),
+                f64::from(max_scroll_x),
+                1.0,
+            );
+            egui_mods_core::scroll::leave_wheel_x(ui, rest);
+        }
+    }
 
     // `ListingState::open_xrefs`: кэш кадра уже построен, строка адреса
     // (после возможного goto в этом же кадре) доступна для заголовка.
@@ -934,7 +955,18 @@ fn listing_impl(
 
     crate::bulk::remap_char_selection(state);
     crate::bulk::capture_char_selection(source, cfg, state);
+    events.view_changed = view_settings(state) != view_before;
     events
+}
+
+/// Настройки вида, которые меняет пользователь (см.
+/// [`ListingEvents::view_changed`]); биты — чтобы `NaN` был равен себе.
+fn view_settings(state: &ListingState) -> (Option<u32>, bool, bool) {
+    (
+        state.font_size.map(f32::to_bits),
+        state.hide_addr,
+        state.hide_bytes,
+    )
 }
 
 /// Якорь строки `line` в текущей версии источника: адрес самой строки,

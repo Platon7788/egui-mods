@@ -163,7 +163,7 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --features knowl
 | `line_id(index)` | | optional O(1) stable `LineId`, unique within a document; defaults to `None` |
 | `row_revision(index)` | | optional O(1) full row revision; equal values at the same index permit reuse across global versions; defaults to `None` (full rebuild) |
 | `line_tag(ctx)` | | inlay tag for a line (prev/line/next context) |
-| `hint(ctx, out)` | | tooltip lines for a hovered token/line |
+| `hint(ctx, out)` | | tooltip lines for a hovered token/line; the title is monospace unless the source calls `out.font(HintFont::Proportional)` (`HintFont` is in `egui-hint`) |
 
 `Selection::None` disables row selection in all navigation paths and clears
 previous row selection on the next frame. Cursor navigation and copying its row
@@ -172,7 +172,10 @@ navigation ends it as before. `selection_changed` reports a change of selected
 rows, so repeated navigation to the same selected row does not emit it.
 
 `history_cap` applies to existing state on every frame, keeping the nearest
-anchors in each direction when reduced. Locked symbol highlighting uses
+anchors in each direction when reduced. History steps skip addresses the source
+no longer resolves and keep them for later; when none resolves the history stays
+put and `follow_failed` reports the nearest one. `state.history.retain(|a| …)`
+drops points, for example those of a closed tab. Locked symbol highlighting uses
 `ListingTheme::highlight_locked` and takes priority over hover highlighting;
 both colors respect the row's dim state.
 
@@ -238,7 +241,7 @@ distinguish replacements with identical metadata and content.
 | `horizontal_scroll` | `true` | Shift+wheel / bottom bar when lines are wider than the view |
 | `keyboard_nav` | `true` | `false` disables **all** hotkeys, including copy — use `KeyMap` to rebind instead of disabling |
 | `line_tags` / `tooltips` / `tooltip_delay` | `true` / `true` / `0.4` | inlay tags and hover hints (source hooks and/or `knowledge`) |
-| `snap_scroll` | `true` | draw on whole visual rows (wheel accumulates fractionally) — crisp text |
+| `snap_scroll` | `true` | draw on whole visual rows (wheel accumulates fractionally) — crisp text. The wheel reaches an outer `ScrollArea` only when the listing stands at its edge |
 | `wrap_comments` | `false` | wrap long `LineKind::Comment` lines at word boundaries with a `; ` continuation (variable row heights) |
 | `bulk_limits` | `BulkLimits::default()` | budgets of bounded copy/mark commands (see Bulk actions) |
 | `knowledge` (feature) | `None` | `Some(Knowledge { locale, verbosity, abi, gotchas })` |
@@ -302,7 +305,11 @@ logical text, so copies don't depend on the window width.
 
 `cursor_moved`, `selection_changed`, `clicked`, `double_clicked`,
 `navigated(addr)`, `follow_failed(target)`, `comment_edited`,
-`symbol_renamed`, `bookmark_toggled`, `mark_changed`, `find_requested`,
+`symbol_renamed`, `bookmark_toggled`, `bookmark_changes` (persist these: every
+user change of a bookmark with its label and slot, `entry: None` = removed),
+`mark_changed`, `find_requested`,
+`view_changed` (the user zoomed the font or toggled a column — persist
+`font_size`, `hide_addr`, `hide_bytes`),
 `find_next_requested`, `find_prev_requested`, `copied(format)`, `context(line, pos)`, `context_action(id, ContextInfo)`,
 `xrefs_shown(addr)`, `xrefs_requested` (managed xref tokens),
 `edit_interrupted` (draft + reason), `bulk_completed` (terminal bulk statuses),

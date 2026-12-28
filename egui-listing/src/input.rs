@@ -72,27 +72,59 @@ pub(crate) fn navigate_to_line(
     state.navigation_viewport = Some((line, f64::from(third)));
 }
 
-/// Восстановить позицию из якоря истории: та же строка на том же месте
-/// окна.
-fn restore_anchor(
+/// Прибавка скорости автопрокрутки за каждую строку расстояния до края
+/// (строк/с); множитель — не больше пяти.
+const AUTOSCROLL_STEP_RPS: f64 = 60.0;
+
+/// Шаг по истории: ближайшая точка, адрес которой есть в источнике.
+/// Недоступные пропускаются, но не теряются. Если не подошла ни одна,
+/// история не меняется, а хост получает `follow_failed` с ближайшей.
+fn history_step(
     source: &dyn ListingSource,
     mode: Selection,
     state: &mut ListingState,
-    a: Anchor,
     n: usize,
     events: &mut ListingEvents,
-) -> bool {
-    let Some(line) = source.find_by_address(a.address).filter(|&l| l < n) else {
-        events.follow_failed = Some(LinkTarget::Address(a.address));
-        return false;
+    back: bool,
+) {
+    let Some(cur) = current_anchor(state) else {
+        return;
     };
+    let line_of = |a: &Anchor| source.find_by_address(a.address).filter(|&l| l < n);
+    let step = if back {
+        state.history.back_resolved(cur, line_of)
+    } else {
+        state.history.forward_resolved(cur, line_of)
+    };
+    if let Some((a, line)) = step {
+        restore_anchor(mode, state, a, line, events);
+        return;
+    }
+    let nearest = if back {
+        state.history.peek_back()
+    } else {
+        state.history.peek_forward()
+    };
+    if let Some(a) = nearest {
+        events.follow_failed = Some(LinkTarget::Address(a.address));
+    }
+}
+
+/// Восстановить позицию из якоря истории: та же строка на том же месте
+/// окна.
+fn restore_anchor(
+    mode: Selection,
+    state: &mut ListingState,
+    a: Anchor,
+    line: usize,
+    events: &mut ListingEvents,
+) {
     state.set_cursor(line, Some(a.address));
     select_on_navigation(state, mode, line, events);
     state.scroll_row = line as f64;
     state.navigation_viewport = Some((line, a.viewport_offset as f64));
     events.navigated = Some(a.address);
     events.cursor_moved = Some(line);
-    true
 }
 
 fn current_anchor(state: &ListingState) -> Option<Anchor> {
@@ -446,15 +478,19 @@ pub(crate) fn handle_pointer(
             0.0
         };
         if edge != 0.0 {
+            let before = state.scroll_row;
             state.scroll_by_visual(
                 source,
                 cfg,
                 g.code_width_chars,
                 n,
-                f64::from(edge),
+                egui_mods_core::scroll::autoscroll_rows(ui, f64::from(edge) * AUTOSCROLL_STEP_RPS),
                 max_scroll_row,
             );
-            ui.ctx().request_repaint();
+            // У предела кадры не просим: тянуть больше некуда.
+            if state.scroll_row != before {
+                ui.ctx().request_repaint();
+            }
         }
         let cur = g
             .line_at_y(
@@ -686,14 +722,10 @@ pub(crate) fn handle_keyboard(
         state.scroll_by_visual(source, cfg, g.code_width_chars, n, 1.0, max_scroll_row);
     }
     if pressed(ui, &km.history_back) {
-        history_back(source, cfg.selection, state, n, events);
+        history_step(source, cfg.selection, state, n, events, true);
     }
     if pressed(ui, &km.history_forward) {
-        if let Some(cur) = current_anchor(state)
-            && let Some(a) = state.history.forward(cur)
-        {
-            restore_anchor(source, cfg.selection, state, a, n, events);
-        }
+        history_step(source, cfg.selection, state, n, events, false);
     }
     if pressed(ui, &km.goto) {
         state.open_goto();
@@ -729,7 +761,7 @@ pub(crate) fn handle_keyboard(
         if ui.input_mut(|inp| {
             egui_mods_core::input::consume_digit_exact(inp, km.bookmark_slot_set, *key)
         }) {
-            set_bookmark_slot(source, cfg, state, slot);
+            set_bookmark_slot(source, cfg, state, events, slot);
         } else if ui.input_mut(|inp| {
             egui_mods_core::input::consume_digit_exact(inp, km.bookmark_slot_goto, *key)
         }) && let Some(a) = state.bookmarks.slot(slot)
@@ -793,7 +825,7 @@ pub(crate) fn handle_keyboard(
         }
     }
     if pressed(ui, &km.back) || pressed(ui, &km.back_alt) {
-        history_back(source, cfg.selection, state, n, events);
+        history_step(source, cfg.selection, state, n, events, true);
     }
     // Прерванный черновик уже занимает единственное событие этого кадра.
     // Новую сессию разрешаем со следующего кадра, чтобы не потерять первый ввод.
@@ -857,20 +889,6 @@ fn first_symbol_token(state: &ListingState, line: usize) -> Option<TokenRef> {
         .iter()
         .position(|t| t.symbol.is_some() && t.editable == EditableRole::Label)
         .map(TokenRef::Operand)
-}
-
-fn history_back(
-    source: &dyn ListingSource,
-    mode: Selection,
-    state: &mut ListingState,
-    n: usize,
-    events: &mut ListingEvents,
-) {
-    if let Some(cur) = current_anchor(state)
-        && let Some(a) = state.history.back(cur)
-    {
-        restore_anchor(source, mode, state, a, n, events);
-    }
 }
 
 fn toggle_highlight(state: &mut ListingState) {
@@ -1114,14 +1132,41 @@ fn toggle_bookmark(
         return;
     };
     let label = cursor_label(source, cfg, state, line);
-    let added = state.bookmarks.toggle(addr, &label);
+    toggle_bookmark_at(state, events, addr, &label);
+}
+
+/// Переключить закладку адреса и сообщить приложению.
+pub(crate) fn toggle_bookmark_at(
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+    addr: u64,
+    label: &str,
+) {
+    let added = state.bookmarks.toggle(addr, label);
     events.bookmark_toggled = Some((addr, added));
+    push_bookmark_change(state, events, addr);
+}
+
+/// Удалить закладку адреса и сообщить приложению.
+pub(crate) fn remove_bookmark_at(state: &mut ListingState, events: &mut ListingEvents, addr: u64) {
+    if state.bookmarks.remove(addr) {
+        events.bookmark_toggled = Some((addr, false));
+        push_bookmark_change(state, events, addr);
+    }
+}
+
+fn push_bookmark_change(state: &ListingState, events: &mut ListingEvents, addr: u64) {
+    events.bookmark_changes.push(crate::events::BookmarkChange {
+        addr,
+        entry: state.bookmarks.get(addr).cloned(),
+    });
 }
 
 fn set_bookmark_slot(
     source: &dyn ListingSource,
     cfg: &ListingConfig,
     state: &mut ListingState,
+    events: &mut ListingEvents,
     slot: u8,
 ) {
     let Some(line) = state.cursor_line() else {
@@ -1131,5 +1176,17 @@ fn set_bookmark_slot(
         return;
     };
     let label = cursor_label(source, cfg, state, line);
+    let previous = state.bookmarks.slot(slot);
+    if previous == Some(addr) {
+        return;
+    }
+    let added = !state.bookmarks.contains(addr);
     state.bookmarks.set_slot(slot, addr, &label);
+    if added {
+        events.bookmark_toggled = Some((addr, true));
+    }
+    if let Some(previous) = previous {
+        push_bookmark_change(state, events, previous);
+    }
+    push_bookmark_change(state, events, addr);
 }

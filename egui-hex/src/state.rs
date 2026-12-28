@@ -965,6 +965,12 @@ impl HexState {
         &self.history
     }
 
+    /// История для изменения: убрать точки (`retain`), очистить, задать общий
+    /// предел.
+    pub fn history_mut(&mut self) -> &mut NavigationHistory<Anchor> {
+        &mut self.history
+    }
+
     /// Закладки (только чтение).
     #[must_use]
     pub fn bookmarks(&self) -> &Bookmarks {

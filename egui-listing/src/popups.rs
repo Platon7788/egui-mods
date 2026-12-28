@@ -20,7 +20,7 @@ use crate::state::{ContextTarget, ListingState};
 use crate::theme::ListingTheme;
 use crate::types::{EditableRole, Xref};
 use crate::widget::Geometry;
-use egui::{Color32, CornerRadius, Id, Key, Pos2, Response, RichText, Ui, Vec2};
+use egui::{Color32, CornerRadius, Id, Key, Pos2, Rect, Response, RichText, Ui, Vec2};
 use egui_mods_core::overlay::OverlayMetrics;
 use egui_mods_core::text::{elided_job, line_center_y};
 use egui_popup::{Card, CardStack};
@@ -122,7 +122,7 @@ fn panel_stack(g: &Geometry) -> CardStack {
 /// Y следующей панели — под уже показанной (по её фактическому
 /// прямоугольнику из памяти egui; первый кадр — оценка `fallback + 28`).
 fn next_panel_y(ui: &Ui, stack: &CardStack, area_id: Id, fallback: f32) -> f32 {
-    stack.next_y(ui.ctx(), area_id, fallback + 28.0)
+    stack.next_y_in(ui, area_id, fallback + 28.0)
 }
 
 /// Карточка в правом верхнем углу body на высоте `y` в скине `theme.overlay`.
@@ -169,6 +169,18 @@ fn paint_list_text(ui: &Ui, rect: egui::Rect, text: &str, color: Color32) {
         .galley(pos, galley, color);
 }
 
+/// Фокус клавиатуры: рамка 1 px акцентом внутри элемента, без заливки.
+fn paint_focus(ui: &Ui, theme: &ListingTheme, rect: Rect, response: &Response) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            egui::Stroke::new(1.0, theme.overlay.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
 /// Строка списка имеет точную высоту без межстрочного spacing show_rows.
 fn list_row(
     ui: &mut Ui,
@@ -193,6 +205,7 @@ fn list_row(
             .rect_filled(rect, CornerRadius::ZERO, theme.overlay.hover_bg);
     }
     paint_list_text(ui, rect, text, color);
+    paint_focus(ui, theme, rect, &response);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
     response.on_hover_text(text)
 }
@@ -223,6 +236,7 @@ fn list_delete(ui: &mut Ui, theme: &ListingTheme, row_h: f32) -> Response {
         painter.rect_filled(rect, CornerRadius::ZERO, theme.overlay.hover_bg);
     }
     egui_mods_core::paint::cross(&painter, rect.center(), 3.0, (1.0, theme.overlay.close));
+    paint_focus(ui, theme, rect, &response);
     response.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Удалить закладку")
     });
@@ -248,7 +262,7 @@ pub(crate) fn show_popups(
         y = next_panel_y(ui, &stack, id.with("xrefs"), y);
     }
     if state.bookmark_popup {
-        show_bookmarks(ui, id, g, theme, state, y);
+        show_bookmarks(ui, id, g, theme, state, events, y);
         y = next_panel_y(ui, &stack, id.with("bookmarks"), y);
     }
     if state.mark_list_popup {
@@ -495,6 +509,7 @@ fn show_bookmarks(
     g: &Geometry,
     theme: &ListingTheme,
     state: &mut ListingState,
+    events: &mut ListingEvents,
     y: f32,
 ) {
     let mut close = false;
@@ -541,7 +556,7 @@ fn show_bookmarks(
             });
     });
     if let Some(a) = remove {
-        state.bookmarks.remove(a);
+        crate::input::remove_bookmark_at(state, events, a);
         ui.memory_mut(|m| m.request_focus(id));
     }
     if let Some(a) = goto {
@@ -701,6 +716,15 @@ fn show_mark_popup(
                             egui::StrokeKind::Inside,
                         );
                     }
+                    paint_focus(ui, theme, rect, &r);
+                    r.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::RadioButton,
+                            ui.is_enabled(),
+                            selected,
+                            *name,
+                        )
+                    });
                     let r = r.on_hover_text(*name);
                     if r.clicked() {
                         p.color_idx = i;
@@ -1036,8 +1060,7 @@ fn line_items(
                 .get(line)
                 .map(|(_, c, _, _)| c.unwrapped().trim().to_owned())
                 .unwrap_or_default();
-            let added = state.bookmarks.toggle(a, &text);
-            events.bookmark_toggled = Some((a, added));
+            crate::input::toggle_bookmark_at(state, events, a, &text);
             ui.close();
         }
     }

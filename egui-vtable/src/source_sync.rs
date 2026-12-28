@@ -80,7 +80,7 @@ impl TableState {
         self.scroll_anchor = None;
         self.sel_keys.clear();
         self.cursor_key = None;
-        self.sel_keys_gen = None;
+        self.anchor_key = None;
         self.seen_version = None;
         self.last_row_count = 0;
         self.at_bottom = false;
@@ -129,7 +129,7 @@ impl TableState {
         self.scroll_to = self.scroll_to.and_then(|i| i.checked_sub(prefix));
         self.last_row_count = self.last_row_count.saturating_sub(prefix);
         self.sel_keys.clear();
-        self.sel_keys_gen = None;
+        self.anchor_key = None;
     }
     fn queue_source_sync(&mut self, next: SourceSync) {
         self.pending_source_sync = Some(match (self.pending_source_sync, next) {

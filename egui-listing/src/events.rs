@@ -56,6 +56,16 @@ pub struct MarkChange {
     pub mark: Option<Mark>,
 }
 
+/// Новое состояние закладки после действия пользователя.
+///
+/// Приложению достаточно записать `entry` под `addr` — история не нужна.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BookmarkChange {
+    pub addr: u64,
+    /// Подпись и слот; `None` — закладка удалена.
+    pub entry: Option<egui_mods_core::bookmarks::BookmarkEntry>,
+}
+
 /// События одного кадра.
 #[derive(Clone, Debug, Default)]
 pub struct ListingEvents {
@@ -64,18 +74,31 @@ pub struct ListingEvents {
     /// Курсор переместился (клавиатура/клик/переход).
     pub cursor_moved: Option<usize>,
     pub selection_changed: bool,
+    /// Пользователь изменил вид: размер шрифта (Ctrl+колесо, сброс) или
+    /// колонки «Адрес»/«Байты» в контекстном меню. Повод сохранить
+    /// `font_size`, `hide_addr`, `hide_bytes`; программные изменения события
+    /// не дают.
+    pub view_changed: bool,
     pub clicked: Option<usize>,
     pub double_clicked: Option<usize>,
     /// Переход завершён — новый адрес курсора.
     pub navigated: Option<u64>,
-    /// Ссылку не удалось разрешить через источник.
+    /// Ссылку не удалось разрешить через источник. Так же сообщает шаг по
+    /// истории, если ни одного её адреса в этой стороне сейчас нет (адрес —
+    /// ближайшей точки).
     pub follow_failed: Option<LinkTarget>,
     pub comment_edited: Option<CommentEdit>,
     pub symbol_renamed: Option<SymbolRename>,
     /// Сессия завершена без изменения данных; полный пользовательский ввод сохранён.
     pub edit_interrupted: Option<EditInterrupted>,
-    /// `(адрес, добавлена)`.
+    /// `(адрес, добавлена)` — последнее за кадр появление или удаление
+    /// закладки: `Ctrl+B`, контекстное меню, список `Ctrl+K`, слот на новом
+    /// адресе. Для сохранения берите [`Self::bookmark_changes`].
     pub bookmark_toggled: Option<(u64, bool)>,
+    /// Все изменения закладок пользователем по порядку, со слотами. Слот,
+    /// перенесённый с другого адреса, даёт две записи: прежний адрес без
+    /// слота, затем новый. Действие без эффекта записей не даёт.
+    pub bookmark_changes: Vec<BookmarkChange>,
     /// Порция поставленных/снятых маркеров — приложению для сохранения.
     /// Массовое действие может присылать несколько таких событий по кадрам;
     /// окончательный исход находится в `bulk_completed`.

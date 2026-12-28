@@ -477,6 +477,8 @@ pub struct HexLabels {
     /// `{add}` — сочетание «добавить закладку», `{slot}` — сочетание
     /// слотов (по клавиатурной раскладке виджета).
     pub bookmarks_empty: SmolStr,
+    /// Крестик строки списка: подсказка и подпись для скринридера.
+    pub bookmark_remove: SmolStr,
     pub bookmarks_help: SmolStr,
     // ── Подсказка при наведении ──────────────────────────────────────
     /// `{offset}` — шестнадцатеричное смещение без `0x`.
@@ -641,6 +643,7 @@ impl HexLabels {
                 "Enter — найти / далее, F3 · Shift+F3 — по совпадениям, Esc — закрыть",
                 "Enter to find / next, F3 · Shift+F3 to step, Esc to close",
             ),
+            bookmark_remove: t("Удалить закладку", "Remove bookmark"),
             bookmarks_empty: t(
                 "Пусто. {add} — добавить, {slot} — слот.",
                 "Empty. {add} to add, {slot} for a slot.",

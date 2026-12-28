@@ -2,6 +2,15 @@
 
 ## Не выпущено
 
+- Исправлено: поиск целого читал отрицательные числа как hex (`-10` искал −16). Знак разбирается отдельно, модуль — одинаково для обоих знаков (десятичный, `0x`/`h` — hex); второй знак (`--5`) — ошибка. Тест `integer_search_reads_both_signs_the_same_way`.
+- Исправлено: переход (Ctrl+G, F3, слот, список закладок, поиск, `goto_offset`) молча терял недопечатанный байт — теперь записывает его, как уход стрелкой. Ctrl+Z при введённом первом нибле отменяет только его. Тесты `jumps_commit_the_half_typed_byte`, `undo_first_drops_only_the_half_typed_byte`.
+- Исправлено: правый клик вне выделения оставлял старое выделение, и «Копировать» в меню копировало не то место. Тест `right_click_outside_the_selection_drops_it`.
+- История: точка вне источника пропускается и не теряется; если на этой стороне нет ни одной доступной — `goto_out_of_range` с адресом ближайшей (раньше Alt+← молча ничего не делал). `HexState::history_mut()`. Тест `history_skips_addresses_missing_from_the_source`.
+- События: `cursor_moved`/`selection_changed` приходят при любом изменении за кадр (F2, undo/redo, Tab, опустевший источник). **Новое поле** `HexEvents::view_changed` — пользователь сменил размер шрифта; структура не `#[non_exhaustive]`, полный литерал `HexEvents { … }` вне крейта потребует поля. Тесты `every_state_change_is_reported`, `font_zoom_and_reset_report_view_changed`.
+- Курсор правки просит кадры только к границам мигания (4 в секунду вместо 25), а без фокуса рисуется ровно и кадров не просит. Тест `edit_cursor_repaints_on_blink_edges_and_not_without_focus`.
+- Колесо не прокручивает одновременно и виджет, и внешний `ScrollArea`: родителю остаётся только остаток у края. Тест `wheel_scrolls_the_view_or_the_parent_but_not_both`.
+- Автопрокрутка при выделении — 30 строк/с при любой частоте кадров; у предела кадров не просит. Тест `drag_autoscroll_speed_does_not_depend_on_the_frame_rate`.
+- Список закладок строит только видимые строки; крестик подписан («Удалить закладку», `HexLabels::bookmark_remove`), фокус клавиатуры виден. Tab без текстовой колонки уходит к следующему виджету. Тесты `bookmark_popup_builds_only_visible_rows_with_labelled_buttons`, `tab_leaves_the_widget_when_there_is_no_text_column`.
 - Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах), smallvec 1.16.6.
 - **Ломающее (ревью API оверлеев, 2026-11-11):** `Hint`, `HintKind`, `HintLine` — реэкспорт `egui_hint` вместо своей копии и конвертера `to_overlay_hint` (те же `&mut`-методы и поле `lines`, плюс `kbd`/`font`; `HintKind`/`HintLine` — `#[non_exhaustive]`). Подсказка ячейки ждёт новую `HexConfig::tooltip_delay` (0,4 с, `tooltip_delay_secs()` зажимает `0..=60`, NaN → 0,4) через `egui_hint::HoverDelay` (grace time egui между ячейками) — прежде появлялась сразу; ширина текста — `max_text_width(460)`. Карточки goto/поиска/«копировать как»/закладок — `Card::show_in`: подслой слоя виджета, а не `Order::Foreground` поверх чужих окон. Тесты `hover_hint_waits_for_the_tooltip_delay`, `h02_search_chrome_focus_owns_f3_after_pointer_submit` (слой карточки).
 

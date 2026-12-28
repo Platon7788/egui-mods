@@ -533,39 +533,5 @@ mod editor_scratch_tests {
     }
 }
 
-/// Остаток колёсной дельты для родителя после прокрутки списка из `before` в
-/// `after` (в строках, диапазон `0..=max`). Внутри диапазона список забирает
-/// дельту целиком — как вложенный `ScrollArea` egui: иначе ошибка округления
-/// (~1e-6) «прокручивала» родителя и снимала у него `stick_to_bottom`. Остаток —
-/// только когда список упёрся в край.
 #[doc(hidden)]
-#[must_use]
-pub fn wheel_leftover(dy: f32, before: f64, after: f64, max: f64, row_h: f32) -> f32 {
-    if after > 0.0 && after < max {
-        return 0.0;
-    }
-    let used = ((before - after) * f64::from(row_h)) as f32;
-    let rest = dy - used;
-    // Шум округления f32↔f64 — не прокрутка.
-    if rest.abs() < 1e-3 { 0.0 } else { rest }
-}
-
-#[cfg(test)]
-mod wheel_tests {
-    use super::wheel_leftover;
-
-    #[test]
-    fn inside_the_range_the_list_takes_the_whole_delta() {
-        // Ревью L1: 0.1 строки прокрутки давали остаток ~1e-6 родителю.
-        assert_eq!(wheel_leftover(-3.3, 10.0, 10.15, 100.0, 22.0), 0.0);
-        assert_eq!(wheel_leftover(7.0, 10.0, 9.6818181, 100.0, 22.0), 0.0);
-    }
-
-    #[test]
-    fn at_an_edge_the_unscrolled_rest_goes_to_the_parent() {
-        // Вниз на 100 px, а до конца было 2 строки по 20 px: 60 px родителю.
-        assert_eq!(wheel_leftover(-100.0, 98.0, 100.0, 100.0, 20.0), -60.0);
-        // Уже у верха: всё родителю.
-        assert_eq!(wheel_leftover(30.0, 0.0, 0.0, 100.0, 20.0), 30.0);
-    }
-}
+pub use egui_mods_core::scroll::wheel_leftover;

@@ -157,7 +157,8 @@ detection → per-byte styles → painting → input → overlays → budgeted j
   rebuilding regions) → search → patch (color + underline) → hole `??` → occurrences of the
   selection → selection (single outline) → cursor/hover (mirrored in both columns).
 - **Input**: click/Shift/drag — selection with an anchor; double click — region or group (with
-  `Explicit` — enters editing); triple click — row; right click — `HexEvents::context`; wheel;
+  `Explicit` — enters editing); triple click — row; right click — `HexEvents::context` (outside the
+  selection it also drops the selection); wheel (the unscrolled rest at an edge goes to an outer `ScrollArea`);
   Ctrl+wheel — font zoom; scrollbar (drag, click on the track); overview (click/drag).
 - **Keyboard** (`KeyMap`, everything rebindable): arrows/PgUp/PgDn/Home/End/Ctrl+Home/End
   (+Shift — select), Ctrl+A, Ctrl+C, Ctrl+Shift+C (copy as…), Ctrl+V (overwrite), Ctrl+G,
@@ -171,7 +172,8 @@ detection → per-byte styles → painting → input → overlays → budgeted j
   (cursor), `$start`/`$end` (selection), `$base`, a leading `+N`/`-N` — relative to the cursor.
   Clear errors ("no selection", "missing closing parenthesis", "address below zero", overflow).
 - **Editing**: `EditMode::{ReadOnly, Explicit, Direct}`; by nibbles in data (`Hex/u8`) and by
-  characters in text (`ASCII/Latin-1`); leaving with one nibble typed commits the high one;
+  characters in text (`ASCII/Latin-1`); leaving with one nibble typed commits the high one (goto, F3, bookmarks and history included; Ctrl+Z
+  drops just that nibble);
   everything goes to `Patches` + undo. API: `write_byte(s)`, `fill_offsets`/`fill_selection`
   (repeated pattern, one entry), `begin_undo_group`/`end_undo_group`/`with_undo_group`,
   `replace_patches`, `refresh_originals` (or `cfg.refresh_originals` — automatic when the
@@ -210,7 +212,9 @@ detection → per-byte styles → painting → input → overlays → budgeted j
   `goto_out_of_range`, `navigated`, `viewport_changed: Option<Range<u64>>` (newly visible
   addresses — reverse sync with a listing), `search_finished`, `copied`, `copy_truncated`,
   `copy_had_holes`, `copy_rejected: Option<CopyRejection>`, `collapse_incomplete`,
-  `paste_rejected`, `bookmarks_changed`, `shown_rows`. `hex_inspector` returns
+  `paste_rejected`, `bookmarks_changed`, `view_changed` (the user zoomed or reset the font),
+  `shown_rows`. `goto_out_of_range` also reports a history step when no point on that side
+  resolves; otherwise unreachable points are skipped and kept. `hex_inspector` returns
   `InspectorEvents { follow, copied }` — handle its `follow` like the widget's.
 - **Accessibility**: the main widget reports an AccessKit description (`WidgetInfo`: size,
   cursor address, the byte under it); overlay buttons with glyphs ("×", "↑/↓") are labeled
@@ -224,7 +228,7 @@ detection → per-byte styles → painting → input → overlays → budgeted j
 `scroll_position`, `request_goto`, `request_search`, `find`, `find_scoped`, `search`,
 `undo/redo(source)`, `write_byte(s)`, `fill_offsets`, `fill_selection`, `with_undo_group`,
 `read_patched`, `byte_at`, `patches`, `take_patches`, `replace_patches`, `clear_patches`,
-`refresh_originals`, `bookmarks` / `bookmarks_mut`, `history`, `set_font_size`, `overlay_open`, `close_overlays`.
+`refresh_originals`, `bookmarks` / `bookmarks_mut`, `history` / `history_mut`, `set_font_size`, `overlay_open`, `close_overlays`.
 
 ### Geometry
 

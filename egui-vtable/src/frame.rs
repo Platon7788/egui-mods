@@ -201,7 +201,7 @@ pub fn scroll_frame(
             *scroll_row = after;
             if before != after {
                 let rest = wheel_leftover(dy, before, after, max_scroll_row, row_h);
-                ui.input_mut(|i| i.smooth_scroll_delta.y = rest);
+                egui_mods_core::scroll::leave_wheel_y(ui, rest);
             }
         }
     }
@@ -273,6 +273,7 @@ pub fn draw_header(
     columns: &mut ColumnState,
     sort: &mut Option<(usize, bool)>,
     sort_changed: &mut bool,
+    columns_changed: &mut bool,
     theme: &TableTheme,
     accessibility: bool,
 ) {
@@ -316,8 +317,11 @@ pub fn draw_header(
         *sort_changed = true;
     }
     if let Some((c, w)) = h.resized {
-        let _ = columns.set_width(c, w);
+        columns.resize_by_user(c, w);
     }
+    // Ширина — одним событием в конце жеста, а не на каждом кадре drag.
+    let held = ui.input(|i| i.pointer.primary_down());
+    *columns_changed |= h.hidden_changed | columns.take_finished_resize(held);
 }
 
 /// Отключить в `cfg` всё, что требует готового (подготовленного) вида:

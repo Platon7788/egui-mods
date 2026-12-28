@@ -316,6 +316,8 @@ no array at all, so the first `view()` call materializes `0..n` once),
 Indices are **always** in the original `rows[]` order, not the sorted view.
 
 - `clicked / double_clicked / activated / context / sort_changed / selection_changed`
+- `columns_changed` — the user hid/showed a column in the header menu or finished
+  a resize (once, on release): the moment to save the layout
 - `cell_clicked: Option<(row, col)>` — for `Button` / `Checkbox`
 - `checkbox_toggled: Option<(row, col)>` — you own the `bool`
 - `cell_edit_committed: Option<(row, col, String)>` — apply to your model

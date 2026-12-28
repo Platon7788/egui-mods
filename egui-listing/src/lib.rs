@@ -52,7 +52,8 @@ pub use config::{CopyFormat, ListingConfig, Selection};
 pub use egui_mods_core::bookmarks::{BookmarkEntry, Bookmarks};
 pub use egui_mods_core::history::{Anchor, NavigationHistory};
 pub use events::{
-    CommentEdit, EditInterrupted, EditInterruptionReason, ListingEvents, MarkChange, SymbolRename,
+    BookmarkChange, CommentEdit, EditInterrupted, EditInterruptionReason, ListingEvents,
+    MarkChange, SymbolRename,
 };
 pub use keymap::KeyMap;
 pub use marks::Marks;

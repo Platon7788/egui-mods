@@ -328,6 +328,8 @@ Nodes are reported as `NodeId` of the arena passed to the widget.
 
 - `clicked / double_clicked / activated: Option<NodeId>`,
   `context: Option<(NodeId, Pos2)>`, `sort_changed`, `selection_changed`
+- `columns_changed` — the user hid/showed a column in the header menu or finished
+  a resize (once, on release): the moment to save the layout
 - `toggled_expand: Option<NodeId>` — arena expansion changed (triangle,
   double click, ←/→; local collapse in a filtered view reports nothing);
   `load_requested: Option<NodeId>` — materialize a lazy node

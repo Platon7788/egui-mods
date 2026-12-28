@@ -53,6 +53,10 @@ pub struct TreeEvents {
     pub load_requested: Option<NodeId>,
     /// В этом кадре сменился ключ сортировки (клик по заголовку).
     pub sort_changed: bool,
+    /// Пользователь изменил вид колонок: показал/скрыл колонку в меню шапки
+    /// или закончил менять ширину (одно событие по отпусканию кнопки).
+    /// Повод сохранить раскладку; программные `set_column_*` события не дают.
+    pub columns_changed: bool,
     pub selection_changed: bool,
     /// Клик по интерактивной ячейке (Button/Checkbox) — `(NodeId, col)`.
     pub cell_clicked: Option<(NodeId, usize)>,
@@ -422,6 +426,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
             &mut state.columns,
             &mut state.sort,
             &mut events.sort_changed,
+            &mut events.columns_changed,
             theme,
             accessibility,
         );

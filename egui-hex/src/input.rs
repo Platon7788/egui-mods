@@ -263,24 +263,37 @@ pub(crate) fn commit_pending_nibble(
     state: &mut HexState,
     events: &mut HexEvents,
 ) {
-    reconcile_edit(ctx.source, ctx.cfg, state, events);
+    commit_nibble(ctx.source, ctx.cfg, ctx.len, ctx.now, state, events);
+}
+
+/// [`commit_pending_nibble`] без контекста кадра — для отложенных переходов,
+/// которые исполняются до ввода.
+pub(crate) fn commit_nibble(
+    source: &dyn HexSource,
+    cfg: &HexConfig,
+    len: u64,
+    now: f64,
+    state: &mut HexState,
+    events: &mut HexEvents,
+) {
+    reconcile_edit(source, cfg, state, events);
     let Some(es) = state.editing.as_mut() else {
         return;
     };
     let Some(draft) = es.nibble.take() else {
         return;
     };
-    if state.cursor >= ctx.len {
+    if state.cursor >= len {
         return;
     }
-    let cur = state.byte_at(ctx.source, state.cursor).unwrap_or(0);
+    let cur = state.byte_at(source, state.cursor).unwrap_or(0);
     let new = (draft.high_nibble << 4) | (cur & 0x0F);
     match state.write_bytes_kind_checked(
-        ctx.source,
+        source,
         state.cursor,
         &[new],
         EditKind::Hex,
-        ctx.now,
+        now,
         Some((draft.source_len, draft.source_base, draft.source_version)),
     ) {
         Ok(changed) => events.patches_changed |= changed,
@@ -501,20 +514,29 @@ pub(crate) fn paste_text(
 
 fn history_step(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents, back: bool) {
     let cur = state.anchor_now(ctx.base, ctx.g.bpr);
-    // Шаг — на копии: точка вне источника (источник сменился) не должна
-    // сдвигать позицию истории.
-    let mut history = state.history.clone();
-    let target = if back {
-        history.back(cur)
-    } else {
-        history.forward(cur)
+    // Точка вне источника (источник сменился) пропускается, но не теряется.
+    // Не подошла ни одна — история на месте, хост узнаёт адрес ближайшей.
+    let (base, len) = (ctx.base, ctx.len);
+    let offset_of = |a: &egui_mods_core::Anchor| {
+        let off = a.address.wrapping_sub(base);
+        (off < len).then_some(off)
     };
-    let Some(a) = target else { return };
-    let off = a.address.wrapping_sub(ctx.base);
-    if off >= ctx.len {
+    let step = if back {
+        state.history.back_resolved(cur, offset_of)
+    } else {
+        state.history.forward_resolved(cur, offset_of)
+    };
+    let Some((a, off)) = step else {
+        let nearest = if back {
+            state.history.peek_back()
+        } else {
+            state.history.peek_forward()
+        };
+        if let Some(a) = nearest {
+            events.goto_out_of_range = Some(a.address);
+        }
         return;
-    }
-    state.history = history;
+    };
     commit_pending_nibble(ctx, state, events);
     state.cursor = off;
     state.anchor = off;
@@ -555,6 +577,9 @@ fn address_literal(ctx: &FrameCtx<'_>, addr: u64) -> String {
         format!("0x{addr:0d$x}")
     }
 }
+
+/// Скорость автопрокрутки при выделении мышью за краем (строк/с).
+const AUTOSCROLL_RPS: f64 = 30.0;
 
 pub(crate) fn handle_pointer(
     ui: &mut Ui,
@@ -663,11 +688,20 @@ pub(crate) fn handle_pointer(
                 );
                 if above || below {
                     state.scroll_anim = None;
-                    state.scroll = state
+                    let rps = if above {
+                        -AUTOSCROLL_RPS
+                    } else {
+                        AUTOSCROLL_RPS
+                    };
+                    let next = state
                         .scroll
-                        .add_rows(if above { -0.5 } else { 0.5 })
+                        .add_rows(egui_mods_core::scroll::autoscroll_rows(ui, rps))
                         .min(ctx.max_scroll);
-                    ui.ctx().request_repaint();
+                    // У предела кадры не просим: тянуть больше некуда.
+                    if next != state.scroll {
+                        state.scroll = next;
+                        ui.ctx().request_repaint();
+                    }
                 }
                 if let Hit::Cell { offset, column, .. } = ctx.hit(q) {
                     let step = ctx.step(column);
@@ -699,8 +733,19 @@ pub(crate) fn handle_pointer(
             && state.sel.is_none_or(|(lo, hi)| offset < lo || offset >= hi)
         {
             commit_pending_nibble(ctx, state, events);
+            if state.column != column {
+                state.editing = None;
+            }
             state.column = column;
             let off = ctx.unit_start(offset, column);
+            // Прежнее выделение здесь ни при чём: пункты меню («Копировать»)
+            // относятся к байту под указателем.
+            if state.sel.take().is_some() {
+                events.selection_changed = true;
+            }
+            if state.cursor != off && state.editing.is_some() {
+                state.undo.break_coalescing();
+            }
             state.cursor = off;
             state.anchor = off;
             events.cursor_moved = Some(ctx.addr(off));
@@ -883,10 +928,15 @@ pub(crate) fn handle_keyboard(
             events.cursor_moved = Some(ctx.addr(state.cursor));
             ensure_cursor_visible(ctx, state);
         }
-    } else if cfg.edit != EditMode::ReadOnly && pressed(ui, &km.undo) && state.undo(ctx.source) {
-        events.patches_changed = true;
-        events.cursor_moved = Some(ctx.addr(state.cursor));
-        ensure_cursor_visible(ctx, state);
+    } else if cfg.edit != EditMode::ReadOnly && pressed(ui, &km.undo) {
+        // Недопечатанный байт отменяется первым и сам по себе: прошлая
+        // правка и режим правки остаются.
+        let pending = state.editing.as_mut().and_then(|es| es.nibble.take());
+        if pending.is_none() && state.undo(ctx.source) {
+            events.patches_changed = true;
+            events.cursor_moved = Some(ctx.addr(state.cursor));
+            ensure_cursor_visible(ctx, state);
+        }
     }
     if pressed(ui, &km.find_prev) {
         search_step(state, false);

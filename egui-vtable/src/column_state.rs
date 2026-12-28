@@ -21,6 +21,8 @@ pub struct ColumnState {
     menu_title: Option<Arc<str>>,
     /// Набор колонок копирования, заданный во время работы (иначе — из конфига).
     copy_columns: Option<Arc<[usize]>>,
+    /// Ширина менялась ресайзером, жест ещё не завершён.
+    resizing: bool,
 }
 
 impl ColumnState {
@@ -70,6 +72,21 @@ impl ColumnState {
         }
         self.widths[col] = Some(crate::layout::dimension(w, 0.0));
         true
+    }
+
+    /// Ширина от ресайзера шапки: как [`Self::set_width`], но изменение
+    /// запоминается до [`Self::take_finished_resize`].
+    pub(crate) fn resize_by_user(&mut self, col: usize, w: f32) {
+        let before = self.width_override(col);
+        if self.set_width(col, w) && self.width_override(col) != before {
+            self.resizing = true;
+        }
+    }
+
+    /// `true` один раз, когда кнопка отпущена (`held == false`) после жеста,
+    /// изменившего ширину.
+    pub(crate) fn take_finished_resize(&mut self, held: bool) -> bool {
+        !held && std::mem::take(&mut self.resizing)
     }
 
     /// Override-ширины по колонкам (вход раскладки).

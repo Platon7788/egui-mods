@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use egui::{Color32, Id, Key, Response, RichText, Ui, Vec2};
+use egui::{Color32, CornerRadius, Id, Key, Rect, Response, RichText, Ui, Vec2};
 use egui_popup::Card;
 use smallvec::SmallVec;
 
@@ -68,6 +68,58 @@ fn list_row(ui: &mut Ui, text: &str, color: Color32, current: bool) -> Response 
             .fill(fill)
             .min_size(Vec2::new(ui.available_width(), 18.0)),
     )
+}
+
+/// Наименьшая высота строки списка закладок.
+const BOOKMARK_ROW_H: f32 = 18.0;
+/// Ширина зоны крестика «удалить закладку».
+const BOOKMARK_X_W: f32 = 18.0;
+
+/// Состояния элемента списка: наведение — `hover_bg`, фокус клавиатуры —
+/// рамка акцентом внутри, без заливки.
+fn paint_item_state(ui: &Ui, theme: &HexTheme, rect: Rect, r: &Response) {
+    if r.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, theme.overlay.hover_bg);
+    }
+    if r.has_focus() {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::ZERO,
+            egui::Stroke::new(1.0, theme.overlay.accent),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// Строка закладки: моноширинная, на всю ширину, с многоточием. Текущая —
+/// заливка выделения скина.
+fn bookmark_row(ui: &Ui, theme: &HexTheme, rect: Rect, text: &str, current: bool) -> Response {
+    let r = ui.interact(rect, ui.scope_id().with("go"), egui::Sense::click());
+    r.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), current, text)
+    });
+    if current {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, theme.overlay.selection_bg);
+    }
+    paint_item_state(ui, theme, rect, &r);
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let format = egui::TextFormat::simple(font, theme.overlay.fg);
+    let job = egui_mods_core::text::elided_job(text, format, rect.width() - 8.0);
+    let galley = ui.painter().layout_job(job);
+    let pos = egui::pos2(rect.left() + 4.0, rect.center().y - galley.size().y * 0.5);
+    ui.painter().galley(pos, galley, theme.overlay.fg);
+    r
+}
+
+/// Крестик удаления закладки с подписью для скринридера и подсказкой.
+fn bookmark_remove(ui: &Ui, theme: &HexTheme, rect: Rect, label: &str) -> Response {
+    let r = ui.interact(rect, ui.scope_id().with("remove"), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    paint_item_state(ui, theme, rect, &r);
+    egui_mods_core::paint::cross(ui.painter(), rect.center(), 3.0, (1.0, theme.overlay.close));
+    r.on_hover_text(label)
 }
 
 /// Все overlays кадра.
@@ -516,23 +568,31 @@ fn build_query(sp: &crate::state::SearchPopup) -> SearchQuery {
             encoding: sp.encoding,
             ignore_case: sp.ignore_case,
         },
-        SearchMode::Int => {
-            let t = sp.buf.trim();
-            let value = if let Some(rest) = t.strip_prefix('-') {
-                parse_number(rest).map_or(i128::MIN, |v| -(v as i128))
-            } else {
-                // Целое по умолчанию десятичное; `0x` — hex.
-                let dec = t.replace('_', "").parse::<i128>().ok();
-                dec.or_else(|| parse_number(t).map(i128::from))
-                    .unwrap_or(i128::MIN)
-            };
-            SearchQuery::Integer {
-                value,
-                width: sp.width,
-                endian: sp.endian,
-            }
-        }
+        SearchMode::Int => SearchQuery::Integer {
+            value: parse_search_int(&sp.buf).unwrap_or(i128::MIN),
+            width: sp.width,
+            endian: sp.endian,
+        },
     }
+}
+
+/// Целое для поиска: знак, затем модуль — по умолчанию десятичный, `0x`/`…h` и
+/// запись с буквами — hex, одинаково для обоих знаков.
+fn parse_search_int(text: &str) -> Option<i128> {
+    let t = text.trim();
+    let (negative, digits) = match t.strip_prefix('-') {
+        Some(rest) => (true, rest.trim_start()),
+        None => (false, t.strip_prefix('+').unwrap_or(t).trim_start()),
+    };
+    if digits.starts_with(['-', '+']) {
+        return None;
+    }
+    let value = digits
+        .replace('_', "")
+        .parse::<i128>()
+        .ok()
+        .or_else(|| parse_number(digits).map(i128::from))?;
+    Some(if negative { -value } else { value })
 }
 
 // ─── Копировать как ───────────────────────────────────────────────────
@@ -587,6 +647,7 @@ fn show_bookmarks(
     let mut go: Option<u64> = None;
     let mut remove: Option<u64> = None;
     let cursor_addr = ctx.addr(state.cursor);
+    let addresses = state.bookmarks.indexed_addresses();
     popup_area(ui, id.with("bookmarks"), ctx.g, ctx.theme, |ui| {
         if header(
             ui,
@@ -612,10 +673,18 @@ fn show_bookmarks(
             return;
         }
         let mut text = String::new();
+        // Строятся только видимые строки: тысячи закладок не стоят ничего.
+        let row_h = BOOKMARK_ROW_H
+            .max(ui.spacing().interact_size.y)
+            .max(ui.text_style_height(&egui::TextStyle::Monospace) + 4.0);
         egui::ScrollArea::vertical()
+            .id_salt("bookmark_rows")
             .max_height(240.0)
-            .show(ui, |ui| {
-                for (addr, e) in state.bookmarks.iter() {
+            .show_rows(ui, row_h, addresses.len(), |ui, range| {
+                for &addr in &addresses[range] {
+                    let Some(e) = state.bookmarks.get(addr) else {
+                        continue;
+                    };
                     text.clear();
                     match e.slot {
                         Some(s) => {
@@ -624,20 +693,18 @@ fn show_bookmarks(
                         None => text.push_str("    "),
                     }
                     let _ = write!(text, "0x{addr:X}  {}", e.label);
-                    ui.horizontal(|ui| {
-                        let r = list_row(ui, &text, ctx.theme.overlay.fg, addr == cursor_addr);
+                    ui.push_id(addr, |ui| {
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(ui.available_width(), row_h),
+                            egui::Sense::hover(),
+                        );
+                        let (row, x) = rect.split_left_right_at_x(rect.right() - BOOKMARK_X_W);
+                        let r = bookmark_row(ui, ctx.theme, row, &text, addr == cursor_addr);
                         if r.clicked() {
                             go = Some(addr);
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("×").color(ctx.theme.overlay.close),
-                                )
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
+                        let label = ctx.cfg.texts.bookmark_remove.as_str();
+                        if bookmark_remove(ui, ctx.theme, x, label).clicked() {
                             remove = Some(addr);
                         }
                     });
@@ -780,4 +847,29 @@ fn show_tooltip(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState) {
         .max_text_width(HINT_TEXT_WIDTH)
         .show(ui.ctx(), ui.layer_id(), &ctx.theme.overlay, hint);
     state.tooltip = cache;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_search_int;
+
+    #[test]
+    fn integer_search_reads_both_signs_the_same_way() {
+        for (text, value) in [
+            ("10", 10),
+            ("-10", -10),
+            ("0x10", 16),
+            ("-0x10", -16),
+            ("- 1_000", -1000),
+            ("ff", 255),
+            ("-ff", -255),
+            ("+7", 7),
+            ("-10h", -16),
+        ] {
+            assert_eq!(parse_search_int(text), Some(value), "{text}");
+        }
+        for text in ["", "-", "--5", "+-5", "zz"] {
+            assert_eq!(parse_search_int(text), None, "{text}");
+        }
+    }
 }

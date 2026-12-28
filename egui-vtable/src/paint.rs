@@ -970,6 +970,8 @@ pub struct HeaderOutcome {
     pub sort_clicked: Option<usize>,
     /// Новая ширина колонки после перетаскивания разделителя.
     pub resized: Option<(usize, f32)>,
+    /// Видимость колонки изменена в меню шапки.
+    pub hidden_changed: bool,
 }
 
 /// Следующий ключ сортировки после клика по колонке `c`: та же колонка —
