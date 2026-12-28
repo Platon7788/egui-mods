@@ -289,6 +289,10 @@ focus, shortcuts without modifiers and keys the field owns (`A C V X Y Z`,
 arrows, Home/End, PageUp/PageDown, Backspace/Delete, Insert, Enter, Tab) are
 left to the field. Filtering out disabled or hidden items is up to the caller.
 
+`format_shortcut(&Context, &KeyboardShortcut) -> String` is the matching label:
+egui's own format, but punctuation keys show their sign (`Ctrl+,`, not
+`Ctrl+Comma`).
+
 ### `overlay` — one skin for hints and panels
 
 `OverlaySkin` is plain data (`bg`, `fg`, `fg_dim`, `border`, `accent`,

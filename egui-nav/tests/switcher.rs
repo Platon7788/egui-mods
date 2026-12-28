@@ -663,6 +663,13 @@ fn hint_bar_shows_keys_only_when_enabled() {
         own.chars().all(|c| c.is_alphanumeric() || c.is_ascii()),
         "{hint}"
     );
+    // Клавиша знака — самим знаком.
+    let comma = KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma);
+    let sw = switcher().hint_bar(true).focus_shortcut(Some(comma));
+    let mut s = Stand::with(sample(), [320.0, 420.0], sw);
+    let texts = s.frame(vec![]).texts();
+    assert!(texts.iter().any(|t| t.contains("+,: поиск")), "{texts:?}");
+    assert!(!texts.iter().any(|t| t.contains("Comma")), "{texts:?}");
     // Без сочетания фокуса — без его подсказки.
     let sw = switcher().hint_bar(true).focus_shortcut(None);
     let mut s = Stand::with(sample(), [320.0, 420.0], sw);

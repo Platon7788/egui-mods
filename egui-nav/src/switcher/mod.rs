@@ -36,7 +36,7 @@ use egui::{
     TextStyle, Ui, UiBuilder, pos2, style::ScrollAnimation, vec2,
 };
 use egui_mods_core::sanitize::finite_or;
-use egui_mods_core::shortcut::consume_first;
+use egui_mods_core::shortcut::{consume_first, format_shortcut};
 
 use crate::common::NavOutput;
 use crate::model::{Nav, NavId};
@@ -215,7 +215,8 @@ impl Switcher {
 
     /// Текст строки подсказок (`hint_bar`). По умолчанию «Up/Down: выбор
     /// Enter: открыть   Esc: сброс» и, если задано сочетание фокуса, «Ctrl+K:
-    /// поиск» (сочетание — в записи `Context::format_shortcut`).
+    /// поиск» (сочетание — в записи `egui_mods_core::shortcut::format_shortcut`:
+    /// знаки самим знаком, «Ctrl+,»).
     #[must_use]
     pub fn hint_label(mut self, text: impl Into<String>) -> Self {
         self.hint_label = Some(text.into());
@@ -609,7 +610,7 @@ impl Switcher {
         match (&self.hint_label, self.focus_shortcut) {
             (Some(text), _) => text.clone(),
             (None, Some(sc)) => {
-                format!("{HINT_LABEL}   {}: {FOCUS_HINT}", ctx.format_shortcut(&sc))
+                format!("{HINT_LABEL}   {}: {FOCUS_HINT}", format_shortcut(ctx, &sc))
             }
             (None, None) => HINT_LABEL.to_owned(),
         }

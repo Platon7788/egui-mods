@@ -2028,6 +2028,31 @@ fn right_click_outside_the_selection_drops_it() {
     assert_eq!(st.cursor_offset(), 0x42);
 }
 
+/// Правый клик в другой колонке заканчивает правку, даже на том же байте:
+/// иначе следующая буква записалась бы уже как символ.
+#[test]
+fn right_click_in_the_other_column_ends_the_edit() {
+    let src = gen_bytes(4096, 38);
+    let typed = 0xC0 | (src[0x21] & 0x0F);
+    // Та же колонка и тот же байт — правка продолжается.
+    let (rig, mut st) = half_typed(&src, 0x21);
+    let p = data_cell_center(&st, 0x21);
+    rig.frame(&src, &mut st, ev::right_click(p, Modifiers::NONE));
+    assert!(st.is_editing());
+    let (rig, mut st) = half_typed(&src, 0x21);
+    let p = text_cell_center(&st, 0x21);
+    rig.frame(&src, &mut st, ev::right_click(p, Modifiers::NONE));
+    assert_eq!((st.column(), st.cursor_offset()), (Column::Text, 0x21));
+    assert!(!st.is_editing());
+    assert_eq!(st.patches().get(0x21), Some(typed), "ниббл записан");
+    // Меню закрыто, ввод снова у виджета: буква ничего не пишет.
+    rig.frame(&src, &mut st, key(Key::Escape, Modifiers::NONE));
+    rig.idle(&src, &mut st, 5);
+    rig.frame(&src, &mut st, text("Z"));
+    assert_eq!(st.patches().get(0x21), Some(typed));
+    assert_eq!(st.patches().get(0x22), None);
+}
+
 #[test]
 fn every_state_change_is_reported() {
     let src = gen_bytes(4096, 34);
@@ -2045,6 +2070,31 @@ fn every_state_change_is_reported() {
     st.select_offsets(0x40..0x44);
     let f = rig.frame(&src, &mut st, key(Key::Z, Modifiers::COMMAND));
     assert!(st.selection_offsets().is_none() && f.ev.selection_changed);
+    // Двойной клик без правки выделяет группу (с правкой он её начинает).
+    let mut viewer = Rig::new(Vec2::new(W, H));
+    viewer.cfg.edit = EditMode::ReadOnly;
+    let mut vst = HexState::new();
+    viewer.frame(&src, &mut vst, vec![]);
+    let p = data_cell_center(&vst, 0x26);
+    viewer.idle(&src, &mut vst, 60);
+    let f = viewer.frame(&src, &mut vst, ev::click(p, Modifiers::NONE));
+    assert_eq!(f.ev.cursor_moved, Some(0x26));
+    let f = viewer.frame(&src, &mut vst, ev::click(p, Modifiers::NONE));
+    assert_eq!(vst.selection_offsets(), Some(0x24..0x28));
+    assert!(f.ev.selection_changed);
+    // Tab из текста к двухбайтовым ячейкам ставит курсор на начало ячейки.
+    let mut words = Rig::new(Vec2::new(W, H));
+    words.cfg.unit = Unit::U16;
+    let mut wst = HexState::new();
+    words.frame(&src, &mut wst, vec![]);
+    let p = text_cell_center(&wst, 0x25);
+    words.frame(&src, &mut wst, ev::click(p, Modifiers::NONE));
+    assert_eq!((wst.column(), wst.cursor_offset()), (Column::Text, 0x25));
+    // Tab закрепляется за виджетом со второго кадра фокуса (правило egui).
+    words.idle(&src, &mut wst, 2);
+    let f = words.frame(&src, &mut wst, key(Key::Tab, Modifiers::NONE));
+    assert_eq!((wst.column(), wst.cursor_offset()), (Column::Data, 0x24));
+    assert_eq!(f.ev.cursor_moved, Some(0x24));
     // Опустевший источник.
     st.select_offsets(0x40..0x44);
     let f = rig.frame(&Vec::new(), &mut st, vec![]);

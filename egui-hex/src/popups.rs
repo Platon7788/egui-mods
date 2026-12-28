@@ -659,7 +659,8 @@ fn show_bookmarks(
         }
         if state.bookmarks.is_empty() {
             // Сочетания — из актуальной раскладки, а не зашитые.
-            let add = ui.ctx().format_shortcut(&ctx.keymap.bookmark_toggle);
+            let add =
+                egui_mods_core::shortcut::format_shortcut(ui.ctx(), &ctx.keymap.bookmark_toggle);
             let mods = ui.ctx().format_modifiers(ctx.keymap.bookmark_slot_set);
             let slot = if mods.is_empty() {
                 "1…9".to_owned()

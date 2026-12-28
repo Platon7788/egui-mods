@@ -12,10 +12,10 @@ use egui::{
 };
 use egui_hint::{HintExt as _, HintOptions, HintWhen};
 use egui_mods_core::overlay::OverlaySkin;
+use egui_mods_core::shortcut::format_shortcut;
 use egui_mods_core::text::ink_centered;
 
 use crate::model::{Badge, BadgeKind, Entry, Item, Mark};
-use crate::shortcut::format_shortcut;
 
 /// Какие колонки слева от подписей нужны меню: место под них занимают все
 /// строки, иначе подписи стояли бы на разных осях. Нет ни отметок, ни

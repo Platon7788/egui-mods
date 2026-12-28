@@ -3468,6 +3468,68 @@ fn horizontal_scroll_rejects_non_finite_public_state() {
     }
 }
 
+/// То же, что по вертикали: горизонтальное колесо двигает листинг, а у края
+/// остаётся внешней прокрутке.
+#[test]
+fn horizontal_wheel_scrolls_the_listing_or_the_parent_but_not_both() {
+    let mut src = Fake::new(1000, 0x1000);
+    src.long_comment = true;
+    let rig = Rig::new(Vec2::new(600.0, 400.0));
+    let mut st = ListingState::new();
+    let show = |st: &mut ListingState, events: Vec<Event>| {
+        let mut outer = 0.0;
+        rig.rig.frame(events, |ui| {
+            outer = egui::ScrollArea::horizontal()
+                .animated(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui(Vec2::new(500.0, 300.0), |ui| {
+                            listing(
+                                ui,
+                                Id::unique("wheel-x"),
+                                &src,
+                                &rig.cfg,
+                                &rig.theme,
+                                &rig.keymap,
+                                st,
+                            );
+                        });
+                        ui.allocate_space(Vec2::new(2000.0, 10.0));
+                    });
+                })
+                .state
+                .clamped_offset()
+                .x;
+        });
+        outer
+    };
+    let wheel = |st: &mut ListingState| {
+        let mut outer = show(
+            st,
+            vec![
+                Event::PointerMoved(Pos2::new(300.0, 100.0)),
+                ev::wheel(Vec2::new(-60.0, 0.0), Modifiers::NONE),
+            ],
+        );
+        for _ in 0..30 {
+            outer = show(st, vec![]);
+        }
+        outer
+    };
+    show(&mut st, vec![]);
+    show(&mut st, vec![]);
+    let outer = wheel(&mut st);
+    assert!(st.scroll_x > 30.0, "листинг прокрутился: {}", st.scroll_x);
+    assert_eq!(outer, 0.0, "родитель стоит");
+    // У правого края колесо остаётся родителю.
+    st.scroll_x = f32::MAX;
+    show(&mut st, vec![]);
+    let right = st.scroll_x;
+    let outer = wheel(&mut st);
+    assert_eq!(st.scroll_x, right);
+    assert!(outer > 30.0, "{outer}");
+}
+
 #[test]
 fn horizontal_scroll_and_copy_without_selection() {
     let mut src = Fake::new(1000, 0x1000);

@@ -1,5 +1,6 @@
 //! Глобальные сочетания клавиш: единая политика разбора для крейтов, у
-//! которых пункты несут `KeyboardShortcut` (`egui-menu`, `egui-nav`).
+//! которых пункты несут `KeyboardShortcut` (`egui-menu`, `egui-nav`), и
+//! единая подпись сочетания ([`format_shortcut`]).
 
 use egui::{Context, Event, Key, KeyboardShortcut};
 
@@ -108,12 +109,31 @@ pub fn consume_first<T: Copy>(ctx: &Context, candidates: &[(KeyboardShortcut, T)
     None
 }
 
+/// Подпись сочетания: как `Context::format_shortcut`, но клавиши знаков
+/// показаны самим знаком — «Ctrl+,», а не «Ctrl+Comma». Стрелки и прочие
+/// клавиши — словом: их символов может не быть в шрифте.
+#[must_use]
+pub fn format_shortcut(ctx: &Context, shortcut: &KeyboardShortcut) -> String {
+    let text = ctx.format_shortcut(shortcut);
+    let key = shortcut.logical_key;
+    let symbol = match key {
+        // У egui здесь типографский минус; на клавише — дефис.
+        Key::Minus => "-",
+        _ => key.symbol_or_name(),
+    };
+    let is_sign = symbol.len() == 1 && symbol.bytes().all(|b| b.is_ascii_punctuation());
+    match text.strip_suffix(key.name()) {
+        Some(modifiers) if is_sign => format!("{modifiers}{symbol}"),
+        _ => text,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use egui::{Event, Key, KeyboardShortcut, Modifiers};
+    use egui::{Context, Event, Key, KeyboardShortcut, Modifiers};
     use egui_test_rig::{Rig, ev};
 
-    use super::{consume_first, has_shortcut_input};
+    use super::{consume_first, format_shortcut, has_shortcut_input};
 
     /// `Ctrl`, как его отдаёт настоящий бэкенд на Windows/Linux.
     const CTRL: Modifiers = Modifiers {
@@ -265,5 +285,22 @@ mod tests {
         assert!(probe(vec![Event::Paste("x".to_owned())]));
         // Только отпускание — не ввод для сочетания.
         assert!(!probe(vec![ev::key_event(Key::A, false, Modifiers::NONE)]));
+    }
+
+    #[test]
+    fn punctuation_keys_are_written_as_signs() {
+        let ctx = Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Windows);
+        let text = |m, k| format_shortcut(&ctx, &sc(m, k));
+        let ctrl = Modifiers::COMMAND;
+        assert_eq!(text(ctrl, Key::Comma), "Ctrl+,");
+        assert_eq!(text(ctrl, Key::Minus), "Ctrl+-");
+        assert_eq!(text(ctrl, Key::Plus), "Ctrl++");
+        assert_eq!(text(Modifiers::NONE, Key::Backtick), "`");
+        assert_eq!(text(ctrl | Modifiers::SHIFT, Key::Slash), "Ctrl+Shift+/");
+        // Остальное — как у egui.
+        for key in [Key::S, Key::F3, Key::ArrowDown, Key::Num1, Key::Enter] {
+            assert_eq!(text(ctrl, key), ctx.format_shortcut(&sc(ctrl, key)));
+        }
     }
 }
