@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::catalog::{Cjk, Emoji, MonoFont, Script, Symbols, UiFont, lookup};
 use crate::error::FontError;
 use crate::install::{Config, FileCache};
+use crate::sharpness::Sharpness;
 use crate::source::FontSource;
 
 /// Роль шрифта, поданного как [`FontSource`] (`file`, `bytes`, `source`).
@@ -51,6 +52,9 @@ pub(crate) struct Spec {
     pub(crate) han: Option<Cjk>,
     pub(crate) system_fallback: bool,
     pub(crate) icons: bool,
+    pub(crate) ui_sharpness: Sharpness,
+    pub(crate) mono_sharpness: Sharpness,
+    pub(crate) heading_sharpness: Sharpness,
 }
 
 impl PartialEq for FontSet {
@@ -98,6 +102,24 @@ impl FontSet {
     #[must_use]
     pub fn heading(mut self, font: UiFont) -> Self {
         self.spec_mut().heading = Some(font.into());
+        self
+    }
+
+    /// Подгонка букв к пикселям для роли: свои значения у текста окна, листинга
+    /// и заголовков. По умолчанию [`Sharpness::Egui`] (вид не меняется).
+    /// `Role::Fallback` не настраивается: запасные шрифты остаются как в egui.
+    ///
+    /// Набор с другим значением — другой набор: чтобы сменить подгонку на
+    /// лету (настройка, новый масштаб экрана), вызовите [`install`](crate::install)
+    /// ещё раз. Настройка действует на весь контекст, а не на отдельное окно.
+    #[must_use]
+    pub fn sharpness(mut self, role: Role, sharpness: Sharpness) -> Self {
+        match role {
+            Role::Ui => self.spec_mut().ui_sharpness = sharpness,
+            Role::Mono => self.spec_mut().mono_sharpness = sharpness,
+            Role::Heading => self.spec_mut().heading_sharpness = sharpness,
+            Role::Fallback => {}
+        }
         self
     }
 

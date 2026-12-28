@@ -18,10 +18,8 @@
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-#[cfg(feature = "system-fonts")]
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, RwLock, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, RwLock, Weak};
 use std::time::SystemTime;
 
 use egui::epaint::text::{
@@ -34,6 +32,7 @@ use skrifa::charmap::{Charmap, MappingIndex};
 use crate::catalog::{FontInfo, Kind, Style, catalog, lookup};
 use crate::error::FontError;
 use crate::set::FontSet;
+use crate::sharpness::{Sharpness, for_auto_hinter};
 use crate::source::{FontSource, validate};
 use crate::tweak::{Tweak, start_for};
 
@@ -249,6 +248,9 @@ fn commit(ctx: &Context, set: &FontSet, p: &Prepared, add_primaries: bool) -> In
         egui_icons::install(ctx);
     }
     if add_primaries {
+        if p.generation.is_some() {
+            p.shared.raise_primaries(ctx, &p.config);
+        }
         p.shared.add_primaries(ctx, &p.config);
     }
     if let Some(generation) = p.generation {
@@ -285,6 +287,8 @@ struct FaceFile {
     style: Style,
     blob: Blob,
     cmap: Cmap,
+    /// Байты для [`Sharpness::Crisp`]: копия делается один раз на файл.
+    fitted: OnceLock<Blob>,
 }
 
 /// Таблица символов грани, подготовленная один раз.
@@ -307,6 +311,7 @@ impl FaceFile {
             style,
             blob: Arc::new(data),
             cmap: Cmap::Static(charmap),
+            fitted: OnceLock::new(),
         }
     }
 
@@ -318,7 +323,21 @@ impl FaceFile {
             style,
             blob,
             cmap: Cmap::Indexed(index),
+            fitted: OnceLock::new(),
         }
+    }
+
+    fn blob_for(&self, sharpness: Sharpness) -> Blob {
+        if sharpness != Sharpness::Crisp {
+            return Arc::clone(&self.blob);
+        }
+        Arc::clone(
+            self.fitted
+                .get_or_init(|| match for_auto_hinter((*self.blob).as_ref()) {
+                    std::borrow::Cow::Borrowed(_) => Arc::clone(&self.blob),
+                    std::borrow::Cow::Owned(bytes) => Arc::new(bytes),
+                }),
+        )
     }
 
     /// Есть ли глиф для `c` (cmap, не `.notdef`). Без выделений памяти:
@@ -404,20 +423,22 @@ impl Face {
         families: Vec<InsertFontFamily>,
         tweak: Tweak,
         mono: bool,
+        sharpness: Sharpness,
     ) -> Option<FontInsert> {
         let file = self.pick(style)?;
-        let data = FontData::from_blob(Arc::clone(&file.blob), 0);
-        let data = if self.embedded.is_some() {
-            data.tweak(tweak.font_tweak(mono))
+        let base = if self.embedded.is_some() {
+            tweak.font_tweak(mono)
         } else {
-            data
+            egui::epaint::text::FontTweak::default()
         };
+        let data = FontData::from_blob(file.blob_for(sharpness), 0).tweak(sharpness.apply(base));
         Some(FontInsert {
             name: format!(
-                "egui-fonts:{}:{}:{}",
+                "egui-fonts:{}:{}:{}{}",
                 self.key,
                 file.style.slug(),
-                if mono { "m" } else { "u" }
+                if mono { "m" } else { "u" },
+                sharpness.suffix()
             ),
             data,
             families,
@@ -522,6 +543,9 @@ pub(crate) struct Config {
     /// Позиция японского региона в `entries`: кана — сначала из него.
     kana_first: Option<usize>,
     system: bool,
+    ui_sharpness: Sharpness,
+    mono_sharpness: Sharpness,
+    heading_sharpness: Sharpness,
     /// Основные шрифты для `Context::add_font` (готовые; клонируются только
     /// на медленном пути, когда их нет в определениях egui).
     primaries: Vec<FontInsert>,
@@ -796,6 +820,9 @@ impl Config {
             entries,
             kana_first,
             system: spec.system_fallback,
+            ui_sharpness: spec.ui_sharpness,
+            mono_sharpness: spec.mono_sharpness,
+            heading_sharpness: spec.heading_sharpness,
             primaries: Vec::new(),
             report: InstallReport::default(),
         };
@@ -820,6 +847,7 @@ impl Config {
                 highest(FontFamily::Proportional),
                 Tweak::NONE,
                 false,
+                self.ui_sharpness,
             ));
         }
         if let Some(face) = &self.mono {
@@ -828,6 +856,7 @@ impl Config {
                 highest(FontFamily::Monospace),
                 Tweak::NONE,
                 true,
+                self.mono_sharpness,
             ));
         }
         out
@@ -952,19 +981,19 @@ impl Config {
                 (None, Some(u)) => (u, Style::Bold),
                 (None, None) => return None,
             };
-            return face.insert(style, highest, Tweak::NONE, false);
+            return face.insert(style, highest, Tweak::NONE, false, self.heading_sharpness);
         }
-        let (rest, face, mono) = if let Some(rest) = name.strip_prefix(UI_PREFIX) {
-            (rest, self.ui.as_ref()?, false)
+        let (rest, face, mono, sharpness) = if let Some(rest) = name.strip_prefix(UI_PREFIX) {
+            (rest, self.ui.as_ref()?, false, self.ui_sharpness)
         } else {
             let rest = name.strip_prefix(MONO_PREFIX)?;
-            (rest, self.mono.as_ref()?, true)
+            (rest, self.mono.as_ref()?, true, self.mono_sharpness)
         };
         let style = [Style::Medium, Style::Bold, Style::Italic]
             .into_iter()
             .find(|s| s.slug() == rest)?;
         face.has(style)
-            .then(|| face.insert(style, highest, Tweak::NONE, mono))?
+            .then(|| face.insert(style, highest, Tweak::NONE, mono, sharpness))?
     }
 
     /// Запасной шрифт для первого символа кластера. Поиск — без выделений
@@ -999,6 +1028,7 @@ impl Config {
                 }],
                 entry.face.tweak,
                 mono,
+                Sharpness::Egui,
             );
         }
         None
@@ -1109,6 +1139,47 @@ impl Shared {
                 queued.1.push(insert.name.clone());
                 ctx.add_font(insert.clone());
             }
+        }
+    }
+
+    /// Возврат к прежнему набору (A → B → A): egui уже знает его шрифты,
+    /// `add_font` такие имена пропускает, и первым остался бы шрифт B.
+    /// Известные, но не первые в своём семействе поднимаются наверх.
+    fn raise_primaries(&self, ctx: &Context, config: &Config) {
+        // До первого прохода `Fonts` ещё нет — нет и прежних наборов.
+        if ctx.cumulative_pass_nr() == 0 {
+            return;
+        }
+        let raised = ctx.fonts(|fonts| {
+            let known = fonts.definitions();
+            let buried = |insert: &FontInsert| {
+                known.font_data.contains_key(&insert.name)
+                    && insert.families.iter().any(|target| {
+                        known
+                            .families
+                            .get(&target.family)
+                            .and_then(|chain| chain.first())
+                            != Some(&insert.name)
+                    })
+            };
+            if !config.primaries.iter().any(buried) {
+                return None;
+            }
+            let mut definitions = known.clone();
+            for insert in config.primaries.iter().filter(|i| buried(i)) {
+                for target in &insert.families {
+                    let chain = definitions
+                        .families
+                        .entry(target.family.clone())
+                        .or_default();
+                    chain.retain(|name| *name != insert.name);
+                    chain.insert(0, insert.name.clone());
+                }
+            }
+            Some(definitions)
+        });
+        if let Some(definitions) = raised {
+            ctx.set_fonts(definitions);
         }
     }
 

@@ -39,6 +39,7 @@ mod catalog;
 mod error;
 mod install;
 mod set;
+mod sharpness;
 mod source;
 mod tweak;
 
@@ -49,5 +50,6 @@ pub use catalog::{
 pub use error::FontError;
 pub use install::{InstallReport, heading_family, install, mono_family, set_fonts, ui_family};
 pub use set::{FontSet, Role};
+pub use sharpness::Sharpness;
 pub use source::FontSource;
 pub use tweak::{Tweak, start_for as start_tweak};

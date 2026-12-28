@@ -534,6 +534,38 @@ fn changing_the_set_replaces_the_provider_answers() {
     );
 }
 
+/// Смена подгонки на лету и возврат: первым в семействе — шрифт последнего
+/// набора, хотя `Context::add_font` не замечает уже известных имён.
+#[test]
+fn sharpness_switches_back_and_forth() {
+    use egui_fonts::Sharpness;
+    let ctx = Context::default();
+    let base = FontSet::new()
+        .file(Role::Ui, ROBOTO)
+        .file(Role::Mono, ROBOTO);
+    let crisp = base.clone().sharpness(Role::Mono, Sharpness::Crisp);
+    assert_ne!(base, crisp);
+    for (set, is_crisp) in [
+        (&base, false),
+        (&crisp, true),
+        (&base, false),
+        (&crisp, true),
+    ] {
+        install(&ctx, set).unwrap();
+        let mono = primary_names(&ctx, &FontFamily::Monospace);
+        assert_eq!(mono[0].ends_with(":crisp"), is_crisp, "{mono:?}");
+        let ui = primary_names(&ctx, &FontFamily::Proportional);
+        assert!(!ui[0].ends_with(":crisp"), "роль интерфейса не затронута");
+        assert!(ui[0].starts_with("egui-fonts:user:ui"), "{ui:?}");
+        assert!(install(&ctx, set).unwrap().already_installed);
+    }
+    let mono = primary_names(&ctx, &FontFamily::Monospace);
+    let ours = mono
+        .iter()
+        .filter(|n| n.starts_with("egui-fonts:user:mono"));
+    assert_eq!(ours.count(), 2, "имена не копятся: {mono:?}");
+}
+
 /// Две первые установки в один контекст из разных потоков одновременно: обе
 /// не находят состояния контекста. Без вставки «только если нет» каждая ставила
 /// своё состояние и провайдер поколения 0; состояние проигравшего никто больше не

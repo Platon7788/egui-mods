@@ -375,6 +375,24 @@ Other limits:
   reader (only `Ime` events through the test rig and the AccessKit tree update), a live window
   of `egui-host` (the demo scene was checked on `eframe` screenshots only).
 
+## Sharpness
+
+`FontSet::sharpness(Role, Sharpness)` picks how hard glyphs are fitted to the
+pixel grid, separately for `Role::Ui`, `Role::Mono` and `Role::Heading`:
+
+| Mode | Stems | Cost |
+|---|---|---|
+| `Egui` (default) | the font's own instructions, fractional glyph positions | soft vertical stems at 100 % |
+| `Crisp` | auto-hinter, both axes, whole-pixel positions | thinner stems, uneven gaps in proportional text, weights may diverge at 125 % |
+| `Soft` | no hinting | true shapes, softest edges |
+
+Most bundled fonts carry ttfautohint instructions, which fit vertically only:
+for them `SmoothHinting::preserve_linear_metrics` changes nothing, so `Crisp`
+hands them to the auto-hinter. Call `install` again with a changed set to
+switch at run time (a setting, a new screen scale); it applies to the whole
+`Context`. Compare modes on your own fonts, without a window:
+`cargo run -p egui-fonts --example sharpness-probe -- <out dir> <ui.ttf> <mono.ttf>`.
+
 ## Demo and screenshots
 
 `cargo run -p egui-fonts --example fonts-demo --features demo --release` (the example

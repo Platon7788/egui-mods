@@ -2,6 +2,8 @@
 
 ## Не выпущено
 
+- Новое: `FontSet::sharpness(Role, Sharpness)` — подгонка букв к пикселям отдельно для текста окна, листинга и заголовков (`Egui` по умолчанию, вид не меняется; `Crisp`; `Soft`), п. 21 `VECTRE-FEEDBACK.md`; пример `sharpness-probe` рисует сравнение без окна.
+- Исправлено: возврат к прежнему набору (A → B → A) оставлял первым основной шрифт B — `Context::add_font` пропускает известные имена. Тест `sharpness_switches_back_and_forth`.
 - Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах); skrifa 0.49 — та же, что у epaint 0.38 (0.50 не берём: второй skrifa в графе), unicode-segmentation 1.13.3; тест `fonts` — новое поле `LayoutSection::wrap_indent`.
 ### bidi на уровне `Galley`: независимое ревью (17.11.2026, Ruling B9)
 

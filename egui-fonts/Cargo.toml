@@ -106,5 +106,10 @@ required-features = ["demo"]
 name = "size-probe"
 path = "examples/size_probe.rs"
 
+# Сравнение подгонки глифов к пикселям (PNG без окна).
+[[example]]
+name = "sharpness-probe"
+path = "examples/sharpness_probe.rs"
+
 [lints]
 workspace = true
