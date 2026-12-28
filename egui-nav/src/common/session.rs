@@ -92,10 +92,11 @@ impl<'l, 'n, 's, A: Clone> Session<'l, 'n, 's, A> {
 
     /// Выбрать узел и вернуть его действие (выключенный и без действия — нет).
     pub(crate) fn activate(&mut self, id: &NavId) {
-        let was = self.state.selected() == Some(id);
+        let is = |s: &NavState| s.selected() == Some(id);
+        let was = is(self.state);
         if let Some(a) = activate(self.lookup, self.state, id) {
             self.action = Some(a);
-            self.changed |= !was;
+            self.changed |= was != is(self.state);
         }
     }
 

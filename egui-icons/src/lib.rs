@@ -8,6 +8,8 @@
 //!   Провайдер живёт отдельно от `FontDefinitions`, поэтому полный
 //!   `Context::set_fonts` значки не стирает и порядок установки шрифтов
 //!   неважен.
+//! * [`icon_button`] и [`IconButton`] — кнопка-значок: роль, кегль, подсказка,
+//!   доступное имя.
 //! * [`IconRole`] и [`IconTheme`] — цвет значка по смыслу действия (создать,
 //!   изменить, откатить, удалить). Тему кладёт в контекст `egui-theme-kit`
 //!   (фича `icons`) при применении пака; без неё значки рисуются цветом
@@ -168,13 +170,105 @@ impl FontProvider for IconsProvider {
 }
 
 /// Кнопка-значок без рамки, кегль 18; цвет — по роли ([`Icon::color`]),
-/// иначе цвет текста.
+/// иначе цвет текста. Своя роль, размер, подсказка и доступное имя —
+/// [`IconButton`].
 pub fn icon_button(ui: &mut Ui, icon: Icon) -> Response {
-    let mut text = icon.rich_text().size(18.0);
-    if let Some(color) = icon.color(ui.ctx()) {
-        text = text.color(color);
+    IconButton::new(icon).ui(ui)
+}
+
+/// Кнопка-значок с настройками: роль, кегль, подсказка, доступное имя. Без
+/// настроек — то же, что [`icon_button`].
+///
+/// ```
+/// use egui_icons::{IconButton, IconRole, icons::ICON_CREATE_NEW_FOLDER};
+/// # egui::__run_test_ui(|ui| {
+/// let button = IconButton::new(ICON_CREATE_NEW_FOLDER)
+///     .role(IconRole::Create)
+///     .size(16.0)
+///     .hint("Новая папка");
+/// if ui.add(button).clicked() {
+///     // создать
+/// }
+/// # });
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+#[must_use = "кнопку надо показать: `ui.add(button)`"]
+pub struct IconButton {
+    icon: Icon,
+    role: Option<IconRole>,
+    size: f32,
+    hint: Option<String>,
+    label: Option<String>,
+}
+
+impl IconButton {
+    /// Кегль по умолчанию.
+    const SIZE: f32 = 18.0;
+
+    /// Кнопка значка `icon` с ролью по таблице ([`IconRole::of`]).
+    pub fn new(icon: Icon) -> Self {
+        Self {
+            icon,
+            role: icon.role(),
+            size: Self::SIZE,
+            hint: None,
+            label: None,
+        }
     }
-    Button::new(text).frame(false).ui(ui)
+
+    /// Роль этой кнопки вместо роли по таблице; `None` — нейтральная (цвет
+    /// текста). Цвет роли — из темы контекста ([`IconTheme`]).
+    pub fn role(mut self, role: impl Into<Option<IconRole>>) -> Self {
+        self.role = role.into();
+        self
+    }
+
+    /// Кегль значка (по умолчанию 18); нечисловой или неположительный —
+    /// умолчание.
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = if size.is_finite() && size > 0.0 {
+            size
+        } else {
+            Self::SIZE
+        };
+        self
+    }
+
+    /// Подсказка по наведению, в том числе у выключенной кнопки. Она же —
+    /// доступное имя, если не задано [`IconButton::label`].
+    pub fn hint(mut self, text: impl Into<String>) -> Self {
+        self.hint = Some(text.into());
+        self
+    }
+
+    /// Доступное имя для программ чтения с экрана: без него и без подсказки
+    /// у кнопки только символ шрифта значков.
+    pub fn label(mut self, text: impl Into<String>) -> Self {
+        self.label = Some(text.into());
+        self
+    }
+}
+
+impl Widget for IconButton {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let mut text = self.icon.rich_text().size(self.size);
+        let theme = self.role.zip(IconTheme::get(ui.ctx()));
+        if let Some((role, theme)) = theme {
+            text = text.color(theme.color(role));
+        }
+        let response = Button::new(text).frame(false).ui(ui);
+        if let Some(name) = self.label.as_ref().or(self.hint.as_ref()) {
+            ui.ctx().accesskit_node_builder(response.id, |n| {
+                n.set_label(name.as_str());
+            });
+        }
+        match self.hint {
+            Some(hint) => response
+                .on_hover_text(hint.as_str())
+                .on_disabled_hover_text(hint),
+            None => response,
+        }
+    }
 }
 
 /// Смысл действия, обозначенного значком: один значок везде значит одно и то

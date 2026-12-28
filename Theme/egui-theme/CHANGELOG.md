@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- **Изменено (визуально):** рамка всплывающих слоёв в `visuals()` / `style_onto()` / `apply()` — та же, что у скина оверлеев `egui_theme_kit::widgets::overlay_skin`: `window_fill` — `surface` (был `ground`), `popup_shadow` — `[0, 4]`, размытие 12, чёрный 90/50 (была тень egui); `window_stroke` и `menu_corner_radius` уже совпадали. Попапы, которые рисует сам egui (`ComboBox`, меню, `on_hover_text`), теперь выглядят как панели `egui-popup` / `egui-hint`; `egui::Window` берёт тот же `window_fill`. Прежний вид: `style.visuals.window_fill = palette.ground.to_color32()` после `style_onto`.
 - Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах); `Visuals::code.bg_color` вместо удалённого `code_bg_color`, канвас — `ColorImage::resolution()`/`pixels()`.
 ### egui 0.37 (2026-10-17)
 

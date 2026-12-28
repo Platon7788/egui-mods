@@ -28,6 +28,13 @@ it lacks:
   for them). While a text field has the focus, modifier-less shortcuts and the
   keys the field owns (`Ctrl+Z/Y/A/C/X/V`, arrows, Home/End, Backspace/Delete,
   Enter, Tab …) are left to the field.
+- **Rich items, all opt-in.** Check marks and radio dots, an icon, a counter
+  with a warning / critical tone, a hover hint that also works on a disabled
+  item (say *why* it is disabled), a custom key label, a key label that is shown
+  but does not trigger. Labels line up as soon as one item of a menu has a mark
+  or an icon; a menu without them has no extra column.
+- **Overlay skin.** `MenuBar::skin(&OverlaySkin)` paints drop-downs, submenus
+  and hints like the panels of `egui-popup` and `egui-hint`.
 - **Idle costs nothing.** No timers or unconditional repaints; only egui's own
   colour fade (`animate_bool_with_time`) asks for frames, and stops by itself.
 
@@ -78,7 +85,10 @@ no taller than the `Ui` gives it and no wider than `ui.available_width()`.
 |---|---|
 | `Menu::new(label)` `.item(..)` `.submenu(..)` `.separator()` `.enabled(..)` `.with_id(..)` | the tree; submenus nest to any depth |
 | `Item::new(label, action)` `.shortcut(..)` `.enabled(..)` | one entry |
-| `MenuBar::new(salt)` `.style(..)` `.alt_activation(bool)` `.shortcuts(bool)` `.overflow_label(..)` | the bar; `show` → `MenuOutput { action, used_width, overflow, active }` |
+| `Item` `.checked(bool)` `.radio(bool)` | a check mark / radio dot; the state is yours, choosing the item returns its action |
+| `Item` `.icon(..)` `.badge(..)` `.hint(..)` | an icon (`RichText`, e.g. an `egui_icons::Icon`), a counter (`12` or `Badge::count(12).warning()`), a hover hint |
+| `Item` `.shortcut_text(..)` `.shortcut_active(bool)` | a custom key label; `false` keeps the label but leaves the key to its current owner |
+| `MenuBar::new(salt)` `.style(..)` `.skin(..)` `.alt_activation(bool)` `.shortcuts(bool)` `.overflow_label(..)` | the bar; `show` → `MenuOutput { action, used_width, overflow, active }` |
 | `MenuStyle::from_visuals(..)` | colours (`fg`, `fg_hover`, `fg_disabled`) and metrics (`height`, `font_size`, `padding_x`, `gap`, `fade`) |
 | `consume_shortcuts(ctx, &menus)` | shortcuts without a bar on screen |
 | `fit(widths, gap, avail, overflow_w)` | the overflow layout, pure |
@@ -100,4 +110,6 @@ bars on one `Context` would both react to one tap). Turn it on with
   from the position: an open menu stays the same when menus are inserted before
   it. Two bars with the same `id_salt` in one `Context` (e.g. two viewports)
   would share state — give them different salts.
-- Not yet: check marks / radio items, icons, mnemonics (`&File`, `Alt+F`).
+- Punctuation keys are labelled with the sign (`Ctrl+,`, not `Ctrl+Comma`);
+  arrows and the rest stay words, as their symbols may be missing from a font.
+- Not yet: mnemonics (`&File`, `Alt+F`).

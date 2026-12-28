@@ -53,6 +53,22 @@ let _ = ui.button(format!("{} Save", egui_icons::icons::ICON_SAVE.codepoint));
 unlink, stop); other icons are neutral. One icon means the same everywhere, so
 a new button gets its colour without per-button markup.
 
+When the table is not enough, set the role on the button. `IconButton` also
+takes the size, a hint (shown on a disabled button too) and an accessible name
+(the hint text by default):
+
+```rust
+use egui_icons::{IconButton, IconRole, icons::ICON_CREATE_NEW_FOLDER};
+
+# egui::__run_test_ui(|ui| {
+let button = IconButton::new(ICON_CREATE_NEW_FOLDER)
+    .role(IconRole::Create)   // `role(None)` — neutral
+    .size(16.0)
+    .hint("New folder");
+if ui.add(button).clicked() { /* ... */ }
+# });
+```
+
 `IconTheme` holds the four colours; `IconTheme::install(ctx)` puts it into the
 context, and `Icon::color(ctx)` / `icon_button` read it from there. With
 `egui-theme-kit` feature `icons`, `ActiveTheme` installs the theme of the active

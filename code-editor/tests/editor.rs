@@ -1612,3 +1612,127 @@ fn c_language_highlights_and_matches_extensions() {
         ]
     );
 }
+
+/// Однострочное поле в фокусе, со следующим за ним виджетом.
+fn single_line(text: &str) -> (Rig, CodeEditor) {
+    let rig = rig();
+    let mut editor = CodeEditor::new(text);
+    editor.config.single_line = true;
+    editor.config.language = Language::Hex;
+    focus(&rig, &mut editor);
+    (rig, editor)
+}
+
+fn show_frame(rig: &Rig, editor: &mut CodeEditor, events: Vec<Event>) -> code_editor::EditorOutput {
+    let mut out = None;
+    rig.frame(events, |ui| out = Some(editor.show(ui, "editor")));
+    out.expect("кадр отработал")
+}
+
+#[test]
+fn single_line_enter_submits_instead_of_inserting() {
+    let (rig, mut editor) = single_line("");
+    // Адрес вводится слитно: разбивка на пары — отдельная опция.
+    for c in "6CD0000".chars() {
+        show_frame(&rig, &mut editor, ev::text(&c.to_string()));
+    }
+    assert_eq!(editor.text(), "6CD0000");
+    // Выделение Enter не стирает.
+    show_frame(&rig, &mut editor, ev::key(Key::A, COMMAND));
+    let out = show_frame(&rig, &mut editor, ev::key(Key::Enter, Modifiers::NONE));
+    assert!(out.submitted && !out.changed);
+    assert!(out.response.has_focus());
+    assert_eq!(editor.text(), "6CD0000");
+    assert_eq!(editor.selected_text(), "6CD0000");
+    assert!(
+        !show_frame(&rig, &mut editor, vec![]).submitted,
+        "один кадр"
+    );
+    assert!(show_frame(&rig, &mut editor, ev::key(Key::Enter, Modifiers::SHIFT)).submitted);
+    // Автоповтор (клавиша не отпущена) поглощается, но не подтверждает.
+    let press = || vec![ev::key_event(Key::Enter, true, Modifiers::NONE)];
+    assert!(show_frame(&rig, &mut editor, press()).submitted);
+    assert!(!show_frame(&rig, &mut editor, press()).submitted);
+    assert_eq!(editor.text(), "6CD0000");
+    // Без режима Enter вставляется, как раньше.
+    editor.config.single_line = false;
+    let out = show_frame(&rig, &mut editor, ev::key(Key::Enter, Modifiers::NONE));
+    assert!(!out.submitted);
+    assert_eq!(editor.text(), "\n");
+}
+
+#[test]
+fn single_line_ime_enter_commits_without_submitting() {
+    let (rig, mut editor) = single_line("");
+    let preedit = Event::Ime(egui::ImeEvent::Preedit {
+        text: "ab".into(),
+        active_range_chars: Some(0..2),
+    });
+    show_frame(&rig, &mut editor, vec![preedit]);
+    let mut events = vec![Event::Ime(egui::ImeEvent::Commit("ab".into()))];
+    events.extend(ev::key(Key::Enter, Modifiers::NONE));
+    assert!(!show_frame(&rig, &mut editor, events).submitted);
+    assert_eq!(editor.text(), "ab");
+    assert!(show_frame(&rig, &mut editor, ev::key(Key::Enter, Modifiers::NONE)).submitted);
+}
+
+#[test]
+fn single_line_paste_never_brings_line_breaks() {
+    let (rig, mut editor) = single_line("");
+    show_frame(
+        &rig,
+        &mut editor,
+        vec![Event::Paste("48 8B\r\n05\n".into())],
+    );
+    assert_eq!(editor.text(), "48 8B 05");
+}
+
+#[test]
+fn single_line_is_one_row_without_gutter_search_or_wrap() {
+    let long = "48 ".repeat(200);
+    let (rig, mut editor) = single_line(&long);
+    editor.config.word_wrap = true;
+    editor.config.breakpoint_clicks = true;
+    let out = show_frame(&rig, &mut editor, ev::key(Key::F, COMMAND));
+    let row = rig
+        .ctx()
+        .fonts_mut(|f| f.row_height(&egui::FontId::monospace(14.0)));
+    assert!((out.text_rect.height() - row).abs() < 1.0);
+    assert_eq!(out.gutter_rect.width(), 0.0);
+    assert_eq!(out.visible_rows.len(), 1, "без переноса");
+    assert!(!editor.search.open);
+    // Поле прокручивается за кареткой.
+    show_frame(&rig, &mut editor, ev::key(Key::End, Modifiers::NONE));
+    for _ in 0..30 {
+        show_frame(&rig, &mut editor, vec![]);
+    }
+    let end = editor.geometry().offset_to_rect(long.len());
+    let x = end.expect("каретка видна").left();
+    assert!(x <= out.text_rect.right() + 1.0 && x > out.text_rect.left());
+    // И `Virtual` в этом режиме не включается.
+    editor.config.read_only = true;
+    editor.config.view = code_editor::ViewMode::Virtual;
+    let out = show_frame(&rig, &mut editor, vec![]);
+    assert_eq!(out.view, code_editor::ViewMode::TextEdit);
+}
+
+#[test]
+fn single_line_tab_moves_the_focus_on() {
+    let (rig, mut editor) = single_line("48");
+    let next = egui::Id::unique("next");
+    let mut frame = |events| {
+        rig.frame(events, |ui| {
+            editor.show(ui, "editor");
+            ui.interact(
+                egui::Rect::from_min_size(egui::pos2(0.0, 200.0), egui::vec2(20.0, 20.0)),
+                next,
+                egui::Sense::click(),
+            );
+        });
+    };
+    frame(vec![]);
+    frame(ev::key(Key::Tab, Modifiers::NONE));
+    frame(vec![]);
+    assert_eq!(rig.ctx().memory(|m| m.focused()), Some(next));
+    assert_eq!(editor.text(), "48");
+}

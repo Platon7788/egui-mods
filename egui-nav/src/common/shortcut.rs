@@ -24,12 +24,13 @@ pub(crate) fn has_input(ctx: &Context) -> bool {
 /// кликом, ни клавиатурой). Раскрытие групп и пунктов и режим панели не
 /// учитываются: сочетание работает и в свёрнутой группе, и в `Mini`/`Hidden`.
 /// Контейнер (`Item::container`, без действия) — не кандидат: его сочетание
-/// остаётся остальным виджетам.
+/// остаётся остальным виджетам. Второе в паре — взял ли пункт выбор
+/// (`Item::selectable`).
 pub(crate) fn consume<A: Clone>(
     ctx: &Context,
     lookup: &Lookup<'_, A>,
     state: &mut NavState,
-) -> Option<A> {
+) -> Option<(A, bool)> {
     if !has_input(ctx) {
         return None;
     }
@@ -60,5 +61,6 @@ pub(crate) fn consume<A: Clone>(
         }
     }
     let i = consume_first(ctx, &candidates)?;
-    activate(lookup, state, &nodes[i].id)
+    let selects = matches!(nodes[i].node, NodeRef::Item(item) if item.selectable);
+    activate(lookup, state, &nodes[i].id).map(|a| (a, selects))
 }

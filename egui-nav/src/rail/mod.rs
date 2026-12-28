@@ -287,14 +287,15 @@ impl Rail {
 
         // 0. Сочетания пунктов — до всего, в том числе до раннего выхода
         // `Hidden`.
-        let shortcut_action = if self.shortcuts {
+        let fired = if self.shortcuts {
             shortcut::consume(&ctx, &lookup, state)
         } else {
             None
         };
-        if shortcut_action.is_some() {
+        if let Some((_, true)) = fired {
             s.follow_selection(state, &self.key);
         }
+        let shortcut_action = fired.map(|(a, _)| a);
 
         let mode = state.mode(&self.key);
         if mode == NavMode::Hidden {
@@ -318,6 +319,7 @@ impl Rail {
                 width: h.wanted,
                 used_rect: h.rect,
                 reorder: None,
+                dismissed: false,
             };
         }
         let show_panel = self.panel && mode == NavMode::Expanded;
@@ -616,6 +618,7 @@ impl Rail {
             width: anim_w,
             used_rect: rect,
             reorder,
+            dismissed: false,
         }
     }
 }

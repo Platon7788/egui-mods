@@ -2076,3 +2076,66 @@ fn marker_width_and_corner_radius_come_from_style() {
         assert_eq!(fill[0].corner_radius, egui::CornerRadius::same(radius));
     }
 }
+
+#[test]
+fn glyph_color_holds_at_rest_and_yields_to_hover_and_disabled() {
+    let tint = Color32::from_rgb(9, 90, 200);
+    let nav = Nav::new().group(
+        Group::new("Г")
+            .item(Item::new("Обзор", Act::Overview).icon(Glyph::new("O").color(tint)))
+            .item(Item::new("Утечки", Act::Leaks).icon(Glyph::new("L")))
+            .item(
+                Item::new("Выкл", Act::Off)
+                    .icon(Glyph::new("X").color(tint))
+                    .enabled(false),
+            ),
+    );
+    let mut s = Stand::with(nav, [320.0, 420.0]);
+    for mode in [NavMode::Expanded, NavMode::Mini] {
+        s.state.select_none();
+        let out = s.set_mode(mode);
+        assert_eq!(text_color(&out, "O"), tint, "{mode:?}");
+        assert_eq!(text_color(&out, "L"), style().fg);
+        assert_eq!(text_color(&out, "X"), style().fg_disabled);
+        s.state.select(&id("Г/Обзор"));
+        assert_eq!(text_color(&s.frame(vec![]), "O"), tint, "выбран");
+        let p = s.center_of("O");
+        let out = s.settle(vec![Event::PointerMoved(p)]);
+        assert_eq!(text_color(&out, "O"), style().accent, "наведение видно");
+        s.settle(vec![Event::PointerGone]);
+    }
+}
+
+#[test]
+fn action_item_never_takes_the_selection_or_its_mark() {
+    let nav = Nav::new().group(
+        Group::new("Г")
+            .item(Item::new("Обзор", Act::Overview))
+            .item(Item::new("Окно", Act::Log).selectable(false)),
+    );
+    let mut s = Stand::with(nav, [320.0, 420.0]);
+    s.click("Обзор");
+    let marked = s.frame(vec![]).rects_with_fill(style().selected_bg);
+    assert_eq!(marked.len(), 1);
+    s.actions.clear();
+    s.changed = 0;
+    let p = s.center_of("Окно");
+    // Каждый кадр после клика: метка стоит, где стояла.
+    let mut frames = vec![s.frame(ev::click(p, Modifiers::NONE))];
+    for _ in 0..3 {
+        frames.push(s.frame(vec![]));
+    }
+    for out in &frames {
+        let now = out.rects_with_fill(style().selected_bg);
+        assert_eq!(now.len(), 1);
+        assert_eq!(now[0].rect, marked[0].rect);
+    }
+    assert_eq!(s.actions, [Act::Log]);
+    assert_eq!(s.changed, 0);
+    // С клавиатуры — так же.
+    s.settle(ev::key(Key::Tab, Modifiers::NONE));
+    s.key(Key::End);
+    s.key(Key::Enter);
+    assert_eq!(s.actions, [Act::Log, Act::Log]);
+    assert_eq!(s.state.selected(), Some(&id("Г/Обзор")));
+}

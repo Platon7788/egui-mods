@@ -1,6 +1,6 @@
 use egui::{Color32, FontDefinitions, FontFamily, FontId};
-use egui_icons::icons::{ICON_ADD, ICON_CLOSE, ICON_DELETE, ICON_SAVE, ICON_UNDO};
-use egui_icons::{Icon, IconRole, IconTheme};
+use egui_icons::icons::{ICON_ADD, ICON_CLOSE, ICON_DELETE, ICON_NOTE_ADD, ICON_SAVE, ICON_UNDO};
+use egui_icons::{Icon, IconButton, IconRole, IconTheme};
 use egui_test_rig::Rig;
 
 fn has(ctx: &egui::Context, family: FontFamily, icon: Icon) -> bool {
@@ -151,4 +151,80 @@ fn theme_from_visuals_uses_their_semantic_colors() {
         t.create,
         IconTheme::from_visuals(&egui::Visuals::light()).create
     );
+}
+
+#[test]
+fn button_takes_an_explicit_role_and_size() {
+    let rig = Rig::new([200.0, 100.0]).warmed_up();
+    egui_icons::install(rig.ctx());
+    let theme = IconTheme {
+        create: Color32::GREEN,
+        edit: Color32::BLUE,
+        revert: Color32::YELLOW,
+        danger: Color32::RED,
+    };
+    theme.install(rig.ctx());
+    let format = |button: IconButton| {
+        let icon = button.clone();
+        let out = rig.frame(vec![], |ui| {
+            ui.add(icon.clone());
+        });
+        let (_, galley) = out.galleys().remove(0);
+        let f = &galley.job.sections[0].format;
+        (f.color, f.font_id.size)
+    };
+    let neutral = Color32::PLACEHOLDER;
+    let add = || IconButton::new(ICON_NOTE_ADD);
+    assert_eq!(format(add()), (neutral, 18.0), "по таблице роли нет");
+    assert_eq!(
+        format(add().role(IconRole::Create).size(14.0)),
+        (Color32::GREEN, 14.0)
+    );
+    assert_eq!(format(IconButton::new(ICON_DELETE)).0, Color32::RED);
+    assert_eq!(
+        format(IconButton::new(ICON_DELETE).role(None)).0,
+        neutral,
+        "роль таблицы снята"
+    );
+    for bad in [f32::NAN, f32::INFINITY, 0.0, -3.0] {
+        assert_eq!(format(add().size(bad)).1, 18.0, "{bad}");
+    }
+}
+
+#[test]
+fn button_hint_is_shown_and_names_the_button_even_when_disabled() {
+    for enabled in [true, false] {
+        let rig = Rig::new([200.0, 100.0]).warmed_up().with_accesskit();
+        egui_icons::install(rig.ctx());
+        let mut rect = egui::Rect::NOTHING;
+        let mut frame = |events, label: Option<&str>| {
+            rig.frame(events, |ui| {
+                let mut b = IconButton::new(ICON_ADD).hint("New file");
+                if let Some(l) = label {
+                    b = b.label(l);
+                }
+                rect = ui.add_enabled(enabled, b).rect;
+            })
+        };
+        let named = |out: &egui_test_rig::FrameOutput, name: &str| {
+            let update = out.accesskit_update().expect("дерево AccessKit");
+            update
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == egui::accesskit::Role::Button && n.label() == Some(name))
+        };
+        assert!(named(&frame(vec![], None), "New file"));
+        assert!(named(&frame(vec![], Some("Create")), "Create"));
+        let center = rect.center();
+        let frame = |events| {
+            rig.frame(events, |ui| {
+                ui.add_enabled(enabled, IconButton::new(ICON_ADD).hint("New file"));
+            })
+        };
+        frame(vec![egui::Event::PointerMoved(center)]);
+        rig.set_dt(1.0);
+        frame(vec![]);
+        frame(vec![]);
+        assert!(frame(vec![]).has_text("New file"), "enabled: {enabled}");
+    }
 }

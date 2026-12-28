@@ -85,6 +85,18 @@ pub struct EditorConfig {
     pub highlight_current_line: bool,
     /// Кликом по gutter запросить переключение breakpoint. По умолчанию выключено.
     pub breakpoint_clicks: bool,
+    /// Однострочное поле (адрес, байты, выражение) с подсветкой и правилами
+    /// ввода редактора. Высота — один ряд ([`EditorConfig::height`] не
+    /// действует), без gutter, переноса, подсветки строки каретки, панели
+    /// поиска и полос прокрутки (за кареткой поле прокручивается само).
+    /// Enter (и с Shift/Alt) не вставляется, а отдаётся в
+    /// [`EditorOutput::submitted`]; Tab переводит фокус дальше. Переводы
+    /// строк во вставке и IME: хвостовые отбрасываются, внутренние становятся
+    /// пробелом. Программный текст ([`CodeEditor::set_text`],
+    /// [`CodeEditor::edit`]) не преобразуется — передавайте одну строку.
+    /// [`ViewMode::Virtual`] в этом режиме не действует. По умолчанию
+    /// выключено.
+    pub single_line: bool,
     /// Включить Ctrl+F/Ctrl+H/F3 и встроенную панель поиска.
     pub search_enabled: bool,
     /// Автоматический отступ при Enter. По умолчанию выключен.
@@ -98,6 +110,7 @@ pub struct EditorConfig {
     pub english_layout_on_focus: bool,
     /// Локально разделять пары HEX при клавиатурном вводе в Language::Hex.
     /// Whitespace — граница байтов; Delete/Paste/IME/undo не нормализуются.
+    /// По умолчанию выключено: адрес (`6CD0000`) вводится слитно.
     pub hex_auto_space: bool,
     /// Размер отступа; нормализуется в диапазон 1..=16.
     pub tab_size: usize,
@@ -211,6 +224,7 @@ impl Default for EditorConfig {
             word_wrap: false,
             highlight_current_line: true,
             breakpoint_clicks: false,
+            single_line: false,
             search_enabled: true,
             auto_indent: false,
             insert_spaces: false,
@@ -888,6 +902,11 @@ impl CodeEditor {
     pub fn selected_text(&self) -> &str {
         let [a, b] = self.cursor.sorted_cursors();
         &self.text[self.char_byte(a.index.into())..self.char_byte(b.index.into())]
+    }
+
+    /// Доступна ли панель поиска: в однострочном поле её нет.
+    pub(crate) fn search_available(&self) -> bool {
+        self.config.search_enabled && !self.config.single_line
     }
 
     /// Обновить результаты поиска без кадра UI.

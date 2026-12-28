@@ -88,8 +88,8 @@ edge, which a framed panel would swallow.
 |------|------------|
 | `Nav<A>` | Tree: `.group(Group)`, `.pinned_bottom(Group)`, `find(&action) -> Option<NavId>`, `flatten() -> Vec<FlatItem>` (visible items with label paths: feed a command palette) |
 | `Group<A>` | Title + items; `.item .icon .action .badge .collapsible .with_id .draggable`. An empty title (`Group::new("")`) has no header row and is always expanded (meant for `pinned_bottom`) |
-| `Item<A>` | Label + action; `Item::container(label)` only expands. `.icon .badge .shortcut .enabled .visible .child .with_id .draggable .accepts_drop`. A rail tooltip shows the label (there is no separate tooltip text) |
-| `Glyph` | Icon glyph text + optional `FontId` (`Glyph::MAX_SIZE` = 16 pt; larger is clamped) |
+| `Item<A>` | Label + action; `Item::container(label)` only expands. `.icon .badge .shortcut .selectable .enabled .visible .child .with_id .draggable .accepts_drop`. A rail tooltip shows the label (there is no separate tooltip text). `.selectable(false)` makes it a button: the action comes back, the selection and its mark stay where they were |
+| `Glyph` | Icon glyph text + optional `FontId` (`Glyph::MAX_SIZE` = 16 pt; larger is clamped) and optional `.color(..)` — a tint at rest and when selected; hover and disabled keep the style colours |
 | `Badge`, `BadgeKind` | `Badge::count(n)` / `Badge::dot()` with `.warning()` / `.critical()` |
 | `NavId` | Item identity: explicit `with_id`, or the label path (`Analysis/Frames`, repeats get `#1`, `#2`; see "Ids") |
 | `NavState` | Selection, expanded items and groups, mode, width and active `Rail` section per view, `Switcher` recent items; `selected / select / select_none / is_open / set_open / is_group_open / set_group_open / mode / set_mode / width / set_width / section / set_section / clear_section / recent / push_recent / clear_recent`. `set_width` ignores `NaN`, infinities and negatives |
@@ -98,7 +98,7 @@ edge, which a framed panel would swallow.
 | `Sidebar` | The view: `Sidebar::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` |
 | `Rail` | Section rail: `Rail::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` (see "`Rail`") |
 | `Switcher` | Flat filterable list: `Switcher::new(id_salt)`, `show(ui, &nav, &mut state) -> NavOutput<A>` (see "`Switcher`") |
-| `NavOutput<A>` | `action`, `selected_changed`, `mode_changed`, `width`, `used_rect`, `reorder` (`#[non_exhaustive]`: read the fields, only the views build it) |
+| `NavOutput<A>` | `action`, `selected_changed`, `mode_changed`, `width`, `used_rect`, `reorder`, `dismissed` (`#[non_exhaustive]`: read the fields, only the views build it) |
 | `Reorder`, `DropPosition` | A dropped move: `moved`, `target`, `position` (`Before` / `After` / `Into`); see "Reordering" |
 
 ### `Sidebar` builders
@@ -224,7 +224,8 @@ it, filling the given `Ui` (it does not own a `Panel`). Same `Nav`, same
   `Up`/`Down` move the cursor (it stops at the ends), `Ctrl+Home`/`Ctrl+End`
   jump to the first/last selectable item (plain `Home`/`End` stay with the
   text), `Enter` selects (focus and query stay), `Esc` clears the query and a
-  second `Esc` leaves the field. When the query changes the cursor goes to the
+  second `Esc` leaves the field and sets `NavOutput::dismissed` for that frame
+  (close the palette on it). When the query changes the cursor goes to the
   first selectable match; with an empty query it starts on the selected item.
   The cursor row is scrolled into view.
 - **No result**: a dim message, `Enter` does nothing.
@@ -233,6 +234,11 @@ it, filling the given `Ui` (it does not own a `Panel`). Same `Nav`, same
   `consume_first` policy: a shortcut with a modifier fires there, a plain key
   does not). It is checked before the item shortcuts. Change it with
   `.focus_shortcut(Some(..))`, turn it off with `.focus_shortcut(None)`.
+- **Focus from the app**: `switcher.request_focus(&ctx)`, also before the
+  first `show`. In the pass that opens a window or a modal card egui measures
+  the content disabled and drops the focus, so the request (and the focus
+  shortcut) waits for the first pass in which the view is enabled.
+  `switcher.field_id()` is the `Id` of the text field.
 - **Recent**: selecting an item by click or `Enter` puts it first in
   `NavState::recent()` (no duplicates, trimmed to `recent_limit`; the app can
   also call `push_recent` / `clear_recent`, and the list is serialised with the

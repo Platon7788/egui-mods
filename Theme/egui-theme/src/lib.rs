@@ -500,10 +500,21 @@ pub fn visuals(t: &ThemePalette) -> Visuals {
     v.override_text_color = None;
     v.weak_text_color = Some(muted);
     v.panel_fill = ground;
-    v.window_fill = ground;
+    // Рамка всплывающих слоёв (`Frame::popup`: `ComboBox`, меню,
+    // `on_hover_text`) — как у скина оверлеев
+    // `egui_theme_kit::widgets::overlay_skin`: `surface`, `hair`, радиус
+    // палитры и та же тень. Равенство держит тест kit
+    // `popup_frame_matches_the_overlay_skin`.
+    v.window_fill = surface;
     v.window_stroke = Stroke::new(1.0, hair);
     v.window_corner_radius = radius;
     v.menu_corner_radius = radius;
+    v.popup_shadow = egui::Shadow {
+        offset: [0, 4],
+        blur: 12,
+        spread: 0,
+        color: Color32::from_black_alpha(if t.is_dark { 90 } else { 50 }),
+    };
     v.extreme_bg_color = well;
     v.faint_bg_color = surface;
     v.code.bg_color = well;

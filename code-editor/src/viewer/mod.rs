@@ -379,6 +379,7 @@ impl CodeEditor {
             breakpoint_clicked,
             invalid_tokens: self.viewer.window.invalid_in(visible),
             edit_refused: std::mem::take(&mut self.edit_refused),
+            submitted: false,
             hovered_symbol: symbols.hovered_symbol,
             hovered_offset: symbols.hovered_offset,
             symbol_clicked: symbols.symbol_clicked,

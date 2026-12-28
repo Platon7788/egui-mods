@@ -9,12 +9,14 @@ use std::sync::Arc;
 
 use egui::epaint::text::FontId;
 use egui::{
-    Button, Color32, Context, Event, FocusDirection, Id, Key, Modifiers, Popup, Rect, Response,
-    Role, Sense, Stroke, Ui, WidgetInfo, containers::menu::SubMenuButton, pos2, vec2,
+    Color32, Context, Event, FocusDirection, Id, Key, Modifiers, Popup, Rect, Response, Role,
+    Sense, Stroke, Ui, WidgetInfo, containers::menu::SubMenuButton, pos2, vec2,
 };
+use egui_mods_core::overlay::OverlaySkin;
 
 use crate::alt::AltTracker;
 use crate::fit::{Overflow, fit};
+use crate::item::{self, Leading};
 use crate::model::{Entry, Menu};
 use crate::shortcut::consume_shortcuts;
 use crate::style::MenuStyle;
@@ -42,6 +44,7 @@ pub struct MenuBar {
     alt_activation: bool,
     shortcuts: bool,
     overflow_label: String,
+    skin: Option<OverlaySkin>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +79,23 @@ struct BarMem {
 struct Scratch {
     root_leaf: Vec<Id>,
     root_sub: Vec<Id>,
+    /// Первая и последняя включённые строки корневого меню — пункт или
+    /// подменю: туда входит клавиатура.
+    first: Option<Id>,
+    last: Option<Id>,
+}
+
+impl Scratch {
+    /// Включённая строка корневого меню, в порядке показа.
+    fn root(&mut self, id: Id, submenu: bool) {
+        if submenu {
+            self.root_sub.push(id);
+        } else {
+            self.root_leaf.push(id);
+        }
+        self.first.get_or_insert(id);
+        self.last = Some(id);
+    }
 }
 
 enum Kind {
@@ -99,7 +119,18 @@ impl MenuBar {
             alt_activation: false,
             shortcuts: true,
             overflow_label: "Ещё".to_owned(),
+            skin: None,
         }
+    }
+
+    /// Выпадающие меню и подсказки пунктов в скине оверлеев: рамка
+    /// [`OverlaySkin::frame`], стиль [`OverlaySkin::apply_menu`] — как у
+    /// меню `egui-popup`; подменю наследуют стиль. Без вызова — меню в стиле
+    /// `Ui`, подсказки в скине контекста ([`OverlaySkin::current`]).
+    #[must_use]
+    pub fn skin(mut self, skin: &OverlaySkin) -> Self {
+        self.skin = Some(*skin);
+        self
     }
 
     /// Внешний вид.
@@ -311,8 +342,16 @@ impl MenuBar {
                 Kind::Overflow => (shown..menus.len()).collect(),
                 Kind::Menu(_) => Vec::new(),
             };
-            Popup::menu(resp).show(|ui| match slot.kind {
-                Kind::Menu(i) => entries_ui(ui, &menus[i].entries, &mut action, &mut scratch, 0),
+            let mut dropdown = Popup::menu(resp);
+            if let Some(skin) = self.skin {
+                dropdown = dropdown
+                    .frame(skin.frame())
+                    .style(move |s: &mut egui::Style| skin.apply_menu(s));
+            }
+            dropdown.show(|ui| match slot.kind {
+                Kind::Menu(i) => {
+                    self.entries_ui(ui, &menus[i].entries, &mut action, &mut scratch, 0);
+                }
                 Kind::Overflow => {
                     for i in hidden {
                         let m = &menus[i];
@@ -320,12 +359,20 @@ impl MenuBar {
                             .add_enabled_ui(m.enabled, |ui| {
                                 SubMenuButton::new(m.label.as_str())
                                     .ui(ui, |ui| {
-                                        entries_ui(ui, &m.entries, &mut action, &mut scratch, 1)
+                                        self.entries_ui(
+                                            ui,
+                                            &m.entries,
+                                            &mut action,
+                                            &mut scratch,
+                                            1,
+                                        );
                                     })
                                     .0
                             })
                             .inner;
-                        scratch.root_sub.push(r.id);
+                        if m.enabled {
+                            scratch.root(r.id, true);
+                        }
                     }
                 }
             });
@@ -335,12 +382,7 @@ impl MenuBar {
         mem.root_leaf = scratch.root_leaf;
         mem.root_sub = scratch.root_sub;
         if let Some(last) = mem.enter {
-            let id = if last {
-                mem.root_leaf.last()
-            } else {
-                mem.root_leaf.first()
-            };
-            if let Some(id) = id.copied() {
+            if let Some(id) = if last { scratch.last } else { scratch.first } {
                 ctx.memory_mut(|m| m.request_focus(id));
                 mem.enter = None;
             } else if !mem.tops.iter().any(|t| Popup::is_id_open(&ctx, t.popup)) {
@@ -474,6 +516,50 @@ impl MenuBar {
             }
         }
     }
+
+    /// Пункты выпадающего меню. `depth == 0` — корневое меню: его строки
+    /// нужны для перехода Left/Right и входа с клавиатуры.
+    fn entries_ui<A: Clone>(
+        &self,
+        ui: &mut Ui,
+        entries: &[Entry<A>],
+        action: &mut Option<A>,
+        scratch: &mut Scratch,
+        depth: usize,
+    ) {
+        let leading = Leading::of(entries);
+        for entry in entries {
+            match entry {
+                Entry::Separator => {
+                    ui.separator();
+                }
+                Entry::Item(item) => {
+                    let r = item::show(ui, item, leading, self.skin.as_ref());
+                    if depth == 0 && item.enabled {
+                        scratch.root(r.id, false);
+                    }
+                    // Сочетание этого кадра уже выбрало действие — оно важнее.
+                    if r.clicked() {
+                        action.get_or_insert_with(|| item.action.clone());
+                    }
+                }
+                Entry::Submenu(menu) => {
+                    let r = ui
+                        .add_enabled_ui(menu.enabled, |ui| {
+                            SubMenuButton::new(leading.atoms(ui, None, None, &menu.label))
+                                .ui(ui, |ui| {
+                                    self.entries_ui(ui, &menu.entries, action, scratch, depth + 1);
+                                })
+                                .0
+                        })
+                        .inner;
+                    if depth == 0 && menu.enabled {
+                        scratch.root(r.id, true);
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl BarMem {
@@ -570,50 +656,5 @@ fn restore_if_vanished(ctx: &Context, mem: &BarMem) {
     });
     if vanished && let Some(prev) = mem.prev_focus {
         ctx.memory_mut(|m| m.request_focus(prev));
-    }
-}
-
-/// Пункты выпадающего меню. `depth == 0` — корневое меню: его пункты нужны
-/// для перехода Left/Right.
-fn entries_ui<A: Clone>(
-    ui: &mut Ui,
-    entries: &[Entry<A>],
-    action: &mut Option<A>,
-    scratch: &mut Scratch,
-    depth: usize,
-) {
-    for entry in entries {
-        match entry {
-            Entry::Separator => {
-                ui.separator();
-            }
-            Entry::Item(item) => {
-                let mut button = Button::new(item.label.as_str());
-                if let Some(sc) = item.shortcut {
-                    button = button.shortcut_text(ui.ctx().format_shortcut(&sc));
-                }
-                let r = ui.add_enabled(item.enabled, button);
-                if depth == 0 && item.enabled {
-                    scratch.root_leaf.push(r.id);
-                }
-                if r.clicked() {
-                    *action = Some(item.action.clone());
-                }
-            }
-            Entry::Submenu(menu) => {
-                let r = ui
-                    .add_enabled_ui(menu.enabled, |ui| {
-                        SubMenuButton::new(menu.label.as_str())
-                            .ui(ui, |ui| {
-                                entries_ui(ui, &menu.entries, action, scratch, depth + 1);
-                            })
-                            .0
-                    })
-                    .inner;
-                if depth == 0 && menu.enabled {
-                    scratch.root_sub.push(r.id);
-                }
-            }
-        }
     }
 }

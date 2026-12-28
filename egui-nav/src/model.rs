@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
 
-use egui::{FontId, KeyboardShortcut};
+use egui::{Color32, FontId, KeyboardShortcut};
 
 /// Идентификатор группы или пункта: явный (`with_id`) или вычисленный по пути.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -48,6 +48,10 @@ pub struct Glyph {
     pub text: String,
     /// Шрифт; `None` — шрифт по умолчанию.
     pub font: Option<FontId>,
+    /// Свой цвет значка в покое и у выбранной строки; `None` — цвет строки.
+    /// Наведение, выключенный пункт и перетаскивание показывает стиль вида,
+    /// как у значка без цвета.
+    pub color: Option<Color32>,
 }
 
 impl Glyph {
@@ -61,7 +65,16 @@ impl Glyph {
         Self {
             text: text.into(),
             font: None,
+            color: None,
         }
+    }
+
+    /// Свой цвет значка (см. [`Glyph::color`](Glyph#structfield.color)),
+    /// например смысловой оттенок раздела.
+    #[must_use]
+    pub fn color(mut self, color: Color32) -> Self {
+        self.color = Some(color);
+        self
     }
 
     /// Задаёт шрифт глифа.
@@ -148,6 +161,11 @@ pub struct Item<A> {
     /// контейнера (без действия) не срабатывает — его сочетание остаётся
     /// остальным виджетам.
     pub shortcut: Option<KeyboardShortcut>,
+    /// Берёт ли пункт выбор (по умолчанию да). `false` — кнопка: клик,
+    /// Enter и сочетание возвращают действие, а `NavState::selected` и метка
+    /// выбора остаются на прежнем месте («открыть окно настроек»). Клик по
+    /// разделу `Rail` такой пункт первым не выбирает.
+    pub selectable: bool,
     /// Выключенный пункт виден, но не выбирается.
     pub enabled: bool,
     /// Невидимый пункт (и его дети) не показывается.
@@ -185,6 +203,7 @@ impl<A> Item<A> {
             icon: None,
             badge: None,
             shortcut: None,
+            selectable: true,
             enabled: true,
             visible: true,
             children: Vec::new(),
@@ -229,6 +248,14 @@ impl<A> Item<A> {
     #[must_use]
     pub fn shortcut(mut self, shortcut: KeyboardShortcut) -> Self {
         self.shortcut = Some(shortcut);
+        self
+    }
+
+    /// Берёт ли пункт выбор (см.
+    /// [`Item::selectable`](Item#structfield.selectable)).
+    #[must_use]
+    pub fn selectable(mut self, on: bool) -> Self {
+        self.selectable = on;
         self
     }
 

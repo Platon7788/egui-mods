@@ -42,6 +42,9 @@ live in [`egui-theme-kit`](../egui-theme-kit) (borderless window chrome — `egu
 - `visuals(&palette)` builds an `egui::Visuals`; `apply(ctx, &palette)`
   applies it (only `Style::visuals` changes — the consumer's fonts, spacing
   and interaction settings are kept).
+  Popups drawn by egui itself (`ComboBox`, menus, `on_hover_text`) get the
+  frame of the kit's `overlay_skin`: `surface` fill, `hair` stroke, the same
+  shadow and corner. `egui::Window` shares that fill (`window_fill`).
 - `style(&palette)` — a ready `egui::Style` (`Style::default()` with the
   palette's visuals: fills, corner radii, strokes and text of every widget
   state) for hosts that own their style; `style_onto(&mut style, &palette)`

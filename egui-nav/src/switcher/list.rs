@@ -68,15 +68,17 @@ impl<'a, A> Source<'a, A> {
         Self { flat, items }
     }
 
-    /// Выбрать доступный пункт `flat[index]` с действием: `selected` и его
-    /// действие; иначе — ничего.
+    /// Выбрать доступный пункт `flat[index]` с действием: `selected` (кроме
+    /// `Item::selectable(false)`) и его действие; иначе — ничего.
     pub(super) fn select(&self, state: &mut NavState, index: usize) -> Option<A>
     where
         A: Clone,
     {
         let f = self.flat.get(index).filter(|f| f.enabled)?;
         let action = f.action?.clone();
-        state.select(&f.id);
+        if self.items[index].selectable {
+            state.select(&f.id);
+        }
         Some(action)
     }
 

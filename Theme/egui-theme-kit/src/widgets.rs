@@ -943,6 +943,22 @@ mod tests {
     #![allow(unused_imports)]
     use super::*;
 
+    /// Попапы, которые рисует сам egui (`ComboBox`, `on_hover_text`),
+    /// выглядят как панели в скине оверлеев.
+    #[cfg(all(feature = "overlay", feature = "packs"))]
+    #[test]
+    fn popup_frame_matches_the_overlay_skin() {
+        for pack in crate::packs() {
+            let style = egui_theme::style(&pack.palette);
+            let popup = egui::Frame::popup(&style);
+            let panel = overlay_skin(&pack.palette).frame();
+            assert_eq!(popup.fill, panel.fill, "{}", pack.id);
+            assert_eq!(popup.stroke, panel.stroke, "{}", pack.id);
+            assert_eq!(popup.shadow, panel.shadow, "{}", pack.id);
+            assert_eq!(popup.corner_radius, panel.corner_radius, "{}", pack.id);
+        }
+    }
+
     #[cfg(all(feature = "hex", feature = "packs"))]
     #[test]
     fn hex_bridge_overlay_is_the_shared_skin() {

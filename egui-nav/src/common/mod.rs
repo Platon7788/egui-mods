@@ -59,6 +59,10 @@ pub struct NavOutput<A> {
     /// один раз — в кадре отпускания кнопки над допустимой целью). Вид
     /// `Nav` и `NavState` не меняет: порядок применяет приложение.
     pub reorder: Option<Reorder>,
+    /// Пользователь закрывает вид: Esc в поле `Switcher` при пустом запросе
+    /// (фокус с поля при этом снят). Один кадр; у `Sidebar` и `Rail` всегда
+    /// `false`. Палитра в модальном окне закрывается по этому полю.
+    pub dismissed: bool,
 }
 
 /// Подпись узла: название группы или подпись пункта.
@@ -83,19 +87,22 @@ pub(crate) fn view_key(id_salt: &impl std::fmt::Debug) -> String {
 }
 
 /// Выбрать узел и вернуть его действие (выключенный и без действия — нет,
-/// состояние не меняется).
+/// состояние не меняется). Пункт с `selectable(false)` отдаёт действие, а
+/// выбор не трогает.
 pub(crate) fn activate<A: Clone>(
     lookup: &Lookup<'_, A>,
     state: &mut NavState,
     id: &NavId,
 ) -> Option<A> {
     let node = lookup.get(id)?;
-    let (enabled, action) = match node.node {
-        NodeRef::Item(i) => (i.enabled, i.action.as_ref()),
-        NodeRef::Group(g) => (true, g.action.as_ref()),
+    let (enabled, selectable, action) = match node.node {
+        NodeRef::Item(i) => (i.enabled, i.selectable, i.action.as_ref()),
+        NodeRef::Group(g) => (true, true, g.action.as_ref()),
     };
     let action = action.filter(|_| enabled)?;
-    state.select(id);
+    if selectable {
+        state.select(id);
+    }
     Some(action.clone())
 }
 

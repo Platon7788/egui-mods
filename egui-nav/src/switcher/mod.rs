@@ -80,6 +80,17 @@ struct Mem {
     selected: Option<NavId>,
 }
 
+/// Отложенный запрос фокуса поля: ждёт кадра, где вид включён.
+#[derive(Clone, Copy, Debug)]
+struct FocusRequest {
+    /// Заказан сочетанием, пока вид был выключен: отменяется, если фокус с
+    /// тех пор ушёл в другой виджет. Заказ приложения
+    /// ([`Switcher::request_focus`]) не отменяется.
+    by_shortcut: bool,
+    /// Фокус в момент заказа.
+    focused: Option<Id>,
+}
+
 /// Клавиша поля фильтра.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FieldKey {
@@ -230,7 +241,9 @@ impl Switcher {
     /// Сочетание, которое ставит фокус в поле (по умолчанию `Ctrl+K`,
     /// `Cmd+K` на macOS); `None` — без сочетания. Пока фокус в другом
     /// текстовом поле, срабатывает только сочетание с модификатором
-    /// (`consume_first`).
+    /// (`consume_first`). Если вид в этом кадре выключен (egui меряет только
+    /// что открытое окно), фокус ставится в ближайшем включённом кадре — если
+    /// его не взял другой виджет.
     #[must_use]
     pub fn focus_shortcut(mut self, shortcut: Option<KeyboardShortcut>) -> Self {
         self.focus_shortcut = shortcut;
@@ -254,11 +267,56 @@ impl Switcher {
         self
     }
 
+    /// `Id` поля фильтра (`TextEdit`): узнать, в нём ли фокус, или отдать
+    /// хозяину, который сам возвращает фокус (`egui_modal`).
+    #[must_use]
+    pub fn field_id(&self) -> Id {
+        self.id.with("field")
+    }
+
+    /// Поставить фокус в поле. Заказ ждёт ближайшего кадра, где вид показан
+    /// **включённым**: в кадре открытия окна или модальной карточки egui
+    /// меряет содержимое выключенным и обычный `Memory::request_focus`
+    /// пропадает. Можно вызывать и до первого `show`.
+    pub fn request_focus(&self, ctx: &Context) {
+        self.order_focus(ctx, false);
+        ctx.request_repaint();
+    }
+
+    fn focus_request_id(&self) -> Id {
+        self.id.with("focus-request")
+    }
+
+    fn order_focus(&self, ctx: &Context, by_shortcut: bool) {
+        let request = FocusRequest {
+            by_shortcut,
+            focused: ctx.memory(|m| m.focused()),
+        };
+        ctx.data_mut(|d| d.insert_temp(self.focus_request_id(), request));
+    }
+
+    /// Исполнить отложенный запрос фокуса, если вид включён.
+    fn apply_focus_request(&self, ui: &Ui) {
+        if !ui.is_enabled() {
+            return;
+        }
+        let (ctx, id) = (ui.ctx(), self.focus_request_id());
+        let Some(request) = ctx.data(|d| d.get_temp::<FocusRequest>(id)) else {
+            return;
+        };
+        ctx.data_mut(|d| d.remove::<FocusRequest>(id));
+        let focused = ctx.memory(|m| m.focused());
+        let moved = focused.is_some() && focused != request.focused;
+        if !(request.by_shortcut && moved) {
+            ctx.memory_mut(|m| m.request_focus(self.field_id()));
+        }
+    }
+
     /// Рисует вид в `ui` и применяет клик/клавиатуру к `state`.
     ///
     /// `NavOutput::width` — ширина, которую занял вид (вся доступная ширина
     /// `Ui`, без анимации; кадров не просит); `mode_changed` всегда `false`,
-    /// `reorder` — `None`.
+    /// `reorder` — `None`; `dismissed` — Esc при пустом запросе.
     pub fn show<A: Clone>(&self, ui: &mut Ui, nav: &Nav<A>, state: &mut NavState) -> NavOutput<A> {
         let st = self
             .style
@@ -267,7 +325,7 @@ impl Switcher {
         let ctx = ui.ctx().clone();
         let mem_id = self.id.with("mem");
         let mut mem: Mem = ctx.data_mut(|d| d.get_temp(mem_id)).unwrap_or_default();
-        let field_id = self.id.with("field");
+        let field_id = self.field_id();
         let before = state.selected().cloned();
         // Источник — единственный обход `Nav` за кадр.
         let src = Source::new(nav);
@@ -277,8 +335,9 @@ impl Switcher {
         if let Some(sc) = self.focus_shortcut
             && consume_first(&ctx, &[(sc, ())]).is_some()
         {
-            ctx.memory_mut(|m| m.request_focus(field_id));
+            self.order_focus(&ctx, true);
         }
+        self.apply_focus_request(ui);
         let shortcut_action = if self.shortcuts {
             src.consume_shortcut(&ctx, state)
         } else {
@@ -292,9 +351,11 @@ impl Switcher {
         } else {
             Vec::new()
         };
+        let mut dismissed = false;
         for k in &keys {
             if *k == FieldKey::Esc {
                 if mem.query.is_empty() {
+                    dismissed = true;
                     ctx.memory_mut(|m| m.surrender_focus(field_id));
                 } else {
                     mem.query.clear();
@@ -527,6 +588,7 @@ impl Switcher {
             width: rect.width(),
             used_rect: rect,
             reorder: None,
+            dismissed,
         }
     }
 

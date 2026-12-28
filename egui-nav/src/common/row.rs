@@ -166,6 +166,10 @@ pub(crate) fn paint<A>(
     } else {
         (st.fg, st.fg)
     };
+    let glyph = icon
+        .and_then(|i| i.color)
+        .filter(|_| row.enabled && !dragged && !hovered)
+        .unwrap_or(glyph);
 
     if selected {
         painter.rect_filled(shape, CornerRadius::same(st.corner_radius), st.selected_bg);

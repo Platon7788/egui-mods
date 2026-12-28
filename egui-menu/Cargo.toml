@@ -12,6 +12,8 @@ publish.workspace      = true
 [dependencies]
 egui.workspace = true
 egui-mods-core = { path = "../egui-mods-core" }
+# Подсказки пунктов (`Item::hint`) в скине оверлеев.
+egui-hint = { path = "../egui-hint" }
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }

@@ -697,3 +697,31 @@ fn item_shortcut_selects_item_and_switches_section() {
     quiet.frame(ev::key(Key::L, CTRL));
     assert!(quiet.actions.is_empty());
 }
+
+#[test]
+fn section_click_and_shortcut_leave_action_items_alone() {
+    let f2 = egui::KeyboardShortcut::new(Modifiers::NONE, Key::F2);
+    let nav = Nav::new()
+        .group(Group::new("Анализ").item(Item::new("Обзор", Act::Overview)))
+        .group(
+            Group::new("Сервис")
+                .item(
+                    Item::new("Окно", Act::Reports)
+                        .selectable(false)
+                        .shortcut(f2),
+                )
+                .item(Item::new("Журнал", Act::Log)),
+        );
+    let mut s = Stand::with(nav, [320.0, 420.0], rail());
+    let p = tab_rect(&s.frame(vec![]), "Сервис").center();
+    s.settle(ev::click(p, Modifiers::NONE));
+    assert_eq!(s.actions, [Act::Log], "первый выбираемый, а не кнопка");
+    // Сочетание кнопки не меняет ни выбор, ни открытый раздел.
+    s.state.select(&id("Сервис/Журнал"));
+    s.state.set_section("t", &id("Анализ"));
+    s.actions.clear();
+    s.settle(ev::key(Key::F2, Modifiers::NONE));
+    assert_eq!(s.actions, [Act::Reports]);
+    assert_eq!(s.state.selected(), Some(&id("Сервис/Журнал")));
+    assert_eq!(s.state.section("t"), Some(&id("Анализ")));
+}

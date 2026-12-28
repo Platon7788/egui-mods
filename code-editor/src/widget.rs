@@ -20,6 +20,7 @@ use egui::{
     layers::ShapeIdx,
     os::OperatingSystem,
     pos2,
+    scroll_area::ScrollBarVisibility,
     text::{CCursor, CCursorRange},
     text_edit::{TextEditOutput, TextEditState},
     vec2,
@@ -124,6 +125,12 @@ pub struct EditorOutput {
     /// на начало кадра).
     #[doc(alias = "host_key")]
     pub host_keys: Vec<HostKey>,
+    /// Enter в поле [`EditorConfig::single_line`]: пользователь подтвердил
+    /// ввод. Один раз на нажатие (автоповтор не считается); клавиша
+    /// поглощена, фокус остаётся в поле. Enter, завершающий IME-композицию,
+    /// сюда не попадает. Зарезервированный в [`EditorConfig::host_keys`]
+    /// Enter приходит только туда.
+    pub submitted: bool,
 }
 
 #[derive(Default)]
@@ -348,7 +355,10 @@ impl CodeEditor {
         let ids = Ids::new(ui, id_salt);
         let host_keys = self.claim_keys(ui, &ids);
         self.begin_links(ui, &ids);
-        if self.config.read_only && self.config.view == ViewMode::Virtual {
+        if self.config.read_only
+            && self.config.view == ViewMode::Virtual
+            && !self.config.single_line
+        {
             return self.show_virtual(ui, &ids, hooks, host_keys);
         }
         self.leave_virtual();
@@ -357,7 +367,8 @@ impl CodeEditor {
         let program_changed = self.pending_edit.is_some() || std::mem::take(&mut self.replaced);
         self.end_stale_composition(ui, ids.text);
         let reset_scroll = self.restore_text_state(ui, ids.text);
-        if self.config.search_enabled {
+        let submitted = self.take_submit(ui, ids.text);
+        if self.search_available() {
             self.search_shortcuts(ui, &ids);
             if self.search.open {
                 self.search_bar(ui, &ids);
@@ -370,7 +381,7 @@ impl CodeEditor {
         // Последняя команда побеждает: `goto` отменяет прокрутку к строке,
         // а прокрутка, заказанная после `goto`, — его прокрутку к каретке.
         let reveal = navigation.filter(|_| self.reveal_cursor && scroll.is_none());
-        if self.config.search_enabled && self.search.open {
+        if self.search_available() && self.search.open {
             self.refresh_search();
         }
         let metrics = self.metrics(ui);
@@ -439,7 +450,7 @@ impl CodeEditor {
             ((output.response.changed() && !refused) || preedit_dropped) && !self.config.read_only;
         if changed {
             self.changed();
-            if self.config.search_enabled && self.search.open {
+            if self.search_available() && self.search.open {
                 self.refresh_search();
             }
         }
@@ -529,7 +540,38 @@ impl CodeEditor {
             invalid_spans: self.links.invalid,
             spans_cleared: std::mem::take(&mut self.links.cleared),
             host_keys,
+            submitted,
         }
+    }
+
+    /// Enter однострочного поля в фокусе: забрать до `TextEdit` (он заменил бы
+    /// выделение переводом строки). `true` — ввод подтверждён.
+    fn take_submit(&self, ui: &Ui, editor_id: Id) -> bool {
+        if !self.config.single_line || !ui.memory(|m| m.has_focus(editor_id)) {
+            return false;
+        }
+        let mut pressed = false;
+        let mut ime = self.ime_composing;
+        ui.input_mut(|i| {
+            i.events.retain(|event| match event {
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    repeat,
+                    modifiers,
+                    ..
+                } if modifiers.matches_logically(Modifiers::NONE) => {
+                    pressed |= !repeat;
+                    false
+                }
+                Event::Ime(ImeEvent::Commit(_)) => {
+                    ime = true;
+                    true
+                }
+                _ => true,
+            });
+        });
+        pressed && !ime
     }
 
     /// Composition не переживает скрытие/перенос виджета или потерю фокуса.
@@ -617,17 +659,22 @@ impl CodeEditor {
         let font = FontId::monospace(positive_or(self.config.font_size, 14.0).clamp(6.0, 96.0));
         // Внешняя рамка добавляет 12 точек margin и два border. Не выходим
         // за бюджет родителя, особенно при открытой панели поиска.
-        let height =
-            positive_or(self.config.height, 480.0).min((ui.available_height() - 14.0).max(1.0));
+        let wanted = if self.config.single_line {
+            ui.fonts_mut(|f| f.row_height(&font))
+        } else {
+            positive_or(self.config.height, 480.0)
+        };
+        let height = wanted.min((ui.available_height() - 14.0).max(1.0));
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
         let label_width = self
             .layers
             .label_width(digit_width, self.config.gutter_label_min_chars);
-        let shows_gutter = self.config.line_numbers
-            || self.config.breakpoint_clicks
-            || self.config.reserve_marker_gutter
-            || !self.markers.is_empty()
-            || label_width > 0.0;
+        let shows_gutter = !self.config.single_line
+            && (self.config.line_numbers
+                || self.config.breakpoint_clicks
+                || self.config.reserve_marker_gutter
+                || !self.markers.is_empty()
+                || label_width > 0.0);
         let gutter_width = match (shows_gutter, self.config.line_numbers) {
             (false, _) => 0.0,
             (true, false) => 24.0 + label_width,
@@ -839,7 +886,7 @@ impl CodeEditor {
             {
                 geometry.push(self.geometry_line(line, output));
             }
-            if self.config.search_enabled && self.search.open {
+            if self.search_available() && self.search.open {
                 self.push_match_shapes(output, row, char_start, matches);
             }
             let y = output.galley_pos.y + row.pos.y;
@@ -1030,7 +1077,7 @@ impl CodeEditor {
     /// Клавиши, которые редактор забирает первыми (до `TextEdit`, просмотрщика
     /// и Enter-активации): Esc закрывает панель поиска, затем клавиши хоста.
     pub(crate) fn claim_keys(&mut self, ui: &Ui, ids: &Ids) -> Vec<HostKey> {
-        if self.config.search_enabled {
+        if self.search_available() {
             self.search_escape(ui, ids);
         }
         self.take_host_keys(ui, ids)
@@ -1255,11 +1302,19 @@ fn paint_body(ui: &mut Ui, body: Body<'_>) -> Painted {
                             replacing,
                             frame_start,
                             refused: false,
+                            single_line: config.single_line,
                         };
                         let mut area = ScrollArea::both()
                             .id_salt(ids.scroll)
                             .auto_shrink([false, false])
                             .max_height(metrics.height);
+                        if config.single_line {
+                            // Полосы закрыли бы единственный ряд; прокрутка за
+                            // кареткой остаётся.
+                            area = area
+                                .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
+                                .min_scrolled_height(metrics.height);
+                        }
                         if reset_scroll {
                             area = area.scroll_offset(Vec2::ZERO);
                         }
@@ -1318,7 +1373,7 @@ fn text_edit_pass(
     layers: &mut Layers,
 ) -> TextPass {
     let background = ui.painter().add(Shape::Noop);
-    let wrap = config.word_wrap;
+    let wrap = config.word_wrap && !config.single_line;
     let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, width: f32| {
         let width = if wrap { width } else { f32::INFINITY };
         cache.layout(
@@ -1342,6 +1397,8 @@ fn text_edit_pass(
         .min_size(vec2(viewport_width, metrics.height))
         .desired_rows(1)
         .cursor_at_end(false)
+        // Tab вставляет символ; в однострочном поле — переводит фокус.
+        .lock_focus(!config.single_line)
         .layouter(&mut layouter);
     if !config.host_keys.is_empty() {
         // Esc (и Tab) клавиш хоста не должны снимать фокус в `begin_pass`.
@@ -1352,6 +1409,11 @@ fn text_edit_pass(
         edit = edit.hint_text(egui::RichText::new(hint.as_str()).font(metrics.font.clone()));
     }
     let output = edit.show(ui);
+    if config.single_line {
+        ui.ctx().accesskit_node_builder(ids.text, |n| {
+            n.set_role(egui::Role::TextInput);
+        });
+    }
     if let Some(cursor) = navigation {
         let rect = output
             .galley
@@ -1368,6 +1430,7 @@ fn text_edit_pass(
     }
     let mut current_line = None;
     if config.highlight_current_line
+        && !config.single_line
         && output.response.has_focus()
         && let Some(cursor) = output.cursor_range
     {

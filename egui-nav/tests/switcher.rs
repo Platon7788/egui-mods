@@ -990,3 +990,142 @@ fn no_cursor_ring_when_nothing_is_selectable() {
     assert!(s.actions.is_empty());
     assert_eq!(s.state.selected(), None);
 }
+
+#[test]
+fn esc_on_an_empty_query_reports_dismissed_once() {
+    let mut s = Stand::new();
+    s.focus_field();
+    s.typed("обз");
+    s.frame(ev::key(Key::Escape, Modifiers::NONE));
+    assert!(!s.last().dismissed, "первый Esc лишь очищает запрос");
+    s.frame(ev::key(Key::Escape, Modifiers::NONE));
+    assert!(s.last().dismissed);
+    assert!(!s.field_focused(), "фокус снят, как раньше");
+    s.frame(vec![]);
+    assert!(!s.last().dismissed);
+    // Esc без фокуса в поле — не дело вида.
+    s.frame(ev::key(Key::Escape, Modifiers::NONE));
+    assert!(!s.last().dismissed);
+}
+
+/// Кадр, где вид лежит в окне, открытом только что: первый проход egui
+/// меряет содержимое выключенным.
+fn frame_in_window(s: &mut Stand, open: bool, events: Vec<Event>, before: impl Fn(&egui::Ui)) {
+    let (nav, state, sw) = (&s.nav, &mut s.state, &s.sw);
+    s.rig.frame(events, |ui| {
+        before(ui);
+        if open {
+            egui::Area::new(egui::Id::unique("palette")).show(ui.ctx(), |ui| {
+                ui.set_max_size(egui::vec2(280.0, 300.0));
+                sw.show(ui, nav, state);
+            });
+        }
+    });
+}
+
+#[test]
+fn focus_ordered_while_the_window_opens_reaches_the_field() {
+    let field = switcher().field_id();
+    let focused = |s: &Stand| s.rig.ctx().memory(|m| m.focused());
+    // Обычный запрос egui в кадре открытия пропадает.
+    let mut s = Stand::new();
+    frame_in_window(&mut s, false, vec![], |_| ());
+    frame_in_window(&mut s, true, vec![], |ui| {
+        ui.ctx().memory_mut(|m| m.request_focus(field));
+    });
+    for _ in 0..3 {
+        frame_in_window(&mut s, true, vec![], |_| ());
+    }
+    assert_eq!(focused(&s), None, "так теряет фокус egui");
+    // `request_focus` и сочетание ждут включённого кадра.
+    for by_shortcut in [false, true] {
+        let mut s = Stand::new();
+        frame_in_window(&mut s, false, vec![], |_| ());
+        let events = if by_shortcut {
+            ev::key(Key::K, CTRL)
+        } else {
+            vec![]
+        };
+        frame_in_window(&mut s, true, events, |ui| {
+            if !by_shortcut {
+                switcher().request_focus(ui.ctx());
+            }
+        });
+        for _ in 0..3 {
+            frame_in_window(&mut s, true, vec![], |_| ());
+        }
+        assert_eq!(focused(&s), Some(field), "сочетанием: {by_shortcut}");
+    }
+}
+
+#[test]
+fn focus_ordered_by_shortcut_in_a_disabled_view_yields_to_another_widget() {
+    let mut s = Stand::new();
+    let other = egui::Id::unique("other");
+    let frame = |s: &mut Stand, enabled: bool, events: Vec<Event>| {
+        let (nav, state, sw) = (&s.nav, &mut s.state, &s.sw);
+        let mut text = String::new();
+        s.rig.frame(events, |ui| {
+            ui.add(egui::TextEdit::singleline(&mut text).id(other));
+            ui.add_enabled_ui(enabled, |ui| sw.show(ui, nav, state));
+        })
+    };
+    frame(&mut s, false, vec![]);
+    frame(&mut s, false, ev::key(Key::K, CTRL));
+    frame(&mut s, false, vec![]);
+    frame(&mut s, false, vec![]);
+    let idle = frame(&mut s, false, vec![]);
+    assert_eq!(idle.repaint_delay(), Duration::MAX, "ожидание не будит");
+    s.rig.ctx().memory_mut(|m| m.request_focus(other));
+    frame(&mut s, false, vec![]);
+    frame(&mut s, true, vec![]);
+    frame(&mut s, true, vec![]);
+    assert_eq!(s.rig.ctx().memory(|m| m.focused()), Some(other));
+}
+
+#[test]
+fn action_item_returns_its_action_without_taking_the_selection() {
+    let f2 = egui::KeyboardShortcut::new(Modifiers::NONE, Key::F2);
+    let nav = Nav::new().group(
+        Group::new("Г")
+            .item(Item::new("Обзор", Act::Overview))
+            .item(Item::new("Окно", Act::Log).selectable(false).shortcut(f2)),
+    );
+    let mut s = Stand::with(nav, [320.0, 420.0], switcher().recent_limit(0));
+    s.state.select(&id("Г/Обзор"));
+    // Сочетание, Enter и клик.
+    s.frame(ev::key(Key::F2, Modifiers::NONE));
+    assert_eq!(s.last().action, Some(Act::Log));
+    s.focus_field();
+    s.typed("окно");
+    s.frame(ev::key(Key::Enter, Modifiers::NONE));
+    assert_eq!(s.last().action, Some(Act::Log));
+    let out = s.frame(vec![]);
+    let row = options(&out)[0].1;
+    s.actions.clear();
+    s.settle(ev::click(row.center(), Modifiers::NONE));
+    assert_eq!(s.actions, [Act::Log]);
+    assert_eq!(s.state.selected(), Some(&id("Г/Обзор")));
+    assert!(!s.last().selected_changed);
+}
+
+#[test]
+fn icon_color_is_kept_at_rest() {
+    let tint = Color32::from_rgb(9, 90, 200);
+    let nav = Nav::new().group(
+        Group::new("Г")
+            .item(Item::new("Обзор", Act::Overview).icon(Glyph::new("O").color(tint)))
+            .item(Item::new("Журнал", Act::Log).icon(Glyph::new("J")))
+            .item(
+                Item::new("Выкл", Act::Off)
+                    .icon(Glyph::new("X").color(tint))
+                    .enabled(false),
+            ),
+    );
+    let mut s = Stand::with(nav, [320.0, 420.0], switcher());
+    let out = s.frame(vec![]);
+    let color = |g: &str| out.find_text(g).expect("значок").color;
+    assert_eq!(color("O"), tint);
+    assert_eq!(color("J"), style().fg);
+    assert_eq!(color("X"), style().fg_disabled);
+}

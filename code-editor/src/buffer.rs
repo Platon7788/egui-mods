@@ -27,6 +27,19 @@ pub(crate) struct Buffer<'a> {
     /// Кадр отклонён: текст вернулся к `frame_start`, дальнейшие правки
     /// кадра не применяются.
     pub refused: bool,
+    /// Однострочное поле: переводы строк вставки не попадают в текст.
+    pub single_line: bool,
+}
+
+/// Вставка для однострочного поля: хвостовые переводы строк отброшены,
+/// внутренние (`\r\n` — один) — пробел.
+fn one_line(text: &str) -> Cow<'_, str> {
+    let text = text.trim_end_matches(['\r', '\n']);
+    if text.contains(['\r', '\n']) {
+        Cow::Owned(text.replace("\r\n", " ").replace(['\r', '\n'], " "))
+    } else {
+        Cow::Borrowed(text)
+    }
 }
 
 impl Buffer<'_> {
@@ -83,6 +96,13 @@ impl TextBuffer for Buffer<'_> {
         if self.read_only || self.refused {
             return;
         }
+        let single;
+        let text = if self.single_line {
+            single = one_line(text);
+            &*single
+        } else {
+            text
+        };
         let byte = self.text.byte_index_from_char_index(cursor.index).0;
         let accepted = self.admission.map_or(Some(text.len()), |p| {
             p.admit(self.text, byte..byte, text, true)
@@ -208,6 +228,7 @@ mod tests {
             replacing: false,
             frame_start: None,
             refused: false,
+            single_line: false,
         }
     }
 

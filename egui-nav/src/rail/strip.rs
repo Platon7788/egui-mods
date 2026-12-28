@@ -115,7 +115,8 @@ impl<'l, 'n, A: Clone> Strip<'l, 'n, A> {
     }
 
     /// Первый выбираемый пункт раздела `section` в порядке обхода: видимый,
-    /// включённый, с действием, под включёнными видимыми предками.
+    /// включённый, с действием, под включёнными видимыми предками; пункт с
+    /// `selectable(false)` — не цель (клик по разделу не «нажимает» кнопку).
     fn first_target(&self, section: &NavId) -> Option<NavId> {
         let mut off_below: Option<usize> = None;
         for n in self.lookup.subtree(section) {
@@ -132,7 +133,7 @@ impl<'l, 'n, A: Clone> Strip<'l, 'n, A> {
                 off_below = Some(n.depth);
                 continue;
             }
-            if item.action.is_some() {
+            if item.action.is_some() && item.selectable {
                 return Some(n.id.clone());
             }
         }
@@ -141,10 +142,11 @@ impl<'l, 'n, A: Clone> Strip<'l, 'n, A> {
 
     /// Выбрать узел и запомнить действие.
     fn activate(&mut self, state: &mut NavState, id: &NavId) {
-        let was = state.selected() == Some(id);
+        let is = |s: &NavState| s.selected() == Some(id);
+        let was = is(state);
         if let Some(a) = common::activate(self.lookup, state, id) {
             self.action = Some(a);
-            self.changed |= !was;
+            self.changed |= was != is(state);
         }
     }
 

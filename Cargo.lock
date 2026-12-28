@@ -1077,6 +1077,7 @@ name = "egui-menu"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "egui-hint",
  "egui-mods-core",
  "egui-test-rig",
 ]

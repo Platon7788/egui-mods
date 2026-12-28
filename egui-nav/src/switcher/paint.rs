@@ -107,6 +107,12 @@ pub(super) fn item_row<A>(
     } else {
         (st.fg, st.fg)
     };
+    let glyph = item
+        .icon
+        .as_ref()
+        .and_then(|i| i.color)
+        .filter(|_| enabled && !hovered)
+        .unwrap_or(glyph);
     if selected {
         painter.rect_filled(shape, CornerRadius::same(st.corner_radius), st.selected_bg);
         paint_marker(painter, shape, Side::Left, st);

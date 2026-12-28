@@ -257,7 +257,7 @@ impl Sidebar {
         // 0. Сочетания пунктов — до всего, в том числе до раннего выхода
         // `Hidden`: они работают в любом режиме.
         let shortcut_action = if self.shortcuts && shortcut::has_input(&ctx) {
-            shortcut::consume(&ctx, lookup(), state)
+            shortcut::consume(&ctx, lookup(), state).map(|(a, _)| a)
         } else {
             None
         };
@@ -289,6 +289,7 @@ impl Sidebar {
                 width: h.wanted,
                 used_rect: h.rect,
                 reorder: None,
+                dismissed: false,
             };
         }
         let mini = mode == NavMode::Mini;
@@ -648,6 +649,7 @@ impl Sidebar {
             width: anim_w,
             used_rect: rect,
             reorder,
+            dismissed: false,
         }
     }
 }

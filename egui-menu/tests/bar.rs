@@ -2,8 +2,10 @@
 
 use std::time::Duration;
 
-use egui::{Event, Id, Key, KeyboardShortcut, Modifiers, Popup, Pos2, Rect};
-use egui_menu::{Item, Menu, MenuBar, MenuOutput, Overflow};
+use egui::accesskit::{Role, Toggled};
+use egui::{Color32, Event, Id, Key, KeyboardShortcut, Modifiers, Popup, Pos2, Rect, RichText};
+use egui_menu::{Badge, Item, Menu, MenuBar, MenuOutput, Overflow};
+use egui_mods_core::overlay::OverlaySkin;
 use egui_test_rig::{Rig, ev};
 
 /// Полоса для тестов клавиатуры: касание Alt включено явно (по умолчанию выкл.).
@@ -595,4 +597,334 @@ fn open_menu_stays_the_same_when_a_menu_is_inserted_before_it() {
     let out = s.settle(vec![]);
     assert!(out.has_text("Undo"), "Edit остался открытым");
     assert!(!out.has_text("Extra item"));
+}
+
+/// Стенд со своими меню и полосой.
+struct Scene {
+    rig: Rig,
+    bar: MenuBar,
+    menus: Vec<Menu<Act>>,
+    action: Option<Act>,
+}
+
+impl Scene {
+    fn new(width: f32, bar: MenuBar, menus: Vec<Menu<Act>>) -> Self {
+        let rig = Rig::new([width, 300.0])
+            .instant_animations()
+            .warmed_up()
+            .with_accesskit();
+        let mut s = Self {
+            rig,
+            bar,
+            menus,
+            action: None,
+        };
+        s.settle(vec![]);
+        s
+    }
+
+    fn frame(&mut self, events: Vec<Event>) -> egui_test_rig::FrameOutput {
+        let (bar, menus, action) = (&self.bar, &self.menus, &mut self.action);
+        self.rig.frame(events, |ui| {
+            *action = bar.show(ui, menus).action;
+        })
+    }
+
+    /// Кадр с событиями и три пустых; действие — первое из полученных.
+    fn settle(&mut self, events: Vec<Event>) -> egui_test_rig::FrameOutput {
+        let mut out = self.frame(events);
+        let mut got = self.action.take();
+        for _ in 0..3 {
+            out = self.frame(vec![]);
+            got = got.or(self.action.take());
+        }
+        self.action = got;
+        out
+    }
+
+    fn center_of(&mut self, text: &str) -> Pos2 {
+        let hit = self.frame(vec![]).find_text(text);
+        let hit = hit.unwrap_or_else(|| panic!("нет {text}"));
+        Rect::from_min_size(hit.pos, hit.galley.size()).center()
+    }
+
+    fn click(&mut self, text: &str) -> egui_test_rig::FrameOutput {
+        let p = self.center_of(text);
+        self.settle(ev::click(p, Modifiers::NONE))
+    }
+
+    fn focused(&self) -> Option<Id> {
+        self.rig.ctx().memory(|m| m.focused())
+    }
+
+    /// Доступное имя узла в фокусе.
+    fn focused_label(&mut self) -> String {
+        let out = self.frame(vec![]);
+        let update = out.accesskit_update().expect("дерево AccessKit");
+        let node = update.nodes.iter().find(|(id, _)| *id == update.focus);
+        node.and_then(|(_, n)| n.label().map(str::to_owned))
+            .unwrap_or_default()
+    }
+}
+
+fn left_of(out: &egui_test_rig::FrameOutput, text: &str) -> f32 {
+    let hit = out.find_text(text).unwrap_or_else(|| panic!("нет {text}"));
+    hit.pos.x
+}
+
+/// Цвет, которым нарисован текст: свой цвет секции или цвет, заданный
+/// рисованию галереи.
+fn color_of(out: &egui_test_rig::FrameOutput, text: &str) -> Color32 {
+    out.flat()
+        .into_iter()
+        .find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                let own = t.galley.job.sections[0].format.color;
+                Some(if own == Color32::PLACEHOLDER {
+                    t.fallback_color
+                } else {
+                    own
+                })
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("нет {text}"))
+}
+
+#[test]
+fn checked_and_radio_items_report_their_state_and_return_actions() {
+    let menus = vec![
+        Menu::new("View")
+            .item(Item::new("Log", Act::Open).checked(true))
+            .item(Item::new("Graph", Act::New).checked(false))
+            .item(Item::new("Dark", Act::Copy).radio(true))
+            .item(Item::new("Light", Act::Undo).radio(false))
+            .item(Item::new("Plain", Act::Exit))
+            .submenu(Menu::new("More").item(Item::new("Nested", Act::Nested))),
+    ];
+    let mut s = Scene::new(400.0, MenuBar::new("t"), menus);
+    let out = s.click("View");
+    let update = out.accesskit_update().expect("дерево AccessKit");
+    let node = |label: &str| {
+        let found = update.nodes.iter().find(|(_, n)| n.label() == Some(label));
+        let n = &found.unwrap_or_else(|| panic!("нет узла {label}")).1;
+        (n.role(), n.toggled())
+    };
+    assert_eq!(node("Log"), (Role::MenuItemCheckBox, Some(Toggled::True)));
+    assert_eq!(
+        node("Graph"),
+        (Role::MenuItemCheckBox, Some(Toggled::False))
+    );
+    assert_eq!(node("Dark"), (Role::MenuItemRadio, Some(Toggled::True)));
+    assert_eq!(node("Light"), (Role::MenuItemRadio, Some(Toggled::False)));
+    assert_eq!(node("Plain").1, None);
+    // Подписи всех строк, и подменю тоже, на одной оси.
+    let x = left_of(&out, "Log");
+    for text in ["Graph", "Dark", "Light", "Plain", "More"] {
+        assert_eq!(left_of(&out, text), x, "{text}");
+    }
+    // Галочка — незамкнутая ломаная, только у включённого флажка.
+    let checks = out.paths().into_iter().filter(|p| !p.closed);
+    assert_eq!(checks.count(), 1);
+    s.click("Graph");
+    assert_eq!(s.action, Some(Act::New));
+}
+
+#[test]
+fn plain_menu_keeps_its_layout_without_leading_columns() {
+    let plain = |item: Item<Act>| vec![Menu::new("View").item(item)];
+    let mut a = Scene::new(400.0, MenuBar::new("t"), plain(Item::new("Log", Act::Open)));
+    let without = left_of(&a.click("View"), "Log");
+    let mut b = Scene::new(
+        400.0,
+        MenuBar::new("t"),
+        plain(Item::new("Log", Act::Open).checked(false)),
+    );
+    let with = left_of(&b.click("View"), "Log");
+    // Кнопка пункта — от левого края меню, подпись — на отступе кнопки.
+    assert!(without < 20.0, "{without}");
+    assert!(with > without + 8.0, "{with} и {without}");
+}
+
+#[test]
+fn icon_is_painted_left_of_the_label_and_stays_out_of_the_accessible_name() {
+    let menus = vec![
+        Menu::new("File")
+            .item(Item::new("Save", Act::Open).icon("S*"))
+            .item(Item::new("Red", Act::New).icon(RichText::new("R*").color(Color32::RED)))
+            .item(Item::new("Off", Act::Exit).icon("O*").enabled(false)),
+    ];
+    let mut s = Scene::new(400.0, MenuBar::new("t"), menus);
+    let out = s.click("File");
+    assert!(left_of(&out, "S*") < left_of(&out, "Save"));
+    assert_eq!(color_of(&out, "R*"), Color32::RED, "свой цвет сохранён");
+    assert_eq!(color_of(&out, "S*"), color_of(&out, "Save"));
+    assert_eq!(color_of(&out, "O*"), color_of(&out, "Off"));
+    let update = out.accesskit_update().expect("дерево AccessKit");
+    assert!(update.nodes.iter().any(|(_, n)| n.label() == Some("Save")));
+}
+
+#[test]
+fn badge_shows_the_count_in_its_tone_before_the_shortcut() {
+    let ctrl_d = KeyboardShortcut::new(Modifiers::COMMAND, Key::D);
+    let menus = vec![
+        Menu::new("View")
+            .item(
+                Item::new("Diagnostics", Act::Open)
+                    .badge(Badge::count(12).warning())
+                    .shortcut(ctrl_d),
+            )
+            .item(Item::new("Errors", Act::New).badge(Badge::count(100).critical()))
+            .item(Item::new("Notes", Act::Copy).badge(7)),
+    ];
+    let mut s = Scene::new(400.0, MenuBar::new("t"), menus);
+    let out = s.click("View");
+    let v = s.rig.ctx().global_style().visuals.clone();
+    assert_eq!(color_of(&out, "12"), v.warn_fg_color);
+    assert_eq!(color_of(&out, "99+"), v.error_fg_color);
+    assert_eq!(color_of(&out, "7"), v.weak_text_color());
+    let badge = out.find_text("12").unwrap();
+    let gap = left_of(&out, "Ctrl+D") - (badge.pos.x + badge.galley.size().x);
+    assert!((0.0..12.0).contains(&gap), "счётчик у сочетания: {gap}");
+}
+
+#[test]
+fn hint_appears_on_hover_of_enabled_and_disabled_items() {
+    let skin = OverlaySkin {
+        fg: Color32::from_rgb(1, 200, 3),
+        ..OverlaySkin::dark()
+    };
+    let menus = vec![
+        Menu::new("View")
+            .item(Item::new("Log", Act::Open).hint("Shows the log"))
+            .item(
+                Item::new("Graph", Act::New)
+                    .enabled(false)
+                    .hint("No function here"),
+            ),
+    ];
+    let mut s = Scene::new(400.0, MenuBar::new("t").skin(&skin), menus);
+    s.click("View");
+    for (item, hint) in [("Log", "Shows the log"), ("Graph", "No function here")] {
+        let p = s.center_of(item);
+        s.frame(vec![Event::PointerMoved(p)]);
+        assert!(!s.frame(vec![]).has_text(hint), "до задержки подсказки нет");
+        s.rig.set_dt(1.0);
+        let out = s.settle(vec![]);
+        s.rig.set_dt(1.0 / 60.0);
+        assert!(out.has_text(hint), "{item}");
+        assert_eq!(color_of(&out, hint), skin.fg, "подсказка в скине полосы");
+    }
+}
+
+#[test]
+fn shortcut_label_can_be_custom_and_shown_without_triggering() {
+    let f3 = KeyboardShortcut::new(Modifiers::NONE, Key::F3);
+    let menus = vec![
+        Menu::new("View")
+            .item(
+                Item::new("Graph", Act::Open)
+                    .shortcut(f3)
+                    .shortcut_active(false),
+            )
+            .item(
+                Item::new("Console", Act::New)
+                    .shortcut(KeyboardShortcut::new(Modifiers::COMMAND, Key::Backtick))
+                    .shortcut_text("Ctrl+Ё"),
+            )
+            .item(
+                Item::new("Settings", Act::Copy)
+                    .shortcut(KeyboardShortcut::new(Modifiers::COMMAND, Key::Comma)),
+            ),
+    ];
+    let mut s = Scene::new(400.0, MenuBar::new("t"), menus);
+    let mut left = false;
+    let (bar, menus) = (&s.bar, &s.menus);
+    s.rig.frame(ev::key(Key::F3, Modifiers::NONE), |ui| {
+        assert_eq!(bar.show(ui, menus).action, None, "клавиша не срабатывает");
+        left = ui.input(|i| i.key_pressed(Key::F3));
+    });
+    assert!(left, "и остаётся виджету в фокусе");
+    s.settle(ev::key(Key::Backtick, Modifiers::COMMAND));
+    assert_eq!(
+        s.action,
+        Some(Act::New),
+        "своя подпись клавишу не отключает"
+    );
+    let out = s.click("View");
+    for text in ["F3", "Ctrl+Ё", "Ctrl+,"] {
+        assert!(out.has_text(text), "{text}: {:?}", out.texts());
+    }
+    assert!(!out.has_text("Ctrl+Comma"));
+}
+
+#[test]
+fn skin_paints_dropdowns_and_submenus() {
+    let skin = OverlaySkin {
+        bg: Color32::from_rgb(11, 22, 33),
+        border: Color32::from_rgb(44, 55, 66),
+        ..OverlaySkin::dark()
+    };
+    // Рамка панели: фон и обводка скина (у пунктов обводки нет).
+    let panels = |out: &egui_test_rig::FrameOutput| {
+        let rects = out.rects_with_fill(skin.bg).into_iter();
+        rects.filter(|r| r.stroke.color == skin.border).count()
+    };
+    let mut s = Scene::new(400.0, MenuBar::new("t").skin(&skin), menus());
+    assert_eq!(panels(&s.click("File")), 1);
+    let out = s.click("Recent");
+    assert!(out.has_text("Nested"));
+    assert_eq!(panels(&out), 2, "меню и подменю");
+    // Без `skin` — прежний вид.
+    let mut plain = Scene::new(400.0, MenuBar::new("t"), menus());
+    let fill = plain.rig.ctx().global_style().visuals.window_fill;
+    let out = plain.click("File");
+    assert!(out.rects_with_fill(skin.bg).is_empty());
+    assert!(!out.rects_with_fill(fill).is_empty());
+}
+
+#[test]
+fn keyboard_entry_reaches_submenus_at_the_edges() {
+    let menus = vec![
+        Menu::new("File")
+            .submenu(Menu::new("Off").enabled(false))
+            .submenu(Menu::new("Recent").item(Item::new("Nested", Act::Nested)))
+            .item(Item::new("Open", Act::Open))
+            .submenu(Menu::new("Export").item(Item::new("Copy", Act::Copy))),
+    ];
+    for (key, expected) in [(Key::ArrowDown, "Recent"), (Key::ArrowUp, "Export")] {
+        let mut s = Scene::new(400.0, MenuBar::new("t").alt_activation(true), menus.clone());
+        s.settle(ev::key(Key::F10, Modifiers::NONE));
+        s.settle(ev::key(key, Modifiers::NONE));
+        assert!(s.focused_label().starts_with(expected), "{key:?}");
+    }
+}
+
+#[test]
+fn keyboard_entry_works_in_the_overflow_menu() {
+    let mut all = menus();
+    all[0].enabled = false;
+    // Ни одно меню не влезло: в гамбургере только подменю.
+    let mut s = Scene::new(30.0, MenuBar::new("t").alt_activation(true), all);
+    s.settle(ev::key(Key::F10, Modifiers::NONE));
+    let top = s.focused();
+    assert!(top.is_some());
+    s.settle(ev::key(Key::ArrowDown, Modifiers::NONE));
+    assert_ne!(s.focused(), top);
+    assert!(
+        s.focused_label().starts_with("Edit"),
+        "первое включённое, а не «File»"
+    );
+}
+
+#[test]
+fn shortcut_wins_over_a_click_in_the_same_frame() {
+    let mut s = Scene::new(400.0, MenuBar::new("t"), menus());
+    s.click("File");
+    let p = s.center_of("Exit");
+    s.settle(ev::press(p, Modifiers::NONE));
+    let mut events = ev::key(Key::N, Modifiers::CTRL);
+    events.extend(ev::release(p, Modifiers::NONE));
+    s.settle(events);
+    assert_eq!(s.action, Some(Act::New));
 }

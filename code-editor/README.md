@@ -287,6 +287,14 @@ or grapheme clusters. Programmatic `goto()` clamps out-of-range positions.
   `EditorOutput::host_keys: Vec<HostKey>` (`#[non_exhaustive]`),
   `EditorConfig::gutter_line_select`, `EditorHooks::has_context_menu`,
   `EditorLabels::{copy, copy_line, select_all}`.
+- Single-line field: `EditorConfig::single_line` (default `false`) — an address,
+  bytes or expression box with the editor's highlighting: one row high, no
+  gutter, wrap, search bar or scroll bars. Enter is not inserted but reported
+  as `EditorOutput::submitted` (once per press; not for an Enter that ends an
+  IME composition); Tab moves the focus on; line breaks in a paste become
+  spaces, trailing ones are dropped. `set_text` / `edit` are not converted:
+  pass a single line. For addresses keep `hex_auto_space` off (the default),
+  so `6CD0000` is not split into byte pairs.
 - `EditorOutput`: `response`, `changed`, `cursor`, `text_rect`, `gutter_rect`,
   `visible_rows: Vec<GutterRow { line, continuation, rect }>`,
   `visible_lines` (visible logical lines), `view` (the path actually used:
@@ -294,7 +302,7 @@ or grapheme clusters. Programmatic `goto()` clamps out-of-range positions.
   `breakpoint_clicked`, `invalid_tokens`, `edit_refused`, `hovered_symbol`,
   `hovered_offset` (only while the span layer is non-empty), `symbol_clicked`,
   `symbol_activated`, `context` (a right click or Menu/Shift+F10), `invalid_spans`,
-  `spans_cleared`, `host_keys`. `changed` is
+  `spans_cleared`, `host_keys`, `submitted`. `changed` is
   also set in the first frame after `set_text`/`load_text`.
 - Languages: `Language::builtins()` (menu order, without `Custom`), `name()`,
   `from_extension("rs")` (with or without the dot, case-insensitive),

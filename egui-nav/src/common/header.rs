@@ -101,7 +101,7 @@ pub(crate) fn paint(
         let color = if look.mini && hovered {
             st.fg_hover
         } else {
-            st.fg
+            logo.color.unwrap_or(st.fg)
         };
         paint_glyph(&painter, logo, g.icon_center_x, cy, color, st);
     } else if look.mini && button.is_some() {
