@@ -115,6 +115,8 @@ pub struct TabControl<T: TabItem> {
     menu_tab: Option<TabId>,
     /// Якорь меню, открытого с клавиатуры (`None` — у курсора).
     menu_anchor: Option<Rect>,
+    /// Место закреплённых, когда они не помещаются все (иначе `None`).
+    pinned_clip: Option<Rect>,
     /// Id ленты последнего кадра (от `ui.make_persistent_id`).
     base_id: Id,
     /// Запрошен клавиатурный фокус ленте ([`Self::request_focus`]).
@@ -294,6 +296,7 @@ impl<T: TabItem> TabControl<T> {
             menu_anchor: None,
             base_id: Id::NULL,
             focus_pending: false,
+            pinned_clip: None,
             pv: PreviewState::default(),
             hits: Vec::with_capacity(16),
             pts: Vec::with_capacity(PERIMETER_CAPACITY),
@@ -749,22 +752,46 @@ impl<T: TabItem> TabControl<T> {
             e.f.x = x;
             x += e.f.eff_width();
         }
-        let pinned_right = x.min(strip_rect.right());
         let btn_size = (g.tab_h - 4.0).max(8.0);
         let btn_w = btn_size + 4.0;
-        let mut region_l = pinned_right;
-        let mut region_r = strip_rect.right()
-            - if self.config.show_add_button {
+        let add_w = if self.config.show_add_button {
+            btn_w
+        } else {
+            0.0
+        };
+        // Закреплённые не помещаются: им — место до кнопок, остальные — в меню
+        // «▾»; активная закреплённая всегда на виду.
+        let pinned_over = x > strip_rect.right() - add_w + 0.5;
+        let pinned_right = if pinned_over {
+            let menu_w = if self.config.overflow_dropdown {
                 btn_w
             } else {
                 0.0
             };
+            let right = (strip_rect.right() - add_w - menu_w).max(strip_rect.left());
+            let hidden = self
+                .active
+                .and_then(|id| self.entry(id))
+                .filter(|e| e.f.pinned)
+                .map_or(0.0, |e| (e.f.x + e.f.eff_width() - right).max(0.0));
+            for e in self.entries.iter_mut().filter(|e| e.f.pinned) {
+                e.f.x -= hidden;
+            }
+            right
+        } else {
+            x.min(strip_rect.right())
+        };
+        self.pinned_clip = pinned_over.then(|| {
+            Rect::from_min_max(strip_rect.min, Pos2::new(pinned_right, strip_rect.bottom()))
+        });
+        let mut region_l = pinned_right;
+        let mut region_r = strip_rect.right() - add_w;
         let overflow = total_regular > (region_r - region_l).max(0.0) + 0.5;
-        let show_dropdown = overflow && self.config.overflow_dropdown;
+        let show_dropdown = (overflow || pinned_over) && self.config.overflow_dropdown;
         if show_dropdown {
             region_r -= btn_w;
         }
-        let scroll_btns = overflow && self.config.scroll_buttons;
+        let scroll_btns = overflow && !pinned_over && self.config.scroll_buttons;
         if scroll_btns {
             region_l += btn_w;
             region_r -= btn_w;
@@ -773,6 +800,18 @@ impl<T: TabItem> TabControl<T> {
             Pos2::new(region_l.min(strip_rect.right()), strip_rect.top()),
             Pos2::new(region_r.max(region_l), strip_rect.bottom()),
         );
+        // Лента стала уже: активная, которая была на виду, остаётся на виду.
+        if region.width() < self.region.width() - 0.5
+            && self.region.is_positive()
+            && self.pending_scroll.is_none()
+            && self.drag.is_none()
+            && let Some(e) = self.active.and_then(|id| self.entry(id))
+            && !e.f.pinned
+            && e.f.x >= self.scroll_target - 0.5
+            && e.f.x + e.f.width <= self.scroll_target + self.region.width() + 0.5
+        {
+            self.pending_scroll = self.active;
+        }
         self.region = region;
         let max_scroll = (total_regular - region.width()).max(0.0);
         self.scroll = finite_or(self.scroll, 0.0);
@@ -794,7 +833,7 @@ impl<T: TabItem> TabControl<T> {
             && ui.is_enabled()
             && ui.input(|input| input.raw.focused)
             && ctx.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
-        // egui 0.37 (как и 0.36) снимает owner при release любой кнопки. Продолжаем
+        // egui снимает owner при release любой кнопки. Продолжаем
         // только прежний owned Primary-жест, без захвата чужого owner.
         if self.drag.is_some()
             && drag_enabled
@@ -962,7 +1001,15 @@ impl<T: TabItem> TabControl<T> {
             && let Some(p) = strip.interact_pointer_pos()
             && let Some(i) = self.top_hit_at(p, g.skew)
         {
-            if self.close_hit(i, p) {
+            // Палец не наводится: крестик, которого не было видно, он нажать не
+            // мог — такое касание выбирает вкладку.
+            let seen = !self.config.close_on_hover_only
+                || self.active == Some(self.hits[i].id)
+                || !ui.input(|i| {
+                    let touch = |e: &egui::Event| matches!(e, egui::Event::Touch { .. });
+                    i.any_touches() || i.events.iter().any(touch)
+                });
+            if seen && self.close_hit(i, p) {
                 want_close[0] = Some(self.hits[i].id);
             } else {
                 want_activate = Some(self.hits[i].id);
@@ -1091,13 +1138,7 @@ impl<T: TabItem> TabControl<T> {
                     .hits
                     .iter()
                     .find(|h| h.id == id)
-                    .map(|h| {
-                        if h.pinned {
-                            h.rect
-                        } else {
-                            h.rect.intersect(region)
-                        }
-                    })
+                    .map(|h| self.seen_rect(h))
                     .filter(|r| r.is_positive())
                     .unwrap_or(region);
                 self.pending_scroll = Some(id);
@@ -1197,6 +1238,7 @@ impl<T: TabItem> TabControl<T> {
                 Pos2::new(right_x - 4.0, top + 2.0 + btn_size),
             );
             let scrolled_id = base_id.with("overflow_scrolled");
+            let mut refocus = false;
             let resp = ui.interact(r, base_id.with("overflow"), Sense::click());
             resp.widget_info(|| {
                 WidgetInfo::labeled(Role::Button, true, &self.config.overflow_label)
@@ -1239,10 +1281,8 @@ impl<T: TabItem> TabControl<T> {
                         .max_height(max_h)
                         .auto_shrink([true, true])
                         .show(ui, |ui| {
-                            for id in self.visual_order() {
-                                let Some(e) = self.entry(id).filter(|e| !e.f.closing) else {
-                                    continue;
-                                };
+                            for e in self.visual_entries().filter(|e| !e.f.closing) {
+                                let id = e.id;
                                 let mut text = egui::RichText::new(e.item.title());
                                 if !e.f.visible {
                                     text = text.italics();
@@ -1254,11 +1294,14 @@ impl<T: TabItem> TabControl<T> {
                                 }
                                 if item.clicked() {
                                     want_activate = Some(id);
+                                    // Выбор с клавиатуры возвращает фокус ленте.
+                                    refocus = !ui.input(|i| i.pointer.any_released());
                                     ui.close();
                                 }
                             }
                         });
                 });
+            self.focus_pending |= refocus;
             if !egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&resp)) {
                 ctx.data_mut(|d| d.remove_temp::<bool>(scrolled_id));
                 resp.on_hover_text(self.config.overflow_label.as_str());
@@ -1282,11 +1325,7 @@ impl<T: TabItem> TabControl<T> {
         };
         for (i, h) in self.hits.iter().enumerate() {
             let e = &self.entries[h.idx];
-            let r = if h.pinned {
-                h.rect
-            } else {
-                h.rect.intersect(region)
-            };
+            let r = self.seen_rect(h);
             if !r.is_positive() || h.inert {
                 continue;
             }
@@ -1297,7 +1336,17 @@ impl<T: TabItem> TabControl<T> {
             ctx.accesskit_node_builder(resp.id, |n| {
                 n.set_role(egui::accesskit::Role::Tab);
                 n.set_selected(is_active);
+                n.set_size_of_set(self.entries.len());
+                if let Some(at) = self.visual_entries().position(|e| e.id == h.id) {
+                    n.set_position_in_set(at + 1);
+                }
             });
+            // Фокус держит лента, а текущей для диктора объявлена вкладка.
+            if is_active {
+                ctx.accesskit_node_builder(strip.id, |n| {
+                    n.set_active_descendant(resp.id.accesskit_id());
+                });
+            }
             if ak_click(resp.id) {
                 want_activate = Some(h.id);
             }
@@ -1567,7 +1616,16 @@ impl<T: TabItem> TabControl<T> {
             if !e.f.pinned {
                 continue;
             }
-            e.f.visible = true;
+            let (l, r) = (e.f.x, e.f.x + e.f.eff_width());
+            e.f.visible = self
+                .pinned_clip
+                .is_none_or(|c| l >= c.left() - 0.5 && r <= c.right() + 0.5);
+            if self
+                .pinned_clip
+                .is_some_and(|c| r <= c.left() || l >= c.right())
+            {
+                continue;
+            }
             self.hits.push(HitRow {
                 id: e.id,
                 idx,
@@ -1620,7 +1678,12 @@ impl<T: TabItem> TabControl<T> {
     /// закрывающиеся — никогда.
     fn top_hit_at(&self, p: Pos2, skew: f32) -> Option<usize> {
         let hit = |h: &HitRow| {
-            !h.inert && (h.pinned || self.region.contains(p)) && point_in_trapezoid(p, h.rect, skew)
+            let clip = if h.pinned {
+                self.pinned_clip
+            } else {
+                Some(self.region)
+            };
+            !h.inert && clip.is_none_or(|c| c.contains(p)) && point_in_trapezoid(p, h.rect, skew)
         };
         if let Some(a) = self.active
             && let Some(i) = self.hits.iter().position(|h| h.id == a)
@@ -1629,6 +1692,15 @@ impl<T: TabItem> TabControl<T> {
             return Some(i);
         }
         self.hits.iter().rposition(hit)
+    }
+
+    /// Часть вкладки, не закрытая краем ленты и кнопками.
+    fn seen_rect(&self, h: &HitRow) -> Rect {
+        if h.pinned {
+            self.pinned_clip.map_or(h.rect, |c| h.rect.intersect(c))
+        } else {
+            h.rect.intersect(self.region)
+        }
     }
 
     fn close_hit(&self, i: usize, p: Pos2) -> bool {
@@ -1967,10 +2039,12 @@ impl<T: TabItem> TabControl<T> {
 
     /// Преемник активной `id` при её удалении.
     fn successor_of(&self, id: TabId) -> Option<TabId> {
+        // Закрывающаяся соседка сейчас исчезнет сама: активировать её нельзя.
+        let staying = |e: &&Entry<T>| e.id == id || !e.f.closing;
         let neighbor = || {
             let mut prev = None;
             let mut found = false;
-            for v in self.visual_order() {
+            for v in self.visual_entries().filter(staying).map(|e| e.id) {
                 if found {
                     return Some(v);
                 }
@@ -1987,7 +2061,7 @@ impl<T: TabItem> TabControl<T> {
                 .mru
                 .iter()
                 .copied()
-                .find(|&m| m != id)
+                .find(|&m| m != id && self.entry(m).is_some_and(|e| !e.f.closing))
                 .or_else(neighbor),
             CloseActivation::Neighbor => neighbor(),
         }
@@ -2087,7 +2161,8 @@ impl<T: TabItem> TabControl<T> {
                 crate::paint::lerp_color(theme.segment_bg, theme.segment_bg_hover, hover_t)
             };
             let mut p = if h.pinned {
-                painter.clone()
+                self.pinned_clip
+                    .map_or_else(|| painter.clone(), |c| painter.with_clip_rect(c))
             } else {
                 region_painter.clone()
             };
@@ -2130,7 +2205,7 @@ impl<T: TabItem> TabControl<T> {
                 p.rect_filled(bar, CornerRadius::ZERO, base_tab_color(e, theme));
             }
             let seen = if h.pinned {
-                rect
+                self.pinned_clip.map_or(rect, |c| rect.intersect(c))
             } else {
                 rect.intersect(self.region)
             };
@@ -2170,6 +2245,9 @@ impl<T: TabItem> TabControl<T> {
         let base_id = self.base_id;
         let painter = ui.painter_at(strip_rect);
         let region_painter = painter.with_clip_rect(self.region);
+        let pinned_painter = self
+            .pinned_clip
+            .map_or_else(|| painter.clone(), |c| painter.with_clip_rect(c));
         // Область обычных вкладок + кромка AA: для целиком видимых вкладок.
         let ppp = ui.pixels_per_point();
         let region_fp = painter.with_clip_rect(clip_with_feather(self.region, g.feather, ppp));
@@ -2250,13 +2328,17 @@ impl<T: TabItem> TabControl<T> {
                 shape_clip.min.x -= g.skew * g.bar_h / g.tab_h.max(1.0);
             }
             let shape_base = if h.pinned {
-                &painter
+                &pinned_painter
             } else if !animating && (e.f.visible || h.dx != 0.0) {
                 &region_fp
             } else {
                 &region_painter
             };
-            let content_base = if h.pinned { &painter } else { &region_painter };
+            let content_base = if h.pinned {
+                &pinned_painter
+            } else {
+                &region_painter
+            };
             // `p` — заливки, `pt` — содержимое (клип строго по вкладке и
             // области: текст не вылезает).
             let mut p = shape_base.with_clip_rect(shape_clip);

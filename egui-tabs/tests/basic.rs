@@ -2469,3 +2469,167 @@ fn shift_f10_works_when_the_active_tab_is_scrolled_out() {
     let out = settle(&rig, &mut tabs);
     assert!(texts(&out).iter().any(|t| t.text == "tab_00"));
 }
+
+// ─── Аудит 2026-12 ────────────────────────────────────────────────────
+
+/// Место вкладки (`"tab"`) или её крестика (`"close"`) в прошлом кадре.
+fn tab_part(rig: &Rig, part: &str, id: u64) -> Option<egui::Rect> {
+    let base = std::cell::Cell::new(egui::Id::NULL);
+    // Id корневого `Ui` одинаков у всех стендов; лишний кадр своего стёр бы
+    // виджеты ленты.
+    let _ = warm_rig(Vec2::splat(100.0)).frame_dt(0.0, vec![], |ui| {
+        base.set(ui.make_persistent_id("t"));
+    });
+    rig.ctx()
+        .read_response(base.get().with((part, id)))
+        .map(|r| r.rect)
+}
+
+/// Закреплённые шире ленты: кнопка «▾» есть, меню показывает все, активная
+/// закреплённая всегда на виду, под кнопкой вкладка не нажимается.
+#[test]
+fn pinned_tabs_that_do_not_fit_are_reachable() {
+    for segmented in [false, true] {
+        let mut cfg = classic_cfg();
+        if segmented {
+            cfg.style = TabStyle::Segmented;
+        }
+        let mut tabs = TabControl::with_config("t", cfg);
+        tabs.theme = classic_theme();
+        let ids: Vec<_> = (0..30)
+            .map(|i| {
+                tabs.add(Tb {
+                    pinned: i < 29,
+                    ..tb(&format!("tab_{i:02}"))
+                })
+            })
+            .collect();
+        tabs.set_active(ids[0]);
+        let rig = warm_rig(Vec2::new(300.0, 1200.0));
+        let _ = settle(&rig, &mut tabs);
+        let arrow = Pos2::new(286.0, 12.0);
+        let r = click_show(&rig, &mut tabs, arrow, egui::PointerButton::Primary);
+        assert_eq!(r.activated(), None, "под кнопкой вкладки нет");
+        assert!(egui::Popup::is_any_open(rig.ctx()), "{segmented}");
+        let _ = frame(&rig, &mut tabs);
+        let out = frame(&rig, &mut tabs);
+        let item = texts(&out)
+            .into_iter()
+            .find(|t| t.text == "tab_08")
+            .expect("закреплённая есть в меню");
+        let at = item.pos + item.size * 0.5;
+        let r = click_show(&rig, &mut tabs, at, egui::PointerButton::Primary);
+        assert_eq!(r.activated(), Some(ids[8]));
+        let _ = settle(&rig, &mut tabs);
+        let rect = tab_part(&rig, "tab", ids[8]).expect("активная закреплённая на виду");
+        assert!(rect.left() >= -0.5 && rect.right() <= 276.5, "{rect:?}");
+        assert!(rect.width() > 20.0, "{rect:?}");
+    }
+}
+
+/// Касание по месту невидимого крестика выбирает вкладку; у активной крестик
+/// виден — касание закрывает. Мышь закрывает и неактивную.
+#[test]
+fn touch_does_not_close_a_tab_by_an_invisible_cross() {
+    let touch = |p: Pos2, down: bool| {
+        vec![
+            egui::Event::Touch {
+                device_id: egui::TouchDeviceId(1),
+                id: egui::TouchId(1),
+                phase: if down {
+                    egui::TouchPhase::Start
+                } else {
+                    egui::TouchPhase::End
+                },
+                pos: p,
+                force: None,
+            },
+            mv(p),
+            btn(p, egui::PointerButton::Primary, down),
+        ]
+    };
+    for by_touch in [true, false] {
+        let (mut tabs, ids) = tabs_of(&["first tab", "second tab"], classic_cfg());
+        tabs.set_active(ids[0]);
+        let rig = warm_rig(Vec2::new(500.0, 80.0));
+        let _ = settle(&rig, &mut tabs);
+        let cross = tab_part(&rig, "close", ids[1])
+            .expect("место крестика")
+            .center();
+        let tap = |tabs: &mut TabControl<Tb>| {
+            for down in [true, false] {
+                let events = if by_touch {
+                    touch(cross, down)
+                } else {
+                    vec![mv(cross), btn(cross, egui::PointerButton::Primary, down)]
+                };
+                let _ = rig.full(events, egui::Modifiers::NONE, |ui| {
+                    tabs.show(ui);
+                });
+            }
+        };
+        tap(&mut tabs);
+        assert_eq!(tabs.len(), if by_touch { 2 } else { 1 });
+        if by_touch {
+            assert_eq!(tabs.active(), Some(ids[1]));
+            tap(&mut tabs);
+            assert_eq!(tabs.len(), 1, "у активной крестик виден");
+        }
+    }
+}
+
+/// Лента сузилась — активная остаётся на виду; прокрученную пользователем
+/// прочь лента не возвращает.
+#[test]
+fn narrowing_the_strip_keeps_a_visible_active_tab_visible() {
+    let names = ten_names();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut tabs, ids) = tabs_of(&refs, classic_cfg());
+    let rig = warm_rig(Vec2::new(520.0, 80.0));
+    tabs.set_active(ids[5]);
+    let _ = settle(&rig, &mut tabs);
+    let rig = rig.resized([260.0, 80.0]);
+    let out = settle(&rig, &mut tabs);
+    let t = texts(&out)
+        .into_iter()
+        .find(|t| t.text == "tab_05")
+        .expect("активная видна");
+    assert!(t.pos.x >= 0.0 && t.pos.x + t.size.x <= 236.0, "{:?}", t.pos);
+}
+
+#[test]
+fn a_closing_tab_never_becomes_active() {
+    for close_activation in [CloseActivation::Neighbor, CloseActivation::Mru] {
+        let cfg = TabControlConfig {
+            animate_close: true,
+            close_activation,
+            ..classic_cfg()
+        };
+        let (mut tabs, ids) = tabs_of(&["a", "b", "c"], cfg);
+        let rig = warm_rig(Vec2::new(500.0, 80.0));
+        for id in [ids[0], ids[1], ids[2]] {
+            tabs.set_active(id);
+            let _ = frame(&rig, &mut tabs);
+        }
+        let _ = settle(&rig, &mut tabs);
+        // Средняя закрывается анимацией, в этот же миг закрывают активную.
+        let middle = |id| tab_part(&rig, "tab", id).unwrap().center();
+        let (b, c) = (middle(ids[1]), middle(ids[2]));
+        let mut activated = Vec::new();
+        for p in [b, c] {
+            for down in [true, false] {
+                let events = vec![mv(p), btn(p, egui::PointerButton::Middle, down)];
+                let _ = rig.full(events, egui::Modifiers::NONE, |ui| {
+                    activated.extend(tabs.show(ui).activated());
+                });
+            }
+        }
+        for _ in 0..30 {
+            let _ = rig.full(vec![], egui::Modifiers::NONE, |ui| {
+                activated.extend(tabs.show(ui).activated());
+            });
+        }
+        assert_eq!(activated, [ids[0]], "{close_activation:?}");
+        assert_eq!(tabs.active(), Some(ids[0]));
+    }
+}
