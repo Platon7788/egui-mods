@@ -452,8 +452,10 @@ fn handle_keyboard<N>(
         events.selection_changed = true;
     }
     if cfg.tab_navigation {
-        let fwd = consume(ui, none, Key::Tab);
+        // Shift+Tab — первым: `consume` не смотрит на лишний Shift, и
+        // образец без модификаторов забрал бы обе комбинации.
         let back = consume(ui, shift, Key::Tab);
+        let fwd = consume(ui, none, Key::Tab);
         if fwd || back {
             let order = &state.layout.result.order;
             if !order.is_empty() {

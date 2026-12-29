@@ -141,6 +141,15 @@ impl Camera {
         self.velocity = Vec2::ZERO;
     }
 
+    /// Сдвинуть картинку. Опорная точка плавного масштаба едет вместе с ней:
+    /// иначе следующий `tick` пересчитал бы `offset` от старой и стёр сдвиг.
+    fn shift(&mut self, delta: Vec2) {
+        self.offset = offset(self.offset + delta);
+        if let Some((local, _)) = &mut self.pivot {
+            *local += delta;
+        }
+    }
+
     /// Сдвиг на `delta` экранных пикселей. Отменяет анимацию и инерцию.
     ///
     /// `NaN`/`inf` игнорируются — иначе одна плохая дельта отравляла бы
@@ -153,7 +162,7 @@ impl Camera {
         }
         self.interrupt();
         self.normalize();
-        self.offset = offset(self.offset + delta);
+        self.shift(delta);
         self.touched = true;
     }
 
@@ -313,7 +322,7 @@ impl Camera {
         let dt = clamp_or(dt, 0.0, 0.25, 0.0);
         let smoothing = clamp_or(smoothing, 0.0, 60.0, 0.08);
         if self.velocity != Vec2::ZERO {
-            self.offset = offset(self.offset + self.velocity * dt);
+            self.shift(self.velocity * dt);
             self.velocity *= (-INERTIA_DECAY * dt).exp();
             if self.velocity.length() < INERTIA_STOP {
                 self.velocity = Vec2::ZERO;
@@ -372,6 +381,23 @@ mod tests {
         let s = c.to_screen(canvas(), p);
         let back = c.to_graph(canvas(), s);
         assert!((back - p).length() < 1e-3);
+    }
+
+    /// Сдвиг и инерция во время плавного масштаба складываются с ним, а не
+    /// теряются: точка под курсором уезжает ровно на сдвиг.
+    #[test]
+    fn pan_during_smooth_zoom_is_kept() {
+        let pivot = Pos2::new(300.0, 200.0);
+        let shift = Vec2::new(100.0, -30.0);
+        let mut c = Camera::new();
+        c.set(Vec2::new(50.0, 50.0), 1.0);
+        let anchor = c.local_to_graph(pivot);
+        c.zoom_by(2.0, pivot, 0.05, 4.0);
+        c.tick(1.0 / 60.0, 0.08);
+        c.pan(shift);
+        while c.tick(1.0 / 60.0, 0.08) {}
+        let now = c.offset + anchor.to_vec2() * c.zoom;
+        assert!((now - (pivot.to_vec2() + shift)).length() < 0.1, "{now:?}");
     }
 
     #[test]

@@ -296,6 +296,8 @@ pub(crate) struct Scratch {
     pub visible_edges: Vec<u32>,
     /// Штамп кадра по маршруту — дедупликация при обходе полос.
     pub edge_stamp: Vec<u64>,
+    /// Номер прохода отбора рёбер — значение для `edge_stamp`.
+    pub edge_pass: u64,
     pub pts: Vec<Pos2>,
     pub related_nodes: Vec<bool>,
     pub related_edges: Vec<bool>,

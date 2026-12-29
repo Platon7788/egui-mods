@@ -1543,10 +1543,8 @@ fn pulse_below_min_zoom_is_skipped() {
 
 #[test]
 fn edges_stay_visible_during_pan_inertia() {
-    // Регрессия: после MMB-pan рёбра сохранялись частично, потом появлялись
-    // обратно — band-culling в Layered-раскладке терял рёбра с bbox, заходящим
-    // за `bounds`. Во время `pan_velocity != 0` виджет должен переходить на
-    // линейный проход по всем рёбрам.
+    // Регрессия: после MMB-pan рёбра пропадали: второй за кадр проход отбора
+    // пропускал всё, что отметил первый.
     let g = gen_cfg(80, 42);
     let mut rig = Rig::new(Vec2::new(700.0, 500.0));
     rig.cfg.input.pan_inertia = true;
@@ -1585,14 +1583,12 @@ fn edges_stay_visible_during_pan_inertia() {
             Modifiers::NONE,
         )],
     );
-    // Инерция ещё жива — camera_active, linear-путь: любое ребро, чей bbox
-    // пересекает viewport, должно быть в `visible_edges`.
-    // Проверяем ровно этот инвариант: `edges_visible` не менее «пересекаются
-    // с vis» рёбер, а не подмножество.
-    let seen_during = st.stats().edges_visible;
-    assert!(seen_during > 0, "во время инерции рёбра не должны исчезать");
-    // Дадим инерции затухнуть, чтобы проверить возврат к band-culling.
+    // Инерция ещё жива: на каждом её кадре рёбра на месте.
     for _ in 0..30 {
+        assert!(
+            st.stats().edges_visible > 0,
+            "рёбра пропали во время инерции"
+        );
         rig.frame(&g, &mut st, vec![]);
     }
 }
@@ -2013,4 +2009,53 @@ fn svg_escapes_controls_and_keeps_dim_and_bold() {
         1,
         "одна dim-строка"
     );
+}
+
+/// На кадре с движением камеры видно столько же рёбер, сколько на следующем
+/// спокойном кадре с той же камерой: отбор проходит дважды за кадр, и второй
+/// проход не должен терять отмеченное первым.
+#[test]
+fn edges_survive_camera_moves_and_the_first_frame() {
+    let g = gen_cfg(80, 42);
+    let mut rig = Rig::new(Vec2::new(700.0, 500.0));
+    rig.cfg.animate_layout = false;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let first = st.stats().edges_visible;
+    rig.frame(&g, &mut st, vec![]);
+    assert!(first > 0);
+    assert_eq!(first, st.stats().edges_visible, "первый кадр");
+
+    rig.frame(&g, &mut st, ev::click(Pos2::new(5.0, 5.0), Modifiers::NONE));
+    st.camera_mut().set(Vec2::new(200.0, -600.0), 1.0);
+    rig.frame(&g, &mut st, vec![]);
+    for step in 0..6 {
+        let before = st.camera().offset;
+        rig.frame(&g, &mut st, ev::key(Key::ArrowDown, Modifiers::NONE));
+        let moving = st.stats().edges_visible;
+        assert_ne!(before, st.camera().offset, "стрелка сдвинула камеру");
+        rig.frame(&g, &mut st, vec![]);
+        assert!(moving > 0, "шаг {step}");
+        assert_eq!(moving, st.stats().edges_visible, "шаг {step}");
+    }
+}
+
+#[test]
+fn shift_tab_goes_back() {
+    let (g, _) = small();
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    rig.frame(&g, &mut st, ev::click(Pos2::new(5.0, 5.0), Modifiers::NONE));
+    let order = st.layout_order().to_vec();
+    for (m, want) in [
+        (Modifiers::NONE, order[0]),
+        (Modifiers::NONE, order[1]),
+        (Modifiers::SHIFT, order[0]),
+        (Modifiers::SHIFT, *order.last().unwrap()),
+    ] {
+        rig.frame(&g, &mut st, ev::key(Key::Tab, m));
+        rig.frame(&g, &mut st, vec![]);
+        assert_eq!(st.anchor().map(|a| a.slot()), Some(want));
+    }
 }
