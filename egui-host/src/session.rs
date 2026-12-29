@@ -80,7 +80,11 @@ impl SessionState {
             SysEvent::DisplayOff => self.display_off = true,
             SysEvent::DisplayOn => self.display_off = false,
             // Тома сеанс не затрагивают (их разбирает хост).
-            SysEvent::DisplayChanged | SysEvent::Volume(_) => {}
+            SysEvent::DisplayChanged
+            | SysEvent::Volume(_)
+            | SysEvent::ModalLoop
+            | SysEvent::ModalTick
+            | SysEvent::SessionEnding => {}
         }
     }
 

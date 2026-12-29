@@ -416,6 +416,8 @@ impl<M: Send + 'static> Host<M> {
             redraw_ours: false,
             last_cursor: None,
             minimized_by_app: false,
+            modal: false,
+            session_ending: false,
         };
         // Последний рубеж: паники приложения и GPU сюда не доходят (`guarded`,
         // `Render::contain`), остаются ошибки хоста, winit и egui. Без перехвата
@@ -543,6 +545,12 @@ struct Runner<A: HostApp, F> {
     /// Применена команда сворачивания (флаг сбрасывает `reveal` перед кадром,
     /// чтобы узнать, свернул ли окно первый `ui`).
     minimized_by_app: bool,
+    /// Windows крутит свой цикл сообщений (перенос, размер, меню окна или
+    /// трея): `about_to_wait` не приходит, расписание ведёт [`Self::pump_modal`].
+    /// Конец цикла — первый же `about_to_wait`.
+    modal: bool,
+    /// Пришёл `WM_ENDSESSION`: выходить немедленно.
+    session_ending: bool,
 }
 
 impl<A, F> Runner<A, F>
@@ -1443,6 +1451,13 @@ where
         if !self.tray.as_ref().is_some_and(Tray::accepts_events) {
             return;
         }
+        if ev == TrayEvent::MenuOpening {
+            // Меню трея — модальный цикл окна tray-icon: `WM_ENTERMENULOOP`
+            // приходит ему, а не нам. Событие отправлено до открытия меню и
+            // разбирается уже внутри него.
+            self.modal = true;
+            return;
+        }
         let quit_confirms = self.config.tray.as_ref().is_none_or(|t| t.quit_confirms);
         match tray_action(ev, quit_confirms) {
             TrayAction::Restore => self.apply(el, vec![Command::Restore]),
@@ -1496,6 +1511,10 @@ where
                 | SysEvent::DisplayOff
                 | SysEvent::DisplayOn => self.session.apply(ev),
                 SysEvent::Volume(change) => self.driver.push_volume(change),
+                SysEvent::ModalLoop => self.modal = true,
+                // Работу делает `pump_modal` после разбора очереди.
+                SysEvent::ModalTick => {}
+                SysEvent::SessionEnding => self.session_ending = true,
                 SysEvent::DisplayChanged => {
                     // Режим дисплея или композиция сменились: показанному
                     // кадру не верим.
@@ -1554,95 +1573,7 @@ where
         self.driver.note_cause(FrameCause::Show);
     }
 
-    fn on_resized(&mut self, el: &ActiveEventLoop, w: u32, h: u32) {
-        let now = Instant::now();
-        // Свёрнутое безрамочное окно приходит как `Resized(160x28)` (размер
-        // значка), а не 0x0: смотрим ещё и на состояние окна в ОС.
-        let os_minimized = self.window.as_ref().and_then(|win| win.is_minimized());
-        if is_minimized_resize(w, h, os_minimized) {
-            self.driver.pacer().set_minimized(true, now);
-            return;
-        }
-        self.driver.pacer().set_minimized(false, now);
-        self.leave_broken(now);
-        self.driver.note_cause(FrameCause::Resize);
-        if let Some(window) = &self.window {
-            self.driver.state_mut().maximized = window.is_maximized();
-        }
-        let resized = self.render.as_mut().is_some_and(|r| r.resize(w, h));
-        if resized {
-            // Модальный цикл ресайза Windows не обслуживает отложенный
-            // redraw: кадр рисуется сразу.
-            self.paint(el);
-        } else {
-            // Восстановление с тем же размером: `Resized` и следующий
-            // `Focused(true)` сливаются в один кадр.
-            self.driver.request_frame(FrameCause::Resize, now);
-        }
-    }
-}
-
-impl<A, F> ApplicationHandler<HostEvent> for Runner<A, F>
-where
-    A: HostApp,
-    F: FnOnce(&CreationContext<'_, A::Msg>) -> A,
-{
-    fn new_events(&mut self, _el: &ActiveEventLoop, cause: StartCause) {
-        let stats = self.driver.stats();
-        self.probe = TimerProbe {
-            armed: matches!(cause, StartCause::ResumeTimeReached { .. }),
-            frames: stats.frames,
-            background_runs: stats.background_runs,
-        };
-    }
-
-    fn resumed(&mut self, el: &ActiveEventLoop) {
-        if self.started {
-            return;
-        }
-        self.started = true;
-        if let Err(e) = self.boot(el) {
-            self.boot_error = Some(e);
-            self.exit_loop(el);
-            return;
-        }
-        // Невидимое окно `RedrawRequested` на Windows не получает
-        // (egui#5229), поэтому первый кадр рисуется прямым вызовом, а окно
-        // показывается при любом его исходе: несостоявшийся кадр
-        // планируется заново.
-        self.paint(el);
-        self.shown = true;
-        // «Старт в трее»/свёрнутым (`HideToTray` из `on_message` или первого
-        // `ui`) уже скрыл окно: показывать его нельзя.
-        let hidden = self.driver.pacer_ref().is_hidden();
-        if let Some(window) = &self.window {
-            if show_after_first_paint(hidden, el.exiting()) {
-                window.set_visible(true);
-            }
-        }
-    }
-
-    fn user_event(&mut self, el: &ActiveEventLoop, event: HostEvent) {
-        match event {
-            HostEvent::Wake => {
-                self.process_sys_events();
-                let now = Instant::now();
-                let _ = self.check_gpu_flags(now);
-                if self.driver.pacer_ref().is_not_painting() {
-                    self.sync_window_input();
-                }
-                let cmds = self.driver.on_wake(now);
-                self.apply(el, cmds);
-            }
-            HostEvent::Sys => self.process_sys_events(),
-            #[cfg(feature = "tray")]
-            HostEvent::Tray(ev) => self.on_tray_event(el, ev),
-            #[cfg(feature = "accesskit")]
-            HostEvent::AccessKit(ev) => self.on_accesskit(&ev.window_event),
-        }
-    }
-
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn on_window_event(&mut self, el: &ActiveEventLoop, event: WindowEvent) {
         let Some(window) = self.window.clone() else {
             return;
         };
@@ -1726,10 +1657,8 @@ where
         }
     }
 
-    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        if self.window.is_none() || el.exiting() {
-            return;
-        }
+    /// Проход расписания: восстановление, фоновая работа, кадр по сроку.
+    fn schedule(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
         self.recheck_session(now);
         self.recover_on_data(now);
@@ -1763,7 +1692,8 @@ where
         if next == Next::Paint {
             match self.window.as_ref() {
                 // Невидимому окну `RedrawRequested` не придёт.
-                Some(w) if w.is_visible() == Some(false) => self.paint(el),
+                // Цикл меню Windows запрошенную перерисовку тоже не доставляет.
+                Some(w) if self.modal || w.is_visible() == Some(false) => self.paint(el),
                 Some(w) => {
                     self.redraw_ours = true;
                     w.request_redraw();
@@ -1771,6 +1701,148 @@ where
                 None => {}
             }
         }
+    }
+
+    /// Проход расписания внутри чужого цикла сообщений. Без него сроки,
+    /// анимации и живые данные стоят, пока пользователь держит заголовок окна
+    /// или открытое меню. Таймер взводится только на известный срок: в простое
+    /// окно не будится и здесь.
+    fn pump_modal(&mut self, el: &ActiveEventLoop) {
+        if !self.modal || self.window.is_none() || el.exiting() {
+            return;
+        }
+        self.schedule(el);
+        let wait = self
+            .driver
+            .pacer_ref()
+            .deadline()
+            .map(|t| t.saturating_duration_since(Instant::now()));
+        win32::set_modal_timer(self.hwnd, wait);
+    }
+
+    /// Завершение сеанса Windows: `on_exit` выполняется сейчас, до ответа
+    /// системе, — после ответа процесс могут убить. Подтверждение
+    /// (`on_close_requested`) не спрашивается: показать его уже негде.
+    fn end_session(&mut self, el: &ActiveEventLoop) {
+        if !std::mem::take(&mut self.session_ending) {
+            return;
+        }
+        tracing::info!("сеанс Windows завершается: выход");
+        if let Some(app) = self.driver.exit() {
+            self.app = Some(app);
+        }
+        win32::exit_done();
+        self.exit_loop(el);
+    }
+
+    fn on_resized(&mut self, el: &ActiveEventLoop, w: u32, h: u32) {
+        let now = Instant::now();
+        // Свёрнутое безрамочное окно приходит как `Resized(160x28)` (размер
+        // значка), а не 0x0: смотрим ещё и на состояние окна в ОС.
+        let os_minimized = self.window.as_ref().and_then(|win| win.is_minimized());
+        if is_minimized_resize(w, h, os_minimized) {
+            self.driver.pacer().set_minimized(true, now);
+            return;
+        }
+        self.driver.pacer().set_minimized(false, now);
+        self.leave_broken(now);
+        self.driver.note_cause(FrameCause::Resize);
+        if let Some(window) = &self.window {
+            self.driver.state_mut().maximized = window.is_maximized();
+        }
+        let resized = self.render.as_mut().is_some_and(|r| r.resize(w, h));
+        if resized {
+            // Модальный цикл ресайза Windows не обслуживает отложенный
+            // redraw: кадр рисуется сразу.
+            self.paint(el);
+        } else {
+            // Восстановление с тем же размером: `Resized` и следующий
+            // `Focused(true)` сливаются в один кадр.
+            self.driver.request_frame(FrameCause::Resize, now);
+        }
+    }
+}
+
+impl<A, F> ApplicationHandler<HostEvent> for Runner<A, F>
+where
+    A: HostApp,
+    F: FnOnce(&CreationContext<'_, A::Msg>) -> A,
+{
+    fn new_events(&mut self, _el: &ActiveEventLoop, cause: StartCause) {
+        let _handler = win32::enter_handler();
+        let stats = self.driver.stats();
+        self.probe = TimerProbe {
+            armed: matches!(cause, StartCause::ResumeTimeReached { .. }),
+            frames: stats.frames,
+            background_runs: stats.background_runs,
+        };
+    }
+
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        let _handler = win32::enter_handler();
+        if self.started {
+            return;
+        }
+        self.started = true;
+        if let Err(e) = self.boot(el) {
+            self.boot_error = Some(e);
+            self.exit_loop(el);
+            return;
+        }
+        // Невидимое окно `RedrawRequested` на Windows не получает
+        // (egui#5229), поэтому первый кадр рисуется прямым вызовом, а окно
+        // показывается при любом его исходе: несостоявшийся кадр
+        // планируется заново.
+        self.paint(el);
+        self.shown = true;
+        // «Старт в трее»/свёрнутым (`HideToTray` из `on_message` или первого
+        // `ui`) уже скрыл окно: показывать его нельзя.
+        let hidden = self.driver.pacer_ref().is_hidden();
+        if let Some(window) = &self.window {
+            if show_after_first_paint(hidden, el.exiting()) {
+                window.set_visible(true);
+            }
+        }
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, event: HostEvent) {
+        let _handler = win32::enter_handler();
+        match event {
+            HostEvent::Wake => {
+                self.process_sys_events();
+                let now = Instant::now();
+                let _ = self.check_gpu_flags(now);
+                if self.driver.pacer_ref().is_not_painting() {
+                    self.sync_window_input();
+                }
+                let cmds = self.driver.on_wake(now);
+                self.apply(el, cmds);
+            }
+            HostEvent::Sys => self.process_sys_events(),
+            #[cfg(feature = "tray")]
+            HostEvent::Tray(ev) => self.on_tray_event(el, ev),
+            #[cfg(feature = "accesskit")]
+            HostEvent::AccessKit(ev) => self.on_accesskit(&ev.window_event),
+        }
+        self.end_session(el);
+        self.pump_modal(el);
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let _handler = win32::enter_handler();
+        self.on_window_event(el, event);
+        self.pump_modal(el);
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let _handler = win32::enter_handler();
+        if std::mem::take(&mut self.modal) {
+            win32::set_modal_timer(self.hwnd, None);
+        }
+        if self.window.is_none() || el.exiting() {
+            return;
+        }
+        self.schedule(el);
         let flow = match self.driver.pacer_ref().deadline() {
             Some(t) => ControlFlow::WaitUntil(t),
             None => ControlFlow::Wait,
@@ -1779,6 +1851,7 @@ where
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        let _handler = win32::enter_handler();
         self.teardown();
     }
 }
@@ -1821,7 +1894,8 @@ enum TrayAction {
 #[cfg(feature = "tray")]
 fn tray_action(ev: TrayEvent, quit_confirms: bool) -> TrayAction {
     match (ev, quit_confirms) {
-        (TrayEvent::Restore, _) => TrayAction::Restore,
+        // `MenuOpening` сюда не доходит (см. `on_tray_event`).
+        (TrayEvent::Restore | TrayEvent::MenuOpening, _) => TrayAction::Restore,
         (TrayEvent::Quit, true) => TrayAction::ConfirmQuit,
         (TrayEvent::Quit, false) => TrayAction::QuitNow,
     }

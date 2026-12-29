@@ -27,6 +27,8 @@ const QUIT_ID: &str = "egui-host-quit";
 pub(crate) enum TrayEvent {
     Restore,
     Quit,
+    /// Сейчас откроется меню значка (модальный цикл Windows).
+    MenuOpening,
 }
 
 /// Приёмник событий трея; вызывается из потока обработчика `tray-icon`.
@@ -95,6 +97,12 @@ pub(crate) fn filter_icon_event(e: &TrayIconEvent) -> Option<TrayEvent> {
             button_state: MouseButtonState::Up,
             ..
         } => Some(TrayEvent::Restore),
+        // tray-icon зовёт обработчик и сразу открывает меню.
+        TrayIconEvent::Click {
+            button: MouseButton::Right,
+            button_state: MouseButtonState::Up,
+            ..
+        } => Some(TrayEvent::MenuOpening),
         _ => None,
     }
 }
@@ -296,6 +304,11 @@ mod tests {
         );
         assert_eq!(
             filter_icon_event(&click(MouseButton::Right, MouseButtonState::Up)),
+            Some(TrayEvent::MenuOpening),
+            "меню откроется сразу после события"
+        );
+        assert_eq!(
+            filter_icon_event(&click(MouseButton::Right, MouseButtonState::Down)),
             None
         );
         assert_eq!(

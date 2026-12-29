@@ -18,7 +18,9 @@
     reason = "модуль целиком — FFI Win32; инварианты у каждого блока"
 )]
 
+use std::cell::Cell;
 use std::ffi::c_void;
+use std::time::{Duration, Instant};
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -41,8 +43,11 @@ use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWi
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BROADCAST_QUERY_DENY, DBT_DEVICEARRIVAL, DBT_DEVICEQUERYREMOVE, DBT_DEVICEQUERYREMOVEFAILED,
     DBT_DEVICEREMOVECOMPLETE, DBT_DEVICEREMOVEPENDING, DBT_DEVTYP_VOLUME, DEV_BROADCAST_HDR,
-    DEV_BROADCAST_VOLUME, DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, PostMessageW,
-    WM_CLOSE, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_NCDESTROY, WM_POWERBROADCAST,
+    DEV_BROADCAST_VOLUME, DEVICE_NOTIFY_WINDOW_HANDLE, DispatchMessageW, KillTimer, MSG,
+    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PBT_POWERSETTINGCHANGE, PM_REMOVE,
+    PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, SetTimer, USER_TIMER_MAXIMUM,
+    USER_TIMER_MINIMUM, WM_CLOSE, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_ENDSESSION,
+    WM_ENTERMENULOOP, WM_ENTERSIZEMOVE, WM_NCDESTROY, WM_POWERBROADCAST, WM_QUIT, WM_TIMER,
     WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOCK,
     WTS_SESSION_UNLOCK,
 };
@@ -64,6 +69,112 @@ pub(crate) enum SysEvent {
     DisplayChanged,
     /// Изменение тома (`WM_DEVICECHANGE`, `DBT_DEVTYP_VOLUME`).
     Volume(VolumeChange),
+    /// Windows вошла в свой цикл сообщений (перенос, размер, меню окна):
+    /// `about_to_wait` до его конца не придёт.
+    ModalLoop,
+    /// Сработал таймер чужого цикла ([`set_modal_timer`]).
+    ModalTick,
+    /// Сеанс завершается (`WM_ENDSESSION`): после ответа процесс могут убить.
+    SessionEnding,
+}
+
+thread_local! {
+    /// Обработчик winit сейчас на стеке: вложенных событий winit не выполняет,
+    /// а копит.
+    static IN_HANDLER: Cell<bool> = const { Cell::new(false) };
+    /// Выход по завершению сеанса выполнен (`on_exit` отработал).
+    static EXIT_DONE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Отмечает обработчик winit на стеке, пока жив.
+pub(crate) struct HandlerGuard(bool);
+
+pub(crate) fn enter_handler() -> HandlerGuard {
+    HandlerGuard(IN_HANDLER.replace(true))
+}
+
+impl Drop for HandlerGuard {
+    fn drop(&mut self) {
+        IN_HANDLER.set(self.0);
+    }
+}
+
+/// Сообщает оконной процедуре, что `on_exit` отработал.
+pub(crate) fn exit_done() {
+    EXIT_DONE.set(true);
+}
+
+/// Сколько `WM_ENDSESSION` ждёт `on_exit`. Windows считает приложение
+/// зависшим через 5 с.
+const EXIT_WAIT: Duration = Duration::from_millis(4500);
+
+/// Доводит до конца выход, запрошенный из `WM_ENDSESSION`.
+///
+/// Приложение из оконной процедуры трогать нельзя, поэтому событие уже
+/// отправлено обычным путём (через очередь winit), а здесь очередь
+/// прокручивается, пока его не обработают, — как в любом модальном цикле
+/// Windows. Когда на стеке обработчик winit, ждать нечего: вложенное событие
+/// winit отложит до его конца.
+fn pump_until_exit() {
+    if IN_HANDLER.get() {
+        tracing::warn!("завершение сеанса пришло внутри обработчика: on_exit — после него");
+        return;
+    }
+    let deadline = Instant::now() + EXIT_WAIT;
+    while !EXIT_DONE.get() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            tracing::error!("on_exit не уложился в срок завершения сеанса");
+            return;
+        }
+        let mut msg = MSG::default();
+        // SAFETY: `msg` — валидный буфер на время вызова; окно не задано, значит
+        // берутся сообщения этого потока.
+        if unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            if msg.message == WM_QUIT {
+                // SAFETY: без указателей. Возвращаем чужое сообщение на место.
+                unsafe { PostQuitMessage(msg.wParam as i32) };
+                return;
+            }
+            // SAFETY: `msg` заполнен `PeekMessageW`.
+            unsafe { DispatchMessageW(&msg) };
+        } else {
+            // SAFETY: дескрипторов нет (0 и null), ждём только сообщения.
+            unsafe {
+                MsgWaitForMultipleObjectsEx(
+                    0,
+                    std::ptr::null(),
+                    left.as_millis() as u32,
+                    QS_ALLINPUT,
+                    MWMO_INPUTAVAILABLE,
+                )
+            };
+        }
+    }
+}
+
+/// Идентификатор таймера чужого цикла (winit таймеров окну не ставит).
+const MODAL_TIMER: usize = 0x6567_7569;
+
+/// Ставит (`Some`) или снимает таймер, который будит окно внутри цикла
+/// сообщений Windows. Вне такого цикла не нужен: сроки ведёт `ControlFlow`.
+pub(crate) fn set_modal_timer(hwnd: isize, after: Option<Duration>) {
+    let h = to_hwnd(hwnd);
+    match after {
+        Some(d) => {
+            let ms = u32::try_from(d.as_millis()).unwrap_or(USER_TIMER_MAXIMUM);
+            let ms = ms.clamp(USER_TIMER_MINIMUM, USER_TIMER_MAXIMUM);
+            // SAFETY: свой HWND, процедуры нет (придёт `WM_TIMER`). Повторный
+            // вызов с тем же идентификатором заменяет срок.
+            if unsafe { SetTimer(h, MODAL_TIMER, ms, None) } == 0 {
+                tracing::warn!("SetTimer не удалось: кадры во время меню остановятся");
+            }
+        }
+        None => {
+            // SAFETY: свой HWND; отсутствие таймера — безвредный отказ.
+            unsafe { KillTimer(h, MODAL_TIMER) };
+        }
+    }
 }
 
 fn to_hwnd(hwnd: isize) -> HWND {
@@ -321,6 +432,11 @@ unsafe extern "system" fn subclass_proc(
         // процедура установлена (охранник освобождает его после снятия).
         let sink = unsafe { &*(ref_data as *const Sink) };
         guarded_call(sink, event);
+        if event == SysEvent::SessionEnding {
+            // Паника здесь не пройдёт через границу FFI: обработчики winit
+            // выполняются под его собственным `catch_unwind`.
+            pump_until_exit();
+        }
     }
     if msg == WM_NCDESTROY {
         // SAFETY: стандартная схема: снять сабкласс до пересылки уничтожения.
@@ -478,6 +594,10 @@ pub(crate) fn classify(msg: u32, wparam: usize, _lparam: isize) -> Option<SysEve
             _ => None,
         },
         WM_DISPLAYCHANGE => Some(SysEvent::DisplayChanged),
+        WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => Some(SysEvent::ModalLoop),
+        WM_TIMER if wparam == MODAL_TIMER => Some(SysEvent::ModalTick),
+        // `wParam == 0` — завершение отменили.
+        WM_ENDSESSION if wparam != 0 => Some(SysEvent::SessionEnding),
         _ => None,
     }
 }

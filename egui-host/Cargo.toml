@@ -70,7 +70,7 @@ png           = "0.18.1"
 # Только пример `demo` (`--prof`, feature `prof`): учёт аллокаций по кадрам.
 prof-alloc    = { path = "../../useful-lib/prof-alloc" }
 
-# Только тест `gpu_fault`: `RemoveDevice` и закрытие окна извне. Версия — та же,
+# Только тесты `gpu_fault` и `modal_loop`: `RemoveDevice` и сообщения окну извне. Версия — та же,
 # что у wgpu-hal (тип `ID3D12Device` общий), второй копии в графе нет.
 [target.'cfg(windows)'.dev-dependencies]
 windows       = { version = "0.62.2", features = ["Win32_Graphics_Direct3D12", "Win32_UI_WindowsAndMessaging"] }

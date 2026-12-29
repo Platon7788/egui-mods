@@ -109,7 +109,7 @@ parallel):
 | `on_presence(presence, win)` | the presence changed (`Focused` / `Background` / `Hidden` / `Broken`): one call per change, before the next frame, `background()` and message delivery; changes between two loop passes are merged, a return to the previous value is not reported; the initial presence is not reported. Stop polling on `Hidden`, resume on show |
 | `on_volume(change, win)` | a volume (logical drive) arrived, is about to be removed or was removed (`VolumeChange { kind: Arrived / RemovePending / RemoveCancelled / Removed, drives, network }`): one call per system message, in order, without merging, before the frame, `background()` and messages (after `on_presence`), including while the window is hidden. Details and limits are in "Volumes and devices" below |
 | `on_device_lost(ctx)` | the GPU device was recreated: create your own `TextureHandle`s again |
-| `on_exit()` | the last call |
+| `on_exit()` | the last call. Also on sign-out, restart and shutdown (`WM_ENDSESSION`): it runs before the host replies to Windows, which allows about 5 s, and `on_close_requested` is not asked |
 
 A panic in any method poisons the host: frames are not painted, background work
 does not run, closing goes through without asking, and `run` returns
