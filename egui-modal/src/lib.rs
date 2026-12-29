@@ -58,6 +58,7 @@ use std::sync::Arc;
 
 use egui_mods_core::chrome;
 use egui_mods_core::sanitize::non_negative_or;
+use egui_mods_core::stack;
 
 use egui::{
     Align, Align2, Color32, Context, CornerRadius, Event, FontId, Frame, Galley, Id, Key, Layout,
@@ -242,12 +243,26 @@ impl<'a> Modal<'a> {
     /// привязанный `bool` станет `false`, `action` —
     /// `Dismissed(Programmatic)`.
     pub fn close(ctx: &Context, id_salt: impl std::hash::Hash + std::fmt::Debug) {
-        let frame = ctx.cumulative_frame_nr();
-        let key = close_request_id(base_id(id_salt));
-        ctx.data_mut(|d| d.insert_temp(key, frame));
+        let base = base_id(id_salt);
+        let state_id = card_id(base).with("state");
+        let shown = ctx.data(|d| d.get_temp::<ModalState>(state_id));
+        let request = CloseRequest {
+            viewport: ctx.viewport_id(),
+            frame: ctx.cumulative_frame_nr(),
+            opening: shown
+                .filter(|st| st.last_frame.is_some())
+                .map(|st| st.opening),
+        };
+        ctx.data_mut(|d| d.insert_temp(close_request_id(base), request));
         // Внешний запрос может прийти, когда реактивный native loop спит.
-        // Сначала публикуем запрос, затем будим следующий show.
+        // Сначала публикуем запрос, затем будим следующий show — и в том окне,
+        // где модалка: оно может быть не текущим.
         ctx.request_repaint();
+        if let Some(viewport) = shown.and_then(|st| st.viewport)
+            && viewport != ctx.viewport_id()
+        {
+            ctx.request_repaint_of(viewport);
+        }
     }
 
     /// Привязать состояние открытости к внешнему `bool`. Esc, клик по фону,
@@ -452,8 +467,16 @@ impl<'a> Modal<'a> {
         // запросы (модалка тогда не рисовалась) выбрасываются — иначе
         // повторное открытие закрылось бы сразу.
         let close_key = close_request_id(self.id);
-        let requested = ctx.data_mut(|d| d.remove_temp::<u64>(close_key));
-        if is_open && requested.is_some_and(|f| f + 1 >= now) {
+        let requested = ctx.data_mut(|d| d.remove_temp::<CloseRequest>(close_key));
+        // Модалка на экране с прошлого кадра: запрос из любого окна относится к
+        // этому же её открытию (номера кадров у окон разные).
+        let live = st.last_frame.is_some_and(|f| f + 1 >= now);
+        if is_open
+            && requested.is_some_and(|r| {
+                (r.viewport == ctx.viewport_id() && r.frame + 1 >= now)
+                    || (live && r.opening == Some(st.opening))
+            })
+        {
             is_open = false;
             if let Some(slot) = open_ref.as_deref_mut() {
                 *slot = false;
@@ -478,7 +501,12 @@ impl<'a> Modal<'a> {
 
         let geometry = Geometry::new(ctx, &self);
         if !is_open {
+            // Закрыли снаружи: фокус из карточки возвращается хозяину.
+            if live {
+                st.hand_focus_back(ctx, layer, state_id);
+            }
             st.last_frame = None;
+            st.prev_focus = None;
             ctx.data_mut(|d| d.insert_temp(state_id, st));
             if opacity > 0.0 {
                 // Исчезновение: карточка без ввода и без модального слоя.
@@ -493,9 +521,12 @@ impl<'a> Modal<'a> {
         // ещё не знают, кто из них верхняя.
         if st.last_frame.is_none_or(|f| f + 1 < now) {
             st.opened_frame = now;
+            st.opening = st.opening.wrapping_add(1);
+            st.prev_focus = None;
         }
         let opening = st.opened_frame == now;
         st.last_frame = Some(now);
+        st.viewport = Some(ctx.viewport_id());
 
         // Focus trap: egui уводит Tab и клики в верхний модальный слой.
         // `top_modal_layer()` — значение прошлого кадра; `None` («модалок не
@@ -504,9 +535,9 @@ impl<'a> Modal<'a> {
             m.set_modal_layer(layer);
             m.top_modal_layer().is_none_or(|top| top == layer)
         });
-        // Forced Popup::open(true) не хранит open-state в Memory, но уже
-        // зарегистрирован в текущем проходе. Оба пути владеют первым Esc.
-        let any_popup_open = egui::Popup::is_any_open(ctx) || ctx.any_popup_open();
+        // Список egui владеет первым Esc, даже если открылся до карточки.
+        // Панель `egui-popup` — только если она выше карточки.
+        let popup_open = stack::egui_popup_open(ctx);
         let keys_live = is_top && !opening && !self.busy && ctx.input(|i| i.focused);
 
         // Фокус на начало кадра (до того, как содержимое его поменяет:
@@ -522,6 +553,10 @@ impl<'a> Modal<'a> {
             && ctx.read_response(id).is_none()
         {
             st.pending_focus = Some(id);
+        }
+        // Чей фокус вернуть при закрытии: виджет вне карточки.
+        if opening && focus_start == Some(false) {
+            st.prev_focus = focused_start;
         }
 
         let mode = Mode::Live { is_top };
@@ -554,8 +589,9 @@ impl<'a> Modal<'a> {
         let mut dismiss = None;
         if keys_live
             && self.close_on_escape
-            && !any_popup_open
-            && !ctx.any_popup_open()
+            && !popup_open
+            && !stack::egui_popup_open(ctx)
+            && !stack::panel_above(ctx, layer)
             && take_key(ctx, Key::Escape)
         {
             // Esc в поле: egui уже снял фокус в начале кадра — этим нажатие
@@ -603,7 +639,6 @@ impl<'a> Modal<'a> {
         }
 
         st.typing = focus_in_card && ctx.text_edit_focused();
-        ctx.data_mut(|d| d.insert_temp(state_id, st));
 
         // Одно действие на кадр; отмена побеждает.
         if actions.clicked_cancel {
@@ -614,6 +649,10 @@ impl<'a> Modal<'a> {
             outcome.action = Some(ModalAction::Primary);
         }
         outcome.still_open = outcome.action.is_none();
+        if !outcome.still_open {
+            st.hand_focus_back(ctx, layer, state_id);
+        }
+        ctx.data_mut(|d| d.insert_temp(state_id, st));
         if let Some(slot) = open_ref
             && !outcome.still_open
         {
@@ -895,6 +934,95 @@ struct ModalState {
     footer_h: f32,
     /// Фокус, заказанный приложением до первого показа (см. `Modal::show`).
     pending_focus: Option<Id>,
+    /// Номер открытия: отличает его от следующего.
+    opening: u64,
+    /// Окно, в котором модалка показана.
+    viewport: Option<egui::ViewportId>,
+    /// Виджет, у которого фокус был до открытия.
+    prev_focus: Option<Id>,
+}
+
+impl ModalState {
+    /// Вернуть фокус тому, у кого он был до открытия, — если к закрытию его не
+    /// занял кто-то вне карточки.
+    fn hand_focus_back(&self, ctx: &Context, layer: egui::LayerId, state: Id) {
+        let Some(owner) = self.prev_focus else {
+            return;
+        };
+        let held = ctx.memory(|m| m.focused());
+        if held.is_some_and(|id| focus_is_inside(ctx, id, layer) != Some(true)) {
+            return;
+        }
+        ctx.add_plugin(FocusReturn::default());
+        ctx.with_plugin(|p: &mut FocusReturn| {
+            p.0.push(Handover {
+                owner,
+                held,
+                state,
+                viewport: ctx.viewport_id(),
+                frame: ctx.cumulative_frame_nr(),
+            });
+        });
+        ctx.request_repaint();
+    }
+}
+
+/// Возврат фокуса после закрытия. Сразу его не отдать: ещё один кадр egui
+/// считает закрытую карточку верхней и снимает фокус со всего, что под ней.
+/// Поэтому — в конце следующего кадра; модалка к нему всё ещё на экране
+/// (приложение не приняло ответ) — фокус остаётся в ней.
+#[derive(Default)]
+struct FocusReturn(Vec<Handover>);
+
+#[derive(Clone, Copy)]
+struct Handover {
+    owner: Id,
+    /// Что было в фокусе при закрытии (виджет карточки или ничего).
+    held: Option<Id>,
+    /// Ключ [`ModalState`].
+    state: Id,
+    viewport: egui::ViewportId,
+    frame: u64,
+}
+
+impl egui::Plugin for FocusReturn {
+    fn debug_name(&self) -> &'static str {
+        "egui-modal focus"
+    }
+
+    fn on_end_pass(&mut self, ui: &mut Ui) {
+        if self.0.is_empty() {
+            return;
+        }
+        let ctx = ui.ctx();
+        let (viewport, now) = (ctx.viewport_id(), ctx.cumulative_frame_nr());
+        self.0.retain(|h| {
+            if h.viewport != viewport || h.frame >= now {
+                return true;
+            }
+            let shown = ctx
+                .data(|d| d.get_temp::<ModalState>(h.state))
+                .and_then(|st| st.last_frame);
+            let focused = ctx.memory(|m| m.focused());
+            if shown.is_none_or(|f| f < now)
+                && (focused.is_none() || focused == h.held)
+                && ctx.read_response(h.owner).is_some()
+            {
+                ctx.memory_mut(|m| m.request_focus(h.owner));
+                ctx.request_repaint();
+            }
+            false
+        });
+    }
+}
+
+/// Запрос [`Modal::close`].
+#[derive(Clone, Copy, Default)]
+struct CloseRequest {
+    viewport: egui::ViewportId,
+    frame: u64,
+    /// Какое открытие закрыть, если модалка уже показана.
+    opening: Option<u64>,
 }
 
 // ─── Кнопки ──────────────────────────────────────────────────────────

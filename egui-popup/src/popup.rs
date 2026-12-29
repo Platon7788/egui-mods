@@ -8,6 +8,7 @@ use egui::{
 };
 use egui_mods_core::overlay::{OverlayMetrics, OverlaySkin};
 use egui_mods_core::sanitize::{non_negative_or, positive_or};
+use egui_mods_core::stack;
 
 use crate::header::header;
 
@@ -94,6 +95,7 @@ pub struct Popup<'a> {
     alternatives: Option<&'a [RectAlign]>,
     close_behavior: PopupCloseBehavior,
     close_on_escape: bool,
+    esc_when_typing: bool,
     open: Option<&'a mut bool>,
     width: Option<f32>,
     gap: f32,
@@ -120,6 +122,7 @@ impl<'a> Popup<'a> {
             alternatives: None,
             close_behavior: PopupCloseBehavior::IgnoreClicks,
             close_on_escape: true,
+            esc_when_typing: false,
             open: None,
             width: None,
             gap: 0.0,
@@ -234,6 +237,14 @@ impl<'a> Popup<'a> {
         self
     }
 
+    /// Закрывать ли панель по Esc, пока в её поле печатают. По умолчанию —
+    /// нет: первый Esc уходит полю (фильтр очищает текст, фокус снимается),
+    /// второй закрывает панель. Как у `egui_modal::Modal::esc_when_typing`.
+    pub fn esc_when_typing(mut self, on: bool) -> Self {
+        self.esc_when_typing = on;
+        self
+    }
+
     /// Флаг «открыто» у вызывающего: при `false` панели нет (`show` →
     /// `None`), при закрытии панель сама ставит `false`.
     pub fn open(mut self, open: &'a mut bool) -> Self {
@@ -291,6 +302,7 @@ impl<'a> Popup<'a> {
             alternatives,
             close_behavior,
             close_on_escape,
+            esc_when_typing,
             open,
             width,
             gap,
@@ -326,13 +338,15 @@ impl<'a> Popup<'a> {
 
         let area_layer = LayerId::new(Order::Foreground, id);
         let pass = ctx.cumulative_pass_nr();
-        let others_on_top = register_panel(ctx, area_layer, pass);
+        stack::register_panel(ctx, area_layer, close_on_escape);
         let foreign_menu = foreign_menu_open(ctx, id, pass);
         let escape = close_on_escape
             && ctx.input(|i| i.key_pressed(Key::Escape))
             && !foreign_menu
             && ctx.memory(|m| m.is_above_modal_layer(area_layer))
-            && !others_on_top(ctx)
+            && !stack::panel_above(ctx, area_layer)
+            // Первый Esc в поле панели — полю (фильтр очищает текст).
+            && (esc_when_typing || !was_typing(ctx, id, pass))
             && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
 
         let m = metrics.sanitized();
@@ -385,6 +399,7 @@ impl<'a> Popup<'a> {
             (inner, by_button, ui.will_parent_close())
         });
         remember_menus(ctx, id, pass);
+        remember_typing(ctx, id, pass, area_layer);
         let InnerResponse {
             inner: (inner, by_button, by_ui),
             response,
@@ -454,44 +469,25 @@ fn forget_anchor(ctx: &Context, id: Id) {
     ctx.data_mut(|d| d.remove::<(Pos2, u64)>(anchor_key(id)));
 }
 
-/// Открытые панели `egui-popup`: прошлого прохода (`prev`) и текущего.
-#[derive(Clone, Default)]
-struct OpenPanels {
-    pass: u64,
-    prev: Vec<LayerId>,
-    cur: Vec<LayerId>,
+/// Был ли в конце прошлого показа панели фокус в её текстовом поле. По Esc
+/// egui снимает фокус ещё до кадра, поэтому «печатали ли здесь» — вопрос к
+/// прошлому кадру.
+fn typing_key(id: Id) -> Id {
+    id.with("egui-popup.typing")
 }
 
-/// Отмечает панель открытой в этом проходе и возвращает проверку «над ней
-/// другая панель прошлого прохода» (порядок слоёв egui). Проверка
-/// выполняется только на Esc — в обычном кадре без аллокаций.
-fn register_panel(ctx: &Context, layer: LayerId, pass: u64) -> impl FnOnce(&Context) -> bool {
-    let key = Id::unique("egui-popup.open-panels");
-    ctx.data_mut(|d| {
-        let st = d.get_temp_mut_or_default::<OpenPanels>(key);
-        if st.pass != pass {
-            let cur = std::mem::take(&mut st.cur);
-            st.prev = if st.pass + 1 == pass { cur } else { Vec::new() };
-            st.pass = pass;
-        }
-        if !st.cur.contains(&layer) {
-            st.cur.push(layer);
-        }
-    });
-    move |ctx: &Context| {
-        let prev = ctx.data_mut(|d| d.get_temp_mut_or_default::<OpenPanels>(key).prev.clone());
-        ctx.memory(|m| {
-            let at = |l: LayerId| m.layer_ids().position(|x| x == l);
-            // Панели ещё нет в порядке слоёв (только открылась) — она новая
-            // и, значит, верхняя.
-            let Some(mine) = at(layer) else {
-                return false;
-            };
-            prev.iter()
-                .filter(|&&l| l != layer)
-                .any(|&l| at(l).is_some_and(|i| i > mine))
-        })
-    }
+fn was_typing(ctx: &Context, id: Id, pass: u64) -> bool {
+    ctx.data(|d| d.get_temp::<(u64, bool)>(typing_key(id)))
+        .is_some_and(|(at, typing)| typing && at + 1 >= pass)
+}
+
+fn remember_typing(ctx: &Context, id: Id, pass: u64, layer: LayerId) {
+    let typing = ctx.text_edit_focused()
+        && ctx
+            .memory(|m| m.focused())
+            .and_then(|f| ctx.read_response(f))
+            .is_some_and(|r| r.layer_id == layer);
+    ctx.data_mut(|d| d.insert_temp(typing_key(id), (pass, typing)));
 }
 
 /// Ключ «был ли открыт список egui на памяти в конце прошлого показа».

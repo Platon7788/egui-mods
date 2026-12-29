@@ -26,7 +26,7 @@ use egui::{Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeK
 use egui_mods_core::clipper::VisibleRange;
 use egui_mods_core::color::blend_opaque;
 use egui_mods_core::sanitize::{clamp_or, finite_or, non_negative_or};
-use egui_mods_core::text::{ink_center_y, zoomed_font_size};
+use egui_mods_core::text::ink_center_y;
 use std::sync::Arc;
 
 /// Ширина полосы прокрутки.
@@ -332,7 +332,7 @@ fn listing_impl(
     if cfg.font_zoom && ui.rect_contains_pointer(outer_rect) {
         let z = ui.input(|i| i.zoom_delta());
         let cur = effective_font_size(state, cfg);
-        if let Some(next) = zoomed_font_size(cur, z, FONT_MIN, FONT_MAX) {
+        if let Some(next) = state.font_zoom.apply(cur, z, FONT_MIN, FONT_MAX) {
             state.font_size = Some(next);
         }
     }

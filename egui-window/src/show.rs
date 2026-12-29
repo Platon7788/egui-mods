@@ -286,7 +286,7 @@ impl<'a> WindowPanel<'a> {
         }
 
         // Поднимать наверх по нажатию `Area` умеет сама
-        // (`pointer_pressed_on_area` в egui 0.37).
+        // (`pointer_pressed_on_area` в egui).
         egui::Area::new(id)
             .order(Order::Middle)
             .fixed_pos(draw.pos)
@@ -298,7 +298,7 @@ impl<'a> WindowPanel<'a> {
             .show(ctx, |ui| {
                 // AccessKit: окно — узел Role::Window с заголовком. Свой
                 // виджет `Area` регистрирует под `id.with("move")`
-                // (egui 0.37, `Area::begin`).
+                // (egui, `Area::begin`).
                 ui.ctx().accesskit_node_builder(id.with("move"), |n| {
                     n.set_role(egui::accesskit::Role::Window);
                     n.set_label(title.as_ref());
@@ -748,8 +748,9 @@ fn escape_requested(ctx: &Context, layer: LayerId) -> bool {
         // его ещё в `begin_pass`, поэтому смотрим на прошлый кадр).
         && !state::text_focused_last_pass(ctx)
         && !ctx.text_edit_focused()
-        && !egui::Popup::is_any_open(ctx)
-        && !ctx.any_popup_open()
+        && !stack::egui_popup_open(ctx)
+        // Панель (`egui-popup`) выше любого окна, где бы её ни рисовали.
+        && !stack::any_panel(ctx)
         && snap::is_escape_target(ctx, layer)
         && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
 }

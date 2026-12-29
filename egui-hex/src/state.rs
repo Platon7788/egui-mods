@@ -211,6 +211,7 @@ pub struct HexState {
     /// `(first, frac)`, от которых нарисован прошлый кадр.
     pub(crate) drawn: (u64, f32),
     pub(crate) font_size: Option<f32>,
+    pub(crate) font_zoom: egui_mods_core::text::FontZoom,
     // ── Модель ───────────────────────────────────────────────────────
     pub(crate) patches: Patches,
     pub(crate) undo: UndoStack,
@@ -335,6 +336,7 @@ impl HexState {
             scroll_anim: None,
             drawn: (0, 0.0),
             font_size: None,
+            font_zoom: Default::default(),
             patches: Patches::new(),
             undo: UndoStack::default(),
             history: NavigationHistory::new(100),

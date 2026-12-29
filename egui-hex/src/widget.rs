@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use egui::{CornerRadius, Id, Sense, Ui, Vec2};
 use egui_mods_core::sanitize::non_negative_or;
-use egui_mods_core::text::zoomed_font_size;
 use egui_mods_core::visible_rows;
 
 use crate::config::{HexConfig, OverviewMode};
@@ -83,7 +82,7 @@ pub fn hex_view(
     if input_allowed && cfg.font_zoom && ui.rect_contains_pointer(outer) {
         let z = ui.input(|i| i.zoom_delta());
         let cur = state.font_size.unwrap_or(cfg_font);
-        if let Some(next) = zoomed_font_size(cur, z, FONT_MIN, FONT_MAX) {
+        if let Some(next) = state.font_zoom.apply(cur, z, FONT_MIN, FONT_MAX) {
             state.font_size = Some(next);
         }
     }

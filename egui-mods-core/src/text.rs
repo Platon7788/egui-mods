@@ -163,6 +163,49 @@ pub fn zoomed_font_size(current: f32, zoom_delta: f32, min: f32, max: f32) -> Op
     next.is_finite().then(|| next.clamp(min, max))
 }
 
+/// Масштаб шрифта жестом, не зависящий от частоты кадров.
+///
+/// egui раздаёт один щелчок колеса на несколько кадров. [`zoomed_font_size`],
+/// вызванная с уже округлённым размером, теряет дельты мельче половины шага: на
+/// 240 Гц щелчок не менял ничего. Здесь копится точный размер, а наружу выходит
+/// округлённый до 0.5 px. Хранить рядом с размером шрифта.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FontZoom {
+    /// Точный размер и показанный, которому он соответствует.
+    exact: Option<(f32, f32)>,
+}
+
+impl FontZoom {
+    /// Применяет `zoom_delta` к `current` — размеру, показанному сейчас. Если
+    /// его изменили в обход жеста, счёт начинается от него.
+    ///
+    /// `None` — показанный размер не меняется.
+    ///
+    /// # Panics
+    ///
+    /// Как `f32::clamp`: если `min > max` или граница — `NaN`.
+    pub fn apply(&mut self, current: f32, zoom_delta: f32, min: f32, max: f32) -> Option<f32> {
+        if !zoom_delta.is_finite()
+            || !current.is_finite()
+            || (zoom_delta - 1.0).abs() <= f32::EPSILON
+        {
+            return None;
+        }
+        let base = match self.exact {
+            Some((exact, shown)) if shown == current => exact,
+            _ => current,
+        };
+        let exact = base * zoom_delta;
+        if !exact.is_finite() {
+            return None;
+        }
+        let exact = exact.clamp(min, max);
+        let shown = ((exact * 2.0).round() / 2.0).clamp(min, max);
+        self.exact = Some((exact, shown));
+        (shown != current).then_some(shown)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -182,6 +225,30 @@ mod tests {
 
     fn fmt() -> TextFormat {
         TextFormat::simple(FontId::proportional(14.0), Color32::PLACEHOLDER)
+    }
+
+    /// Один и тот же жест, разбитый на 1, 6 и 24 кадра, даёт один размер.
+    #[test]
+    fn font_zoom_does_not_depend_on_the_frame_rate() {
+        for total in [1.22f32, 1.0 / 1.22] {
+            let sizes = [1, 6, 24, 240].map(|frames| {
+                let mut z = FontZoom::default();
+                let mut size = 13.0;
+                for _ in 0..frames {
+                    let step = total.powf(1.0 / frames as f32);
+                    size = z.apply(size, step, 6.0, 40.0).unwrap_or(size);
+                }
+                size
+            });
+            assert!(sizes.iter().all(|s| *s == sizes[0]), "{sizes:?}");
+            assert_ne!(sizes[0], 13.0);
+        }
+        // Размер, заданный в обход жеста, — новая точка отсчёта.
+        let mut z = FontZoom::default();
+        z.apply(13.0, 1.01, 6.0, 40.0);
+        assert_eq!(z.apply(20.0, 1.5, 6.0, 40.0), Some(30.0));
+        assert_eq!(z.apply(30.0, 100.0, 6.0, 40.0), Some(40.0));
+        assert_eq!(z.apply(40.0, f32::NAN, 6.0, 40.0), None);
     }
 
     #[test]

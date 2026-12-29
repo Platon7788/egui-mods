@@ -40,7 +40,9 @@ pub fn atlas_probe(painter: &Painter, font: &FontId) -> u64 {
         ctx.viewport_id(),
         painter.pixels_per_point().to_bits(),
     );
-    let id = Id::unique((MEMO_SALT, font));
+    // Кэш раскладок у каждого вьюпорта свой: общий ключ менял бы поколение на
+    // каждом чередовании окон, и виджеты зря сбрасывали бы свои галлеи.
+    let id = Id::unique((MEMO_SALT, font, ctx.viewport_id()));
     if let Some(value) = ctx.data(|d| {
         d.get_temp::<ProbeMemo>(id)
             .filter(|m| m.key == Some(key) && m.font == *font)
@@ -89,6 +91,30 @@ mod tests {
                     Some(value) => assert_eq!(value, a),
                 }
             });
+        }
+    }
+
+    /// Два окна по очереди: у каждого своя метка, и она не меняется.
+    #[test]
+    fn alternating_viewports_keep_their_generations() {
+        let ctx = egui::Context::default();
+        let font = FontId::monospace(13.0);
+        let windows = [ViewportId::ROOT, ViewportId::from_hash_of("second")];
+        let mut seen = [vec![], vec![]];
+        for _ in 0..6 {
+            for (viewport_id, seen) in windows.into_iter().zip(&mut seen) {
+                let mut input = egui::RawInput {
+                    viewport_id,
+                    ..Default::default()
+                };
+                input.viewports.insert(viewport_id, Default::default());
+                ctx.run_ui(input, |ui| seen.push(atlas_probe(ui.painter(), &font)))
+                    .drop_without_applying_deltas();
+            }
+        }
+        for seen in seen {
+            let settled = &seen[seen.len() - 4..];
+            assert!(settled.iter().all(|v| *v == settled[0]), "{seen:?}");
         }
     }
 

@@ -33,8 +33,8 @@ allocation or event cloning.
 ### `input::take_copy_request_with(&egui::Ui) -> Option<Modifiers>`
 
 Same consumption as `take_copy_request`, but returns the command's modifiers
-so a host can tell Ctrl+C from Ctrl+Shift+C. egui-winit turns both into a bare
-`Event::Copy` without a key event, so `Event::Copy` reports the modifiers held
+so a host can tell Ctrl+C from Ctrl+Shift+C. egui-winit turns Ctrl+C into a bare
+`Event::Copy` without a key event (Ctrl+Shift+C stays a key event), so `Event::Copy` reports the modifiers held
 right now (`InputState::modifiers`; a menu Copy with no keys held gives
 `Modifiers::NONE`). A key chord gives its own modifiers, several commands merge
 (`shift` wins). `take_copy_request` is `take_copy_request_with(ui).is_some()`.

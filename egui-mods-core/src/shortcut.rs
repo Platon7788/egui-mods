@@ -11,31 +11,38 @@ fn specificity(sc: &KeyboardShortcut) -> u32 {
     u32::from(sc.modifiers.alt) + u32::from(sc.modifiers.shift)
 }
 
-/// Клавиши, которыми управляет сам `TextEdit`: пока в поле идёт ввод,
-/// сочетания на них не перехватываются.
-fn text_edit_owns(key: Key) -> bool {
-    matches!(
-        key,
-        Key::A
-            | Key::C
-            | Key::V
-            | Key::X
-            | Key::Y
-            | Key::Z
-            | Key::Backspace
-            | Key::Delete
-            | Key::Home
-            | Key::End
-            | Key::Insert
-            | Key::ArrowLeft
-            | Key::ArrowRight
-            | Key::ArrowUp
-            | Key::ArrowDown
-            | Key::PageUp
-            | Key::PageDown
-            | Key::Enter
-            | Key::Tab
-    )
+/// Нужно ли сочетание полю, в котором идёт ввод: такие не перехватываются.
+fn text_edit_owns(sc: &KeyboardShortcut) -> bool {
+    let m = sc.modifiers;
+    let with_ctrl = m.ctrl || m.command || m.mac_cmd;
+    match sc.logical_key {
+        // Перемещение, выделение и удаление — с любыми модификаторами.
+        Key::Backspace
+        | Key::Delete
+        | Key::Home
+        | Key::End
+        | Key::Insert
+        | Key::ArrowLeft
+        | Key::ArrowRight
+        | Key::ArrowUp
+        | Key::ArrowDown
+        | Key::PageUp
+        | Key::PageDown => true,
+        // Выделить всё, буфер обмена, повтор: ровно Ctrl. Отмена — и с Shift.
+        Key::A | Key::C | Key::V | Key::X | Key::Y if with_ctrl => !m.shift && !m.alt,
+        Key::Z if with_ctrl => !m.alt,
+        // Функциональные клавиши ничего не вводят.
+        key if is_function_key(key) => false,
+        // Остальное без Ctrl и Alt — это ввод: буквы, Shift+буква, Enter, Tab.
+        _ => !with_ctrl && !m.alt,
+    }
+}
+
+/// `F1`…`F35`.
+fn is_function_key(key: Key) -> bool {
+    key.name()
+        .strip_prefix('F')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// egui-winit превращает Ctrl+C/X/V в `Event::Copy/Cut/Paste` и `Event::Key`
@@ -47,7 +54,7 @@ fn consume_clipboard(ctx: &Context, sc: &KeyboardShortcut) -> bool {
     let want = match sc.logical_key {
         Key::C => |e: &Event| matches!(e, Event::Copy),
         Key::X => |e: &Event| matches!(e, Event::Cut),
-        Key::V => |e: &Event| matches!(e, Event::Paste(_)),
+        Key::V => |e: &Event| matches!(e, Event::Paste(_) | Event::PasteImage(_)),
         _ => return false,
     };
     ctx.input_mut(|i| {
@@ -66,7 +73,11 @@ pub fn has_shortcut_input(ctx: &Context) -> bool {
         i.events.iter().any(|e| {
             matches!(
                 e,
-                Event::Key { pressed: true, .. } | Event::Copy | Event::Cut | Event::Paste(_)
+                Event::Key { pressed: true, .. }
+                    | Event::Copy
+                    | Event::Cut
+                    | Event::Paste(_)
+                    | Event::PasteImage(_)
             )
         })
     })
@@ -82,10 +93,10 @@ pub fn has_shortcut_input(ctx: &Context) -> bool {
 /// `Event::Copy/Cut/Paste` (так их отдаёт egui-winit): совпавшее событие
 /// удаляется из `input.events`.
 ///
-/// Пока фокус в текстовом поле (`Context::text_edit_focused`), сочетания без
-/// модификаторов и на клавиши самого поля (`Ctrl+Z/Y/A/C/X/V`, стрелки,
-/// Home/End, Backspace/Delete, Insert, PageUp/PageDown, Enter, Tab) не
-/// перехватываются — иначе пункт отбирал бы у поля ввод, отмену и выделение.
+/// Пока фокус в текстовом поле (`Context::text_edit_focused`), не
+/// перехватывается то, что нужно полю: печатные клавиши, Enter и Tab без Ctrl и
+/// Alt, `Ctrl+Z/Y/A/C/X/V` и клавиши перемещения и удаления. Функциональные
+/// клавиши (F5) и прочие сочетания (`Ctrl+Enter`, `Ctrl+Shift+C`) работают.
 ///
 /// Сработавшее сочетание съедается, поэтому повторный вызов в том же кадре
 /// его уже не увидит. Отбор кандидатов (выключенные, невидимые пункты) —
@@ -99,7 +110,7 @@ pub fn consume_first<T: Copy>(ctx: &Context, candidates: &[(KeyboardShortcut, T)
     order.sort_by_key(|(sc, _)| std::cmp::Reverse(specificity(sc)));
     let typing = ctx.text_edit_focused();
     for &(sc, value) in order {
-        if typing && (sc.modifiers.is_none() || text_edit_owns(sc.logical_key)) {
+        if typing && text_edit_owns(&sc) {
             continue;
         }
         if consume_clipboard(ctx, &sc) || ctx.input_mut(|i| i.consume_shortcut(&sc)) {
@@ -211,6 +222,9 @@ mod tests {
             (sc(Modifiers::NONE, Key::F5), 2),
             (sc(Modifiers::COMMAND, Key::S), 3),
             (sc(Modifiers::COMMAND, Key::C), 4),
+            (sc(Modifiers::COMMAND, Key::Enter), 5),
+            (sc(Modifiers::SHIFT, Key::S), 6),
+            (sc(Modifiers::NONE, Key::Enter), 7),
         ];
         let rig = Rig::new([300.0, 100.0]).warmed_up();
         let mut text = String::new();
@@ -229,9 +243,16 @@ mod tests {
         assert_eq!(run_te(ev::key(Key::Z, CTRL)), None, "Ctrl+Z — поля");
         assert_eq!(
             run_te(ev::key(Key::F5, Modifiers::NONE)),
-            None,
-            "без модификаторов"
+            Some(2),
+            "F5 ничего не вводит"
         );
+        assert_eq!(run_te(ev::key(Key::Enter, CTRL)), Some(5), "Ctrl+Enter");
+        assert_eq!(
+            run_te(ev::key(Key::S, Modifiers::SHIFT)),
+            None,
+            "Shift+S — буква"
+        );
+        assert_eq!(run_te(ev::key(Key::Enter, Modifiers::NONE)), None);
         assert_eq!(run_te(vec![Event::Copy]), None, "Ctrl+C — поля");
         assert_eq!(
             run_te(ev::key(Key::S, CTRL)),

@@ -172,12 +172,12 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
             .on_hover_text(options.labels.clear);
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, options.labels.clear));
         cleared = resp.clicked();
-        let color = if resp.hovered() {
+        let color = if resp.hovered() || resp.has_focus() {
             ui.visuals().strong_text_color()
         } else {
             weak
         };
-        clear_cross = Some((clear_rect.center(), color));
+        clear_cross = Some((clear_rect, color, resp.has_focus()));
     }
 
     // Подложка под полем; рамка — после него (зависит от фокуса).
@@ -235,8 +235,17 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
         stroke,
         StrokeKind::Inside,
     );
-    if let Some((center, color)) = clear_cross {
-        crate::paint::cross(painter, center, 3.0, Stroke::new(1.3, color));
+    if let Some((clear_rect, color, focused)) = clear_cross {
+        if focused {
+            // Фокус с клавиатуры виден — рамкой внутри кнопки.
+            painter.rect_stroke(
+                clear_rect.shrink(1.0),
+                radius,
+                ui.visuals().widgets.active.bg_stroke,
+                StrokeKind::Inside,
+            );
+        }
+        crate::paint::cross(painter, clear_rect.center(), 3.0, Stroke::new(1.3, color));
     }
     paint_magnifier(
         painter,

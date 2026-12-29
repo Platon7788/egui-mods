@@ -355,19 +355,23 @@ impl MenuBar {
                 Kind::Overflow => {
                     for i in hidden {
                         let m = &menus[i];
+                        // Состав «…» меняется с шириной: id — от меню.
                         let r = ui
-                            .add_enabled_ui(m.enabled, |ui| {
-                                SubMenuButton::new(m.label.as_str())
-                                    .ui(ui, |ui| {
-                                        self.entries_ui(
-                                            ui,
-                                            &m.entries,
-                                            &mut action,
-                                            &mut scratch,
-                                            1,
-                                        );
-                                    })
-                                    .0
+                            .push_id(slots_id(menus, i), |ui| {
+                                ui.add_enabled_ui(m.enabled, |ui| {
+                                    SubMenuButton::new(m.label.as_str())
+                                        .ui(ui, |ui| {
+                                            self.entries_ui(
+                                                ui,
+                                                &m.entries,
+                                                &mut action,
+                                                &mut scratch,
+                                                1,
+                                            );
+                                        })
+                                        .0
+                                })
+                                .inner
                             })
                             .inner;
                         if m.enabled {
@@ -527,8 +531,22 @@ impl MenuBar {
         scratch: &mut Scratch,
         depth: usize,
     ) {
+        scroll_if_tall(ui, |ui, tall| {
+            self.entries_body(ui, entries, action, scratch, depth, tall);
+        });
+    }
+
+    fn entries_body<A: Clone>(
+        &self,
+        ui: &mut Ui,
+        entries: &[Entry<A>],
+        action: &mut Option<A>,
+        scratch: &mut Scratch,
+        depth: usize,
+        tall: bool,
+    ) {
         let leading = Leading::of(entries);
-        for entry in entries {
+        for (index, entry) in entries.iter().enumerate() {
             match entry {
                 Entry::Separator => {
                     ui.separator();
@@ -538,27 +556,102 @@ impl MenuBar {
                     if depth == 0 && item.enabled {
                         scratch.root(r.id, false);
                     }
+                    if tall {
+                        keep_in_view(ui, &r);
+                    }
                     // Сочетание этого кадра уже выбрало действие — оно важнее.
                     if r.clicked() {
                         action.get_or_insert_with(|| item.action.clone());
                     }
                 }
                 Entry::Submenu(menu) => {
+                    // Id подменю — от его имени, а не от места в списке: пункт,
+                    // вставленный выше, не должен закрыть открытое подменю.
+                    let nth = entries[..index]
+                        .iter()
+                        .filter(|e| matches!(e, Entry::Submenu(m) if m.label == menu.label))
+                        .count();
+                    let key = menu
+                        .id
+                        .unwrap_or_else(|| Id::unique(("submenu", &menu.label, nth)));
+                    // Явный `scope_id`: `push_id` подмешал бы в id виджетов номер
+                    // места в списке.
+                    let scope = egui::UiBuilder::new().scope_id(ui.scope_id().with(key));
                     let r = ui
-                        .add_enabled_ui(menu.enabled, |ui| {
-                            SubMenuButton::new(leading.atoms(ui, None, None, &menu.label))
-                                .ui(ui, |ui| {
-                                    self.entries_ui(ui, &menu.entries, action, scratch, depth + 1);
-                                })
-                                .0
+                        .scope_builder(scope, |ui| {
+                            ui.add_enabled_ui(menu.enabled, |ui| {
+                                SubMenuButton::new(leading.atoms(ui, None, None, &menu.label))
+                                    .ui(ui, |ui| {
+                                        self.entries_ui(
+                                            ui,
+                                            &menu.entries,
+                                            action,
+                                            scratch,
+                                            depth + 1,
+                                        );
+                                    })
+                                    .0
+                            })
+                            .inner
                         })
                         .inner;
                     if depth == 0 && menu.enabled {
                         scratch.root(r.id, true);
                     }
+                    if tall {
+                        keep_in_view(ui, &r);
+                    }
                 }
             }
         }
+    }
+}
+
+/// Id меню `i` полосы внутри «…»: явный или подпись с номером её повтора.
+fn slots_id<A>(menus: &[Menu<A>], i: usize) -> Id {
+    menus[i].id.unwrap_or_else(|| {
+        let nth = menus[..i]
+            .iter()
+            .filter(|m| m.label == menus[i].label)
+            .count();
+        Id::unique(("overflowed", &menus[i].label, nth))
+    })
+}
+
+/// Пункт, получивший фокус с клавиатуры, прокручивается на вид вместе с
+/// соседями: стрелка находит только те пункты, что видны. Только внутри своей
+/// `ScrollArea`: цель прокрутки в egui общая на кадр, и без неё сдвинулась бы
+/// чужая область.
+fn keep_in_view(ui: &Ui, r: &egui::Response) {
+    if r.gained_focus() {
+        let near = egui::vec2(0.0, r.rect.height() * 1.5);
+        ui.scroll_to_rect(r.rect.expand2(near), None);
+    }
+}
+
+/// Меню выше окна прокручивается: иначе нижние пункты не увидеть и не нажать.
+/// Обычное меню рисуется как раньше, без `ScrollArea`.
+fn scroll_if_tall(ui: &mut Ui, body: impl FnOnce(&mut Ui, bool)) {
+    // Поля и рамка меню плюс отступ от краёв окна.
+    const MARGIN: f32 = 24.0;
+    let limit = (ui.ctx().content_rect().height() - MARGIN).max(48.0);
+    let key = ui.scope_id().with("egui-menu.height");
+    let tall = ui
+        .data(|d| d.get_temp::<f32>(key))
+        .is_some_and(|h| h > limit);
+    let height = if tall {
+        egui::ScrollArea::vertical()
+            .max_height(limit)
+            .min_scrolled_height(limit)
+            .show(ui, |ui| body(ui, true))
+            .content_size
+            .y
+    } else {
+        ui.scope(|ui| body(ui, false)).response.rect.height()
+    };
+    ui.data_mut(|d| d.insert_temp(key, height));
+    if !tall && height > limit {
+        ui.ctx().request_discard("высокое меню");
     }
 }
 

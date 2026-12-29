@@ -293,8 +293,9 @@ impl MultiSelection {
         if prefix == 0 {
             return false;
         }
+        // Якорь живёт дольше выделения: Shift+стрелка продолжит от него.
+        self.anchor = self.anchor.and_then(|a| a.checked_sub(prefix));
         if self.runs.is_empty() {
-            self.anchor = None;
             return false;
         }
         self.runs = std::mem::take(&mut self.runs)
@@ -307,7 +308,6 @@ impl MultiSelection {
         self.count = self.runs.iter().fold(0usize, |count, (&start, &last)| {
             count.saturating_add(run_len(start, last))
         });
-        self.anchor = self.anchor.and_then(|a| a.checked_sub(prefix));
         self.bump();
         true
     }
@@ -707,14 +707,13 @@ mod tests {
             if k == 0 {
                 return false;
             }
+            self.anchor = self.anchor.and_then(|a| a.checked_sub(k));
             if self.set.is_empty() {
-                self.anchor = None;
                 return false;
             }
             let old = std::mem::take(&mut self.set);
             self.set
                 .extend(old.into_iter().filter(|&r| r >= k).map(|r| r - k));
-            self.anchor = self.anchor.and_then(|a| a.checked_sub(k));
             self.bump();
             true
         }

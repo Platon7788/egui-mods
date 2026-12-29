@@ -2,6 +2,12 @@
 
 ## Не выпущено
 
+- `stack`: общий порядок Esc для окон, панелей и диалогов.
+- **Поведение:** `shortcut::consume_first` при вводе в поле пропускает функциональные клавиши и сочетания, которые полю не нужны (`Ctrl+Enter`, `Ctrl+Shift+C`), и не отдаёт сочетаниям `Shift`+буква. `Ctrl+V` срабатывает и на картинку в буфере.
+- `text::FontZoom`: масштаб шрифта жестом не зависит от частоты кадров.
+- Исправлено: `atlas_probe` хранит зонд отдельно для каждого окна — при двух окнах кэши текста больше не сбрасываются каждый кадр.
+- Исправлено: `MultiSelection::retain_prefix_shift` сдвигает якорь и при пустом выделении.
+- У крестика очистки `filter_bar` виден фокус с клавиатуры.
 - `shortcut::format_shortcut(ctx, &sc)`: единая подпись сочетания, клавиши знаков — самим знаком («Ctrl+,»). Перенесена из `egui-menu`, ею же подписывают `egui-nav` и `egui-hex`.
 - `color::brighten(c, factor)`: умножение каналов с насыщением — общая вместо копий в `egui-modal` и `egui-toast`.
 - `NavigationHistory`: `retain(|a| …)` (убрать точки закрытой вкладки), обход `iter` / `iter_back` / `iter_forward`, необязательный общий предел обеих сторон `set_total_capacity(Some(n))` / `total_capacity` (по умолчанию — прежний предел на сторону), шаги с пропуском недоступных точек `back_resolved` / `forward_resolved` — пропущенные уходят на другую сторону и не теряются. Тесты `retain_removes_points_from_both_directions_and_keeps_order`, `total_capacity_limits_both_directions_together`, `resolved_steps_skip_dead_points_without_losing_them`.

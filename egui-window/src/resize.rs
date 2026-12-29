@@ -127,31 +127,10 @@ fn handle_rect(e: Edges, rect: Rect, corner_gap: f32) -> Rect {
     Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1))
 }
 
-/// Ввод с хэндлов за кадр.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct ResizeInput {
-    /// Какие грани тянут и полный сдвиг указателя от нажатия.
-    pub active: Option<(Edges, Vec2)>,
-    /// Тягу начали в этом кадре.
-    pub started: bool,
-    /// Тягу закончили в этом кадре.
-    pub stopped: bool,
-    /// Double-click по SE-углу — вернуть `default_size`.
-    pub reset: bool,
-}
-
 /// Зарегистрировать хэндлы свободных осей и нарисовать штриховку SE-угла.
 /// Ось с `min == max` (или высота при `auto_height`) не получает ни
-/// хэндла, ни курсора.
-pub(crate) fn interact(
-    ui: &Ui,
-    id: Id,
-    rect: Rect,
-    pal: &Palette,
-    fixed_x: bool,
-    fixed_y: bool,
-) -> ResizeInput {
-    let mut out = ResizeInput::default();
+/// хэндла, ни курсора. Сам жест разбирает [`crate::gesture`] до отрисовки.
+pub(crate) fn interact(ui: &Ui, id: Id, rect: Rect, pal: &Palette, fixed_x: bool, fixed_y: bool) {
     let corner_gap = if fixed_x || fixed_y {
         0.0
     } else {
@@ -174,13 +153,7 @@ pub(crate) fn interact(
         if r.hovered() || r.dragged() {
             ui.ctx().set_cursor_icon(h.cursor);
         }
-        out.started |= r.drag_started_by(egui::PointerButton::Primary);
-        out.stopped |= r.drag_stopped_by(egui::PointerButton::Primary);
-        if r.dragged_by(egui::PointerButton::Primary) {
-            out.active = Some((h.edges, r.total_drag_delta().unwrap_or_default()));
-        }
         if is_grip {
-            out.reset |= r.double_clicked();
             let color = if r.hovered() {
                 pal.resize_grip_hover
             } else {
@@ -196,7 +169,6 @@ pub(crate) fn interact(
             }
         }
     }
-    out
 }
 
 /// Одна ось: длина под min/max и под экран (экран сильнее min — как при

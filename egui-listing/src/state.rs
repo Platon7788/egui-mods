@@ -806,6 +806,7 @@ pub struct ListingState {
     pub top_address: Option<u64>,
     /// Пользовательский размер шрифта (Ctrl+wheel); `None` — из конфига.
     pub font_size: Option<f32>,
+    pub(crate) font_zoom: egui_mods_core::text::FontZoom,
     pub hide_addr: bool,
     pub hide_bytes: bool,
     pub goto: Option<GotoPopup>,
@@ -949,6 +950,7 @@ impl ListingState {
             scroll_x: 0.0,
             top_address: None,
             font_size: None,
+            font_zoom: Default::default(),
             hide_addr: false,
             hide_bytes: false,
             goto: None,

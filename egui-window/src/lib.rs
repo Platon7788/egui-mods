@@ -84,7 +84,7 @@ use egui::{
     Context, CornerRadius, FontId, Id, Key, LayerId, Margin, Modifiers, Order, PointerButton, Pos2,
     Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo,
 };
-use egui_mods_core::{chrome, text};
+use egui_mods_core::{chrome, stack, text};
 
 use geom::{clamp_size, fit_to_viewport, max_visible, sanitize_limits, sanitize_size};
 use state::Geom;

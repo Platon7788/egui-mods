@@ -534,10 +534,12 @@ fn shortcuts_do_not_steal_keys_from_a_focused_text_edit() {
     };
     run(vec![], true);
     run(vec![], true);
-    // Ctrl+Z и F5 при вводе в поле — поле их, не меню.
+    // Ctrl+Z при вводе в поле — его, не меню.
     got.push(run(ev::key(Key::Z, Modifiers::CTRL), true));
-    got.push(run(ev::key(Key::F5, Modifiers::NONE), true));
-    assert_eq!(got, vec![None, None]);
+    assert_eq!(got, vec![None]);
+    // F5 текста не вводит — меню работает и при вводе.
+    let refresh = run(ev::key(Key::F5, Modifiers::NONE), true);
+    assert_eq!(refresh, Some(Act::Open));
     // Ctrl+S поле не использует — меню работает и при вводе.
     assert_eq!(run(ev::key(Key::S, Modifiers::CTRL), true), Some(Act::New));
 }
@@ -927,4 +929,131 @@ fn shortcut_wins_over_a_click_in_the_same_frame() {
     events.extend(ev::release(p, Modifiers::NONE));
     s.settle(events);
     assert_eq!(s.action, Some(Act::New));
+}
+
+/// Меню выше окна: нижний пункт доступен колесом и с клавиатуры.
+#[test]
+fn tall_menu_scrolls_to_the_last_item() {
+    let tall = || {
+        let mut m = Menu::new("Files");
+        for i in 0..60 {
+            m = m.item(Item::new(format!("file {i}"), Act::Hidden));
+        }
+        vec![m.item(Item::new("the last", Act::Exit))]
+    };
+    let mut s = Stand::new(400.0);
+    s.menus = tall();
+    s.click("Files");
+    let screen = s.rig.screen_rect();
+    let visible = |out: &egui_test_rig::FrameOutput| {
+        out.find_text("the last")
+            .is_some_and(|h| screen.contains_rect(Rect::from_min_size(h.pos, h.galley.size())))
+    };
+    assert!(!visible(&s.frame(vec![])));
+    let over = s.center_of("file 3");
+    s.settle(vec![
+        Event::PointerMoved(over),
+        ev::wheel(egui::vec2(0.0, -5000.0), Modifiers::NONE),
+    ]);
+    for _ in 0..30 {
+        s.frame(vec![]);
+    }
+    assert!(visible(&s.frame(vec![])), "колесо докрутило до конца");
+    let at = s.center_of("the last");
+    s.frame(ev::click(at, Modifiers::NONE));
+    assert_eq!(s.last.action, Some(Act::Exit));
+
+    // С клавиатуры: фокус сам прокручивает меню к пункту.
+    let mut s = Stand::new(400.0);
+    s.menus = tall();
+    s.settle(vec![]);
+    s.tap_alt();
+    s.key(Key::ArrowDown);
+    let mut steps = 0;
+    while !visible(&s.frame(vec![])) && steps < 80 {
+        let before = s.focused();
+        s.key(Key::ArrowDown);
+        assert_ne!(s.focused(), before, "стрелка застряла на шаге {steps}");
+        steps += 1;
+    }
+    assert!(steps < 80, "стрелки не дошли до конца");
+}
+
+/// Вставка пункта и подменю выше открытого подменю его не закрывает.
+#[test]
+fn open_submenu_survives_an_insertion_above_it() {
+    let mut s = Stand::new(500.0);
+    s.click("File");
+    s.click("Recent");
+    // Указатель — в подменю: иначе он окажется над другим пунктом, и egui закроет
+    // подменю по наведению.
+    let inside = s.center_of("Nested");
+    s.settle(vec![Event::PointerMoved(inside)]);
+    assert!(s.frame(vec![]).has_text("Nested"));
+    s.menus[0].entries.splice(
+        0..0,
+        [
+            egui_menu::Entry::Item(Item::new("Inserted", Act::Hidden)),
+            egui_menu::Entry::Submenu(Menu::new("More").item(Item::new("Alien", Act::Hidden))),
+        ],
+    );
+    let out = s.settle(vec![]);
+    assert!(out.has_text("Inserted"));
+    assert!(out.has_text("Nested"), "подменю осталось открытым");
+    assert!(!out.has_text("Alien"));
+}
+
+/// Стрелки в обычном меню не двигают прокрутку приложения: цель прокрутки в
+/// egui общая на весь кадр.
+#[test]
+fn arrows_in_a_short_menu_leave_the_app_scroll_alone() {
+    let rig = Rig::new([400.0, 300.0]).instant_animations().warmed_up();
+    let items = |m: Menu<Act>| {
+        (0..5).fold(m, |m, i| {
+            m.item(Item::new(format!("item {i}"), Act::Hidden))
+        })
+    };
+    let menus = vec![items(Menu::new("File"))];
+    let bar = MenuBar::new("short");
+    let mut want = Some(700.0);
+    let mut frame = |events: Vec<Event>| {
+        let mut offset = 0.0;
+        let out = rig.frame(events, |ui| {
+            // Меню — внутри области (её конец забирает цель после пунктов) и
+            // свисает ниже неё.
+            let mut area = egui::ScrollArea::vertical().max_height(80.0);
+            if let Some(y) = want.take() {
+                area = area.vertical_scroll_offset(y);
+            }
+            offset = area
+                .show(ui, |ui| {
+                    ui.add_space(750.0);
+                    bar.show(ui, &menus);
+                    ui.add_space(2000.0);
+                })
+                .state
+                .unclamped_offset()
+                .y;
+        });
+        (offset, out)
+    };
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    let (before, out) = frame(vec![]);
+    let hit = out.find_text("File").expect("полоса видна");
+    let at = Rect::from_min_size(hit.pos, hit.galley.size()).center();
+    frame(ev::click(at, Modifiers::NONE));
+    for _ in 0..3 {
+        frame(vec![]);
+    }
+    for _ in 0..4 {
+        frame(ev::key(Key::ArrowDown, Modifiers::NONE));
+        let (after, out) = frame(vec![]);
+        assert!(out.has_text("item 4"), "меню открыто");
+        assert_eq!(after, before);
+    }
+    for _ in 0..30 {
+        assert_eq!(frame(vec![]).0, before);
+    }
 }
