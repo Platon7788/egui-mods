@@ -328,7 +328,7 @@ impl App {
     fn menu_section(&mut self, ui: &mut egui::Ui) {
         ui.heading("Меню (egui_popup::context_menu, menu_below)");
         let skin = self.skin;
-        let chip = ui.button("Сортировка ▾");
+        let chip = ui.button("Сортировка");
         let status = &mut self.status;
         menu_below(&chip, PopupCloseBehavior::CloseOnClick, &skin, |ui| {
             for name in ["по имени", "по адресу"] {

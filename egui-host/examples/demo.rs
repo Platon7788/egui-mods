@@ -9,6 +9,8 @@
 //!   --minimize-after <S>  свернуть окно на S-й секунде
 //!   --tray-after <S>      спрятать в трей на S-й секунде
 //!   --restore-after <S>   восстановить окно на S-й секунде
+//!   --maximized           развернуть окно на первом кадре
+//!   --menu <N>            открыть N-е меню (с 0) с клавиатуры: F10, →, ↓
 //!   --no-panel            без панели статистики (STATS показывает panel=0)
 //!   --prof <FILE>         записать профиль prof-core в FILE (только с `--features prof`)
 //! ```
@@ -39,13 +41,18 @@ enum Act {
     Panel,
 }
 
-fn demo_menus() -> Vec<egui_menu::Menu<Act>> {
-    use egui::{Key, KeyboardShortcut, Modifiers};
-    use egui_menu::{Item, Menu};
+/// Меню строится каждый кадр: отметки показывают текущее состояние демо.
+fn demo_menus(spin: bool, spinner: bool, panel: bool) -> Vec<egui_menu::Menu<Act>> {
+    use egui::{Key, KeyboardShortcut, Modifiers, RichText};
+    use egui_menu::{Badge, Item, Menu};
+    let icon =
+        |icon: egui_icons::Icon| RichText::new(icon.codepoint).family(egui_icons::Icon::family());
     vec![
         Menu::new("Файл")
             .item(
                 Item::new("В трей", Act::Tray)
+                    .icon(icon(egui_icons::icons::ICON_VISIBILITY_OFF))
+                    .hint("Окно скроется, вернуть его можно из трея")
                     .shortcut(KeyboardShortcut::new(Modifiers::CTRL, Key::T)),
             )
             .separator()
@@ -54,8 +61,20 @@ fn demo_menus() -> Vec<egui_menu::Menu<Act>> {
                     .shortcut(KeyboardShortcut::new(Modifiers::CTRL, Key::Q)),
             ),
         Menu::new("Вид")
-            .item(Item::new("Анимация", Act::Spin))
-            .submenu(Menu::new("Индикаторы").item(Item::new("Spinner", Act::Spinner))),
+            .item(Item::new("Анимация", Act::Spin).checked(spin))
+            .item(
+                Item::new("Панель статистики", Act::Panel)
+                    .checked(panel)
+                    .shortcut(KeyboardShortcut::new(Modifiers::CTRL, Key::Comma)),
+            )
+            .separator()
+            .item(Item::new("Обычный режим", Act::Panel).radio(true))
+            .item(Item::new("Сообщения", Act::Panel).badge(3u32))
+            .item(Item::new("Ошибки", Act::Panel).badge(Badge::count(120).critical()))
+            .item(Item::new("Недоступно", Act::Panel).enabled(false))
+            .submenu(
+                Menu::new("Индикаторы").item(Item::new("Spinner", Act::Spinner).checked(spinner)),
+            ),
         Menu::new("Справка").item(Item::new("О программе", Act::Quit).enabled(false)),
     ]
 }
@@ -109,9 +128,12 @@ struct Cli {
     tray_after: Option<f64>,
     restore_after: Option<f64>,
     no_panel: bool,
+    maximized: bool,
+    /// Номер меню, которое демо откроет само (`--menu`).
+    menu: Option<usize>,
     /// Файл записи профиля (`--prof`).
     prof: Option<String>,
-    /// Снимок окна в PPM (`--shot`): `Context::request_screenshot` на 20-м
+    /// Снимок окна в PPM (`--shot`): `Context::request_screenshot` на 60-м
     /// кадре, затем выход.
     shot: Option<String>,
     /// `--shot-hidden`: снимок делается уже свёрнутым окном (кадр скрытого
@@ -126,7 +148,7 @@ fn usage(msg: &str) -> ! {
     eprintln!(
         "использование: demo [--scenario idle|anim|anim-every|data|table|interactive] \
          [--seconds N] [--transparent] [--tray] [--minimize-after S] [--tray-after S] \
-         [--restore-after S] [--no-panel] [--prof FILE] [--shot FILE.ppm] [--shot-hidden FILE.ppm] [--fonts]"
+         [--restore-after S] [--no-panel] [--maximized] [--menu N] [--prof FILE] [--shot FILE.ppm] [--shot-hidden FILE.ppm] [--fonts]"
     );
     std::process::exit(2);
 }
@@ -147,6 +169,8 @@ fn parse_cli() -> Cli {
         tray_after: None,
         restore_after: None,
         no_panel: false,
+        maximized: false,
+        menu: None,
         prof: None,
         shot: None,
         shot_hidden: false,
@@ -173,6 +197,8 @@ fn parse_cli() -> Cli {
             "--transparent" => cli.transparent = true,
             "--tray" => cli.tray = true,
             "--no-panel" => cli.no_panel = true,
+            "--maximized" => cli.maximized = true,
+            "--menu" => cli.menu = Some(parse_num(args.next(), "--menu") as usize),
             "--fonts" => {
                 if cfg!(feature = "system-fonts") {
                     cli.fonts = true;
@@ -397,7 +423,8 @@ impl PhaseSums {
 }
 
 struct Demo {
-    menus: Vec<egui_menu::Menu<Act>>,
+    maximized: bool,
+    menu: Option<usize>,
     scenario: Scenario,
     transparent: bool,
     // Переключатели (в `interactive` — чекбоксы, в остальных — по сценарию).
@@ -515,6 +542,35 @@ impl Demo {
         }
     }
 
+    /// `--menu N`: те же нажатия, что сделал бы пользователь, по одному раз в
+    /// несколько кадров.
+    fn press_menu_keys(&self, ctx: &egui::Context) {
+        let Some(menu) = self.menu else { return };
+        let Some(step) = self.ui_calls.checked_sub(10).filter(|n| n % 4 == 0) else {
+            return;
+        };
+        let key = match (step / 4) as usize {
+            0 => egui::Key::F10,
+            n if n <= menu => egui::Key::ArrowRight,
+            n if n == menu + 1 => egui::Key::ArrowDown,
+            n if n <= menu + 4 => {
+                // Направление фокуса egui читает до `ui`: событие отсюда опоздало бы.
+                ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::Down));
+                return;
+            }
+            _ => return,
+        };
+        ctx.input_mut(|i| {
+            i.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        });
+    }
+
     fn apply_workers(&self) {
         self.counter_worker.set_enabled(self.data_on);
         self.table_worker.set_enabled(self.table_on);
@@ -587,9 +643,18 @@ impl HostApp for Demo {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
         self.ui_calls += 1;
         self.tick(frame);
-        // Обычный снимок — на 20-м кадре; снимок скрытого окна — свернуть на
+        self.press_menu_keys(ui.ctx());
+        if self.maximized && self.ui_calls == 1 {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+        }
+        if self.shot.is_some() {
+            // Снимок ждёт заданного кадра, а не события.
+            ui.ctx().request_repaint();
+        }
+        // Обычный снимок — на 60-м кадре; снимок скрытого окна — свернуть на
         // первом и попросить из другого потока.
-        let shot_frame = if self.shot_hidden { 1 } else { 20 };
+        let shot_frame = if self.shot_hidden { 1 } else { 60 };
         if self.ui_calls == shot_frame
             && let Some(path) = self.shot.take()
         {
@@ -626,7 +691,7 @@ impl HostApp for Demo {
             .show(ui, |ui| {
                 let mut chosen = None;
                 let mut icon_act = None;
-                let menus = &self.menus;
+                let menus = &demo_menus(self.spin, self.spinner, self.panel);
                 let panel_on = self.panel;
                 chrome::title_bar_with(
                     ui,
@@ -841,6 +906,7 @@ fn main() {
     let shot = cli.shot.clone();
     let shot_hidden = cli.shot_hidden;
     let fonts = cli.fonts;
+    let (maximized, menu) = (cli.maximized, cli.menu);
     let result = host.run(config, move |cc| {
         #[cfg(feature = "system-fonts")]
         if fonts {
@@ -880,7 +946,8 @@ fn main() {
             cc.gpu.init.as_millis()
         );
         Demo {
-            menus: demo_menus(),
+            maximized,
+            menu,
             scenario: sc,
             transparent,
             spin: sc == Scenario::Anim,
