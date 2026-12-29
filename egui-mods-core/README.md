@@ -221,6 +221,8 @@ address cannot be reused by another mask (no ABA); equality is `Arc::ptr_eq`.
 - `elided_job(text, format, max_width)` — one-row `LayoutJob` that egui
   elides with `…` when it does not fit (`Galley::elided` is set).
   `max_width = ∞` measures without eliding.
+- `fill(template, args)` — replaces `{key}` in a label template in one pass, so
+  each language picks its own word order; unknown keys stay as they are.
 - Vertical centering, two conventions (the module docs explain when to use
   which):
   - by **ink** — `ink_center_y(galley)` / `ink_centered(center, galley,

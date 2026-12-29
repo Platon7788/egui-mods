@@ -384,6 +384,8 @@ pub struct GraphConfig {
     pub tooltip_delay: f32,
     /// Текст для пустого графа.
     pub empty_text: &'static str,
+    /// Остальные подписи: статистика и имена для экранного диктора.
+    pub labels: crate::GraphLabels,
     /// Tab/Shift+Tab по узлам.
     pub tab_navigation: bool,
     /// Вписать граф при первой раскладке и при каждой перераскладке.
@@ -428,12 +430,30 @@ impl Default for GraphConfig {
             tooltips: true,
             tooltip_delay: 0.4,
             empty_text: "Граф пуст",
+            labels: crate::GraphLabels::russian(),
             tab_navigation: true,
             fit_on_change: false,
             fit_padding: 24.0,
             fit_max_zoom: 1.0,
             pulse: None,
             pulse_all: false,
+        }
+    }
+}
+
+impl GraphConfig {
+    /// Умолчания с английскими подписями: `labels`, `empty_text` и надпись
+    /// фоновой раскладки.
+    #[must_use]
+    pub fn english() -> Self {
+        Self {
+            background_layout: Some(BackgroundLayout {
+                text: "Laying out…",
+                ..BackgroundLayout::default()
+            }),
+            empty_text: "Graph is empty",
+            labels: crate::GraphLabels::english(),
+            ..Self::default()
         }
     }
 }

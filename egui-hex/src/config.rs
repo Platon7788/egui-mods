@@ -866,30 +866,7 @@ impl HexLabels {
     }
 }
 
-/// Подстановка `{ключ}` в шаблон. Неизвестные ключи остаются как есть.
-#[must_use]
-pub(crate) fn fill(template: &str, args: &[(&str, &str)]) -> String {
-    // Один проход: подставленное значение заново не разбирается.
-    let mut out = String::with_capacity(template.len() + 16);
-    let mut rest = template;
-    while let Some(i) = rest.find('{') {
-        out.push_str(&rest[..i]);
-        let tail = &rest[i..];
-        let hit = tail.find('}').and_then(|j| {
-            let key = &tail[1..j];
-            args.iter().find(|(k, _)| *k == key).map(|(_, v)| (j, *v))
-        });
-        if let Some((j, v)) = hit {
-            out.push_str(v);
-            rest = &tail[j + 1..];
-        } else {
-            out.push('{');
-            rest = &tail[1..];
-        }
-    }
-    out.push_str(rest);
-    out
-}
+pub(crate) use egui_mods_core::text::fill;
 
 /// Конфигурация виджета.
 #[derive(Clone, PartialEq, Debug)]

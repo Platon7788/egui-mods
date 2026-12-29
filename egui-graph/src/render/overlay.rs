@@ -1,29 +1,25 @@
 //! Оверлеи: пилюля статистики, пустой текст, рамка выделения, фокус.
 
-use std::fmt::Write as _;
-
 use egui::{Align2, CornerRadius, Rect, Stroke, StrokeKind, Vec2};
+use egui_mods_core::text::fill;
 
 use super::PaintCtx;
 use crate::graph::Graph;
 use crate::state::GraphState;
 
-pub(crate) fn paint_stats<N>(ctx: &PaintCtx<'_>, graph: &Graph<N>, state: &mut GraphState) {
+pub(crate) fn paint_stats<N>(ctx: &PaintCtx<'_>, graph: &Graph<N>, state: &GraphState) {
     let theme = ctx.theme;
-    let s = &mut state.scratch.fmt;
-    s.clear();
-    let _ = write!(
-        s,
-        "{} узлов · {} рёбер · zoom {}% · показано {}",
-        graph.node_count(),
-        graph.edge_count(),
-        (ctx.zoom * 100.0).round() as i32,
-        state.stats.nodes_visible
+    let text = fill(
+        &ctx.cfg.labels.stats,
+        &[
+            ("nodes", &graph.node_count().to_string()),
+            ("edges", &graph.edge_count().to_string()),
+            ("zoom", &((ctx.zoom * 100.0).round() as i32).to_string()),
+            ("shown", &state.stats.nodes_visible.to_string()),
+        ],
     );
     let font = theme.ui(11.0);
-    let galley = ctx
-        .painter
-        .layout_no_wrap(s.clone(), font, theme.overlay_fg);
+    let galley = ctx.painter.layout_no_wrap(text, font, theme.overlay_fg);
     let pad = Vec2::new(8.0, 4.0);
     let rect = Rect::from_min_size(
         ctx.canvas.min + Vec2::splat(8.0),

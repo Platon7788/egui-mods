@@ -1,8 +1,9 @@
 //! Ограниченное плоское readonly-дерево уже видимых логических строк.
 
 use egui::{Context, Id, Rect};
+use egui_mods_core::text::fill;
 
-use crate::{CodeText, Line, widget::RowFlags};
+use crate::{CodeText, Line, ListingLabels, widget::RowFlags};
 
 const TEXT_LIMIT: usize = 1024;
 const METADATA_LIMIT: usize = 64;
@@ -17,6 +18,7 @@ pub(crate) fn publish_row(
     line: &Line,
     code: &CodeText,
     flags: &RowFlags,
+    labels: &ListingLabels,
 ) {
     if !rect.is_finite() || !rect.is_positive() {
         return;
@@ -25,7 +27,7 @@ pub(crate) fn publish_row(
         // Context удерживает write-lock: здесь только локальные данные,
         // без вызовов Context, Ui, Source или font/layout callbacks.
         // Когда AccessKit выключен, closure не вызывается и текст не строится.
-        let text = row_text(index, line, code, flags);
+        let text = row_text(index, line, code, flags, labels);
         node.set_role(egui::accesskit::Role::Label);
         node.set_value(text);
         node.set_bounds(egui::accesskit::Rect {
@@ -37,35 +39,51 @@ pub(crate) fn publish_row(
     });
 }
 
-fn row_text(index: usize, line: &Line, code: &CodeText, flags: &RowFlags) -> String {
-    use std::fmt::Write as _;
-
-    let mut text = format!("Строка {}", index.saturating_add(1));
+fn row_text(
+    index: usize,
+    line: &Line,
+    code: &CodeText,
+    flags: &RowFlags,
+    labels: &ListingLabels,
+) -> String {
+    let mut text = fill(&labels.row, &[("n", &index.saturating_add(1).to_string())]);
     if let Some(address) = line.address {
-        let _ = write!(text, "; адрес 0x{address:X}");
+        text.push_str("; ");
+        text.push_str(&fill(
+            &labels.row_address,
+            &[("address", &format!("0x{address:X}"))],
+        ));
     }
     for (present, status) in [
-        (flags.cursor, "; курсор"),
-        (flags.selected, "; выделено"),
-        (flags.bookmarked, "; закладка"),
-        (flags.mark.is_some(), "; метка источника"),
+        (flags.cursor, &labels.row_cursor),
+        (flags.selected, &labels.row_selected),
+        (flags.bookmarked, &labels.row_bookmarked),
+        (flags.mark.is_some(), &labels.row_source_mark),
     ] {
         if present {
+            text.push_str("; ");
             text.push_str(status);
         }
     }
     if let Some(mark) = &flags.user_mark {
-        text.push_str("; маркер: ");
+        push_field(&mut text, &labels.row_mark);
         append_bounded(&mut text, &mark.label, METADATA_LIMIT);
     }
     if let Some(tag) = &flags.tag {
-        text.push_str("; тег: ");
+        push_field(&mut text, &labels.row_tag);
         append_bounded(&mut text, &tag.text, METADATA_LIMIT);
     }
-    text.push_str("; код: ");
+    push_field(&mut text, &labels.row_code);
     let remaining = TEXT_LIMIT.saturating_sub(text.chars().count());
     append_bounded(&mut text, &code.text, remaining);
     text
+}
+
+/// `; имя: ` перед значением.
+fn push_field(out: &mut String, name: &str) {
+    out.push_str("; ");
+    out.push_str(name);
+    out.push_str(": ");
 }
 
 /// Лимит включает ellipsis; читаем не больше limit + 1 символов источника.
@@ -110,7 +128,13 @@ mod tests {
         };
         let mut code = CodeText::default();
         code.text = "CODE\n".repeat(10_000);
-        let text = row_text(usize::MAX, &Line::default(), &code, &flags);
+        let text = row_text(
+            usize::MAX,
+            &Line::default(),
+            &code,
+            &flags,
+            &ListingLabels::russian(),
+        );
         assert_eq!(text.chars().count(), TEXT_LIMIT);
         assert!(text.contains("; код: CODE CODE"));
         assert!(text.contains("курсор; выделено; закладка"));

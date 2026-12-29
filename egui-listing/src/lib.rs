@@ -29,6 +29,7 @@ mod input;
 pub mod keymap;
 #[cfg(feature = "knowledge")]
 pub mod knowledge;
+pub mod labels;
 pub mod marks;
 mod popups;
 pub mod source;
@@ -56,6 +57,7 @@ pub use events::{
     MarkChange, SymbolRename,
 };
 pub use keymap::KeyMap;
+pub use labels::ListingLabels;
 pub use marks::Marks;
 pub use source::ListingSource;
 pub use state::{

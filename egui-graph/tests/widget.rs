@@ -2337,3 +2337,45 @@ fn alt_arrows_follow_edges_and_the_node_is_announced() {
     rig.frame(&g, &mut st, vec![]);
     assert!(st.is_selected(ids[3]));
 }
+
+/// Английские подписи: статистика, пустой холст, имя графа и узла для диктора.
+#[test]
+fn english_labels_leave_no_russian_text() {
+    let (g, ids) = small();
+    let empty: Graph<u64> = Graph::new();
+    for (cfg, russian) in [
+        (GraphConfig::default(), true),
+        (GraphConfig::english(), false),
+    ] {
+        let mut rig = Rig::new(Vec2::new(900.0, 700.0));
+        rig.rig = rig.rig.with_accesskit();
+        rig.cfg = cfg;
+        rig.cfg.stats_overlay = true;
+        for graph in [&empty, &g] {
+            let mut st = GraphState::new();
+            rig.frame(graph, &mut st, vec![]);
+            if graph.node_count() > 0 {
+                st.select_only(ids[4]);
+            }
+            let f = rig.frame(graph, &mut st, vec![]);
+            let mut seen = f.texts();
+            for (_, n) in &f.accesskit_update().expect("дерево").nodes {
+                seen.extend(
+                    [n.label(), n.value()]
+                        .into_iter()
+                        .flatten()
+                        .map(str::to_owned),
+                );
+            }
+            let cyrillic = |t: &String| t.chars().any(|c| ('\u{400}'..='\u{4FF}').contains(&c));
+            assert_eq!(seen.iter().any(cyrillic), russian, "{seen:?}");
+            if !russian && graph.node_count() > 0 {
+                assert!(
+                    seen.contains(&"e; 1 incoming, 1 outgoing".to_owned()),
+                    "{seen:?}"
+                );
+                assert!(seen.iter().any(|t| t.contains(" shown")), "{seen:?}");
+            }
+        }
+    }
+}

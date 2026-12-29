@@ -294,7 +294,7 @@ pub fn graph_view_with<N>(
     if ui.memory(|m| m.has_focus(id)) {
         render::overlay::paint_focus_ring(&ctx);
     }
-    publish_accessibility(ui, &resp, graph, state);
+    publish_accessibility(ui, &resp, graph, cfg, state);
     crate::input::show_tooltip(ui, id, graph, view, cfg, theme, state);
 
     // ── Итог кадра. ─────────────────────────────────────────────────────
@@ -325,13 +325,23 @@ pub fn graph_view_with<N>(
 
 /// Граф для экранного диктора: сколько узлов и рёбер, какой узел текущий и
 /// сколько у него связей. Без AccessKit замыкание не вызывается.
-fn publish_accessibility<N>(ui: &Ui, resp: &egui::Response, graph: &Graph<N>, state: &GraphState) {
+fn publish_accessibility<N>(
+    ui: &Ui,
+    resp: &egui::Response,
+    graph: &Graph<N>,
+    cfg: &GraphConfig,
+    state: &GraphState,
+) {
+    use egui_mods_core::text::fill;
+    let labels = &cfg.labels;
     ui.ctx().accesskit_node_builder(resp.id, |node| {
         node.set_role(egui::accesskit::Role::GraphicsDocument);
-        node.set_label(format!(
-            "Граф: {} узлов, {} рёбер",
-            graph.node_count(),
-            graph.edge_count()
+        node.set_label(fill(
+            &labels.a11y_graph,
+            &[
+                ("nodes", &graph.node_count().to_string()),
+                ("edges", &graph.edge_count().to_string()),
+            ],
         ));
         if let Some(id) = state.anchor
             && let Some(n) = graph.node(id)
@@ -345,11 +355,13 @@ fn publish_accessibility<N>(ui: &Ui, resp: &egui::Response, graph: &Graph<N>, st
                     0
                 }
             };
-            node.set_value(format!(
-                "{}; входящих {}, исходящих {}",
-                n.title.chars().take(256).collect::<String>(),
-                degree(&lc.in_edges),
-                degree(&lc.out_edges)
+            node.set_value(fill(
+                &labels.a11y_node,
+                &[
+                    ("title", &n.title.chars().take(256).collect::<String>()),
+                    ("incoming", &degree(&lc.in_edges).to_string()),
+                    ("outgoing", &degree(&lc.out_edges).to_string()),
+                ],
             ));
         }
     });

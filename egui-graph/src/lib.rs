@@ -26,6 +26,7 @@ pub mod graph;
 pub mod ids;
 mod input;
 mod job;
+pub mod labels;
 pub mod layout;
 #[cfg(feature = "listing")]
 pub mod listing;
@@ -46,6 +47,7 @@ pub use export::{DotOptions, export_dot, export_svg};
 pub use graph::{Edge, EdgeKind, Graph, Node, NodeBuilder, NodeKind};
 pub use ids::{EdgeId, NodeId};
 pub use input::copy_text;
+pub use labels::GraphLabels;
 pub use layout::{EdgePath, Layer, LayoutEdge, LayoutInput, LayoutResult, layout, round_corners};
 pub use state::{GraphState, GraphStats};
 pub use theme::GraphTheme;

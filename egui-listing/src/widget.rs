@@ -799,6 +799,7 @@ fn listing_impl(
             line,
             code,
             &flags,
+            &cfg.labels,
         );
         let annotations = paint_row(
             &row_painter,
@@ -937,7 +938,7 @@ fn listing_impl(
             extra_menu,
         );
     }
-    crate::bulk::show_progress(ui, id, &g, theme, state);
+    crate::bulk::show_progress(ui, id, &g, theme, &cfg.labels, state);
     // Намерение отменить уже показанную работу имеет приоритет перед
     // последней порцией и публикацией результата этого кадра.
     crate::bulk::run(ui, source, cfg, state, &mut events);

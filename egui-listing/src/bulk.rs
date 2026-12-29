@@ -1165,25 +1165,12 @@ pub(crate) fn run(
 }
 
 /// Компактное состояние действия: без технических деталей алгоритма.
-fn failure_text(reason: BulkFailure) -> &'static str {
-    match reason {
-        BulkFailure::Cancelled => "Действие отменено",
-        BulkFailure::Replaced => "Начато новое действие",
-        BulkFailure::SourceChanged => "Данные изменились — повторите действие",
-        BulkFailure::ConfigChanged => "Настройки изменились — повторите действие",
-        BulkFailure::RowLimit => "Слишком большой фрагмент текста или адресов",
-        BulkFailure::OutputLimit => "Слишком большой результат копирования",
-        BulkFailure::AddressLimit => "Слишком много адресов",
-        BulkFailure::RangeLimit => "Слишком много отдельных областей",
-        BulkFailure::SelectionUnavailable => "Выделение недоступно — выделите текст снова",
-    }
-}
-
 pub(crate) fn show_progress(
     ui: &egui::Ui,
     id: egui::Id,
     g: &crate::widget::Geometry,
     theme: &crate::ListingTheme,
+    labels: &crate::ListingLabels,
     state: &mut ListingState,
 ) {
     let Some(status) = state.bulk_status else {
@@ -1193,12 +1180,7 @@ pub(crate) fn show_progress(
         return;
     }
     let active = state.bulk_job.is_some();
-    let name = match status.stage {
-        BulkStage::Copy => "Копирование",
-        BulkStage::Gather => "Выбор адресов",
-        BulkStage::Apply => "Маркеры",
-        BulkStage::Remove => "Снятие маркеров",
-    };
+    let name = labels.stage(status.stage);
     let mut cancel_requested = false;
     egui::Area::new(id.with("bulk_progress"))
         .order(egui::Order::Foreground)
@@ -1213,20 +1195,20 @@ pub(crate) fn show_progress(
                         theme.overlay.fg,
                         format!("{name}: {} / {}", status.processed, status.total),
                     );
-                    if ui.button("Отменить").clicked() {
+                    if ui.button(labels.bulk_cancel.as_str()).clicked() {
                         cancel_requested = true;
                     }
                 } else {
                     let text = match status.outcome {
-                        Some(BulkOutcome::Partial(reason)) => {
-                            format!(
-                                "Изменена часть маркеров: {}. {}",
-                                status.applied,
-                                failure_text(reason)
-                            )
-                        }
+                        Some(BulkOutcome::Partial(reason)) => egui_mods_core::text::fill(
+                            &labels.bulk_partial,
+                            &[
+                                ("n", &status.applied.to_string()),
+                                ("reason", labels.failure(reason)),
+                            ],
+                        ),
                         Some(BulkOutcome::Cancelled(reason) | BulkOutcome::Failed(reason)) => {
-                            failure_text(reason).to_owned()
+                            labels.failure(reason).to_owned()
                         }
                         _ => String::new(),
                     };
@@ -1239,7 +1221,7 @@ pub(crate) fn show_progress(
                         theme.overlay.fg_dim
                     };
                     ui.colored_label(color, text);
-                    if ui.button("Закрыть").clicked() {
+                    if ui.button(labels.close.as_str()).clicked() {
                         state.bulk_status = None;
                     }
                 }

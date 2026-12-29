@@ -44,7 +44,7 @@ impl CopyFormat {
         matches!(self, Self::Bytes | Self::CArray | Self::IdaLine)
     }
 
-    /// Подпись для меню «Copy as…».
+    /// Русская подпись формата. На языке приложения — `ListingLabels::copy_format`.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -143,6 +143,8 @@ pub struct ListingConfig {
     pub tooltip_delay: f32,
     /// Бюджеты фоновых порций копирования и массовых маркеров.
     pub bulk_limits: crate::bulk::BulkLimits,
+    /// Подписи панелей, меню и сообщений.
+    pub labels: crate::ListingLabels,
     /// Семантический слой `disasm-knowledge`: описания мнемоник, роли
     /// регистров, детекторы идиом/границ/anti-disasm/компилятора —
     /// в подсказках и inlay-тегах без участия источника.
@@ -184,6 +186,7 @@ impl Default for ListingConfig {
             tooltips: true,
             tooltip_delay: 0.4,
             bulk_limits: crate::bulk::BulkLimits::default(),
+            labels: crate::ListingLabels::russian(),
             #[cfg(feature = "knowledge")]
             knowledge: None,
         }
@@ -308,6 +311,7 @@ mod tests {
             tooltips: false,
             tooltip_delay: 3.5,
             bulk_limits: crate::bulk::BulkLimits::default(),
+            labels: crate::ListingLabels::english(),
             #[cfg(feature = "knowledge")]
             knowledge: Some(crate::knowledge::Knowledge::default()),
         };

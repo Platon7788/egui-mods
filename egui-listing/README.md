@@ -244,6 +244,7 @@ distinguish replacements with identical metadata and content.
 | `snap_scroll` | `true` | draw on whole visual rows (wheel accumulates fractionally) — crisp text. The wheel reaches an outer `ScrollArea` only when the listing stands at its edge |
 | `wrap_comments` | `false` | wrap long `LineKind::Comment` lines at word boundaries with a `; ` continuation (variable row heights) |
 | `bulk_limits` | `BulkLimits::default()` | budgets of bounded copy/mark commands (see Bulk actions) |
+| `labels` | `ListingLabels::russian()` | every text of the panels, menus and bulk messages, and the row names a screen reader gets; `ListingLabels::english()` is ready to use, single fields can be replaced (`{n}`-style keys are filled in) |
 | `knowledge` (feature) | `None` | `Some(Knowledge { locale, verbosity, abi, gotchas })` |
 
 With wrapping, `floor(state.scroll_row)` is the top logical row; its fraction

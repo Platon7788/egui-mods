@@ -163,6 +163,32 @@ pub fn zoomed_font_size(current: f32, zoom_delta: f32, min: f32, max: f32) -> Op
     next.is_finite().then(|| next.clamp(min, max))
 }
 
+/// Подстановка `{ключ}` в шаблон подписи: порядок слов у языков разный, поэтому
+/// место значения выбирает сам шаблон. Неизвестные ключи остаются как есть.
+#[must_use]
+pub fn fill(template: &str, args: &[(&str, &str)]) -> String {
+    // Один проход: подставленное значение заново не разбирается.
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut rest = template;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let hit = tail.find('}').and_then(|j| {
+            let key = &tail[1..j];
+            args.iter().find(|(k, _)| *k == key).map(|(_, v)| (j, *v))
+        });
+        if let Some((j, v)) = hit {
+            out.push_str(v);
+            rest = &tail[j + 1..];
+        } else {
+            out.push('{');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Масштаб шрифта жестом, не зависящий от частоты кадров.
 ///
 /// egui раздаёт один щелчок колеса на несколько кадров. [`zoomed_font_size`],
@@ -225,6 +251,13 @@ mod tests {
 
     fn fmt() -> TextFormat {
         TextFormat::simple(FontId::proportional(14.0), Color32::PLACEHOLDER)
+    }
+
+    #[test]
+    fn fill_substitutes_once_and_keeps_unknown_keys() {
+        assert_eq!(fill("{b} of {a}", &[("a", "1"), ("b", "{a}")]), "{a} of 1");
+        assert_eq!(fill("{x} {a", &[("a", "1")]), "{x} {a");
+        assert_eq!(fill("узлов: {n}", &[("n", "3")]), "узлов: 3");
     }
 
     /// Один и тот же жест, разбитый на 1, 6 и 24 кадра, даёт один размер.

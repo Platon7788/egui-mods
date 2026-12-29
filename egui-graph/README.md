@@ -151,6 +151,9 @@ Events `GraphEvents`: `clicked`, `double_clicked`, `activated`, `line_clicked`, 
 - `tab_navigation` (on) — Tab/Shift+Tab through nodes;
 - `edge_labels` (off) — `T`/`F` labels on conditional edges;
 - `empty_text` («Граф пуст», "Graph is empty") — placeholder for an empty graph;
+- `labels: GraphLabels` (`russian()` by default, `english()`) — the statistics pill and the names a
+  screen reader gets. `GraphConfig::english()` is the default config with every text in English,
+  including `empty_text` and `BackgroundLayout::text`;
 - `minimap: MinimapConfig` — `show` (on), `corner` (`BottomRight`), `size` (220×150), `margin` (8),
   `auto_hide_when_fits` (on), `edges` (on), `max_edges` (3000; more — edges are not drawn).
 
