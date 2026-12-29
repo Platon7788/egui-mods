@@ -10,6 +10,8 @@ pub(crate) mod pulse;
 
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher, Hash, Hasher};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Painter, Pos2, Rect, Vec2};
@@ -20,7 +22,7 @@ use crate::config::{Direction, GraphConfig, LayoutKind};
 use crate::events::GraphEvents;
 use crate::graph::Graph;
 use crate::ids::NodeId;
-use crate::layout::{Csr, LayoutEdge, LayoutInput, layout};
+use crate::job::{Computed, Job, Lines, Meta, Poll, Prepared, Stamp, compute};
 use crate::state::{GraphState, LayoutAnim, LayoutCache};
 use crate::theme::GraphTheme;
 use crate::view::GraphView;
@@ -359,7 +361,7 @@ pub(crate) fn text_fingerprint(cfg: &GraphConfig, theme: &GraphTheme, ppp: f32) 
 }
 
 /// Размер полосы индекса рёбер по главной оси (графовые единицы).
-const EDGE_BAND: f32 = 512.0;
+pub(crate) const EDGE_BAND: f32 = 512.0;
 
 /// Текст футера «… +N строк».
 pub(crate) fn footer_text(hidden: usize, out: &mut String) {
@@ -369,15 +371,15 @@ pub(crate) fn footer_text(hidden: usize, out: &mut String) {
 }
 
 /// Замеры узлов — вход раскладки и производные тел.
-struct Measured {
-    sizes: Vec<Vec2>,
-    alive: Vec<bool>,
-    manual_pos: Vec<Option<Pos2>>,
+pub(crate) struct Measured {
+    pub sizes: Vec<Vec2>,
+    pub alive: Vec<bool>,
+    pub manual_pos: Vec<Option<Pos2>>,
     /// CSR ширин *показанных* строк по слоту.
-    line_w_start: Vec<u32>,
-    line_w: Vec<f32>,
-    lines_shown: Vec<u32>,
-    truncated: Vec<bool>,
+    pub line_w_start: Vec<u32>,
+    pub line_w: Vec<f32>,
+    pub lines_shown: Vec<u32>,
+    pub truncated: Vec<bool>,
 }
 
 /// Ширина однострочного текста шрифтом `font`: печатный ASCII моноширинным
@@ -518,12 +520,16 @@ fn measure<N>(
     m
 }
 
-/// Пересобрать раскладку, если версия графа/конфигурация изменились.
+/// Держит раскладку в соответствии с графом и настройками.
 ///
-/// Правка только тел (`Graph::node_body_mut` → `content_version`) —
-/// перемер узлов; совпали все размеры — раскладка (чистая функция
-/// размеров, рёбер, входа и конфигурации) не пересчитывается, обновляются
-/// только производные тел. Иначе — полная пересборка.
+/// * Ничего не изменилось — ничего не делает.
+/// * Изменилось то, что на раскладку не влияет (цвет, текст тех же размеров), —
+///   обновляются только данные строк и поколения.
+/// * Иначе — пересчёт: на месте или, для крупного графа, в рабочем потоке
+///   ([`crate::job::Job`]). Пока он идёт, остаётся прежняя картинка без
+///   удалённых узлов и рёбер. Расчёт одного графа доводится до конца, даже если
+///   граф снова изменился: при потоке правок отменять его значило бы не
+///   показать новую раскладку никогда.
 pub(crate) fn ensure_layout<N>(
     painter: &Painter,
     graph: &Graph<N>,
@@ -533,85 +539,203 @@ pub(crate) fn ensure_layout<N>(
     state: &mut GraphState,
     events: &mut GraphEvents,
 ) {
-    let key = layout_key(cfg, theme, state.expanded_gen);
-    let same_layout = !state.invalidated
-        && state.layout.version == Some(graph.version())
-        && state.layout.instance == graph.instance_id()
-        && state.layout.key == key;
-    if same_layout && state.layout.content == graph.content_version() {
-        return;
-    }
-    let t0 = std::time::Instant::now();
-    let Measured {
-        sizes,
-        alive,
-        mut manual_pos,
-        line_w_start,
-        line_w,
-        lines_shown,
-        truncated,
-    } = measure(painter, graph, view, cfg, theme, &state.expanded);
-    if same_layout && cfg.layout.kind == LayoutKind::Manual {
-        // Content-only remeasurement меняет размер, но не владельца позиции.
-        // Новая structural/layout cohort использует только свежий Node::pos.
-        for (slot, pos) in manual_pos.iter_mut().enumerate() {
-            if alive[slot]
-                && let Some(rect) = state.rects.get(slot)
-                && *rect != Rect::NOTHING
-                && rect.is_finite()
-            {
-                *pos = Some(rect.min);
+    let stamp = Stamp {
+        instance: graph.instance_id(),
+        version: graph.version(),
+        content: graph.content_version(),
+        key: layout_key(cfg, theme, state.expanded_gen),
+        epoch: state.layout_epoch,
+    };
+    let prepare = |state: &GraphState| {
+        let m = measure(painter, graph, view, cfg, theme, &state.expanded);
+        Prepared::collect(graph, stamp, m, &cfg.layout)
+    };
+    let mut background = true;
+    if let Some(job) = state.job.take() {
+        // Другой граф: `Drop` отменяет расчёт.
+        if job.prepared.stamp.instance == stamp.instance {
+            match job.poll() {
+                Poll::Pending => {
+                    state.job = Some(job);
+                    events.layout_pending = true;
+                    if state.pruned_for != Some(stamp) {
+                        let p = prepare(state);
+                        prune(graph, state, p.lines, stamp);
+                    }
+                    return;
+                }
+                Poll::Ready(c) => {
+                    // Поле `prepared` нельзя вынуть из типа с `Drop`.
+                    let mut job = job;
+                    let p = std::mem::replace(&mut job.prepared, Prepared::empty(stamp));
+                    install(graph, cfg, state, events, p, *c);
+                }
+                Poll::Failed => background = false,
             }
         }
     }
-    if same_layout && sizes == state.layout.sizes {
-        let lc = &mut state.layout;
-        lc.content = graph.content_version();
-        lc.line_w_start = line_w_start;
-        lc.line_w = line_w;
-        lc.lines_shown = lines_shown;
-        lc.truncated = truncated;
+    if state.layout.stamp() == Some(stamp) {
         return;
     }
-    state.invalidated = false;
-
-    let n_slots = graph.node_slots();
-    let e_slots = graph.edge_slots();
-
-    let mut edges: Vec<LayoutEdge> = Vec::with_capacity(graph.edge_count());
-    let mut edge_ends = vec![(u32::MAX, u32::MAX); e_slots];
-    for (eid, e) in graph.edges() {
-        if !graph.contains(e.from) || !graph.contains(e.to) {
-            continue;
-        }
-        edges.push(LayoutEdge {
-            id: eid.slot(),
-            from: e.from.slot(),
-            to: e.to.slot(),
-            from_port: e.from_port,
-            to_port: e.to_port,
-            order: e.kind.order(),
-        });
-        edge_ends[eid.slot() as usize] = (e.from.slot(), e.to.slot());
+    let t0 = std::time::Instant::now();
+    let mut p = prepare(state);
+    let same_owner = state.layout.instance == stamp.instance
+        && state.layout.key == stamp.key
+        && state.layout.epoch == stamp.epoch;
+    // `Manual`: позиции принадлежат модели, поэтому её структурная правка
+    // берёт их заново; правка одних тел оставляет показанные.
+    let manual = cfg.layout.kind == LayoutKind::Manual;
+    let content_only = same_owner && state.layout.version == Some(stamp.version);
+    if same_owner
+        && (!manual || content_only)
+        && state
+            .layout
+            .inputs
+            .as_ref()
+            .is_some_and(|i| i.same_structure(&p.inputs))
+    {
+        let lc = &mut state.layout;
+        lc.set_stamp(stamp);
+        lc.set_lines(p.lines);
+        lc.generations = p.meta.generations;
+        lc.edge_generations = p.meta.edge_generations;
+        lc.minimap_dirty = true;
+        state.scratch.label_galleys.clear();
+        drop_dead_ids(graph, state);
+        return;
     }
+    if manual && content_only {
+        // Размер изменился, владелец позиции — нет.
+        if let Some(inputs) = Arc::get_mut(&mut p.inputs) {
+            for (slot, pos) in inputs.manual_pos.iter_mut().enumerate() {
+                if inputs.alive[slot]
+                    && let Some(rect) = state.rects.get(slot)
+                    && *rect != Rect::NOTHING
+                    && rect.is_finite()
+                {
+                    *pos = Some(rect.min);
+                }
+            }
+        }
+    }
+    if background
+        && cfg
+            .background_layout
+            .as_ref()
+            .is_some_and(|b| p.is_large(b.min_items))
+    {
+        let lines = Lines::clone(&p.lines);
+        if state.layout.instance != stamp.instance {
+            // Чужая картинка с содержимым нового графа была бы ложью.
+            state.layout = LayoutCache::default();
+            state.rects.clear();
+            state.path_overrides.clear();
+            state.anim = None;
+        }
+        prune(graph, state, lines, stamp);
+        let ctx = painter.ctx().clone();
+        let viewport = ctx.viewport_id();
+        state.job = Some(Job::spawn(p, ctx, viewport));
+        events.layout_pending = true;
+        return;
+    }
+    if let Some(c) = compute(&p.inputs, &AtomicBool::new(false)) {
+        install(graph, cfg, state, events, p, c);
+        // Позиции `Manual` остались на местах: перенос узла продолжается.
+        if manual && content_only {
+            crate::gesture::keep_owner(state);
+        }
+    }
+    state.stats.last_layout_ms = t0.elapsed().as_secs_f32() * 1000.0;
+}
 
-    let result = layout(&LayoutInput {
-        sizes: &sizes,
-        alive: &alive,
-        edges: &edges,
-        entry: graph.entry().map(|e| e.slot()),
-        cfg: &cfg.layout,
-        manual_pos: &manual_pos,
-    });
+/// Приводит прежнюю раскладку к текущему графу, пока считается новая: строки тел
+/// — новые, а узлы и рёбра, которых больше нет (или чей слот занят другими),
+/// исчезают. Все читатели раскладки уже пропускают `NOTHING` и `MAX`.
+fn prune<N>(graph: &Graph<N>, state: &mut GraphState, lines: Lines, stamp: Stamp) {
+    state.pruned_for = Some(stamp);
+    let lc = &mut state.layout;
+    lc.set_lines(lines);
+    let mut changed = false;
+    for slot in 0..lc.generations.len() {
+        let alive = graph
+            .node_id_of_slot(slot as u32)
+            .is_some_and(|id| id.generation() == lc.generations[slot]);
+        if !alive && lc.generations[slot] != u32::MAX {
+            lc.generations[slot] = u32::MAX;
+            for r in [state.rects.get_mut(slot), lc.result.rects.get_mut(slot)]
+                .into_iter()
+                .flatten()
+            {
+                *r = Rect::NOTHING;
+            }
+            changed = true;
+        }
+    }
+    for path in &mut lc.result.paths {
+        let slot = path.edge as usize;
+        let ends = graph.edge_by_slot(path.edge).map(|e| (e.from, e.to));
+        let live = graph
+            .edge_id_of_slot(path.edge)
+            .is_some_and(|id| lc.edge_generations.get(slot) == Some(&id.generation()))
+            && ends.is_some_and(|(a, b)| {
+                lc.edge_ends.get(slot) == Some(&(a.slot(), b.slot()))
+                    && lc.generations.get(a.slot() as usize) == Some(&a.generation())
+                    && lc.generations.get(b.slot() as usize) == Some(&b.generation())
+            });
+        if !live && path.bbox != Rect::NOTHING {
+            path.bbox = Rect::NOTHING;
+            path.points = (0, 0);
+            path.arrow = (Pos2::ZERO, Vec2::ZERO);
+            if let Some(e) = lc.edge_ends.get_mut(slot) {
+                *e = (u32::MAX, u32::MAX);
+            }
+            state.path_overrides.remove(&path.edge);
+            changed = true;
+        }
+    }
+    state.scratch.label_galleys.clear();
+    if changed {
+        // Картинка уже не соответствует своим входам: сверять по ним нельзя.
+        lc.inputs = None;
+        state.anim = None;
+        drop_dead_ids(graph, state);
+        state.refresh_bounds();
+    }
+}
 
+/// Убирает из состояния ссылки на удалённые узлы.
+fn drop_dead_ids<N>(graph: &Graph<N>, state: &mut GraphState) {
+    state.selection.retain(|id| graph.contains(*id));
+    state.expanded.retain(|id| graph.contains(*id));
+    if state.anchor.is_some_and(|a| !graph.contains(a)) {
+        state.anchor = state.selection.iter().next_back().copied();
+    }
+    if state.hovered.is_some_and(|h| !graph.contains(h)) {
+        state.hovered = None;
+        state.hovered_line = None;
+    }
+}
+
+/// Делает посчитанную раскладку текущей.
+fn install<N>(
+    graph: &Graph<N>,
+    cfg: &GraphConfig,
+    state: &mut GraphState,
+    events: &mut GraphEvents,
+    p: Prepared,
+    c: Computed,
+) {
+    let result = c.result;
+    let n_slots = result.rects.len();
     // Анимация перестроения: откуда едут выжившие узлы.
     if cfg.animate_layout && state.had_layout && cfg.anim_duration > 0.0 {
         let mut from = vec![Rect::NOTHING; n_slots];
-        for slot in 0..n_slots as u32 {
-            if alive[slot as usize] {
-                let old = state.drawn_rect(slot);
+        for (slot, f) in from.iter_mut().enumerate() {
+            if p.inputs.alive[slot] {
+                let old = state.drawn_rect(slot as u32);
                 if old != Rect::NOTHING && old.is_finite() {
-                    from[slot as usize] = old;
+                    *f = old;
                 }
             }
         }
@@ -631,126 +755,48 @@ pub(crate) fn ensure_layout<N>(
 
     state.rects.clone_from(&result.rects);
     state.path_overrides.clear();
-
-    let out_edges = Csr::build(n_slots, edges.iter().map(|e| (e.from, e.id)));
-    let in_edges = Csr::build(n_slots, edges.iter().map(|e| (e.to, e.id)));
-    let mut path_of_edge = vec![u32::MAX; e_slots];
-    for (i, p) in result.paths.iter().enumerate() {
-        if let Some(slot) = path_of_edge.get_mut(p.edge as usize) {
-            *slot = i as u32;
-        }
-    }
-
-    let generations: Vec<u32> = (0..n_slots as u32)
-        .map(|s| graph.node_id_of_slot(s).map_or(0, |id| id.generation()))
-        .collect();
-    // Индекс маршрутов по полосам главной оси.
-    let main = |r: &Rect| -> (f32, f32) {
-        match cfg.layout.direction {
-            Direction::TopDown => (r.min.y, r.max.y),
-            Direction::LeftRight => (r.min.x, r.max.x),
-        }
-    };
-    let band_origin = if result.bounds == Rect::NOTHING {
-        0.0
-    } else {
-        main(&result.bounds).0
-    };
-    let band_of = |v: f32| -> u32 { ((v - band_origin) / EDGE_BAND).floor().max(0.0) as u32 };
-    let n_bands = if result.bounds == Rect::NOTHING {
-        0
-    } else {
-        (band_of(main(&result.bounds).1) as usize).saturating_add(1)
-    };
-    let mut memberships = Some(0_usize);
-    if n_bands <= 65_536 {
-        for path in &result.paths {
-            if path.bbox == Rect::NOTHING {
-                continue;
-            }
-            let (lo, hi) = main(&path.bbox);
-            let lo = band_of(lo) as usize;
-            let hi = (band_of(hi) as usize).min(n_bands.saturating_sub(1));
-            let count = hi.checked_sub(lo).map_or(0, |n| n + 1);
-            memberships = memberships
-                .and_then(|n| n.checked_add(count))
-                .filter(|n| *n <= 1_048_576);
-            if memberships.is_none() {
-                break;
-            }
-        }
-    } else {
-        memberships = None;
-    }
-    let mut band_pairs: Vec<(u32, u32)> = Vec::new();
-    if let Some(count) = memberships {
-        band_pairs.reserve(count);
-        for (i, p) in result.paths.iter().enumerate() {
-            if p.bbox == Rect::NOTHING {
-                continue;
-            }
-            let (lo, hi) = main(&p.bbox);
-            for b in band_of(lo)..=band_of(hi).min(n_bands.saturating_sub(1) as u32) {
-                band_pairs.push((b, i as u32));
-            }
-        }
-    }
-    state.stats.edge_index_fallback = memberships.is_none();
-    let edge_bands = if memberships.is_some() {
-        Csr::build(n_bands, band_pairs.iter().copied())
-    } else {
-        Csr::default()
-    };
+    state.stats.edge_index_fallback = c.edge_index_fallback;
     events.layout_budget_exceeded = result.budget_fallback;
     state.nodes_moved = false;
-    state.scratch.edge_stamp.clear();
-    state.scratch.edge_stamp.resize(result.paths.len(), 0);
-    state.scratch.label_galleys.clear();
-    state.scratch.scaled.clear();
+    state.pruned_for = None;
+    let paths = result.paths.len();
+    let scratch = &mut state.scratch;
+    scratch.edge_stamp.clear();
+    scratch.edge_stamp.resize(paths, 0);
+    scratch.label_galleys.clear();
+    scratch.scaled.clear();
+    scratch.related_nodes.clear();
+    scratch.related_nodes.resize(n_slots, false);
+    scratch.related_edges.clear();
+    scratch.related_edges.resize(paths, false);
+    scratch.marked_nodes.clear();
+    scratch.marked_edges.clear();
+    drop_dead_ids(graph, state);
 
-    // Чистка состояния от мёртвых id.
-    state.selection.retain(|id| graph.contains(*id));
-    state.expanded.retain(|id| graph.contains(*id));
-    if state.anchor.is_some_and(|a| !graph.contains(a)) {
-        state.anchor = state.selection.iter().next_back().copied();
-    }
-    if state.hovered.is_some_and(|h| !graph.contains(h)) {
-        state.hovered = None;
-        state.hovered_line = None;
-    }
-    state.scratch.related_nodes.clear();
-    state.scratch.related_nodes.resize(n_slots, false);
-    state.scratch.related_edges.clear();
-    state
-        .scratch
-        .related_edges
-        .resize(result.paths.len(), false);
-    state.scratch.marked_nodes.clear();
-    state.scratch.marked_edges.clear();
-
-    state.layout = LayoutCache {
-        version: Some(graph.version()),
-        content: graph.content_version(),
-        instance: graph.instance_id(),
+    let Meta {
         generations,
-        key,
-        result,
-        out_edges,
-        in_edges,
+        edge_generations,
         edge_ends,
-        path_of_edge,
-        sizes,
-        line_w_start,
-        line_w,
-        lines_shown,
-        truncated,
+    } = p.meta;
+    state.layout = LayoutCache {
+        generations,
+        edge_generations,
+        edge_ends,
+        inputs: Some(p.inputs),
+        result,
+        out_edges: c.out_edges,
+        in_edges: c.in_edges,
+        path_of_edge: c.path_of_edge,
         minimap_dirty: true,
-        edge_bands,
-        band_origin,
+        edge_bands: c.edge_bands,
+        band_origin: c.band_origin,
         band_size: EDGE_BAND,
+        ..LayoutCache::default()
     };
+    state.layout.set_stamp(p.stamp);
+    state.layout.set_lines(p.lines);
     state.stats.layouts += 1;
-    state.stats.last_layout_ms = t0.elapsed().as_secs_f32() * 1000.0;
+    state.stats.last_layout_ms = c.ms;
     events.layout_rebuilt = true;
     if !state.had_layout || cfg.fit_on_change || !state.camera.touched {
         state.pending_fit = true;

@@ -46,6 +46,8 @@ impl Rig {
         cfg.anim_duration = 0.0;
         // Перетаскивание узлов — opt-in; большинство тестов его проверяют.
         cfg.input.node_drag = true;
+        // Раскладка — в том же кадре; рабочий поток проверяет `background.rs`.
+        cfg.background_layout = None;
         Self {
             rig: egui_test_rig::Rig::new(size).sync_modifiers(ModifierSync::FromKeysAndPointer),
             cfg,
@@ -241,11 +243,16 @@ fn layout_and_galleys_are_cached() {
         built,
         "без смены bucket галлеи не строятся"
     );
+    // Размер узла тот же — новый текст виден, раскладка прежняя.
     g.node_mut(ids[0]).unwrap().title = "renamed".into();
+    let f = rig.frame(&g, &mut st, vec![]);
+    assert_eq!(st.stats().layouts, 1);
+    assert!(f.texts().iter().any(|t| t == "renamed"));
+    // Узел стал шире — раскладка пересчитана.
+    g.node_mut(ids[0]).unwrap().title = "a title wider than any body line".into();
     let f = rig.frame(&g, &mut st, vec![]);
     assert_eq!(st.stats().layouts, 2);
     assert!(f.ev.layout_rebuilt);
-    assert!(f.texts().iter().any(|t| t == "renamed"));
 }
 
 #[test]
@@ -2052,10 +2059,281 @@ fn shift_tab_goes_back() {
         (Modifiers::NONE, order[0]),
         (Modifiers::NONE, order[1]),
         (Modifiers::SHIFT, order[0]),
-        (Modifiers::SHIFT, *order.last().unwrap()),
     ] {
         rig.frame(&g, &mut st, ev::key(Key::Tab, m));
         rig.frame(&g, &mut st, vec![]);
         assert_eq!(st.anchor().map(|a| a.slot()), Some(want));
     }
+}
+
+/// С краёв графа Tab уходит к соседним виджетам, и фокус остаётся у них.
+#[test]
+fn tab_leaves_the_graph_at_both_ends() {
+    let (g, _) = small();
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    let mut frame = |events: Vec<Event>| {
+        let mut ids = [Id::NULL; 2];
+        rig.rig.frame(events, |ui| {
+            ids[0] = ui.button("before").id;
+            ui.allocate_ui(Vec2::new(700.0, 400.0), |ui| {
+                let _ =
+                    egui_graph::graph_view(ui, Id::unique("g"), &g, &rig.cfg, &rig.theme, &mut st);
+            });
+            ids[1] = ui.button("after").id;
+        });
+        (
+            ids,
+            st.layout_order().len(),
+            rig.rig.ctx().memory(|m| m.focused()),
+        )
+    };
+    let (_, nodes, _) = frame(vec![]);
+    let (ids, ..) = frame(vec![]);
+    let graph = Id::unique("g");
+    rig.rig.ctx().memory_mut(|m| m.request_focus(ids[0]));
+    frame(vec![]);
+    let mut press = |m| {
+        frame(ev::key(Key::Tab, m));
+        frame(vec![]);
+        frame(vec![]).2
+    };
+    // Кнопка → граф → все узлы → следующая кнопка.
+    assert_eq!(press(Modifiers::NONE), Some(graph));
+    let mut steps = 0;
+    while press(Modifiers::NONE) == Some(graph) {
+        steps += 1;
+        assert!(steps <= nodes, "Tab не выходит из графа");
+    }
+    assert!(steps + 1 >= nodes, "обошли не все узлы: {steps} из {nodes}");
+    assert_eq!(rig.rig.ctx().memory(|m| m.focused()), Some(ids[1]));
+    // И обратно.
+    assert_eq!(press(Modifiers::SHIFT), Some(graph));
+    let mut steps = 0;
+    while press(Modifiers::SHIFT) == Some(graph) {
+        steps += 1;
+        assert!(steps <= nodes, "Shift+Tab не выходит из графа");
+    }
+    assert_eq!(rig.rig.ctx().memory(|m| m.focused()), Some(ids[0]));
+}
+
+// ─── Аудит 2026-12-29 ───────────────────────────────────────────────────
+
+/// Отменённый перенос возвращает и маршруты: на экране ровно то же, что было.
+#[test]
+fn cancelled_drag_restores_routes() {
+    let (g, ids) = small();
+    let rig = Rig::new(Vec2::new(900.0, 700.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    st.select_only(ids[1]);
+    let at = center_of(&st, ids[1]);
+    let off = Pos2::new(5.0, 5.0);
+    let before = rig.frame(&g, &mut st, vec![Event::PointerMoved(off)]);
+    rig.frame(&g, &mut st, ev::press(at, Modifiers::NONE));
+    for i in 1..5 {
+        let p = at + Vec2::new(30.0 * i as f32, 10.0);
+        rig.frame(&g, &mut st, vec![Event::PointerMoved(p)]);
+    }
+    assert_ne!(center_of(&st, ids[1]), at, "узел тянулся");
+    rig.frame(&g, &mut st, ev::key(Key::Escape, Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::release(off, Modifiers::NONE));
+    st.select_only(ids[1]);
+    let after = rig.frame(&g, &mut st, vec![Event::PointerMoved(off)]);
+    let lines =
+        |f: &Frame| -> Vec<Vec<Pos2>> { f.paths().iter().map(|p| p.points.clone()).collect() };
+    assert!(!lines(&before).is_empty());
+    assert_eq!(lines(&before), lines(&after));
+}
+
+/// Узел держится под курсором, если во время переноса прокрутить холст.
+#[test]
+fn dragged_node_stays_under_the_cursor_while_scrolling() {
+    let (g, ids) = small();
+    let rig = Rig::new(Vec2::new(900.0, 700.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let at = center_of(&st, ids[1]);
+    rig.frame(&g, &mut st, ev::press(at, Modifiers::NONE));
+    let to = at + Vec2::new(80.0, 0.0);
+    rig.frame(&g, &mut st, vec![Event::PointerMoved(to)]);
+    st.camera_mut().pan(Vec2::new(0.0, -120.0));
+    rig.frame(&g, &mut st, vec![]);
+    assert!((center_of(&st, ids[1]) - to).length() < 0.5);
+}
+
+/// Подпись ребра едет вместе с перенесённым узлом.
+#[test]
+fn edge_label_follows_a_moved_node() {
+    let (mut g, ids) = small();
+    let edge = g.edges().next().unwrap().0;
+    g.edge_mut(edge).unwrap().label = Some("метка".into());
+    let rig = Rig::new(Vec2::new(900.0, 700.0));
+    let mut st = GraphState::new();
+    let f = rig.frame(&g, &mut st, vec![]);
+    let was = f.find_text("метка").expect("подпись видна").pos;
+    let from = st.position(ids[0]).unwrap().min;
+    let shift = Vec2::new(60.0, 0.0);
+    st.set_position(ids[0], from + shift);
+    let f = rig.frame(&g, &mut st, vec![]);
+    let now = f.find_text("метка").unwrap().pos;
+    assert!(
+        (now.x - was.x) > shift.x * st.camera().zoom * 0.5,
+        "{was:?} → {now:?}"
+    );
+}
+
+/// Перелёт после простоя виден, а не заканчивается на первом кадре.
+#[test]
+fn focus_after_idle_is_animated() {
+    let (g, ids) = small();
+    let mut rig = Rig::new(Vec2::new(900.0, 700.0));
+    rig.cfg.anim_duration = 0.25;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let start = st.camera().offset;
+    st.focus_node(ids[4]);
+    rig.rig.frame_dt(5.0, vec![], |ui| {
+        rig.show(ui, &g, &NoView, &mut st);
+    });
+    assert!(st.camera().is_animating());
+    assert_eq!(st.camera().offset, start);
+    for _ in 0..30 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+    assert!(!st.camera().is_animating());
+    assert!((center_of(&st, ids[4]) - rig.canvas().center()).length() < 1.0);
+}
+
+/// Esc, которым нечего отменять, достаётся тому, кто рисуется после графа.
+#[test]
+fn escape_is_left_to_others_when_there_is_nothing_to_cancel() {
+    let (g, ids) = small();
+    let rig = Rig::new(Vec2::new(900.0, 700.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("g")));
+    // Фильтр клавиш egui действует со следующего кадра.
+    rig.frame(&g, &mut st, vec![]);
+    for (selected, left) in [(true, false), (false, true)] {
+        if selected {
+            st.select_only(ids[0]);
+        }
+        let mut seen = false;
+        rig.rig.frame(ev::key(Key::Escape, Modifiers::NONE), |ui| {
+            rig.show(ui, &g, &NoView, &mut st);
+            seen = ui.input(|i| i.key_pressed(Key::Escape));
+        });
+        assert_eq!(seen, left);
+        assert!(st.selection_len() == 0);
+    }
+}
+
+/// Бросок полотна — только с ходу: остановились и отпустили — стоит на месте.
+#[test]
+fn pan_inertia_needs_a_moving_pointer() {
+    let (g, _) = small();
+    let mut rig = Rig::new(Vec2::new(900.0, 700.0));
+    rig.cfg.input.pan_inertia = true;
+    for (pause, flies) in [(0.5, false), (1.0 / 60.0, true)] {
+        let mut st = GraphState::new();
+        rig.frame(&g, &mut st, vec![]);
+        let from = Pos2::new(20.0, 680.0);
+        rig.frame(&g, &mut st, ev::press(from, Modifiers::NONE));
+        let mut p = from;
+        for _ in 0..8 {
+            p += Vec2::new(25.0, 0.0);
+            rig.frame(&g, &mut st, vec![Event::PointerMoved(p)]);
+        }
+        rig.rig
+            .frame_dt(pause, ev::release(p, Modifiers::NONE), |ui| {
+                rig.show(ui, &g, &NoView, &mut st);
+            });
+        assert_eq!(st.camera().is_animating(), flies, "пауза {pause}");
+    }
+}
+
+/// Узлы-хабы с тысячами рёбер раскладываются за доли секунды.
+#[test]
+fn hubs_do_not_cost_quadratic_time() {
+    let mut g: Graph<u64> = Graph::new();
+    let root = g.node_builder(0).title("root").finish();
+    let hubs = [
+        g.node_builder(1).title("a").finish(),
+        g.node_builder(2).title("b").finish(),
+    ];
+    for i in 0..4000u64 {
+        let n = g.node_builder(i).title("n").finish();
+        g.connect(root, n, EdgeKind::Flow);
+        g.connect(n, hubs[(i % 2) as usize], EdgeKind::Flow);
+        g.connect(n, hubs[((i / 2) % 2) as usize], EdgeKind::Flow);
+    }
+    let rig = Rig::new(Vec2::new(900.0, 700.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    println!("hub_layout_ms={:.0}", st.stats().last_layout_ms);
+    assert_eq!(st.layout_order().len(), 4003);
+    assert!(!st.layout_budget_fallback());
+}
+
+/// С клавиатуры из графа можно выйти: Tab на последнем узле — к соседу.
+#[test]
+fn tab_leaves_the_graph_at_the_ends() {
+    let (g, _) = small();
+    let rig = Rig::new(Vec2::new(900.0, 700.0));
+    let mut st = GraphState::new();
+    let (before, after) = (Id::unique("before"), Id::unique("after"));
+    let frame = |st: &mut GraphState, events: Vec<Event>| {
+        rig.rig.frame(events, |ui| {
+            let r = |x: f32| Rect::from_min_size(Pos2::new(x, 0.0), Vec2::splat(5.0));
+            ui.interact(r(0.0), before, egui::Sense::click());
+            ui.scope(|ui| rig.show(ui, &g, &NoView, st));
+            ui.interact(r(10.0), after, egui::Sense::click());
+        });
+    };
+    let focused = || rig.rig.ctx().memory(|m| m.focused());
+    let graph = Id::unique("g");
+    for (key, out) in [(Modifiers::NONE, after), (Modifiers::SHIFT, before)] {
+        st.clear_selection();
+        rig.rig.ctx().memory_mut(|m| m.request_focus(graph));
+        frame(&mut st, vec![]);
+        frame(&mut st, vec![]);
+        for i in 0..5 {
+            frame(&mut st, ev::key(Key::Tab, key));
+            frame(&mut st, vec![]);
+            assert_eq!(focused(), Some(graph), "узел {i}");
+            assert_eq!(st.selection_len(), 1);
+        }
+        frame(&mut st, ev::key(Key::Tab, key));
+        frame(&mut st, vec![]);
+        assert_eq!(focused(), Some(out));
+    }
+}
+
+/// Alt+стрелки ходят по рёбрам, диктор слышит текущий узел.
+#[test]
+fn alt_arrows_follow_edges_and_the_node_is_announced() {
+    let (g, ids) = small();
+    let mut rig = Rig::new(Vec2::new(900.0, 700.0));
+    rig.rig = rig.rig.with_accesskit();
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    rig.rig
+        .ctx()
+        .memory_mut(|m| m.request_focus(Id::unique("g")));
+    st.select_only(ids[3]);
+    rig.frame(&g, &mut st, vec![]);
+    let offset = st.camera().offset;
+    rig.frame(&g, &mut st, ev::key(Key::ArrowDown, Modifiers::ALT));
+    assert_eq!(st.camera().offset, offset, "Alt+стрелка не прокручивает");
+    let f = rig.frame(&g, &mut st, vec![]);
+    assert!(st.is_selected(ids[4]));
+    let nodes = &f.accesskit_update().expect("дерево").nodes;
+    let value = nodes.iter().find_map(|(_, n)| n.value()).unwrap();
+    assert_eq!(value, "e; входящих 1, исходящих 1");
+    rig.frame(&g, &mut st, ev::key(Key::ArrowUp, Modifiers::ALT));
+    rig.frame(&g, &mut st, vec![]);
+    assert!(st.is_selected(ids[3]));
 }

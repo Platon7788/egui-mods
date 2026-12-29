@@ -41,6 +41,12 @@ pub(crate) struct LayoutCache {
     pub generations: Vec<u32>,
     /// Ключ конфигурации (шрифт, отступы, параметры раскладки, expanded).
     pub key: u64,
+    /// Счётчик `invalidate_layout`, при котором посчитано.
+    pub epoch: u64,
+    /// Входы раскладки: правка, которая их не меняет, её не пересобирает.
+    pub inputs: Option<Arc<crate::job::Inputs>>,
+    /// Поколения рёбер на момент раскладки, по слоту.
+    pub edge_generations: Vec<u32>,
     pub result: LayoutResult,
     /// Исходящие/входящие рёбра по слоту узла (слоты рёбер).
     pub out_edges: Csr,
@@ -49,9 +55,6 @@ pub(crate) struct LayoutCache {
     pub edge_ends: Vec<(u32, u32)>,
     /// Индекс маршрута в `result.paths` по слоту ребра (`MAX` — нет).
     pub path_of_edge: Vec<u32>,
-    /// Размеры узлов по слоту, из которых посчитана раскладка: правка
-    /// только тел с теми же размерами раскладку не пересобирает.
-    pub sizes: Vec<Vec2>,
     /// Ширины *показанных* строк тела (графовые единицы) — CSR по слоту.
     pub line_w_start: Vec<u32>,
     pub line_w: Vec<f32>,
@@ -68,6 +71,32 @@ pub(crate) struct LayoutCache {
 }
 
 impl LayoutCache {
+    /// Для чего посчитано; `None` — ещё не считалось.
+    pub(crate) fn stamp(&self) -> Option<crate::job::Stamp> {
+        Some(crate::job::Stamp {
+            instance: self.instance,
+            version: self.version?,
+            content: self.content,
+            key: self.key,
+            epoch: self.epoch,
+        })
+    }
+
+    pub(crate) fn set_stamp(&mut self, s: crate::job::Stamp) {
+        self.instance = s.instance;
+        self.version = Some(s.version);
+        self.content = s.content;
+        self.key = s.key;
+        self.epoch = s.epoch;
+    }
+
+    pub(crate) fn set_lines(&mut self, l: crate::job::Lines) {
+        self.line_w_start = l.w_start;
+        self.line_w = l.w;
+        self.lines_shown = l.shown;
+        self.truncated = l.truncated;
+    }
+
     /// Живой ли `id` в этой раскладке (слот и поколение совпадают).
     pub(crate) fn is_live(&self, id: NodeId) -> bool {
         self.generations.get(id.slot() as usize) == Some(&id.generation())
@@ -283,9 +312,12 @@ pub(crate) struct LayoutAnim {
 }
 
 /// Переопределённый маршрут ребра после перетаскивания узла.
+#[derive(Clone)]
 pub(crate) struct PathOverride {
     pub points: Vec<Pos2>,
     pub arrow: (Pos2, Vec2),
+    /// Место подписи: едет вместе с ребром.
+    pub label_at: Pos2,
     pub bbox: Rect,
 }
 
@@ -316,7 +348,8 @@ pub(crate) struct Scratch {
     pub fmt: String,
     pub minimap_mesh: Arc<Mesh>,
     /// Ключ последней сборки mesh миникарты: `(rect миникарты, bounds)`.
-    pub minimap_key: Option<(Rect, Rect)>,
+    /// Место, границы графа и отпечаток цветов, с которыми собран mesh.
+    pub minimap_key: Option<(Rect, Rect, u64)>,
     pub grid_mesh: Arc<Mesh>,
     pub copy: String,
 }
@@ -342,7 +375,13 @@ pub struct GraphState {
     /// Копирование выделения, запрошенное из кода: исполняется на ближайшем кадре.
     pub(crate) pending_copy: bool,
     pub(crate) pending_focus: Option<NodeId>,
-    pub(crate) invalidated: bool,
+    /// Растёт с каждым `invalidate_layout`.
+    pub(crate) layout_epoch: u64,
+    /// Раскладка крупного графа, считающаяся в рабочем потоке.
+    pub(crate) job: Option<crate::job::Job>,
+    /// Для какого состояния графа обновлены строки тел и убраны удалённые узлы,
+    /// пока считается новая раскладка.
+    pub(crate) pruned_for: Option<crate::job::Stamp>,
     pub(crate) last_canvas: Rect,
     pub(crate) last_time: Option<f64>,
     pub(crate) drag: Option<OwnedDrag>,
@@ -362,6 +401,9 @@ pub struct GraphState {
     /// Узлы двигали после раскладки — полосы слоёв недостоверны, culling
     /// линейный до следующей перераскладки.
     pub(crate) nodes_moved: bool,
+    /// На прошлом кадре что-то двигалось. Анимация, начатая после покоя, не
+    /// должна съесть время простоя первым же шагом.
+    pub(crate) was_animating: bool,
     /// Отпечаток атласа глифов прошлого кадра (сброс галлей при пересоздании).
     pub(crate) atlas_fp: u64,
     /// Скорость последнего pan-жеста (px/с) для инерции.
@@ -425,7 +467,9 @@ impl GraphState {
             pending_fit: false,
             pending_copy: false,
             pending_focus: None,
-            invalidated: false,
+            layout_epoch: 0,
+            job: None,
+            pruned_for: None,
             last_canvas: Rect::NOTHING,
             last_time: None,
             drag: None,
@@ -439,6 +483,7 @@ impl GraphState {
             had_layout: false,
             reroute_cfg: crate::render::edges::RerouteCfg::default(),
             nodes_moved: false,
+            was_animating: false,
             atlas_fp: 0,
             pan_velocity: Vec2::ZERO,
             edge_pulses: HashSet::with_hasher(foldhash::fast::FixedState::with_seed(11)),
@@ -482,6 +527,8 @@ impl GraphState {
         self.anim = None;
         self.expanded.clear();
         self.path_overrides.clear();
+        // Слоты нового графа те же: чужая пульсация перешла бы на его рёбра.
+        self.clear_edge_pulses();
         self.drag = None;
         self.marquee = None;
         self.had_layout = false;
@@ -492,7 +539,8 @@ impl GraphState {
         self.scratch.label_galleys.clear();
         self.scratch.scaled.clear();
         self.nodes_moved = false;
-        self.invalidated = true;
+        self.job = None;
+        self.layout_epoch += 1;
     }
 
     /// Экранная точка → графовая (по последнему кадру).
@@ -575,7 +623,8 @@ impl GraphState {
     }
 
     /// Переместить узел (левый-верхний угол). Действует до следующей
-    /// перераскладки в `Layered`.
+    /// перераскладки в `Layered` (правка цвета или текста без изменения
+    /// размеров её не вызывает).
     pub fn set_position(&mut self, id: NodeId, pos: Pos2) {
         if !pos.is_finite() || !self.layout.is_live(id) {
             return;
@@ -611,7 +660,7 @@ impl GraphState {
 
     /// Принудительно пересчитать раскладку на ближайшем кадре.
     pub fn invalidate_layout(&mut self) {
-        self.invalidated = true;
+        self.layout_epoch += 1;
         self.invalidate_hints();
     }
 
@@ -699,6 +748,15 @@ impl GraphState {
         });
         self.edge_pulse_gen
             .retain(|slot, _| self.edge_pulses.contains(slot));
+    }
+
+    /// Новая раскладка считается в рабочем потоке
+    /// ([`crate::GraphConfig::background_layout`]). Пока `true`, виден прежний
+    /// граф без удалённого, а [`Self::position`] новых узлов — `None`. Готовая
+    /// раскладка сама вызовет кадр с `GraphEvents::layout_rebuilt`.
+    #[must_use]
+    pub fn is_layout_pending(&self) -> bool {
+        self.job.is_some()
     }
 
     /// Границы раскладки (графовые координаты).

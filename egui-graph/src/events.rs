@@ -40,6 +40,9 @@ pub struct GraphEvents {
     pub viewport_changed: bool,
     /// Раскладка пересчитана в этом кадре.
     pub layout_rebuilt: bool,
+    /// Раскладка считается в рабочем потоке; готовая придёт с
+    /// `layout_rebuilt` в одном из следующих кадров.
+    pub layout_pending: bool,
     /// В этом кадре dummy-бюджет заменил Layered на grid/прямые маршруты.
     /// Ни один узел/ребро не усечён; детали доступны в LayoutResult.
     pub layout_budget_exceeded: bool,

@@ -40,6 +40,21 @@ pub(crate) fn paint_stats<N>(ctx: &PaintCtx<'_>, graph: &Graph<N>, state: &mut G
     ctx.painter.galley(rect.min + pad, galley, theme.overlay_fg);
 }
 
+/// Первая раскладка ещё считается.
+pub(crate) fn paint_pending(ctx: &PaintCtx<'_>) {
+    if let Some(b) = &ctx.cfg.background_layout
+        && !b.text.is_empty()
+    {
+        ctx.painter.text(
+            ctx.canvas.center(),
+            Align2::CENTER_CENTER,
+            b.text,
+            ctx.theme.ui(14.0),
+            ctx.theme.text_dim,
+        );
+    }
+}
+
 pub(crate) fn paint_empty(ctx: &PaintCtx<'_>) {
     ctx.painter.text(
         ctx.canvas.center(),

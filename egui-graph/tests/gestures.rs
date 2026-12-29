@@ -543,3 +543,75 @@ fn explicit_stop_immediately_before_release_rolls_back_without_completion() {
     );
     assert_eq!(state.position(node).unwrap().min, original);
 }
+
+/// Внутри сдвинутого и увеличенного слоя (`egui::Scene`) наведение, перенос
+/// узла и прокрутка идут за указателем, как в обычном окне.
+#[test]
+fn pointer_follows_the_transform_of_the_layer() {
+    let mut g: Graph<u64> = Graph::new();
+    let a = g.node_builder(1).title("a").finish();
+    g.node_mut(a).unwrap().pos = Some(Pos2::new(40.0, 40.0));
+    let mut cfg = GraphConfig::default();
+    cfg.layout.kind = egui_graph::config::LayoutKind::Manual;
+    cfg.input.node_drag = true;
+    cfg.input.pan_inertia = false;
+    cfg.animate_layout = false;
+    cfg.minimap.show = false;
+    let theme = egui_graph::GraphTheme::dark();
+    let mut st = egui_graph::GraphState::new();
+    let rig = egui_test_rig::Rig::new([900.0, 700.0]).warmed_up();
+    let to_global = egui::emath::TSTransform::new(egui::vec2(120.0, 60.0), 2.0);
+    let layer = egui::LayerId::new(egui::Order::Middle, Id::unique("scaled"));
+    let frame = |st: &mut egui_graph::GraphState, events: Vec<Event>| {
+        rig.frame(events, |ui| {
+            ui.ctx().set_transform_layer(layer, to_global);
+            egui::Area::new(Id::unique("scaled"))
+                .order(egui::Order::Middle)
+                .fixed_pos(Pos2::ZERO)
+                .constrain(false)
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_size(egui::vec2(380.0, 300.0));
+                    ui.allocate_ui(egui::vec2(380.0, 300.0), |ui| {
+                        let _ = egui_graph::graph_view(ui, Id::unique("g"), &g, &cfg, &theme, st);
+                    });
+                });
+        });
+    };
+    for _ in 0..3 {
+        frame(&mut st, vec![]);
+    }
+    st.camera_mut().set(egui::Vec2::ZERO, 1.0);
+    frame(&mut st, vec![]);
+    let node = st.position(a).unwrap();
+    let screen = |st: &egui_graph::GraphState, p: Pos2| {
+        to_global
+            * (st
+                .camera()
+                .to_screen(Rect::from_min_size(Pos2::ZERO, egui::Vec2::ZERO), p))
+    };
+    let at = screen(&st, node.center());
+    frame(&mut st, vec![Event::PointerMoved(at)]);
+    frame(&mut st, vec![]);
+    assert_eq!(st.hovered(), Some(a), "указатель над узлом");
+
+    frame(&mut st, ev::press(at, Modifiers::NONE));
+    for step in 1..=5 {
+        let to = at + egui::vec2(20.0, 8.0) * step as f32;
+        frame(&mut st, vec![Event::PointerMoved(to)]);
+    }
+    let to = at + egui::vec2(100.0, 40.0);
+    frame(&mut st, ev::release(to, Modifiers::NONE));
+    let moved = st.position(a).unwrap().min - node.min;
+    assert!((moved - egui::vec2(50.0, 20.0)).length() < 0.1, "{moved:?}");
+
+    let before = st.camera().offset;
+    frame(
+        &mut st,
+        vec![ev::wheel(egui::vec2(0.0, -40.0), Modifiers::NONE)],
+    );
+    for _ in 0..40 {
+        frame(&mut st, vec![]);
+    }
+    let panned = st.camera().offset - before;
+    assert!((panned.y + 20.0).abs() < 0.5, "{panned:?}");
+}

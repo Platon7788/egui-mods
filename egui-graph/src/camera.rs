@@ -44,6 +44,9 @@ pub struct Camera {
     pub offset: Vec2,
     pub zoom: f32,
     zoom_target: f32,
+    /// Масштаб, который камера выставила сама: другое значение в публичном
+    /// `zoom` записал потребитель, и ехать обратно к старой цели нельзя.
+    zoom_own: f32,
     /// Точка, которая должна остаться на месте при плавном zoom:
     /// `(локальная экранная, графовая)`.
     pivot: Option<(Pos2, Pos2)>,
@@ -80,13 +83,21 @@ impl Camera {
             self.pivot = None;
             self.velocity = Vec2::ZERO;
         }
+        if self.zoom != self.zoom_own {
+            self.zoom_target = self.zoom;
+            self.anim = None;
+            self.pivot = None;
+        }
+        self.zoom_own = self.zoom;
     }
+
     #[must_use]
     pub fn new() -> Self {
         Self {
             offset: Vec2::ZERO,
             zoom: 1.0,
             zoom_target: 1.0,
+            zoom_own: 1.0,
             pivot: None,
             anim: None,
             velocity: Vec2::ZERO,
@@ -207,6 +218,7 @@ impl Camera {
         let graph = self.local_to_graph(pivot_local);
         let z = zoom.clamp(min.max(1e-4), max.max(1e-4));
         self.zoom = z;
+        self.zoom_own = z;
         self.zoom_target = z;
         self.offset = offset(pivot_local.to_vec2() - graph.to_vec2() * z);
         self.pivot = None;
@@ -225,6 +237,7 @@ impl Camera {
         }
         self.offset = self::offset(offset);
         self.zoom = zoom.clamp(0.001, 64.0);
+        self.zoom_own = self.zoom;
         self.zoom_target = self.zoom;
         self.pivot = None;
         self.anim = None;
@@ -243,6 +256,31 @@ impl Camera {
         animate: bool,
         dur: f32,
     ) {
+        self.fit_around(
+            bounds,
+            bounds.center(),
+            canvas_size,
+            padding,
+            min,
+            max,
+            animate,
+            dur,
+        );
+    }
+
+    /// [`Self::fit`], но если `bounds` не помещается даже при наименьшем
+    /// масштабе, виден участок с `anchor`, а не середина.
+    pub(crate) fn fit_around(
+        &mut self,
+        bounds: Rect,
+        anchor: Pos2,
+        canvas_size: Vec2,
+        padding: f32,
+        min: f32,
+        max: f32,
+        animate: bool,
+        dur: f32,
+    ) {
         if !bounds.is_finite() || !canvas_size.is_finite() {
             return;
         }
@@ -254,8 +292,19 @@ impl Camera {
         let avail_w = (canvas_size.x - padding * 2.0).max(1.0);
         let avail_h = (canvas_size.y - padding * 2.0).max(1.0);
         let z = (avail_w / w).min(avail_h / h).clamp(min, max);
-        let center = bounds.center();
-        let offset = canvas_size * 0.5 - center.to_vec2() * z;
+        let axis = |lo: f32, hi: f32, avail: f32, anchor: f32| {
+            let half = avail * 0.5 / z;
+            if hi - lo <= half * 2.0 || !anchor.is_finite() {
+                (lo + hi) * 0.5
+            } else {
+                anchor.max(lo + half).min(hi - half)
+            }
+        };
+        let center = Vec2::new(
+            axis(bounds.min.x, bounds.max.x, avail_w, anchor.x),
+            axis(bounds.min.y, bounds.max.y, avail_h, anchor.y),
+        );
+        let offset = canvas_size * 0.5 - center * z;
         self.go_to(offset, z, animate, dur);
     }
 
@@ -298,6 +347,7 @@ impl Camera {
             self.zoom = zoom;
             self.zoom_target = zoom;
         }
+        self.zoom_own = self.zoom;
     }
 
     /// Отменить анимацию и инерцию (остаться где есть).
@@ -319,6 +369,12 @@ impl Camera {
     /// движется (нужен repaint).
     pub fn tick(&mut self, dt: f32, smoothing: f32) -> bool {
         self.normalize();
+        let moving = self.advance(dt, smoothing);
+        self.zoom_own = self.zoom;
+        moving
+    }
+
+    fn advance(&mut self, dt: f32, smoothing: f32) -> bool {
         let dt = clamp_or(dt, 0.0, 0.25, 0.0);
         let smoothing = clamp_or(smoothing, 0.0, 60.0, 0.08);
         if self.velocity != Vec2::ZERO {
@@ -428,6 +484,30 @@ mod tests {
         let vis = c.visible_graph_rect(cv);
         assert!(vis.contains_rect(b), "{vis:?} не содержит {b:?}");
         assert!((vis.center() - b.center()).length() < 1.0);
+    }
+
+    /// Высокий граф: виден верх, а не середина; короткая ось — по центру.
+    #[test]
+    fn fit_of_a_huge_graph_shows_the_anchor() {
+        let mut c = Camera::new();
+        let cv = canvas();
+        let b = Rect::from_min_max(Pos2::ZERO, Pos2::new(1000.0, 1_000_000.0));
+        let top = Pos2::new(500.0, 0.0);
+        c.fit_around(b, top, cv.size(), 24.0, 0.05, 4.0, false, 0.0);
+        let s = c.to_screen(cv, top);
+        assert!((s.y - (cv.min.y + 24.0)).abs() < 0.1, "{s:?}");
+        assert!((s.x - cv.center().x).abs() < 0.1, "{s:?}");
+    }
+
+    /// Запись в публичное поле — новая цель, а не помеха старой.
+    #[test]
+    fn writing_zoom_directly_sticks() {
+        let mut c = Camera::new();
+        c.zoom_by(3.0, Pos2::new(10.0, 10.0), 0.05, 4.0);
+        c.tick(1.0 / 60.0, 0.08);
+        c.zoom = 0.5;
+        assert!(!c.tick(1.0 / 60.0, 0.08));
+        assert_eq!((c.zoom, c.zoom_target()), (0.5, 0.5));
     }
 
     #[test]

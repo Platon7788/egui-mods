@@ -2,7 +2,9 @@
 //! минимизация пересечений: barycenter-свипы + локальные перестановки
 //! соседей (transpose), лучший порядок сохраняется.
 
-use super::{Chain, Csr, LayoutConfig, Lg};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::{Chain, Csr, Fwd, LayoutConfig, Lg};
 
 /// Вставить dummy, собрать слои (начальный порядок — штамп обхода) и списки
 /// соседей между слоями.
@@ -17,6 +19,9 @@ pub(crate) fn build_layers_with_budget(
     remaining: &mut usize,
 ) -> bool {
     // Отказ до первой записи: сумма rank spans может быть квадратичной.
+    if !demote_long_edges(lg, *remaining) {
+        return false;
+    }
     let mut dummy = 0_usize;
     for f in &lg.fwd {
         let span = lg.rank[f.to as usize]
@@ -91,6 +96,68 @@ pub(crate) fn build_layers_with_budget(
     recompute_pos(lg);
     lg.down = Csr::build(m, segments.iter().copied());
     lg.up = Csr::build(m, segments.iter().map(|&(a, b)| (b, a)));
+    true
+}
+
+/// Предел суммарной длины внешних каналов (в слоях).
+const MAX_CHANNEL_SPAN: usize = 64 << 20;
+
+/// Если dummy-узлов нужно больше `budget`, самые длинные прямые рёбра уходят во
+/// внешние каналы, как обратные. Рёбра к одной цели делят канал, дорожку и порт:
+/// сотни переходов на общий выход — одна линия с ответвлениями. `false` — и
+/// каналов получилось бы слишком много.
+fn demote_long_edges(lg: &mut Lg, budget: usize) -> bool {
+    let span = |lg: &Lg, f: &Fwd| {
+        lg.rank[f.to as usize]
+            .saturating_sub(lg.rank[f.from as usize])
+            .saturating_sub(1) as usize
+    };
+    let mut total = lg
+        .fwd
+        .iter()
+        .fold(0usize, |s, f| s.saturating_add(span(lg, f)));
+    if total <= budget {
+        return true;
+    }
+    let mut by_span: Vec<(usize, usize)> = lg
+        .fwd
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (span(lg, f), i))
+        .collect();
+    by_span.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    let mut long = vec![false; lg.fwd.len()];
+    // Длина канала цели — по самому длинному её ребру, а оно идёт первым.
+    let mut seen = vec![false; lg.n];
+    let mut channels = 0usize;
+    for (s, i) in by_span {
+        if total <= budget {
+            break;
+        }
+        let to = lg.fwd[i].to as usize;
+        if !std::mem::replace(&mut seen[to], true) {
+            channels += s;
+            if channels > MAX_CHANNEL_SPAN {
+                return false;
+            }
+        }
+        long[i] = true;
+        total -= s;
+    }
+    let mut leader = vec![u32::MAX; lg.n];
+    for (f, _) in lg.fwd.iter().zip(&long).filter(|(_, long)| **long) {
+        let own = lg.back.len() as u32;
+        let first = &mut leader[f.to as usize];
+        if *first == u32::MAX {
+            *first = own;
+        }
+        lg.bundle.resize(lg.back.len(), u32::MAX);
+        lg.bundle
+            .push(if *first == own { u32::MAX } else { *first });
+        lg.back.push((f.edge, f.from, f.to));
+    }
+    let mut keep = long.iter().map(|l| !l);
+    lg.fwd.retain(|_| keep.next().unwrap_or(true));
     true
 }
 
@@ -181,18 +248,46 @@ fn barycenter_pass(lg: &mut Lg, i: usize, up: bool, keys: &mut Vec<(f32, u32, u3
 
 /// Пересечения пары соседних вершин `v` (левее) и `w` с соседями в одном
 /// направлении.
-fn pair_crossings(lg: &Lg, v: u32, w: u32, up: bool) -> u32 {
-    let nv = if up { lg.up.of(v) } else { lg.down.of(v) };
-    let nw = if up { lg.up.of(w) } else { lg.down.of(w) };
-    let mut c = 0;
+///
+/// Возвращает `(сейчас, после обмена)`. Соседи обеих вершин отсортированы по
+/// позиции ([`sort_neighbours`]), поэтому хватает слияния: у узлов с тысячами
+/// рёбер перебор всех пар стоил бы секунды.
+fn pair_crossings(lg: &Lg, v: u32, w: u32, up: bool) -> (u64, u64) {
+    let side = if up { &lg.up } else { &lg.down };
+    let (nv, nw) = (side.of(v), side.of(w));
+    let pos = |u: u32| lg.pos[u as usize];
+    let (mut below, mut upto) = (0, 0);
+    let (mut now, mut swapped) = (0u64, 0u64);
     for &a in nv {
-        for &b in nw {
-            if lg.pos[a as usize] > lg.pos[b as usize] {
-                c += 1;
-            }
+        let p = pos(a);
+        while below < nw.len() && pos(nw[below]) < p {
+            below += 1;
+        }
+        upto = upto.max(below);
+        while upto < nw.len() && pos(nw[upto]) == p {
+            upto += 1;
+        }
+        now += below as u64;
+        swapped += (nw.len() - upto) as u64;
+    }
+    (now, swapped)
+}
+
+/// Упорядочить соседей вершин слоя `i` по их позициям.
+fn sort_neighbours(lg: &mut Lg, i: usize) {
+    let Lg {
+        layers,
+        pos,
+        up,
+        down,
+        ..
+    } = lg;
+    for &v in &layers[i] {
+        for side in [&mut *up, &mut *down] {
+            let (a, b) = (side.start[v as usize], side.start[v as usize + 1]);
+            side.items[a as usize..b as usize].sort_unstable_by_key(|&u| pos[u as usize]);
         }
     }
-    c
 }
 
 /// Локальные перестановки соседних вершин, уменьшающие пересечения.
@@ -200,6 +295,8 @@ fn transpose_pass(lg: &mut Lg) -> bool {
     let mut improved_any = false;
     let nl = lg.layers.len();
     for i in 0..nl {
+        // Соседние слои при перестановках внутри слоя не меняются.
+        sort_neighbours(lg, i);
         let mut improved = true;
         let mut guard = 0;
         while improved && guard < 8 {
@@ -211,13 +308,10 @@ fn transpose_pass(lg: &mut Lg) -> bool {
                 let w = lg.layers[i][k + 1];
                 let mut before = 0;
                 let mut after = 0;
-                if i > 0 {
-                    before += pair_crossings(lg, v, w, true);
-                    after += pair_crossings(lg, w, v, true);
-                }
-                if i + 1 < nl {
-                    before += pair_crossings(lg, v, w, false);
-                    after += pair_crossings(lg, w, v, false);
+                for up in [true, false] {
+                    let (now, swapped) = pair_crossings(lg, v, w, up);
+                    before += now;
+                    after += swapped;
                 }
                 if after < before {
                     lg.layers[i][k] = w;
@@ -235,7 +329,7 @@ fn transpose_pass(lg: &mut Lg) -> bool {
 
 /// Минимизация пересечений: свипы вниз/вверх + transpose, лучший порядок
 /// сохраняется. Выход при отсутствии улучшений два прохода подряд.
-pub(crate) fn minimize_crossings(lg: &mut Lg, cfg: &LayoutConfig) {
+pub(crate) fn minimize_crossings(lg: &mut Lg, cfg: &LayoutConfig, cancel: &AtomicBool) {
     let nl = lg.layers.len();
     if nl < 2 {
         return;
@@ -249,6 +343,9 @@ pub(crate) fn minimize_crossings(lg: &mut Lg, cfg: &LayoutConfig) {
     }
     let mut stale = 0;
     for it in 0..cfg.crossing_sweeps.max(1) {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
         if it % 2 == 0 {
             for i in 1..nl {
                 barycenter_pass(lg, i, true, &mut keys);
@@ -354,7 +451,7 @@ mod tests {
         recompute_pos(&mut lg);
         let mut scratch = Vec::new();
         assert_eq!(total_crossings(&lg, &mut scratch), 1);
-        minimize_crossings(&mut lg, &LayoutConfig::default());
+        minimize_crossings(&mut lg, &LayoutConfig::default(), &AtomicBool::new(false));
         assert_eq!(total_crossings(&lg, &mut scratch), 0);
     }
 

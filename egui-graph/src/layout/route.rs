@@ -72,12 +72,29 @@ pub(crate) fn route(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Routed {
     let nc = lg.chains.len();
     let nb = lg.back.len();
 
-    // Каналы обратных рёбер: короткие — ближе к узлам.
-    let mut back_order: Vec<usize> = (0..nb).collect();
-    back_order.sort_by_key(|&i| {
-        let (e, u, v) = lg.back[i];
-        (lg.rank[u as usize] - lg.rank[v as usize], e)
-    });
+    // У кого ребро берёт канал и вход: у себя или у первого в пучке.
+    let leader = |b: usize| match lg.bundle.get(b) {
+        Some(&l) if l != u32::MAX => l as usize,
+        _ => b,
+    };
+    // Слои, через которые идёт канал (у пучка — через которые идёт любой).
+    let mut spans: Vec<(usize, usize)> = lg
+        .back
+        .iter()
+        .map(|&(_, u, v)| {
+            let (a, b) = (lg.rank[u as usize] as usize, lg.rank[v as usize] as usize);
+            (a.min(b), a.max(b))
+        })
+        .collect();
+    for b in 0..nb {
+        let l = leader(b);
+        if l != b {
+            spans[l] = (spans[l].0.min(spans[b].0), spans[l].1.max(spans[b].1));
+        }
+    }
+    // Каналы: короткие — ближе к узлам.
+    let mut back_order: Vec<usize> = (0..nb).filter(|&b| leader(b) == b).collect();
+    back_order.sort_by_key(|&i| (spans[i].1 - spans[i].0, lg.back[i].0));
     // Канал = левее всех узлов затронутых слоёв И левее уже размещённых
     // каналов с пересекающимся диапазоном слоёв — каналы не совпадают.
     // Оба минимума — по слоям: `left_of[r]` — min(левый край узла слоя
@@ -99,9 +116,7 @@ pub(crate) fn route(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Routed {
             .collect();
     }
     for &bi in &back_order {
-        let (_, u, v) = lg.back[bi];
-        let r0 = lg.rank[v as usize] as usize;
-        let r1 = lg.rank[u as usize] as usize;
+        let (r0, r1) = spans[bi];
         let base = left_of[r0..=r1]
             .iter()
             .fold(f32::INFINITY, |m, &l| m.min(l));
@@ -110,6 +125,9 @@ pub(crate) fn route(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Routed {
             *l = l.min(cx);
         }
         back_channel_x[bi] = cx;
+    }
+    for b in 0..nb {
+        back_channel_x[b] = back_channel_x[leader(b)];
     }
 
     // Выходы/входы реальных вершин: (x следующей/предыдущей точки, что это).
@@ -127,7 +145,9 @@ pub(crate) fn route(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Routed {
     }
     for (b, &(_, u, v)) in lg.back.iter().enumerate() {
         exits[u as usize].push((back_channel_x[b], SegTarget::Back(b, true)));
-        entries[v as usize].push((back_channel_x[b], SegTarget::Back(b, false)));
+        if leader(b) == b {
+            entries[v as usize].push((back_channel_x[b], SegTarget::Back(b, false)));
+        }
     }
     let mut chain_out_x = vec![0.0f32; nc];
     let mut chain_in_x = vec![0.0f32; nc];
@@ -220,6 +240,9 @@ pub(crate) fn route(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Routed {
             group: Group::BackLower,
             target: SegTarget::Back(b, true),
         });
+        if leader(b) != b {
+            continue;
+        }
         segs.push(Seg {
             gap: lg.rank[v as usize] as usize,
             x0: back_channel_x[b],
@@ -341,6 +364,11 @@ pub(crate) fn route(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Routed {
             }
         }
         tracks_per_gap[g] = (max_track + 1) as u32;
+    }
+
+    for b in 0..nb {
+        back_track[b].1 = back_track[leader(b)].1;
+        back_in_x[b] = back_in_x[leader(b)];
     }
 
     Routed {
@@ -490,7 +518,7 @@ pub(crate) fn finish(
         );
     }
 
-    // Обратные рёбра.
+    // Внешние каналы: обратные рёбра и длинные прямые.
     for (b, &(ei, u, v)) in lg.back.iter().enumerate() {
         let edge_slot = lg.ledges[ei].id;
         raw.clear();
@@ -514,7 +542,7 @@ pub(crate) fn finish(
             &mut rounded,
             res,
             edge_slot,
-            true,
+            lg.rank[u as usize] >= lg.rank[v as usize],
             false,
             (Pos2::new(pv, top_v), Vec2::new(0.0, 1.0)),
             label_at,
@@ -560,6 +588,44 @@ pub(crate) fn finish(
     }
 }
 
+/// Узлы, упорядоченные по верхнему краю: сколько из них задевает коридор.
+struct RowIndex {
+    rects: Vec<Rect>,
+    /// Наибольший нижний край среди узлов до этого включительно.
+    bottom: Vec<f32>,
+}
+
+impl RowIndex {
+    fn new(rects: &[Rect]) -> Self {
+        let mut rects: Vec<Rect> = rects
+            .iter()
+            .copied()
+            .filter(|r| *r != Rect::NOTHING)
+            .collect();
+        rects.sort_unstable_by(|a, b| a.min.y.total_cmp(&b.min.y));
+        let mut max = f32::NEG_INFINITY;
+        let bottom = rects
+            .iter()
+            .map(|r| {
+                max = max.max(r.max.y);
+                max
+            })
+            .collect();
+        Self { rects, bottom }
+    }
+
+    fn hits(&self, area: Rect) -> usize {
+        let from = self.bottom.partition_point(|&y| y < area.min.y);
+        let to = self.rects.partition_point(|r| r.min.y <= area.max.y);
+        self.rects
+            .get(from..to)
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| r.intersects(area))
+            .count()
+    }
+}
+
 /// `Manual`: позиции из `Node::pos`, простые маршруты без дорожек.
 pub(crate) fn manual(input: &LayoutInput<'_>, res: &mut LayoutResult) {
     let cfg = input.cfg;
@@ -597,6 +663,8 @@ pub(crate) fn manual(input: &LayoutInput<'_>, res: &mut LayoutResult) {
     let radius = radius_for(cfg.edge_style, cfg.edge_radius);
     let mut raw = Vec::new();
     let mut rounded = Vec::new();
+    // Нужен только рёбрам вверх.
+    let mut rows = None;
     for e in input.edges {
         if !input.alive[e.from as usize] || !input.alive[e.to as usize] {
             continue;
@@ -638,21 +706,14 @@ pub(crate) fn manual(input: &LayoutInput<'_>, res: &mut LayoutResult) {
                 let y2 = end.y - cfg.layer_gap * 0.5;
                 let xl = a.min.x.min(b.min.x) - cfg.channel_gap;
                 let xr = a.max.x.max(b.max.x) + cfg.channel_gap;
+                let rows = rows.get_or_insert_with(|| RowIndex::new(&res.rects));
                 let hits = |x: f32| -> usize {
                     let corridor = Rect::from_min_max(
                         Pos2::new(x.min(start.x).min(end.x), y2.min(y1)),
                         Pos2::new(x.max(start.x).max(end.x), y1.max(y2)),
                     );
-                    res.rects
-                        .iter()
-                        .enumerate()
-                        .filter(|(i, r)| {
-                            **r != Rect::NOTHING
-                                && *i != e.from as usize
-                                && *i != e.to as usize
-                                && r.intersects(corridor)
-                        })
-                        .count()
+                    let own = [a, b].iter().filter(|r| r.intersects(corridor)).count();
+                    rows.hits(corridor) - own
                 };
                 let x = if hits(xr) < hits(xl) { xr } else { xl };
                 raw.push(Pos2::new(start.x, y1));
@@ -771,6 +832,39 @@ mod tests {
     }
 
     #[test]
+    fn row_index_counts_like_a_full_scan() {
+        let mut seed = 5_u64;
+        let mut rnd = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) % n) as f32
+        };
+        let mut found = 0;
+        for n in [0, 1, 7, 200] {
+            let mut rects: Vec<Rect> = (0..n)
+                .map(|_| {
+                    let size = Vec2::new(rnd(60), rnd(300));
+                    Rect::from_min_size(Pos2::new(rnd(900), rnd(900)), size)
+                })
+                .collect();
+            rects.push(Rect::NOTHING);
+            let index = RowIndex::new(&rects);
+            for _ in 0..300 {
+                let min = Pos2::new(rnd(1000) - 50.0, rnd(1000) - 50.0);
+                let area = Rect::from_min_size(min, Vec2::new(rnd(80), rnd(400)));
+                let want = rects
+                    .iter()
+                    .filter(|r| **r != Rect::NOTHING && r.intersects(area))
+                    .count();
+                assert_eq!(index.hits(area), want);
+                found += want;
+            }
+        }
+        assert!(found > 1000);
+    }
+
+    #[test]
     fn back_edge_channels_match_quadratic_reference() {
         let cfg = LayoutConfig::default();
         let mut checked_back = 0usize;
@@ -797,7 +891,7 @@ mod tests {
             let mut lg = cycles::build(&input, &comp, &|s| sizes[s as usize]);
             rank::assign(&mut lg);
             order::build_layers(&mut lg, &cfg);
-            order::minimize_crossings(&mut lg, &cfg);
+            order::minimize_crossings(&mut lg, &cfg, &Default::default());
             let x = coords::assign_x(&lg, &cfg);
             let routed = route(&lg, &x, &cfg);
             let want = channels_reference(&lg, &x, &cfg);

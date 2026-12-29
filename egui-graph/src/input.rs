@@ -141,7 +141,9 @@ pub(crate) fn handle_input<N>(
 
     // ── Миникарта: перехватывает указатель над собой. ───────────────────
     let mm = minimap::geometry(cfg, state, canvas);
-    let hover_pos = ui.input(|i| i.pointer.hover_pos());
+    let hover_pos = ui
+        .input(|i| i.pointer.hover_pos())
+        .map(|pos| gesture::to_layer(ui, pos));
     let over_minimap = mm.is_some_and(|g| hover_pos.is_some_and(|p| g.rect.contains(p)));
     let minimap_gesture = state
         .drag
@@ -220,6 +222,10 @@ pub(crate) fn handle_input<N>(
     // ── Колесо / пинч. ──────────────────────────────────────────────────
     if resp.hovered() && !over_minimap {
         let (zoom_delta, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+        let layer_scale = ui
+            .ctx()
+            .layer_transform_from_global(ui.layer_id())
+            .map_or(1.0, |t| t.scaling);
         let pivot = hover_pos.unwrap_or(canvas.center()) - canvas.min;
         let pivot = Pos2::ZERO + pivot;
         if (zoom_delta - 1.0).abs() > 1e-4 {
@@ -239,7 +245,7 @@ pub(crate) fn handle_input<N>(
                 state.camera.zoom_by(f, pivot, cfg.zoom_min, cfg.zoom_max);
                 set_zoom_cursor(ui, scroll.y > 0.0);
             } else {
-                state.camera.pan(scroll);
+                state.camera.pan(scroll * layer_scale);
             }
             state.camera_dirty = true;
             ui.input_mut(|i| {
@@ -271,7 +277,7 @@ pub(crate) fn handle_input<N>(
                             events.line_clicked = Some((nid, l, m.data));
                         }
                     }
-                    BodyHit::Footer => {
+                    BodyHit::Footer if body_visible => {
                         let e = !state.is_expanded(nid);
                         state.expand(nid, e);
                     }
@@ -287,6 +293,7 @@ pub(crate) fn handle_input<N>(
         }
     }
     if !cancelled
+        && !over_minimap
         && resp.double_clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
@@ -295,6 +302,7 @@ pub(crate) fn handle_input<N>(
     }
     if !cancelled
         && inp.context_menu
+        && !over_minimap
         && resp.secondary_clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
@@ -349,7 +357,7 @@ pub(crate) fn handle_input<N>(
                                 state.position(*id).map(|rect| (*id, rect.min))
                             })
                             .collect();
-                        Some(Drag::Node { start })
+                        Some(Drag::node(state, start))
                     }
                     _ if space => Some(Drag::Pan),
                     _ if shift || inp.marquee_lmb => Some(Drag::Marquee {
@@ -374,6 +382,35 @@ pub(crate) fn handle_input<N>(
     geometry_changed
 }
 
+/// Tab на последнем узле и Shift+Tab на первом уводят фокус к соседнему
+/// виджету: иначе с клавиатуры из графа не выйти. Вызывать до `interact` графа —
+/// там egui передаёт фокус дальше.
+pub(crate) fn leave_by_tab(ui: &Ui, id: Id, cfg: &GraphConfig, state: &mut GraphState) {
+    if !cfg.tab_navigation || !cfg.input.keyboard || !ui.memory(|m| m.has_focus(id)) {
+        return;
+    }
+    let Some(anchor) = state.anchor else {
+        return;
+    };
+    let order = &state.layout.result.order;
+    let pressed = |m| ui.input(|i| i.key_pressed(Key::Tab) && i.modifiers == m);
+    let dir = if order.last() == Some(&anchor.slot()) && pressed(Modifiers::NONE) {
+        egui::FocusDirection::Next
+    } else if order.first() == Some(&anchor.slot()) && pressed(Modifiers::SHIFT) {
+        egui::FocusDirection::Previous
+    } else {
+        return;
+    };
+    // Вернувшийся фокус начинает обход заново.
+    state.anchor = None;
+    ui.memory_mut(|m| m.move_focus(dir));
+    // Клавиша потрачена: в кадре Shift+Tab граф ещё в фокусе.
+    ui.input_mut(|i| {
+        i.events
+            .retain(|e| !matches!(e, egui::Event::Key { key: Key::Tab, .. }))
+    });
+}
+
 fn consume(ui: &mut Ui, m: Modifiers, key: Key) -> bool {
     ui.input_mut(|i| i.consume_key(m, key))
 }
@@ -393,6 +430,35 @@ fn handle_keyboard<N>(
     let shift = Modifiers::SHIFT;
     let cmd = Modifiers::COMMAND;
     let step = if modifiers.shift { 200.0 } else { 40.0 };
+    // Alt+↓/↑ — по ребру к преемнику/предшественнику. До прокрутки: `consume`
+    // без модификаторов забрал бы и Alt+стрелку.
+    let down = consume(ui, Modifiers::ALT, Key::ArrowDown);
+    let up = consume(ui, Modifiers::ALT, Key::ArrowUp);
+    if (down || up)
+        && let Some(id) = state.anchor
+        && state.layout.is_live(id)
+    {
+        let lc = &state.layout;
+        let edges = if down { &lc.out_edges } else { &lc.in_edges };
+        let next = edges.of(id.slot()).iter().find_map(|&e| {
+            let (from, to) = *lc.edge_ends.get(e as usize)?;
+            graph
+                .node_id_of_slot(if down { to } else { from })
+                .filter(|n| *n != id)
+        });
+        if next.is_some() {
+            state.pending_focus = next;
+        }
+    }
+    // Shift+F10 — контекстное меню текущего узла.
+    if cfg.input.context_menu
+        && consume(ui, shift, Key::F10)
+        && let Some(id) = state.anchor
+        && let Some(r) = state.position(id)
+    {
+        let at = state.camera.to_screen(canvas, r.center());
+        events.context = Some((ContextTarget::Node(id), at.clamp(canvas.min, canvas.max)));
+    }
     let mut pan = Vec2::ZERO;
     for (k, d) in [
         (Key::ArrowLeft, Vec2::new(step, 0.0)),
@@ -435,7 +501,10 @@ fn handle_keyboard<N>(
         state.pending_fit = true;
         state.camera.touched = true;
     }
-    if consume(ui, none, Key::Escape) {
+    // Нечего отменять — клавиша остаётся окну, диалогу или меню.
+    let cancellable =
+        state.marquee.is_some() || state.drag.is_some() || !state.selection.is_empty();
+    if cancellable && consume(ui, none, Key::Escape) {
         if state.marquee.is_some() || state.drag.is_some() {
             gesture::stop_owner(ui, id);
             geometry_changed |= gesture::cancel(graph, state);
@@ -463,8 +532,8 @@ fn handle_keyboard<N>(
                     .anchor
                     .and_then(|a| order.iter().position(|s| *s == a.slot()));
                 let next = match (cur, fwd) {
-                    (Some(i), true) => (i + 1) % order.len(),
-                    (Some(i), false) => (i + order.len() - 1) % order.len(),
+                    (Some(i), true) => (i + 1).min(order.len() - 1),
+                    (Some(i), false) => i.saturating_sub(1),
                     (None, true) => 0,
                     (None, false) => order.len() - 1,
                 };

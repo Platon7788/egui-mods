@@ -7,25 +7,68 @@ use crate::events::GraphEvents;
 use crate::graph::Graph;
 use crate::ids::NodeId;
 use crate::render::minimap::MinimapGeom;
-use crate::state::GraphState;
+use crate::state::{GraphState, PathOverride};
 use crate::view::GraphView;
 
 pub(crate) enum Drag {
-    Node { start: Vec<(NodeId, Pos2)> },
+    Node {
+        start: Vec<(NodeId, Pos2)>,
+        before: Before,
+    },
     Pan,
     Minimap,
-    Marquee { start: Pos2, add: bool },
+    Marquee {
+        start: Pos2,
+        add: bool,
+    },
+}
+
+/// Маршруты до переноса: отмена возвращает их, а не строит упрощённые.
+pub(crate) struct Before {
+    /// Рёбра переносимых узлов и их маршрут (`None` — из раскладки).
+    routes: Vec<(u32, Option<PathOverride>)>,
+    nodes_moved: bool,
+}
+
+impl Drag {
+    pub fn node(state: &GraphState, start: Vec<(NodeId, Pos2)>) -> Self {
+        let lc = &state.layout;
+        let mut edges: Vec<u32> = start
+            .iter()
+            .filter(|(id, _)| (id.slot() as usize) + 1 < lc.out_edges.start.len())
+            .flat_map(|(id, _)| {
+                lc.out_edges
+                    .of(id.slot())
+                    .iter()
+                    .chain(lc.in_edges.of(id.slot()))
+                    .copied()
+            })
+            .collect();
+        edges.sort_unstable();
+        edges.dedup();
+        let before = Before {
+            routes: edges
+                .into_iter()
+                .map(|e| (e, state.path_overrides.get(&e).cloned()))
+                .collect(),
+            nodes_moved: state.nodes_moved,
+        };
+        Self::Node { start, before }
+    }
 }
 
 pub(crate) struct OwnedDrag {
     pub kind: Drag,
     button: PointerButton,
+    /// Точка захвата в координатах графа: узел не отстаёт от курсора, если
+    /// во время переноса прокрутить или изменить масштаб.
     press: Pos2,
     last: Pos2,
-    zoom: f32,
     instance: u64,
     version: u64,
     layout_key: u64,
+    /// Номер раскладки: готовая фоновая сменила координаты под жестом.
+    layouts: u64,
 }
 
 impl OwnedDrag {
@@ -39,12 +82,12 @@ impl OwnedDrag {
         Self {
             kind,
             button,
-            press,
+            press: state.camera.to_graph(state.last_canvas, press),
             last: press,
-            zoom: state.camera.zoom,
             instance: graph.instance_id(),
             version: graph.version(),
             layout_key: state.layout.key,
+            layouts: state.stats.layouts,
         }
     }
 
@@ -52,8 +95,9 @@ impl OwnedDrag {
         self.instance == graph.instance_id()
             && self.version == graph.version()
             && self.layout_key == state.layout.key
+            && self.layouts == state.stats.layouts
             && match &self.kind {
-                Drag::Node { start } => start
+                Drag::Node { start, .. } => start
                     .iter()
                     .all(|(id, _)| graph.contains(*id) && state.position(*id).is_some()),
                 _ => true,
@@ -75,7 +119,7 @@ pub(crate) fn validate<N>(
         return (false, false);
     };
     let permitted = match &drag.kind {
-        Drag::Node { start } => {
+        Drag::Node { start, .. } => {
             cfg.input.node_drag
                 && start
                     .iter()
@@ -87,7 +131,7 @@ pub(crate) fn validate<N>(
     let focus = ui.input(|input| input.focused) && ui.memory(|memory| memory.has_focus(id));
     let owner = ui.ctx().dragged_id();
     let finishing = release(ui, drag.button).is_some();
-    // egui 0.37 (как и 0.36) снимает drag при отпускании любой кнопки. Возвращаем
+    // egui снимает drag при отпускании любой кнопки. Возвращаем
     // только нашего владельца, если его собственная кнопка ещё зажата.
     let unrelated_release = ui.input(|input| {
         input.pointer.button_down(drag.button)
@@ -113,6 +157,14 @@ pub(crate) fn validate<N>(
     (false, false)
 }
 
+/// Новая раскладка не сдвинула узлы: текущий жест остаётся в силе.
+pub(crate) fn keep_owner(state: &mut GraphState) {
+    let layouts = state.stats.layouts;
+    if let Some(drag) = &mut state.drag {
+        drag.layouts = layouts;
+    }
+}
+
 /// Снятие нашего захвата также запрещает повторный старт до нового press.
 pub(crate) fn stop_owner(ui: &Ui, id: Id) {
     if ui.ctx().dragged_id() == Some(id) {
@@ -127,7 +179,7 @@ pub(crate) fn cancel<N>(graph: &Graph<N>, state: &mut GraphState) -> bool {
     };
     let mut changed = false;
     if drag.same_cohort(graph, state)
-        && let Drag::Node { start } = drag.kind
+        && let Drag::Node { start, before } = drag.kind
     {
         for (id, pos) in start {
             if let Some(rect) = state.rects.get_mut(id.slot() as usize)
@@ -135,18 +187,34 @@ pub(crate) fn cancel<N>(graph: &Graph<N>, state: &mut GraphState) -> bool {
             {
                 *rect = Rect::from_min_size(pos, rect.size());
                 changed = true;
-                state.reroute_incident(id.slot());
             }
+        }
+        if changed {
+            for (edge, route) in before.routes {
+                match route {
+                    Some(r) => state.path_overrides.insert(edge, r),
+                    None => state.path_overrides.remove(&edge),
+                };
+            }
+            state.nodes_moved = before.nodes_moved;
         }
     }
     if changed {
         state.refresh_bounds();
-        state.nodes_moved = true;
         state.layout.minimap_dirty = true;
     }
     state.marquee = None;
     state.pan_velocity = Vec2::ZERO;
     changed
+}
+
+/// Положение указателя (egui хранит его в координатах окна) — в координатах
+/// слоя графа: внутри `egui::Scene` слой сдвинут и масштабирован.
+pub(crate) fn to_layer(ui: &Ui, pos: Pos2) -> Pos2 {
+    match ui.ctx().layer_transform_from_global(ui.layer_id()) {
+        Some(from_global) => from_global * pos,
+        None => pos,
+    }
 }
 
 /// Событие владельца — единственное основание завершения. Поздний hover уже свободен.
@@ -162,6 +230,7 @@ fn release(ui: &Ui, button: PointerButton) -> Option<Pos2> {
             _ => None,
         })
     })
+    .map(|pos| to_layer(ui, pos))
 }
 
 /// Начальная точка именно кнопки-владельца; в установившемся drag она хранится у egui.
@@ -182,6 +251,7 @@ pub(crate) fn press(ui: &Ui, button: PointerButton) -> Option<Pos2> {
             })
             .or_else(|| input.pointer.press_origin())
     })
+    .map(|pos| to_layer(ui, pos))
 }
 
 fn snapped(pos: Pos2, step: Option<f32>) -> Pos2 {
@@ -210,7 +280,10 @@ pub(crate) fn step<N>(
     };
     let released = release(ui, drag.button);
     let down = ui.input(|input| input.pointer.button_down(drag.button));
-    let pos = released.or_else(|| ui.input(|input| input.pointer.interact_pos()));
+    let pos = released.or_else(|| {
+        let pos = ui.input(|input| input.pointer.interact_pos())?;
+        Some(to_layer(ui, pos))
+    });
     if released.is_none() && (!down || pos.is_none()) {
         state.drag = Some(drag);
         return cancel(graph, state);
@@ -222,8 +295,8 @@ pub(crate) fn step<N>(
     let delta = pos - drag.last;
     let mut changed = false;
     match &mut drag.kind {
-        Drag::Node { start } => {
-            let delta = (pos - drag.press) / drag.zoom.max(1e-3);
+        Drag::Node { start, .. } => {
+            let delta = state.camera.to_graph(canvas, pos) - drag.press;
             if delta.is_finite() {
                 for &(id, initial) in start.iter() {
                     let pos = snapped(initial + delta, cfg.input.snap_to_grid);
@@ -250,8 +323,12 @@ pub(crate) fn step<N>(
                 state.camera.pan(delta);
                 state.camera_dirty = true;
             }
-            let velocity = if dt > 0.0 { delta / dt } else { Vec2::ZERO };
-            state.pan_velocity = state.pan_velocity * 0.5 + velocity * 0.5;
+            // Вес прошлого убывает со временем, а не с числом кадров: пока
+            // указатель стоит, кадров нет, и броска при отпускании не будет.
+            if dt > 0.0 {
+                let keep = (-dt / 0.025).exp();
+                state.pan_velocity = state.pan_velocity * keep + delta / dt * (1.0 - keep);
+            }
         }
         Drag::Marquee { start, .. } => state.marquee = Some(Rect::from_two_pos(*start, pos)),
         Drag::Minimap => {
@@ -273,7 +350,7 @@ pub(crate) fn step<N>(
     }
     if released.is_some() {
         match drag.kind {
-            Drag::Node { start } => {
+            Drag::Node { start, .. } => {
                 for (id, initial) in start {
                     if let Some(rect) = state.position(id)
                         && rect.min != initial

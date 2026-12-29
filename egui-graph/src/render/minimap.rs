@@ -97,7 +97,21 @@ pub(crate) fn paint_minimap<N>(
     let clip = painter.with_clip_rect(geom.rect);
 
     // Mesh узлов и рёбер — пересобираем при смене раскладки/геометрии/анимации.
-    let key = (geom.rect, geom.bounds);
+    let style = {
+        use std::hash::{BuildHasher as _, Hash as _, Hasher as _};
+        let mut h = foldhash::fast::FixedState::default().build_hasher();
+        (
+            theme.text_dim,
+            theme.block,
+            theme.entry,
+            theme.exit,
+            theme.custom,
+        )
+            .hash(&mut h);
+        (ctx.cfg.minimap.edges, ctx.cfg.minimap.max_edges).hash(&mut h);
+        h.finish()
+    };
+    let key = (geom.rect, geom.bounds, style);
     let dirty = state.layout.minimap_dirty
         || state.scratch.minimap_key != Some(key)
         || state.anim.is_some();
@@ -159,15 +173,18 @@ pub(crate) fn paint_minimap<N>(
     clip.add(Shape::Mesh(state.scratch.minimap_mesh.clone()));
 
     // Выбранные — поверх.
+    let mut selected = Mesh::default();
     for id in &state.selection {
         if let Some(r) = state.position(*id) {
             let mm = Rect::from_min_max(geom.to_mm(r.min), geom.to_mm(r.max));
-            clip.rect_filled(
+            selected.add_colored_rect(
                 Rect::from_min_size(mm.min, mm.size().max(Vec2::splat(2.0))),
-                CornerRadius::ZERO,
                 theme.selection,
             );
         }
+    }
+    if !selected.is_empty() {
+        clip.add(Shape::mesh(selected));
     }
     // Viewport.
     let vis = state.camera.visible_graph_rect(ctx.canvas);

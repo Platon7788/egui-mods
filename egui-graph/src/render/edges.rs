@@ -48,9 +48,11 @@ pub(crate) fn simple_route(a: Rect, b: Rect, self_loop: bool, cfg: &RerouteCfg) 
     let a = Rect::from_min_max(t(a.min), t(a.max));
     let b = Rect::from_min_max(t(b.min), t(b.max));
     let mut raw: Vec<Pos2> = Vec::with_capacity(8);
+    let mut label_at = Pos2::new(a.center().x + 3.0, a.max.y + 3.0);
     let arrow = if self_loop {
         let y_a = a.min.y + a.height() * 0.3;
         let y_b = a.min.y + a.height() * 0.7;
+        label_at = Pos2::new(a.max.x + 3.0, y_a - 3.0);
         raw.push(Pos2::new(a.max.x, y_a));
         raw.push(Pos2::new(a.max.x + cfg.channel_gap, y_a));
         raw.push(Pos2::new(a.max.x + cfg.channel_gap, y_b));
@@ -61,6 +63,7 @@ pub(crate) fn simple_route(a: Rect, b: Rect, self_loop: bool, cfg: &RerouteCfg) 
         let end = b.center_top();
         let d = end - start;
         let dir = d / d.length().max(1e-3);
+        label_at = start + dir * 8.0;
         raw.push(start);
         raw.push(end - dir * ARROW_LEN);
         (end, dir)
@@ -99,6 +102,7 @@ pub(crate) fn simple_route(a: Rect, b: Rect, self_loop: bool, cfg: &RerouteCfg) 
     PathOverride {
         points,
         arrow,
+        label_at: t(label_at),
         bbox,
     }
 }
@@ -106,6 +110,59 @@ pub(crate) fn simple_route(a: Rect, b: Rect, self_loop: bool, cfg: &RerouteCfg) 
 /// Цвет с заменённой alpha (для premultiplied-цветов темы alpha=255) —
 /// общая утилита `egui_mods_core::color`.
 pub(crate) use egui_mods_core::color::with_alpha;
+
+/// Точки ломаной без тех, что ближе `tolerance` к предыдущей оставленной:
+/// издалека скругление угла меньше пикселя, а стоит как десяток отрезков.
+/// Концы сохраняются.
+fn extend_simplified(out: &mut Vec<Pos2>, points: impl Iterator<Item = Pos2>, tolerance: f32) {
+    let start = out.len();
+    let mut dropped = None;
+    for p in points {
+        let near = out.len() > start && out[out.len() - 1].distance_sq(p) < tolerance * tolerance;
+        if near {
+            dropped = Some(p);
+        } else {
+            out.push(p);
+            dropped = None;
+        }
+    }
+    if let Some(end) = dropped {
+        // Последняя точка — конец ребра: место занимает она.
+        if out.len() > start + 1 {
+            out.pop();
+        }
+        out.push(end);
+    }
+}
+
+/// Нарисовать отрезки ломаной, задевающие холст: у длинного обратного ребра
+/// рамка огромна, а видна из неё пара отрезков или ничего.
+fn paint_visible(ctx: &PaintCtx<'_>, pts: &[Pos2], stroke: Stroke) {
+    visible_runs(pts, ctx.canvas.expand(stroke.width + 1.0), |run| {
+        ctx.painter.add(Shape::line(run.to_vec(), stroke));
+    });
+}
+
+/// Наибольшие куски ломаной, каждый отрезок которых задевает `area`. Стык
+/// внутри `area` принадлежит обоим своим отрезкам, поэтому разрывы — только
+/// снаружи.
+fn visible_runs(pts: &[Pos2], area: egui::Rect, mut run: impl FnMut(&[Pos2])) {
+    let mut start = None;
+    for (i, [a, b]) in pts.array_windows().enumerate() {
+        let hit = area.intersects(egui::Rect::from_two_pos(*a, *b));
+        match (hit, start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                run(&pts[s..=i]);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        run(&pts[s..]);
+    }
+}
 
 /// Проход отрисовки рёбер.
 #[derive(Copy, Clone, PartialEq, Eq)]
@@ -185,12 +242,16 @@ pub(crate) fn paint_edges<N>(
             continue;
         }
         let color = with_alpha(color, (alpha * 255.0).round() as u8);
-        let (points, arrow): (&[Pos2], (Pos2, Vec2)) = match path_overrides.get(&path.edge) {
-            Some(o) => (&o.points, o.arrow),
-            None => (res.path_points(path), path.arrow),
+        let (points, arrow, label_at) = match path_overrides.get(&path.edge) {
+            Some(o) => (&o.points[..], o.arrow, o.label_at),
+            None => (res.path_points(path), path.arrow, path.label_at),
         };
         scratch.pts.clear();
-        scratch.pts.extend(points.iter().map(|p| ctx.to_screen(*p)));
+        extend_simplified(
+            &mut scratch.pts,
+            points.iter().map(|p| ctx.to_screen(*p)),
+            0.25 / ppp,
+        );
         if scratch.pts.len() >= 2 {
             let w = if pass == EdgePass::Highlight {
                 base_w * 1.6
@@ -199,11 +260,9 @@ pub(crate) fn paint_edges<N>(
             };
             if pass == EdgePass::Highlight {
                 let glow = with_alpha(color, (alpha * 70.0) as u8);
-                ctx.painter
-                    .add(Shape::line(scratch.pts.clone(), Stroke::new(w * 3.0, glow)));
+                paint_visible(ctx, &scratch.pts, Stroke::new(w * 3.0, glow));
             }
-            ctx.painter
-                .add(Shape::line(scratch.pts.clone(), Stroke::new(w, color)));
+            paint_visible(ctx, &scratch.pts, Stroke::new(w, color));
         }
         if show_arrows
             // Пропускаем стрелку у вырожденного направления: `normalized()`
@@ -271,7 +330,7 @@ pub(crate) fn paint_edges<N>(
                 if let Some((galley, scale)) = found {
                     let color = with_alpha(theme.edge_label, (alpha * 255.0) as u8);
                     ctx.painter.add(super::text_shape(
-                        ctx.to_screen(path.label_at),
+                        ctx.to_screen(label_at),
                         &galley,
                         scale,
                         color,
@@ -284,5 +343,72 @@ pub(crate) fn paint_edges<N>(
     }
     if !arrows.is_empty() {
         ctx.painter.add(Shape::Mesh(scratch.arrows_mesh.clone()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::pos2;
+
+    fn runs(pts: &[Pos2]) -> Vec<Vec<Pos2>> {
+        let area = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0));
+        let mut out = Vec::new();
+        visible_runs(pts, area, |r| out.push(r.to_vec()));
+        out
+    }
+
+    #[test]
+    fn only_segments_touching_the_canvas_are_drawn() {
+        // Ребро в обход холста: рамка его накрывает, отрезки — нет.
+        let around = [
+            pos2(50.0, -20.0),
+            pos2(200.0, -20.0),
+            pos2(200.0, 150.0),
+            pos2(50.0, 150.0),
+        ];
+        assert!(runs(&around).is_empty());
+        // Насквозь: оба конца снаружи, вершин внутри нет.
+        let across = [pos2(-50.0, 50.0), pos2(150.0, 50.0)];
+        assert_eq!(runs(&across), [across.to_vec()]);
+        // Вошло, вышло, вернулось: два куска, внутренний угол цел.
+        let twice = [
+            pos2(-10.0, 10.0),
+            pos2(50.0, 10.0),
+            pos2(50.0, -30.0),
+            pos2(300.0, -30.0),
+            pos2(300.0, 70.0),
+            pos2(20.0, 70.0),
+        ];
+        assert_eq!(runs(&twice), [twice[..3].to_vec(), twice[4..].to_vec()]);
+        assert!(runs(&[]).is_empty() && runs(&twice[..1]).is_empty());
+    }
+
+    #[test]
+    fn simplification_keeps_both_ends_and_visible_corners() {
+        let simple = |pts: &[Pos2]| {
+            let mut out = Vec::new();
+            extend_simplified(&mut out, pts.iter().copied(), 0.25);
+            out
+        };
+        let corner = [
+            pos2(0.0, 0.0),
+            pos2(9.9, 0.0),
+            pos2(10.0, 0.1),
+            pos2(10.0, 9.0),
+        ];
+        assert_eq!(simple(&corner), [corner[0], corner[1], corner[3]]);
+        let end = [pos2(0.0, 0.0), pos2(9.0, 0.0), pos2(9.1, 0.0)];
+        assert_eq!(simple(&end), [end[0], end[2]]);
+        let tiny = [pos2(0.0, 0.0), pos2(0.1, 0.0)];
+        assert_eq!(simple(&tiny), tiny);
+        let big = [
+            pos2(0.0, 0.0),
+            pos2(5.0, 0.0),
+            pos2(6.0, 1.0),
+            pos2(6.0, 9.0),
+        ];
+        assert_eq!(simple(&big), big);
+        assert!(simple(&[]).is_empty());
     }
 }

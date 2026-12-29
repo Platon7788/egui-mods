@@ -323,12 +323,36 @@ impl Default for PulseConfig {
     }
 }
 
+/// Раскладка крупного графа в рабочем потоке.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackgroundLayout {
+    /// С какого размера (узлы + рёбра) считать в потоке. Меньшие графы
+    /// считаются на месте, и раскладка готова в том же кадре.
+    pub min_items: usize,
+    /// Надпись на пустом холсте, пока считается первая раскладка; пустая
+    /// строка — без надписи.
+    pub text: &'static str,
+}
+
+impl Default for BackgroundLayout {
+    fn default() -> Self {
+        Self {
+            min_items: 2_000,
+            text: "Раскладка…",
+        }
+    }
+}
+
 /// Конфигурация виджета.
 #[derive(Clone, Debug)]
 pub struct GraphConfig {
     /// Ограничение library-owned вывода при Copy выбранных узлов.
     pub copy_limits: GraphCopyLimits,
     pub layout: LayoutConfig,
+    /// Крупные графы раскладываются в рабочем потоке, чтобы окно не замирало
+    /// (только `Layered`). `None` — всегда на месте: раскладка готова в том же
+    /// кадре, где изменился граф.
+    pub background_layout: Option<BackgroundLayout>,
     pub input: InputConfig,
     pub lod: LodConfig,
     pub minimap: MinimapConfig,
@@ -362,7 +386,7 @@ pub struct GraphConfig {
     pub empty_text: &'static str,
     /// Tab/Shift+Tab по узлам.
     pub tab_navigation: bool,
-    /// Вписать граф при первой раскладке и при каждой смене версии.
+    /// Вписать граф при первой раскладке и при каждой перераскладке.
     pub fit_on_change: bool,
     /// Отступ при `fit` (экранные px).
     pub fit_padding: f32,
@@ -384,6 +408,7 @@ impl Default for GraphConfig {
         Self {
             copy_limits: GraphCopyLimits::default(),
             layout: LayoutConfig::default(),
+            background_layout: Some(BackgroundLayout::default()),
             input: InputConfig::default(),
             lod: LodConfig::default(),
             minimap: MinimapConfig::default(),

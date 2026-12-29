@@ -139,9 +139,10 @@ fn request_copy_writes_clipboard_once_without_focus() {
     assert!(out.copied_text().is_none() && ev.copy_rejected.is_none());
 }
 
-/// Цепочка с рёбрами в последний узел: dummy-бюджет превышен.
+/// Цепочка с рёбрами из первого узла во все: у каждой цели свой внешний канал,
+/// и суммарная длина каналов превышает предел.
 fn heavy_graph() -> Graph<()> {
-    let n = 1024;
+    let n = 12_000;
     let mut g = Graph::<()>::new();
     let ids: Vec<_> = (0..n)
         .map(|i| g.node_builder(()).title(format!("n{i}")).finish())
@@ -149,8 +150,8 @@ fn heavy_graph() -> Graph<()> {
     for i in 0..n - 1 {
         g.connect(ids[i], ids[i + 1], EdgeKind::Flow);
     }
-    for i in 0..n - 2 {
-        g.connect(ids[i], ids[n - 1], EdgeKind::Flow);
+    for i in 2..n {
+        g.connect(ids[0], ids[i], EdgeKind::Flow);
     }
     g
 }
@@ -158,7 +159,8 @@ fn heavy_graph() -> Graph<()> {
 #[test]
 fn layout_budget_fallback_persists_until_next_layout() {
     let rig = Rig::new([800.0, 600.0]).warmed_up();
-    let cfg = config();
+    let mut cfg = config();
+    cfg.background_layout = None;
     let mut state = GraphState::new();
     assert!(!state.layout_budget_fallback(), "до первой раскладки");
     let mut graph = heavy_graph();

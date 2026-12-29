@@ -51,6 +51,18 @@ and if the sizes did not change the layout (ranks, order, coordinates, manual mo
 the galleys are rebuilt. Batch removal — `remove_nodes(ids)` (one pass over the edges). When
 switching to a different function call `state.reset()` (camera/selection) or `state.fit_all()`.
 
+An edit that changes neither the structure nor any node size (a colour, a label, text of the same
+width) keeps the layout as well, including nodes moved by hand; `state.invalidate_layout()` forces a
+new one.
+
+**Large graphs are laid out on a worker thread** (`Layered`, from 2,000 nodes + edges), so the window
+keeps responding. Text is still measured on the UI thread. Until the result is ready the previous
+picture stays without the nodes and edges that no longer exist, `state.is_layout_pending()` is `true`,
+`position()` of a new node is `None`, and `fit_all` / `focus_node` wait for the new coordinates. The
+finished job wakes the window itself; `GraphEvents::layout_rebuilt` marks the frame that shows it.
+`cfg.background_layout` holds the threshold and the "laying out" text; set it to `None` when the very
+first frame must be complete (screenshots, tests).
+
 ## Model
 
 | Type | What it is |
@@ -108,7 +120,9 @@ Node: click — select, Ctrl — toggle, Shift — add, drag — move the whole 
 (`max_body_lines`).
 
 Keyboard when focused: `←↑→↓` pan (Shift ×5), `+`/`-`/`0` zoom, `F`/Home fit, Esc — clear the
-selection, Ctrl+A, Tab/Shift+Tab — through nodes in layout order with focusing, Enter — `activated`,
+selection, Ctrl+A, Tab/Shift+Tab — through nodes in layout order with focusing
+(past the last or first node the focus leaves the graph), Alt+Down/Alt+Up — along an edge to the
+next or previous node, Shift+F10 — context menu of the current node, Enter — `activated`,
 Delete — `delete_requested`, Ctrl+C — text of the selected nodes to the clipboard.
 
 Events `GraphEvents`: `clicked`, `double_clicked`, `activated`, `line_clicked`, `hovered`,
@@ -121,7 +135,8 @@ Events `GraphEvents`: `clicked`, `double_clicked`, `activated`, `line_clicked`, 
 `screen_to_graph/graph_to_screen`, `camera()/camera_mut()` (public `Camera`), `stats()`, `reset()`.
 
 `Graph` helpers: `find(|node| ..)` (first matching `NodeId`), `set_entry(Some(id))` (layout root),
-`bump_version()` (force a relayout after changes the graph cannot see).
+`bump_version()` (re-read the graph after changes it cannot see; to force a relayout use
+`GraphState::invalidate_layout()`).
 
 ## Config & theme
 
@@ -132,7 +147,7 @@ Events `GraphEvents`: `clicked`, `double_clicked`, `activated`, `line_clicked`, 
 - `tooltips` (on), `tooltip_delay` (0.4 s) — `GraphView::hint` tooltips, drawn by `egui-hint`
   in the `GraphTheme::overlay` skin (monospace title, warning icon) with egui's grace time when
   moving between nodes;
-- `fit_on_change` (off) — fit on the first layout and every version change; `fit_padding` (24 px);
+- `fit_on_change` (off) — fit on the first layout and every relayout; `fit_padding` (24 px);
 - `tab_navigation` (on) — Tab/Shift+Tab through nodes;
 - `edge_labels` (off) — `T`/`F` labels on conditional edges;
 - `empty_text` («Граф пуст», "Graph is empty") — placeholder for an empty graph;

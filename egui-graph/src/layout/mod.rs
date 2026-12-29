@@ -16,12 +16,14 @@ mod order;
 mod rank;
 mod route;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use egui::{Pos2, Rect, Vec2};
 
 use crate::config::{Direction, EdgeStyle, LayoutConfig, LayoutKind};
 
 /// Ребро для раскладки (слоты живых узлов).
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct LayoutEdge {
     /// Слот ребра в графе.
     pub id: u32,
@@ -135,7 +137,11 @@ pub(crate) struct Lg {
     pub chains: Vec<Chain>,
     pub chain_verts: Vec<u32>,
     /// Обратные рёбра `(edge index, from, to)`.
+    /// и прямые, ушедшие во внешний канал из-за длины.
     pub back: Vec<(usize, u32, u32)>,
+    /// По индексу в `back`: у чьего ребра взять канал, вход и дорожку входа
+    /// (`u32::MAX` или нет записи — свои).
+    pub bundle: Vec<u32>,
     /// Петли (индексы рёбер).
     pub self_loops: Vec<(usize, u32)>,
     /// Есть ли у вершины петля (расширяет ширину на канал).
@@ -213,6 +219,14 @@ impl Csr {
 /// используется в тестах и в `export`).
 #[must_use]
 pub fn layout(input: &LayoutInput<'_>) -> LayoutResult {
+    layout_cancellable(input, &AtomicBool::new(false)).unwrap_or_default()
+}
+
+/// [`layout`] с отменой: `None` — `cancel` выставлен до конца расчёта.
+pub(crate) fn layout_cancellable(
+    input: &LayoutInput<'_>,
+    cancel: &AtomicBool,
+) -> Option<LayoutResult> {
     let n_slots = input.sizes.len();
     assert_eq!(
         input.alive.len(),
@@ -273,21 +287,25 @@ pub fn layout(input: &LayoutInput<'_>) -> LayoutResult {
     let alive_count = input.alive.iter().filter(|a| **a).count();
     if alive_count == 0 {
         res.bounds = Rect::NOTHING;
-        return res;
+        return Some(res);
     }
     let transpose = input.cfg.direction == Direction::LeftRight;
     match input.cfg.kind {
         LayoutKind::Manual => route::manual(input, &mut res),
-        LayoutKind::Layered => layered(input, transpose, &mut res),
+        LayoutKind::Layered => layered(input, transpose, &mut res, cancel),
+    }
+    if cancel.load(Ordering::Acquire) {
+        return None;
     }
     if transpose {
         transpose_result(&mut res);
     }
     res.bounds = compute_bounds(&res);
-    res
+    Some(res)
 }
 
-fn layered(input: &LayoutInput<'_>, transpose: bool, res: &mut LayoutResult) {
+/// При отмене выходит с неполным `res`: его отбрасывает вызывающий.
+fn layered(input: &LayoutInput<'_>, transpose: bool, res: &mut LayoutResult, cancel: &AtomicBool) {
     let cfg = input.cfg;
     // Размеры в абстрактных осях: при LeftRight ширина ↔ высота.
     let size_of = |slot: u32| -> Vec2 {
@@ -325,7 +343,10 @@ fn layered(input: &LayoutInput<'_>, transpose: bool, res: &mut LayoutResult) {
             route::manual(&fallback_input, res);
             return;
         }
-        order::minimize_crossings(&mut lg, cfg);
+        order::minimize_crossings(&mut lg, cfg, cancel);
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
         let x = coords::assign_x(&lg, cfg);
         let mut routed = route::route(&lg, &x, cfg);
         let ys = coords::assign_y(&lg, &routed.tracks_per_gap, cfg);

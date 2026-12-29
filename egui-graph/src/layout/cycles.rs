@@ -156,6 +156,7 @@ pub(crate) fn build_with_map(
         chains: Vec::new(),
         chain_verts: Vec::new(),
         back,
+        bundle: Vec::new(),
         self_loops,
         has_loop,
         ledges,

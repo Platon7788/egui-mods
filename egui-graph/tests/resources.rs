@@ -4,7 +4,7 @@ use egui_graph::config::{Direction, LayoutConfig};
 use egui_graph::layout::{LayoutEdge, LayoutInput, layout};
 
 #[test]
-fn dummy_budget_is_global_across_disjoint_components() {
+fn dummy_budget_is_shared_and_long_edges_move_to_channels() {
     let per_component = 512;
     let n = per_component * 3;
     let sizes = vec![Vec2::new(30.0, 20.0); n];
@@ -42,10 +42,10 @@ fn dummy_budget_is_global_across_disjoint_components() {
         manual_pos: &manual,
     };
     let result = layout(&input);
-    assert!(
-        result.budget_fallback,
-        "three individually admissible ≈130k dummy components exceed the graph budget"
-    );
+    // Бюджет общий на три компоненты по ≈130 тыс. dummy-узлов: лишнее уходит
+    // во внешние каналы, и слои остаются слоями.
+    assert!(!result.budget_fallback);
+    assert_eq!(result.layers.len(), per_component);
     assert_eq!(result.order.len(), n);
     assert_eq!(result.paths.len(), edges.len());
     assert!(
@@ -57,7 +57,7 @@ fn dummy_budget_is_global_across_disjoint_components() {
 }
 
 #[test]
-fn dummy_budget_fallback_retains_every_node_and_edge_deterministically() {
+fn long_edges_keep_layers_and_every_node_and_edge_deterministically() {
     let n = 1024;
     let sizes = vec![Vec2::new(30.0, 20.0); n];
     let alive = vec![true; n];
@@ -91,7 +91,13 @@ fn dummy_budget_fallback_retains_every_node_and_edge_deterministically() {
             manual_pos: &manual,
         };
         let result = layout(&input);
-        assert!(result.budget_fallback);
+        assert!(!result.budget_fallback);
+        assert_eq!(result.layers.len(), n, "цепочка — по узлу на слой");
+        // Прямое длинное ребро не выдаётся за обратное.
+        for p in result.paths.iter().filter(|p| !p.self_loop) {
+            let e = &edges[p.edge as usize];
+            assert_eq!(p.reversed, e.from > e.to, "{e:?}");
+        }
         assert_eq!(result.order.len(), n);
         assert!(
             result

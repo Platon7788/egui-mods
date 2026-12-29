@@ -53,6 +53,7 @@ pub fn graph_view_with<N>(
         return events;
     }
     // Interact под нашим `id`: иначе egui снимает фокус («dead-man switch»).
+    crate::input::leave_by_tab(ui, id, cfg, state);
     let resp = ui.interact(canvas, id, Sense::click_and_drag());
     let painter = ui.painter_at(canvas);
     painter.rect_filled(canvas, CornerRadius::ZERO, theme.bg);
@@ -114,12 +115,28 @@ pub fn graph_view_with<N>(
     render::ensure_layout(&painter, graph, view, cfg, theme, state, &mut events);
 
     // ── Отложенные fit / focus. ─────────────────────────────────────────
-    if state.pending_fit {
+    // Пока раскладка считается, просьбы ждут её: старые координаты уже неверны.
+    let ready = state.job.is_none();
+    if ready && state.pending_fit {
         state.pending_fit = false;
         if let Some(b) = state.layout_bounds() {
             let animate = state.camera.touched && cfg.anim_duration > 0.0;
-            state.camera.fit(
+            // Не помещается целиком — показать вход, а не середину.
+            let anchor = graph
+                .entry()
+                .and_then(|e| state.position(e))
+                .or_else(|| {
+                    let first = *state.layout.result.order.first()?;
+                    state.rects.get(first as usize).copied()
+                })
+                .filter(|r| *r != egui::Rect::NOTHING)
+                .map_or(b.center(), |r| match cfg.layout.direction {
+                    crate::config::Direction::TopDown => r.center_top(),
+                    crate::config::Direction::LeftRight => r.left_center(),
+                });
+            state.camera.fit_around(
                 b,
+                anchor,
                 canvas.size(),
                 cfg.fit_padding,
                 cfg.zoom_min,
@@ -130,7 +147,8 @@ pub fn graph_view_with<N>(
             state.camera_dirty = true;
         }
     }
-    if let Some(target) = state.pending_focus.take()
+    if ready
+        && let Some(target) = state.pending_focus.take()
         && graph.contains(target)
         && let Some(r) = state.position(target)
     {
@@ -148,12 +166,15 @@ pub fn graph_view_with<N>(
     }
 
     // ── Анимации. ───────────────────────────────────────────────────────
-    let cam_animating = state.camera.tick(dt, cfg.zoom_smoothing);
+    // Начатая после покоя анимация делает первый шаг со следующего кадра:
+    // `dt` сейчас — время простоя, и она закончилась бы, не показавшись.
+    let dt_anim = if state.was_animating { dt } else { 0.0 };
+    let cam_animating = state.camera.tick(dt_anim, cfg.zoom_smoothing);
     if cam_animating {
         state.camera_dirty = true;
     }
     if let Some(a) = &mut state.anim {
-        a.t += if a.dur > 0.0 { dt / a.dur } else { 1.0 };
+        a.t += if a.dur > 0.0 { dt_anim / a.dur } else { 1.0 };
         if a.t >= 1.0 {
             state.anim = None;
             state.layout.minimap_dirty = true;
@@ -174,7 +195,7 @@ pub fn graph_view_with<N>(
         canvas,
         dt,
     );
-    if std::mem::take(&mut state.pending_copy) && !state.selection.is_empty() {
+    if ready && std::mem::take(&mut state.pending_copy) && !state.selection.is_empty() {
         crate::input::copy_to_clipboard(ui, graph, cfg, state, &mut events);
     }
     if state.camera_dirty || state.anim.is_some() || geometry_changed {
@@ -205,6 +226,9 @@ pub fn graph_view_with<N>(
     if graph.is_empty() {
         render::overlay::paint_empty(&ctx);
     } else {
+        if state.job.is_some() && state.layout.version.is_none() {
+            render::overlay::paint_pending(&ctx);
+        }
         // Пульсация — до `Highlight` и до узлов: капли уходят под шапку
         // целевой ноды, а не выезжают на неё. Проход чистит уже мёртвые
         // помеченные слоты, чтобы пульсация не пережила удаление ребра.
@@ -270,6 +294,7 @@ pub fn graph_view_with<N>(
     if ui.memory(|m| m.has_focus(id)) {
         render::overlay::paint_focus_ring(&ctx);
     }
+    publish_accessibility(ui, &resp, graph, state);
     crate::input::show_tooltip(ui, id, graph, view, cfg, theme, state);
 
     // ── Итог кадра. ─────────────────────────────────────────────────────
@@ -286,7 +311,8 @@ pub fn graph_view_with<N>(
     // во время анимации камеры (инерция панорамы тоже входит в
     // `is_animating`), поэтому недособранный текст дособирается в тех же
     // кадрах, а в покое перерисовок нет.
-    if state.camera.is_animating() || state.anim.is_some() {
+    state.was_animating = state.camera.is_animating() || state.anim.is_some();
+    if state.was_animating {
         ui.ctx().request_repaint();
     }
     state.galleys.evict(8192, 180);
@@ -295,6 +321,38 @@ pub fn graph_view_with<N>(
         .scratch
         .evict_labels(frame, render::edges::LABEL_CACHE_MAX, 180);
     events
+}
+
+/// Граф для экранного диктора: сколько узлов и рёбер, какой узел текущий и
+/// сколько у него связей. Без AccessKit замыкание не вызывается.
+fn publish_accessibility<N>(ui: &Ui, resp: &egui::Response, graph: &Graph<N>, state: &GraphState) {
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_role(egui::accesskit::Role::GraphicsDocument);
+        node.set_label(format!(
+            "Граф: {} узлов, {} рёбер",
+            graph.node_count(),
+            graph.edge_count()
+        ));
+        if let Some(id) = state.anchor
+            && let Some(n) = graph.node(id)
+        {
+            let lc = &state.layout;
+            let slot = id.slot();
+            let degree = |csr: &crate::layout::Csr| {
+                if lc.is_live(id) && (slot as usize) + 1 < csr.start.len() {
+                    csr.of(slot).len()
+                } else {
+                    0
+                }
+            };
+            node.set_value(format!(
+                "{}; входящих {}, исходящих {}",
+                n.title.chars().take(256).collect::<String>(),
+                degree(&lc.in_edges),
+                degree(&lc.out_edges)
+            ));
+        }
+    });
 }
 
 /// Связанные с активным набором (hover ∪ выделение) узлы и рёбра.
