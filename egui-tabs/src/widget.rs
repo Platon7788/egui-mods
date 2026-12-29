@@ -217,6 +217,8 @@ struct HitRow {
 struct Drag {
     id: TabId,
     origin_x: f32,
+    /// Прокрутка ленты в момент захвата.
+    scroll: f32,
     /// Порог [`TabControlConfig::drag_threshold`] пройден.
     active: bool,
 }
@@ -905,16 +907,21 @@ impl<T: TabItem> TabControl<T> {
                 }
             }
         }
-        // «Прокрутить к вкладке».
+        // «Прокрутить к вкладке». Пока вкладка раскрывается, ленте ещё некуда
+        // прокручиваться на полную ширину — просьба живёт до конца анимации.
         if let Some(id) = self.pending_scroll.take()
             && let Some(e) = self.entry(id)
             && !e.f.pinned
         {
+            let opening = e.f.anim < 1.0 && !e.f.closing;
             let (x0, x1) = (e.f.x, e.f.x + e.f.width);
             if x0 < self.scroll_target || e.f.width > region.width() {
                 self.scroll_target = x0;
             } else if x1 > self.scroll_target + region.width() {
                 self.scroll_target = x1 - region.width();
+            }
+            if opening {
+                self.pending_scroll = Some(id);
             }
         }
         self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
@@ -1013,6 +1020,7 @@ impl<T: TabItem> TabControl<T> {
             self.drag = Some(Drag {
                 id: self.hits[i].id,
                 origin_x: o.x,
+                scroll: self.scroll,
                 active: false,
             });
         }
@@ -1039,8 +1047,11 @@ impl<T: TabItem> TabControl<T> {
                         &ctx,
                         base_id,
                         drag,
-                        position.x - drag.origin_x,
+                        // Захват — в координатах содержимого: автоскролл не
+                        // уводит вкладку от курсора.
+                        position.x - drag.origin_x + self.scroll - drag.scroll,
                         region,
+                        g.overlap,
                     );
                     if released {
                         want_reorder = Some((drag.id, slot));
@@ -1068,19 +1079,28 @@ impl<T: TabItem> TabControl<T> {
             if focused
                 && out.context_menu.is_none()
                 && let Some(id) = self.active
-                && let Some(h) = self.hits.iter().find(|h| h.id == id && !h.inert)
+                && self.entry(id).is_some_and(|e| !e.f.closing)
                 && ui.input_mut(|i| {
                     i.consume_key(Modifiers::SHIFT, Key::F10)
                         || i.consume_key(Modifiers::NONE, Key::Menu)
                 })
             {
-                let seen = if h.pinned {
-                    h.rect
-                } else {
-                    h.rect.intersect(region)
-                };
-                // Вкладка прокручена за край — у начала ленты.
-                let rect = if seen.is_positive() { seen } else { region };
+                // Вкладка прокручена за край — меню у начала ленты, а сама она
+                // возвращается на вид.
+                let rect = self
+                    .hits
+                    .iter()
+                    .find(|h| h.id == id)
+                    .map(|h| {
+                        if h.pinned {
+                            h.rect
+                        } else {
+                            h.rect.intersect(region)
+                        }
+                    })
+                    .filter(|r| r.is_positive())
+                    .unwrap_or(region);
+                self.pending_scroll = Some(id);
                 let to_global = ctx
                     .layer_transform_to_global(ui.layer_id())
                     .unwrap_or_default();
@@ -1537,6 +1557,12 @@ impl<T: TabItem> TabControl<T> {
     fn build_hits(&mut self, g: &Geo, region: Rect, tabs_bottom: f32, top: f32, cy: f32) {
         self.hits.clear();
         let badge_h = badge_height(g);
+        // Перетаскиваемая рисуется под курсором, даже если её место ушло за
+        // край, а соседи съезжают на её ширину — их готовим заранее.
+        let dragged = self.drag.filter(|d| d.active).map(|d| d.id);
+        let reach = dragged
+            .and_then(|id| self.entry(id))
+            .map_or(0.0, |e| e.f.eff_width());
         for (idx, e) in self.entries.iter_mut().enumerate() {
             if !e.f.pinned {
                 continue;
@@ -1564,7 +1590,9 @@ impl<T: TabItem> TabControl<T> {
                 Pos2::new(left, top),
                 Pos2::new(left + e.f.eff_width(), tabs_bottom),
             );
-            if rect.right() <= region.left() || rect.left() >= region.right() {
+            if dragged != Some(e.id)
+                && (rect.right() + reach <= region.left() || rect.left() - reach >= region.right())
+            {
                 continue;
             }
             e.f.visible =
@@ -1618,6 +1646,7 @@ impl<T: TabItem> TabControl<T> {
         d: Drag,
         raw_dx: f32,
         region: Rect,
+        overlap: f32,
     ) -> usize {
         let Some(de) = self.entries.iter().find(|e| e.id == d.id) else {
             return 0;
@@ -1626,8 +1655,11 @@ impl<T: TabItem> TabControl<T> {
         let min_dx = region.left() - base_left;
         let max_dx = (region.right() - w - base_left).max(min_dx);
         let dx = raw_dx.clamp(min_dx, max_dx);
-        let center = base_left + dx + w * 0.5;
-        let overlap = self.config.overlap_px.max(0.0).min(w * 0.5);
+        // Место — по курсору, а не по прижатому к краю рисунку: иначе в
+        // переполненной ленте центр совпал бы с центром последней вкладки и
+        // встать за ней было бы нельзя.
+        let center = base_left + raw_dx + w * 0.5;
+        let overlap = overlap.clamp(0.0, w * 0.5);
         let step = (w - overlap).max(0.0);
 
         // Слот `k`: сколько прочих обычных левее центра перетаскиваемой;
@@ -2260,7 +2292,18 @@ impl<T: TabItem> TabControl<T> {
                 close_alpha,
                 // Шов — только у вкладки с левым соседом того же рода (не у
                 // первой в ленте и не сразу за разделителем pinned | regular).
-                seam: i > 0 && self.hits[i - 1].pinned == h.pinned,
+                // Сосед — по месту на экране: при перетаскивании слева может
+                // оказаться начало ленты или раздвинутое место.
+                seam: Some(i) != drag_i
+                    && self.hits[..i]
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .find(|(j, _)| Some(*j) != drag_i)
+                        .is_some_and(|(_, l)| {
+                            l.pinned == h.pinned
+                                && h.rect.left() + h.dx <= l.rect.right() + l.dx + 0.5
+                        }),
             };
             // Полоса-акцент под активной: реальная высота `accent_bar_h`,
             // продолжает трапецию (скос слева — на продолжении диагонали).

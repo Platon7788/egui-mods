@@ -142,6 +142,7 @@ impl<'a> WindowPanel<'a> {
             .unwrap_or_else(|| ctx.content_rect());
 
         // ── State ───────────────────────────────────────────────
+        let first_show = stored.is_none();
         let mut state = Geom::resolve(stored, default_size, || {
             default_pos.unwrap_or_else(|| {
                 if center_default {
@@ -649,8 +650,11 @@ impl<'a> WindowPanel<'a> {
             });
 
         // ── Закрытие: × или Esc — после содержимого. ─────────────
-        let escape =
-            close_on_escape && open.as_deref() == Some(&true) && escape_requested(ctx, layer_id);
+        // Esc, отменивший перенос или ресайз, на этом заканчивается.
+        let escape = close_on_escape
+            && open.as_deref() == Some(&true)
+            && escape_requested(ctx, layer_id)
+            && !(out.drag_cancelled || out.resize_cancelled);
         if fx.close_clicked || escape {
             if let Some(o) = open {
                 *o = false;
@@ -670,8 +674,10 @@ impl<'a> WindowPanel<'a> {
         if fx.moved || fx.resized_by_user {
             // Ресайз меняет только свои оси: вторая на экране может быть
             // урезана областью, и эта картинка не должна стать запрошенной.
+            // Подогнанное `fit_restored` окно сохраняет место целиком: метка
+            // снимается, и старая координата увела бы его прыжком.
             for axis in 0..2 {
-                if fx.moved || fx.resized_axes[axis] {
+                if fx.moved || fx.resized_axes[axis] || fit_active {
                     state.pos[axis] = draw.pos[axis];
                 }
                 if fx.resized_axes[axis] {
@@ -696,7 +702,13 @@ impl<'a> WindowPanel<'a> {
             if !by_user && !fit_active && !draw.maximized {
                 let stored = ctx.data(|d| d.get_temp::<f32>(lift_key(id)));
                 let mut lift = stored.unwrap_or(0.0);
-                let before = requested_h.min(max_visible(bounds).y);
+                // При первом показе прежней высоты нет: окно открывается
+                // внутри области целиком.
+                let before = if first_show {
+                    0.0
+                } else {
+                    requested_h.min(max_visible(bounds).y)
+                };
                 if let Some(top) =
                     state::follow_growth(&mut lift, draw.pos.y, before, draw.size.y, bounds)
                 {

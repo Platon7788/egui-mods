@@ -2378,3 +2378,94 @@ fn mouse_menu_does_not_touch_focus() {
     assert_eq!(step(&mut tabs, vec![]), None, "Esc не отдаёт фокус ленте");
     assert!(!open.get());
 }
+
+#[test]
+fn a_new_active_tab_scrolls_into_view_while_it_opens() {
+    let names = ten_names();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let cfg = TabControlConfig {
+        animate_open: true,
+        ..classic_cfg()
+    };
+    let (mut tabs, _) = tabs_of(&refs, cfg);
+    let rig = warm_rig(Vec2::new(300.0, 80.0));
+    settle(&rig, &mut tabs);
+    let id = tabs.add(tb("fresh"));
+    tabs.set_active(id);
+    let out = settle(&rig, &mut tabs);
+    let t = texts(&out)
+        .into_iter()
+        .find(|t| t.text == "fresh")
+        .expect("новая вкладка на экране");
+    assert!(t.pos.x + t.size.x <= 276.0, "{}", t.pos.x);
+}
+
+#[test]
+fn a_tab_held_at_the_edge_stays_under_the_cursor_while_the_strip_scrolls() {
+    let names = ten_names();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut tabs, ids) = tabs_of(&refs, classic_cfg());
+    let rig = warm_rig(Vec2::new(300.0, 80.0));
+    settle(&rig, &mut tabs);
+    let primary = egui::PointerButton::Primary;
+    let (from, to) = (Pos2::new(30.0, 12.0), Pos2::new(268.0, 12.0));
+    let mut run = |events| {
+        rig.full(events, egui::Modifiers::NONE, |ui| {
+            tabs.show(ui);
+        })
+    };
+    run(vec![mv(from), btn(from, primary, true)]);
+    run(vec![mv(from + Vec2::new(12.0, 0.0))]);
+    run(vec![mv(to)]);
+    let mut out = run(Vec::new());
+    for i in 0..120 {
+        let t = texts(&out)
+            .into_iter()
+            .find(|t| t.text == "tab_00")
+            .unwrap_or_else(|| panic!("кадр {i}: вкладка пропала"));
+        assert!((180.0..276.0).contains(&t.pos.x), "кадр {i}: {}", t.pos.x);
+        out = run(Vec::new());
+    }
+    run(vec![btn(to, primary, false)]);
+    run(Vec::new());
+    let order: Vec<u64> = tabs.iter().map(|(id, _)| id).collect();
+    assert_eq!(order.last(), Some(&ids[0]), "{order:?}");
+}
+
+#[test]
+fn shift_f10_works_when_the_active_tab_is_scrolled_out() {
+    let names = ten_names();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut tabs, ids) = tabs_of(&refs, classic_cfg());
+    let rig = warm_rig(Vec2::new(300.0, 300.0));
+    settle(&rig, &mut tabs);
+    tabs.set_active(ids[9]);
+    settle(&rig, &mut tabs);
+    tabs.set_active(ids[0]);
+    settle(&rig, &mut tabs);
+    tabs.request_focus();
+    frame(&rig, &mut tabs);
+    // Колесо уводит активную вкладку за край.
+    let _ = rig.full(
+        vec![
+            mv(Pos2::new(100.0, 12.0)),
+            ev::wheel(Vec2::new(0.0, -2000.0), egui::Modifiers::NONE),
+        ],
+        egui::Modifiers::NONE,
+        |ui| {
+            tabs.show(ui);
+        },
+    );
+    let out = settle(&rig, &mut tabs);
+    assert!(!texts(&out).iter().any(|t| t.text == "tab_00"));
+    let mut r = TabResponse::default();
+    let _ = rig.full(
+        vec![key(egui::Key::F10, egui::Modifiers::SHIFT)],
+        egui::Modifiers::SHIFT,
+        |ui| r = tabs.show(ui),
+    );
+    assert_eq!(r.context_menu_requested(), Some(ids[0]));
+    assert!(r.context_menu_anchor().is_some());
+    let out = settle(&rig, &mut tabs);
+    assert!(texts(&out).iter().any(|t| t.text == "tab_00"));
+}

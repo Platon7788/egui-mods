@@ -2,6 +2,9 @@
 
 ## Не выпущено
 
+- Исправлено: рёбра пропадали на первом кадре, при прокрутке колесом, на стрелках и при клике по миникарте.
+- Исправлено: Shift+Tab идёт к предыдущему узлу.
+- Исправлено: сдвиг и инерция во время плавного масштаба больше не теряются.
 - Зависимости обновлены 01.12.2026: egui/epaint/emath 0.38.0 (eframe 0.38 в примерах), smallvec 1.16.6.
 - **Ломающее (ревью API оверлеев, 2026-11-11):** подсказка узла — `egui-hint` (`HintAt` + `HoverDelay`, grace time egui) в скине нового поля `GraphTheme::overlay: OverlaySkin` вместо голого `egui::Tooltip` в `Visuals` приложения; `GraphTheme::tooltip_warning` удалено (→ `overlay.warn`), заголовок — `overlay.fg` (моноширинный). `Hint`, `HintKind`, `HintLine` — реэкспорт `egui_hint`; `From<&egui_listing::Hint> for Hint` удалён (тот же тип). Новая зависимость `egui-hint`. Тест `tooltip_uses_the_overlay_skin`.
 

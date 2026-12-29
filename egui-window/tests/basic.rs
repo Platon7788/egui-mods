@@ -1835,3 +1835,52 @@ fn resizing_one_edge_keeps_the_requested_size_of_the_other_axis() {
     let st = WindowPanel::state(rig.ctx(), "axis").unwrap();
     assert_eq!(st.size, Some(Vec2::new(340.0, 500.0)));
 }
+
+#[test]
+fn auto_height_window_first_shown_past_the_bottom_opens_fully_inside() {
+    for (h, default_h) in [(280.0, 360.0), (380.0, 360.0), (300.0, 80.0)] {
+        let rig = Rig::new(Vec2::new(800.0, 600.0));
+        let mut rect = Rect::ZERO;
+        for _ in 0..3 {
+            rig.frame(|ctx| {
+                rect = WindowPanel::new("first")
+                    .default_pos([100.0, 400.0])
+                    .default_size([300.0, default_h])
+                    .snap(0.0)
+                    .auto_height(true)
+                    .show(ctx, |ui| {
+                        ui.allocate_space(Vec2::new(50.0, h));
+                    })
+                    .rect;
+            });
+        }
+        assert!(rect.height() > h);
+        assert!(rect.bottom() <= 600.0, "{h}/{default_h}: {rect:?}");
+    }
+}
+
+#[test]
+fn escape_that_cancels_a_window_drag_does_not_close_it() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut open = true;
+    let mut run = |events| {
+        let mut out = (Rect::ZERO, false);
+        rig.frame_ev(events, |ctx| {
+            let r = WindowPanel::new("esc-drag")
+                .open(&mut open)
+                .close_on_escape(true)
+                .default_pos([100.0, 100.0])
+                .show(ctx, |_| {});
+            out = (r.rect, r.drag_cancelled);
+        });
+        (out, open)
+    };
+    run(vec![]);
+    let grab = run(vec![]).0.0.min + Vec2::new(60.0, 10.0);
+    run(press(grab));
+    run(move_to(grab + Vec2::new(40.0, 40.0)));
+    let ((_, cancelled), open) = run(key(egui::Key::Escape));
+    assert!(cancelled && open, "Esc только отменил перенос");
+    run(release(grab + Vec2::new(40.0, 40.0)));
+    assert!(!run(key(egui::Key::Escape)).1, "следующий Esc закрывает");
+}

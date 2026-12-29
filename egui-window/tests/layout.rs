@@ -308,6 +308,22 @@ fn fit_restored_stops_after_user_moves_window() {
     restore_free(&rig);
 }
 
+#[test]
+fn fit_restored_window_does_not_jump_when_one_edge_is_dragged() {
+    let rig = rig([800., 600.]);
+    show_fit(&rig, true, vec![]);
+    restore(&rig, [700., 500.], [300., 200.]);
+    let start = show_fit(&rig, true, vec![]).rect;
+    let edge = Pos2::new(start.right(), start.center().y);
+    show_fit(&rig, true, ev::press(edge, Modifiers::NONE));
+    let to = edge - Vec2::new(40., 0.);
+    show_fit(&rig, true, vec![Event::PointerMoved(to)]);
+    show_fit(&rig, true, release(to));
+    let end = show_fit(&rig, true, vec![]).rect;
+    assert_eq!(end.min, start.min);
+    assert_eq!(end.width(), start.width() - 40.);
+}
+
 /// Метка снята: сдвигаем позицию записью состояния без `set_state`-метки
 /// нельзя, поэтому проверяем лишь, что следующий кадр не прыгает.
 fn restore_free(rig: &Rig) {

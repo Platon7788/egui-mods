@@ -483,3 +483,55 @@ fn strip_opacity_scales_only_the_strip_fill() {
     t.strip_opacity = -3.0;
     assert_eq!(t.strip_fill().a(), 0, "меньше нуля — полностью прозрачна");
 }
+
+/// Пока первую вкладку тащат вправо, её место занимает вторая: у начала ленты
+/// и сразу за раздвинутым местом шва нет.
+#[test]
+fn no_seam_at_the_strip_start_or_the_open_slot_while_dragging() {
+    use egui_test_rig::ev;
+    let seam = Color32::from_rgb(1, 2, 3);
+    let cfg = TabControlConfig {
+        drag_reorder: true,
+        ..TabControlConfig::default()
+    };
+    let mut tabs = make(cfg, false);
+    tabs.theme.seam = seam;
+    // Активная — последняя: у активной шва нет в любом случае.
+    let last = tabs.iter().last().unwrap().0;
+    tabs.set_active(last);
+    let rig = Rig::new(Vec2::new(600.0, 80.0)).warmed_up();
+    let mut run = |events| {
+        rig.frame(events, |ui| {
+            tabs.show(ui);
+        })
+    };
+    run(Vec::new());
+    let from = Pos2::new(30.0, 14.0);
+    run(vec![
+        egui::Event::PointerMoved(from),
+        ev::pointer_button(
+            from,
+            egui::PointerButton::Primary,
+            true,
+            egui::Modifiers::NONE,
+        ),
+    ]);
+    run(vec![egui::Event::PointerMoved(from + Vec2::new(12.0, 0.0))]);
+    run(vec![egui::Event::PointerMoved(Pos2::new(500.0, 14.0))]);
+    let mut out = run(Vec::new());
+    for _ in 0..30 {
+        out = run(Vec::new());
+    }
+    let xs: Vec<f32> = out
+        .flat()
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Path(p) if p.closed && p.fill == seam => {
+                Some(p.points.iter().map(|p| p.x).fold(f32::MAX, f32::min))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(xs.iter().all(|x| *x > 20.0), "шов у начала ленты: {xs:?}");
+    assert!(xs.len() <= 1, "{xs:?}");
+}
