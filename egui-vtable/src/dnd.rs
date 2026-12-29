@@ -803,7 +803,7 @@ pub fn autoscroll(
     scroll_row: &mut f64,
     max_scroll_row: f64,
 ) -> bool {
-    if !primary_hold(ui)
+    if !primary_hold(ui, None)
         || !ui.rect_contains_pointer(body)
         || !DragAndDrop::has_payload_of_type::<RowDragPayload>(ui.ctx())
     {
@@ -851,15 +851,25 @@ pub fn own_payload(ui: &Ui, id: Id) -> Option<Arc<RowDragPayload>> {
 }
 
 /// Secondary release/focus loss отменяют общий primary payload до autoscroll.
-fn primary_hold(ui: &Ui) -> bool {
-    let (focused, down, first) = ui.input(|i| {
+///
+/// Payload один на все окна, а `focused` — у каждого своё: пока в фокусе
+/// другое окно приложения, таблица отменяет только перетаскивание, начатое
+/// виджетом `own`.
+fn primary_hold(ui: &Ui, own: Option<Id>) -> bool {
+    let (focused, elsewhere, down, first) = ui.input(|i| {
         (
             i.focused,
+            !i.focused
+                && i.raw
+                    .viewports
+                    .values()
+                    .any(|viewport| viewport.focused == Some(true)),
             i.pointer.primary_down(),
             first_release(i).map(|(button, _)| button),
         )
     });
-    let cancelled = !focused || first.is_some_and(|button| button != egui::PointerButton::Primary);
+    let blurred = !focused && (!elsewhere || own.is_some_and(|id| own_payload(ui, id).is_some()));
+    let cancelled = blurred || first.is_some_and(|button| button != egui::PointerButton::Primary);
     if cancelled && DragAndDrop::has_payload_of_type::<RowDragPayload>(ui.ctx()) {
         DragAndDrop::clear_payload(ui.ctx());
     }
@@ -871,7 +881,7 @@ fn primary_hold(ui: &Ui) -> bool {
 #[doc(hidden)]
 #[must_use]
 pub fn own_drag_active(ui: &Ui, id: Id) -> bool {
-    primary_hold(ui) && own_payload(ui, id).is_some()
+    primary_hold(ui, Some(id)) && own_payload(ui, id).is_some()
 }
 
 /// Началось ли перетаскивание строки `row_rect`: egui перевёл ответ в
@@ -882,7 +892,7 @@ pub fn own_drag_active(ui: &Ui, id: Id) -> bool {
 #[must_use]
 pub fn row_drag_started(ui: &Ui, resp: &egui::Response, row_rect: Rect) -> bool {
     resp.drag_started()
-        && primary_hold(ui)
+        && primary_hold(ui, None)
         && ui.input(|i| {
             i.pointer.primary_down()
                 && i.pointer

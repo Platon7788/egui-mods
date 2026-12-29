@@ -105,3 +105,67 @@ fn primary_first_release_applies_last_motion_once() {
 fn secondary_first_release_cancels_last_motion() {
     exercise(true, false);
 }
+
+/// Esc заканчивает ресайз: движение после него и отпускание ширину не меняют.
+#[test]
+fn escape_ends_the_resize_without_a_jump_on_release() {
+    let rig = Rig::new([400.0, 200.0]).warmed_up();
+    let theme = TableTheme::default();
+    let cols = [
+        ColumnDef::new("A").fixed(100.0),
+        ColumnDef::new("B").fixed(200.0),
+    ];
+    let mut width = 100.0;
+    let mut hidden = Vec::new();
+    let press = Pos2::new(100.0, 10.0);
+    let at = |x| Event::PointerMoved(Pos2::new(x, 10.0));
+    let mut frame = |events| {
+        rig.frame(events, |ui| {
+            let rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(390.0, 20.0));
+            let painter = ui.painter_at(rect);
+            let out = egui_vtable::paint::draw_header_rounded(
+                ui,
+                Id::unique("escape"),
+                &painter,
+                rect,
+                &[0, 1],
+                &[width, 200.0],
+                &[0.0, width, width + 200.0],
+                &cols,
+                true,
+                "columns",
+                &theme,
+                None,
+                &mut hidden,
+                rect,
+                0.0,
+            );
+            if let Some((_, w)) = out.resized {
+                width = w;
+            }
+        });
+        width
+    };
+    frame(vec![]);
+    frame(vec![
+        at(100.0),
+        Event::PointerButton {
+            pos: press,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]);
+    assert_eq!(frame(vec![at(120.0)]), 120.0);
+    frame(vec![Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert_eq!(frame(vec![at(300.0)]), 120.0);
+    let end = Pos2::new(300.0, 10.0);
+    assert_eq!(frame(vec![release(end, PointerButton::Primary)]), 120.0);
+    assert_eq!(frame(vec![]), 120.0);
+}

@@ -1170,19 +1170,21 @@ pub(crate) fn set_expanded<T>(
     expanded: Option<bool>,
     events: &mut TreeEvents,
 ) {
-    if arena
-        .get(nid)
-        .is_some_and(|n| n.expandable && n.children().is_empty())
-        && expanded != Some(false)
-    {
+    let Some(node) = arena.get(nid) else { return };
+    let lazy = node.expandable && node.children().is_empty();
+    let shown = if filtering {
+        flat.iter().any(|r| r.node == nid && r.expanded)
+    } else {
+        node.expanded()
+    };
+    let open = expanded.unwrap_or(!shown);
+    if lazy && open {
         events.load_requested = Some(nid);
     }
     if filtering {
-        let cur = flat
-            .iter()
-            .find(|r| r.node == nid)
-            .is_some_and(|r| r.expanded);
-        if expanded.is_none_or(|e| e != cur) {
+        // У узла без детей сворачивать нечего: пометка спрятала бы детей,
+        // когда они загрузятся.
+        if !lazy && open != shown {
             state.toggle_filter_collapse(nid);
         }
         return;

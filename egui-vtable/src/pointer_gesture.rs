@@ -40,7 +40,13 @@ pub(crate) fn delta(ui: &Ui, id: Id, response: &Response) -> Vec2 {
         return Vec2::ZERO;
     };
     // Release сам по себе не превращает click ниже порога в drag.
-    g.active |= response.dragged() || response.drag_started();
+    let dragged = response.dragged() || response.drag_started();
+    if g.active && !dragged && release.is_none() {
+        // egui закончил drag сам (Esc): накопленное дальше — не наш жест.
+        ui.ctx().data_mut(|d| d.remove::<Gesture>(key));
+        return Vec2::ZERO;
+    }
+    g.active |= dragged;
     let pointer = release.or(hover);
     let result = if g.active
         && (response.dragged() || release.is_some())

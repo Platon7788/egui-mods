@@ -357,3 +357,38 @@ fn take_active_draft_before_document_close_is_lossless_and_one_shot() {
     );
     assert!(state.start_editing(node, 0, "next".into()));
 }
+
+/// Ленивый узел под фильтром раскрывается с первого клика: дети пришли —
+/// они на экране.
+#[test]
+fn lazy_node_opened_under_a_filter_shows_children_when_they_arrive() {
+    let rig = Rig::new([400.0, 200.0]).dt(1.0).warmed_up();
+    let mut a = TreeArena::new();
+    let n = a.add_root(N("A"));
+    assert!(a.set_expandable(n, true));
+    let mut s = TreeState::new();
+    s.set_filter("A");
+    frame(&rig, &mut a, &mut s, vec![]);
+    frame(&rig, &mut a, &mut s, vec![]);
+    let click = || ev::click(Pos2::new(13.0, 30.0), Modifiers::NONE);
+    assert_eq!(frame(&rig, &mut a, &mut s, click()).load_requested, Some(n));
+    let child = a.add_child(n, N("A child")).unwrap();
+    frame(&rig, &mut a, &mut s, vec![]);
+    assert!(s.view_rows().iter().any(|r| r.node == child));
+}
+
+#[test]
+fn collapsing_a_node_that_is_still_loading_does_not_request_it_again() {
+    let rig = Rig::new([400.0, 200.0]).dt(1.0).warmed_up();
+    let mut a = TreeArena::new();
+    let n = a.add_root(N("A"));
+    assert!(a.set_expandable(n, true));
+    let mut s = TreeState::new();
+    frame(&rig, &mut a, &mut s, vec![]);
+    frame(&rig, &mut a, &mut s, vec![]);
+    let click = || ev::click(Pos2::new(13.0, 30.0), Modifiers::NONE);
+    assert_eq!(frame(&rig, &mut a, &mut s, click()).load_requested, Some(n));
+    assert!(a.get(n).unwrap().expanded());
+    assert_eq!(frame(&rig, &mut a, &mut s, click()).load_requested, None);
+    assert!(!a.get(n).unwrap().expanded());
+}

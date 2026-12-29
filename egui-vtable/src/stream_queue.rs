@@ -24,6 +24,7 @@ struct Inner<T> {
 pub struct StreamQueue<T> {
     inner: Arc<Mutex<Inner<T>>>,
     ctx: egui::Context,
+    viewport: egui::ViewportId,
     capacity: usize,
 }
 impl<T> Clone for StreamQueue<T> {
@@ -31,6 +32,7 @@ impl<T> Clone for StreamQueue<T> {
         Self {
             inner: self.inner.clone(),
             ctx: self.ctx.clone(),
+            viewport: self.viewport,
             capacity: self.capacity,
         }
     }
@@ -45,9 +47,17 @@ impl<T> StreamQueue<T> {
                 items: VecDeque::with_capacity(capacity),
                 scheduled: false,
             })),
+            viewport: ctx.viewport_id(),
             ctx,
             capacity,
         }
+    }
+    /// Окно, которое разбирает очередь: его и будит `send`. По умолчанию —
+    /// окно, где очередь создана (вне кадра — главное).
+    #[must_use]
+    pub fn for_viewport(mut self, viewport: egui::ViewportId) -> Self {
+        self.viewport = viewport;
+        self
     }
     /// Непрерываемый callback producer не запускается под mutex.
     pub fn send(&self, item: T) -> Result<(), StreamSendError<T>> {
@@ -63,7 +73,7 @@ impl<T> StreamQueue<T> {
         inner.scheduled = true;
         drop(inner);
         if wake {
-            self.ctx.request_repaint();
+            self.ctx.request_repaint_of(self.viewport);
         }
         Ok(())
     }
@@ -89,7 +99,7 @@ impl<T> StreamQueue<T> {
         inner.scheduled = more;
         drop(inner);
         if more {
-            self.ctx.request_repaint();
+            self.ctx.request_repaint_of(self.viewport);
         }
         Ok(count)
     }
