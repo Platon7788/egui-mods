@@ -70,6 +70,11 @@ png           = "0.18.1"
 # Только пример `demo` (`--prof`, feature `prof`): учёт аллокаций по кадрам.
 prof-alloc    = { path = "../../useful-lib/prof-alloc" }
 
+# Только тест `gpu_fault`: `RemoveDevice` и закрытие окна извне. Версия — та же,
+# что у wgpu-hal (тип `ID3D12Device` общий), второй копии в графе нет.
+[target.'cfg(windows)'.dev-dependencies]
+windows       = { version = "0.62.2", features = ["Win32_Graphics_Direct3D12", "Win32_UI_WindowsAndMessaging"] }
+
 # Линты наследуются от workspace: `unsafe_code = "deny"` (локальный `allow`
 # для Win32-вызовов — с обоснованием и инвариантами у каждого блока) и тот же
 # набор послаблений clippy.
@@ -78,6 +83,11 @@ workspace = true
 
 [[test]]
 name              = "driver"
+required-features = ["testing"]
+
+# Живое окно и настоящая потеря устройства (`ID3D12Device5::RemoveDevice`).
+[[test]]
+name              = "gpu_fault"
 required-features = ["testing"]
 
 [[example]]

@@ -21,6 +21,17 @@ const MAX_ITERATIONS: u32 = 1_000_000;
 /// Размер виртуального окна.
 const SCREEN: egui::Vec2 = egui::vec2(800.0, 600.0);
 
+/// Следующие `n` настроек поверхности настоящего окна не удадутся. Только для
+/// проверки восстановления: на исправном железе такой сбой не вызвать.
+pub fn fail_next_surface_configures(n: u32) {
+    crate::render::inject::fail_configure(n);
+}
+
+/// Следующий кадр настоящего окна запаникует внутри хоста (не в приложении).
+pub fn panic_in_next_paint() {
+    crate::render::inject::panic_in_paint();
+}
+
 /// Заготовка `Harness`: позволяет отправить сообщения до создания приложения.
 pub struct HarnessBuilder<A: HostApp> {
     wake: Arc<WakeState>,

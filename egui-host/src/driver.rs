@@ -53,6 +53,17 @@ pub(crate) struct FrameOut {
     pub screenshots: Vec<egui::ScreenshotCallback>,
 }
 
+impl Drop for FrameOut {
+    /// `TexturesDelta` с остатком роняет debug-сборку из своего `Drop`. Во время
+    /// раскрутки паники это оборвало бы процесс, и `Host::run` не вернул бы
+    /// приложение.
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.output.textures_delta.clear();
+        }
+    }
+}
+
 /// Итог запроса закрытия.
 #[derive(Debug, PartialEq)]
 pub(crate) enum CloseOutcome {
@@ -260,7 +271,7 @@ impl<A: HostApp> Driver<A> {
         cmds
     }
 
-    fn poison(&mut self, msg: String) {
+    pub fn poison(&mut self, msg: String) {
         tracing::error!(panic = %msg, "паника в приложении: хост отравлен");
         self.pacer.poison();
         self.poisoned = Some(msg);

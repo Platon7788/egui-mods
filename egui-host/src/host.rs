@@ -33,7 +33,7 @@ use crate::driver::{CloseOutcome, Driver, FrameOut, Next, panic_message};
 use crate::info::{FrameCause, GpuInfo, PhaseTimes};
 use crate::memo::cause_invalidates;
 use crate::platform::win32::{self, SysEvent, SysWatch};
-use crate::render::{Prewarm, Render, SurfaceAction, SurfaceHealth, SurfaceStatus};
+use crate::render::{DrawFault, Prewarm, Render, SurfaceAction, SurfaceHealth, SurfaceStatus};
 use crate::session::{Recheck, RecheckGate, SessionState};
 
 /// Не чаще раза за этот срок сверяем скрытый сеанс с системой.
@@ -417,7 +417,16 @@ impl<M: Send + 'static> Host<M> {
             last_cursor: None,
             minimized_by_app: false,
         };
-        let result = event_loop.run_app(&mut runner);
+        // Последний рубеж: паники приложения и GPU сюда не доходят (`guarded`,
+        // `Render::contain`), остаются ошибки хоста, winit и egui. Без перехвата
+        // приложение пропало бы вместе с несохранённым состоянием.
+        let result = catch_unwind(AssertUnwindSafe(|| event_loop.run_app(&mut runner)))
+            .unwrap_or_else(|p| {
+                if runner.driver.poisoned().is_none() {
+                    runner.driver.poison(panic_message(p.as_ref()));
+                }
+                Ok(())
+            });
         // `exiting` уже отработал; повтор безопасен и нужен, если цикл
         // завершился ошибкой, не дойдя до него.
         runner.teardown();
@@ -717,9 +726,9 @@ where
         }
 
         // Сбои GPU, о которых сообщили обработчики wgpu.
-        let Some(fault) = self.check_gpu_flags(now) else {
+        if !self.check_gpu_flags(now) {
             return;
-        };
+        }
 
         // Метка кадра: после ранних выходов.
         #[cfg(feature = "prof")]
@@ -747,6 +756,9 @@ where
             return;
         };
 
+        #[cfg(feature = "testing")]
+        crate::render::inject::check_paint();
+
         // Платформенный вывод кадра.
         #[cfg(feature = "prof")]
         let zone_platform = prof_core::profile_scope!("platform_output");
@@ -772,12 +784,12 @@ where
             stats.drawn = false;
             stats.phases_outlier = true;
         } else {
-            self.draw_or_skip(now, fault, ui_time, &mut out);
+            self.draw_or_skip(now, ui_time, &mut out);
         }
 
         #[cfg(feature = "prof")]
         let _zone_commands = prof_core::profile_scope!("platform_output");
-        self.apply(el, out.commands);
+        self.apply(el, std::mem::take(&mut out.commands));
         self.flush_background_output(&window);
     }
 
@@ -836,16 +848,17 @@ where
             state.handle_platform_output(&window, platform_output);
         }
         let mut shots = std::mem::take(&mut out.screenshots);
-        match self.render.as_mut() {
+        let drawn = match self.render.as_mut() {
             Some(render) => {
-                render.draw_offscreen(
-                    &self.ctx,
-                    std::mem::take(&mut out.output),
-                    self.clear,
-                    &mut shots,
-                );
+                render.draw_offscreen(&self.ctx, &mut out.output, self.clear, &mut shots)
             }
-            None => out.output.textures_delta.clear(),
+            None => {
+                out.output.textures_delta.clear();
+                Ok(())
+            }
+        };
+        if let Err(DrawFault::Panic(message)) = drawn {
+            self.driver.poison(message);
         }
         if !shots.is_empty() {
             tracing::warn!("снимок скрытого окна не выполнен: запрос отброшен");
@@ -854,7 +867,7 @@ where
         let stats = self.driver.stats_mut();
         stats.skipped += 1;
         stats.drawn = false;
-        self.apply(el, out.commands);
+        self.apply(el, std::mem::take(&mut out.commands));
         self.flush_background_output(&window);
     }
 
@@ -866,8 +879,8 @@ where
     }
 
     /// Вторая половина `paint`: пропустить неизменный кадр либо захватить
-    /// поверхность и нарисовать. `fault` — в этом проходе был сбой wgpu.
-    fn draw_or_skip(&mut self, now: Instant, fault: bool, ui_time: Duration, out: &mut FrameOut) {
+    /// поверхность и нарисовать.
+    fn draw_or_skip(&mut self, now: Instant, ui_time: Duration, out: &mut FrameOut) {
         let (Some(window), true) = (self.window.clone(), self.render.is_some()) else {
             out.output.textures_delta.clear();
             self.driver
@@ -919,32 +932,47 @@ where
                 stats.drawn = false;
                 stats.ui = ui_time;
                 stats.phases_outlier = true;
-                self.on_acquire_failure(status, now);
+                self.on_surface_failure(status, now);
                 return;
             }
         };
-        if !fault {
-            // Сбой wgpu в этом проходе не должен гаситься удачным захватом:
-            // устойчивые сбои обязаны довести счётчик до `Broken`.
+        let mut shots = std::mem::take(&mut out.screenshots);
+        let drawn = render.draw(
+            tex,
+            &self.ctx,
+            &mut out.output,
+            self.clear,
+            &window,
+            &mut shots,
+        );
+        let clean = render.is_clean();
+        self.driver.requeue_screenshots(shots);
+        if let Err(fault) = drawn {
+            let stats = self.driver.stats_mut();
+            stats.drawn = false;
+            stats.ui = ui_time;
+            stats.phases_outlier = true;
+            match fault {
+                DrawFault::Gpu => self.on_surface_failure(SurfaceStatus::Lost, now),
+                DrawFault::Panic(message) => {
+                    self.driver.stats_mut().skipped += 1;
+                    self.driver.poison(message);
+                }
+            }
+            return;
+        }
+        if clean {
+            // Только показанный кадр доказывает, что GPU жив: захват на DX12
+            // удаётся и на потерянном устройстве.
             self.health.reset();
             self.driver.note_render_ok();
+        } else {
+            // Сбой сообщён во время этого кадра. Разберёт его начало следующего
+            // (`check_gpu_flags`), и он нужен сразу: в простое его могло бы не
+            // быть, а на экране остался бы испорченный.
+            self.driver.request_frame(FrameCause::Retry, now);
         }
-
-        let output = std::mem::take(&mut out.output);
-        let Some(render) = self.render.as_mut() else {
-            self.driver.stats_mut().skipped += 1;
-            return;
-        };
-        let mut shots = std::mem::take(&mut out.screenshots);
-        let presented = render.draw(tex, &self.ctx, output, self.clear, &window, &mut shots);
-        self.driver.requeue_screenshots(shots);
         let stats = self.driver.stats_mut();
-        if !presented {
-            stats.skipped += 1;
-            stats.drawn = false;
-            stats.phases_outlier = true;
-            return;
-        }
         stats.presents += 1;
         stats.drawn = true;
         stats.acquire = render.last_acquire;
@@ -968,14 +996,15 @@ where
     }
 
     /// Обрабатывает флаги потери устройства и сбоев wgpu. Потеря устройства
-    /// равна `RecreateDevice`, сбой — неудаче в `SurfaceHealth`. `None` — кадр
-    /// рисовать нельзя (рендер неисправен или приложение отравлено), иначе
-    /// `Some(был ли сбой)`.
-    fn check_gpu_flags(&mut self, now: Instant) -> Option<bool> {
+    /// равна `RecreateDevice`, сбой — неудаче в `SurfaceHealth`. `false` — кадр
+    /// рисовать нельзя (рендер неисправен или приложение отравлено).
+    fn check_gpu_flags(&mut self, now: Instant) -> bool {
         if self.driver.poisoned().is_some() {
-            return None;
+            return false;
         }
-        let render = self.render.as_mut()?;
+        let Some(render) = self.render.as_mut() else {
+            return false;
+        };
         let (lost, fault) = (render.take_lost(), render.take_fault());
         if lost || fault {
             // Что на экране после сбоя, неизвестно.
@@ -983,28 +1012,28 @@ where
         }
         if lost {
             // Потеря устройства ВСЕГДА пересоздаёт устройство; бесконечная
-            // череда потерь без удачного захвата ограничена отдельным счётчиком.
+            // череда потерь без показанного кадра ограничена отдельным счётчиком.
             if self.health.on_device_lost() == SurfaceAction::Broken {
                 self.set_broken(now);
-                return None;
+                return false;
             }
             if !self.recreate_device(now) {
-                return None;
+                return false;
             }
         }
         if fault {
             tracing::warn!("неперехваченная ошибка wgpu учтена как сбой поверхности");
             if self.health.on_status(SurfaceStatus::Other) == SurfaceAction::Broken {
                 self.set_broken(now);
-                return None;
+                return false;
             }
         }
-        self.driver.poisoned().is_none().then_some(fault)
+        self.driver.poisoned().is_none()
     }
 
-    /// Неудача `acquire`: действие по `SurfaceHealth`; повтор — в следующем
+    /// Неудача `acquire` или потеря GPU при рисовании: действие по `SurfaceHealth`; повтор — в следующем
     /// слоте (`begin_paint` взводит пол темпа, мгновенных повторов нет).
-    fn on_acquire_failure(&mut self, status: SurfaceStatus, now: Instant) {
+    fn on_surface_failure(&mut self, status: SurfaceStatus, now: Instant) {
         // Мёртвое устройство (потеряно или не пересоздалось) сразу ведёт к
         // `RecreateDevice`: иначе после неудачного пересоздания окно оставалось
         // бы пустым до исчерпания лестницы на негодном устройстве.
@@ -1060,7 +1089,7 @@ where
             state.set_max_texture_side(max_side);
         }
         // `health` здесь НЕ сбрасывается: устойчивая потеря поверхности обязана
-        // дойти до `Broken`. Сбрасывает только удачный захват.
+        // дойти до `Broken`. Сбрасывает только показанный кадр.
         self.driver.device_lost();
         // Первый кадр на новом устройстве дорог (атлас, ресурсы): не в среднее.
         self.phases_warmup = true;

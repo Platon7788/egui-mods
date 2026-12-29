@@ -39,7 +39,7 @@ it (input, animation, a wakeup from a thread, a `wake_after` deadline).
 | K10 | Cold start | the phases are measured | manual: `examples/startup.rs` |
 | K11 | Window at startup | is shown even if the first frame failed | auto: `start_hidden_is_not_shown_after_first_paint` (the `show_after_first_paint` decision in `host.rs`: the window is shown after the first frame attempt whatever its outcome, except "hidden to the tray" and "exit"); separately `exit_from_first_ui_draws_one_frame` (an `#[ignore]` rig with a window) proves only that exiting from the first frame paints exactly one frame; manual: `startup --shown` |
 | K12 | Transparent window | a rounded backdrop over a transparent background on DX12 and WARP | manual: `demo --transparent` |
-| K13 | Persistent surface error / device loss | does not spin frames: recovery or parking until a window event | auto: `device_lost_after_two_timeouts_recreates_instead_of_breaking`, `successful_acquire_clears_the_recreation_budget` (`render.rs`, `SurfaceHealth` escalation); `broken_ignores_requests_until_cleared`, `hidden_wins_over_broken` (`pacing.rs`); manual: a real device loss |
+| K13 | Persistent surface error / device loss | does not spin frames: recovery or parking until a window event | auto: `device_lost_after_two_timeouts_recreates_instead_of_breaking`, `successful_acquire_clears_the_recreation_budget` (`render.rs`, `SurfaceHealth` escalation); `broken_ignores_requests_until_cleared`, `hidden_wins_over_broken` (`pacing.rs`); live window (`tests/gpu_fault.rs`): a real `RemoveDevice`, a surface that fails to configure once, twice and three times in a row |
 | K14 | Accessibility (feature `accesskit`) | Narrator/UIA sees the egui tree; UIA actions reach widgets; a hidden window does not wake up for requests; an action request while the window is not painting (hidden, tray, minimized) is not passed to egui (it would otherwise run after the show against a changed UI) | auto: `accesskit_reaction_follows_eframe` (`host.rs`, the reaction matches eframe's `on_accesskit_window_event`); manual: Narrator (Win+Ctrl+Enter) reads the demo buttons, `--features accesskit` |
 
 ## Quick start
@@ -113,7 +113,11 @@ parallel):
 
 A panic in any method poisons the host: frames are not painted, background work
 does not run, closing goes through without asking, and `run` returns
-`HostError::Panicked`.
+`HostError::Panicked`. The same goes for a panic in your paint callback
+(`egui_wgpu::CallbackTrait`), unless wgpu reported an error at that moment: then it
+is treated as a GPU failure and the device is recreated. A panic inside the host
+itself also runs `on_exit` and returns the app. None of this works with
+`panic = "abort"`.
 
 ## Configuration (`HostConfig`)
 
@@ -523,10 +527,15 @@ does not present to the window, the host builds the GPU the usual way: the
   `tracing::warn!` once. While the variable is set, a WARP failure is a `Boot`
   error without a retry on hardware, including during device recreation.
 
-Frame acquisition happens before the UI pass; the end-of-frame order is `submit →
+Frame acquisition happens after the UI pass and only for frames that will be shown
+(see "When input is sampled"); the end-of-frame order is `submit →
 free → present`. A device loss always recreates the device; the host restores
 egui's font atlas itself and calls `HostApp::on_device_lost(ctx)` — the
 application creates its `TextureHandle`s and paint-callback resources again.
+The old device is released before the new one is created: D3D12 keeps one device
+per adapter while anything references it. Do not keep clones of `wgpu::Device`,
+`Queue` or GPU resources outside `CallbackResources`: they pin the lost device,
+and the window then moves to another adapter or fails to recover.
 Repeated recreations without success (> 2 in a row) move the window to `Broken`;
 the counter is reset by an external window event that **leads out of `Broken`**
 (`Focused(true)`, `Resized`, a foreign `RedrawRequested`): in a healthy window a
