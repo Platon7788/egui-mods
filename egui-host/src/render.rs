@@ -628,7 +628,11 @@ fn select_gpu(
             label: Some("egui-host device"),
             required_features: wgpu::Features::empty(),
             required_limits: device_limits(&adapter.limits()),
-            memory_hints: wgpu::MemoryHints::Performance,
+            // `Performance` сразу занимает блоки игрового размера (128 и 64 МБ),
+            // а окну egui нужны атлас и несколько малых буферов. Замер `demo
+            // --scenario anim` 29.12.2026: память процесса 319 → 141 МБ (WARP
+            // 240 → 78), запуск и время кадра — в пределах шума.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             trace: wgpu::Trace::Off,
             experimental_features: wgpu::ExperimentalFeatures::default(),
         })) {
