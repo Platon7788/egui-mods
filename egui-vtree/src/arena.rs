@@ -456,12 +456,14 @@ fn fresh_arena_id() -> u64 {
 /// что плоский вид умеет применить без полной пересборки.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
-    /// Сменился флаг раскрытия узла (берётся текущий).
+    /// Сменился флаг раскрытия или раскрываемости узла (берутся текущие).
     Expansion(NodeId),
     /// Новый корень дописан в конец списка корней.
     AppendRoot,
     /// Новый ребёнок `.1` дописан в конец детей узла `.0`.
     AppendChild(NodeId, NodeId),
+    /// Корни ушли целиком вместе с потомками (вытеснение по лимиту).
+    RetireRoots,
 }
 
 /// Предел журнала: дальше отстающий пересобирает вид целиком (журнал без
@@ -1040,7 +1042,7 @@ impl<T> TreeArena<T> {
         if n.expandable != expandable {
             self.check_structure_revision();
             self.raw_get_mut(id).expect("живой узел").expandable = expandable;
-            self.bump();
+            self.bump_logged(Change::Expansion(id));
         }
         true
     }
@@ -1216,7 +1218,20 @@ impl<T> TreeArena<T> {
         let mut retired = Vec::with_capacity(removed.len());
         let roots: std::collections::HashSet<_, foldhash::fast::RandomState> =
             roots.iter().copied().collect();
-        self.roots.retain(|id| !roots.contains(id));
+        // Обычно уходят самые старые корни — начало списка: без поиска в наборе
+        // для каждого оставшегося.
+        let n = roots.len();
+        if self
+            .roots
+            .iter()
+            .take_while(|&id| roots.contains(id))
+            .count()
+            == n
+        {
+            self.roots.drain(..n);
+        } else {
+            self.roots.retain(|id| !roots.contains(id));
+        }
         for &id in removed {
             let slot = &mut self.slots[id.index as usize];
             let generation = match slot {
@@ -1239,7 +1254,7 @@ impl<T> TreeArena<T> {
             }
             self.live -= 1;
         }
-        self.bump();
+        self.bump_logged(Change::RetireRoots);
         retired
     }
 
@@ -1310,7 +1325,13 @@ impl<T> TreeArena<T> {
     fn log(&mut self, change: Change) {
         let aligned =
             self.journal_base.checked_add(self.journal.len() as u64) == self.version.checked_sub(1);
-        if aligned && self.journal.len() < JOURNAL_CAP {
+        if aligned {
+            // Полный журнал забывает старую половину, а не всё: вид, который
+            // читает его каждый кадр, не пересобирается раз в JOURNAL_CAP правок.
+            if self.journal.len() >= JOURNAL_CAP {
+                self.journal.drain(..JOURNAL_CAP / 2);
+                self.journal_base += (JOURNAL_CAP / 2) as u64;
+            }
             self.journal.push(change);
         } else {
             self.reset_journal();

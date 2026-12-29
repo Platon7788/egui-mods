@@ -182,7 +182,14 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     let mut scratch = std::mem::take(&mut state.layout_scratch);
     frame::layout_columns(ui, &mut scratch, cols, &state.columns, &g, theme);
     let (vis_cols, col_xs) = (&scratch.vis_cols, &scratch.col_xs);
-    paint::view_semantics(ui, id, view.len(), vis_cols.len(), false);
+    paint::view_semantics(
+        ui,
+        id,
+        view.len(),
+        vis_cols.len(),
+        false,
+        cfg.selection == Selection::Multi,
+    );
 
     // ── (4) Отложенный scroll_to, follow, колесо, автопрокрутка. ────────
     // Follow задаёт исходную позицию нового окна; ручной scroll_to/колесо
@@ -196,6 +203,7 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
         origin,
         scroll_y,
         range,
+        wheel_up,
     } = frame::scroll_frame(
         ui,
         &g,
@@ -370,7 +378,7 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
         }
     }
 
-    state.at_bottom = g.at_bottom(state.scroll_row);
+    state.at_bottom = g.follow_tail(state.scroll_row, wheel_up, &mut state.tail_released);
 
     // ── (12) Снимок ключей выделения — для переноса при смене версии.
     if state.fifo_window.is_some() {
@@ -705,17 +713,21 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                 let pad = col.content_padding(x1 - x0);
                 let content_rect =
                     Rect::from_min_max(Pos2::new(x0 + pad, y0), Pos2::new(x1 - pad, y1));
-                let mut custom_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .scope_id(row_id.with(("custom-cell", c)))
-                        .max_rect(content_rect)
-                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
-                );
-                custom_ui.set_clip_rect(cell_clip);
-                if !actions || !row.cell_enabled(ctx, c) {
-                    custom_ui.disable();
-                }
-                if row.cell_ui(ctx, c, &mut custom_ui) {
+                // `Ui` на ячейку — только тем колонкам, где его могут взять.
+                let custom = row.has_cell_ui(ctx, c) && {
+                    let mut custom_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .scope_id(row_id.with(("custom-cell", c)))
+                            .max_rect(content_rect)
+                            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    );
+                    custom_ui.set_clip_rect(cell_clip);
+                    if !actions || !row.cell_enabled(ctx, c) {
+                        custom_ui.disable();
+                    }
+                    row.cell_ui(ctx, c, &mut custom_ui)
+                };
+                if custom {
                     if slot == 0 {
                         cell_buf.clear();
                         row.cell(ctx, c, &mut cell_buf);
@@ -893,6 +905,20 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                 if actions && hit.clicked {
                     events.cell_clicked = Some((src_i, c));
                 }
+            }
+            // Строка в правке уже подписана текстом поля.
+            if accessibility && state.editing.is_none_or(|(i, _)| i != src_i) {
+                let texts: Vec<String> = vis_cols
+                    .iter()
+                    .map(|&c| {
+                        cell_buf.clear();
+                        row.cell(ctx, c, &mut cell_buf);
+                        cell_buf.clone()
+                    })
+                    .collect();
+                let cursor = ui.memory(|m| m.has_focus(id)) && state.cursor == Some(src_i);
+                let cells = texts.iter().map(String::as_str);
+                paint::row_details(ui, id, row_resp.id, cursor, cells);
             }
         }
         ui.set_clip_rect(body_clip);

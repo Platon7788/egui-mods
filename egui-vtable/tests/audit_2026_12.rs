@@ -150,3 +150,57 @@ fn stream_queue_wakes_the_window_that_drains_it() {
         "{woken:?}"
     );
 }
+
+struct Plain<const UI: bool>(usize);
+impl<const UI: bool> TableRow for Plain<UI> {
+    fn cell(&self, col: usize, out: &mut String) {
+        out.clear();
+        out.push_str(&format!("{} {col}", self.0));
+    }
+    fn matches(&self, _: &str) -> bool {
+        true
+    }
+    fn compare(&self, o: &Self, _: usize) -> std::cmp::Ordering {
+        self.0.cmp(&o.0)
+    }
+    fn has_cell_ui(&self, _: usize) -> bool {
+        UI
+    }
+}
+
+/// `cargo test -p egui-vtable --release --test audit_2026_12 -- --ignored --nocapture`
+#[test]
+#[ignore = "замер, запускать вручную в release"]
+fn bench_text_table_with_and_without_cell_ui() {
+    fn run<const UI: bool>(rig: &egui_test_rig::Rig) -> f64 {
+        let rows: Vec<_> = (0..1000).map(Plain::<UI>).collect();
+        let cols: Vec<_> = (0..12)
+            .map(|i| egui_vtable::ColumnDef::new(["a", "b", "c"][i % 3]).fixed(100.0))
+            .collect();
+        let mut state = egui_vtable::TableState::new();
+        let mut best = f64::MAX;
+        for _ in 0..300 {
+            let t = std::time::Instant::now();
+            rig.frame(vec![], |ui| {
+                egui_vtable::virtual_table(
+                    ui,
+                    egui::Id::unique("bench"),
+                    &rows,
+                    0,
+                    &cols,
+                    &egui_vtable::TableConfig::default(),
+                    &egui_vtable::TableTheme::default(),
+                    &mut state,
+                );
+            });
+            best = best.min(t.elapsed().as_secs_f64() * 1e6);
+        }
+        best
+    }
+    let rig = egui_test_rig::Rig::new([1300.0, 1000.0]).warmed_up();
+    eprintln!(
+        "frame: with cell_ui {:.0} µs, without {:.0} µs",
+        run::<true>(&rig),
+        run::<false>(&rig)
+    );
+}

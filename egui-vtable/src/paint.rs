@@ -1326,7 +1326,14 @@ pub fn row_semantics(
 
 /// Размер текущего логического view; скрытые строки не материализуются.
 #[doc(hidden)]
-pub fn view_semantics(ui: &Ui, id: Id, count: usize, columns: usize, tree: bool) {
+pub fn view_semantics(
+    ui: &Ui,
+    id: Id,
+    count: usize,
+    columns: usize,
+    tree: bool,
+    multi_select: bool,
+) {
     ui.ctx().accesskit_node_builder(id, |node| {
         node.set_role(if tree {
             egui::accesskit::Role::TreeGrid
@@ -1335,5 +1342,39 @@ pub fn view_semantics(ui: &Ui, id: Id, count: usize, columns: usize, tree: bool)
         });
         node.set_row_count(count);
         node.set_column_count(columns);
+        if multi_select {
+            node.set_multiselectable();
+        }
     });
+}
+
+/// Для программ чтения с экрана: строка читается целиком (`cells` — тексты
+/// видимых колонок), а строка под курсором объявлена текущей — фокус остаётся
+/// на виджете. Зовётся, только когда AccessKit включён.
+#[doc(hidden)]
+pub fn row_details<'a>(
+    ui: &Ui,
+    widget: Id,
+    row: Id,
+    cursor: bool,
+    cells: impl IntoIterator<Item = &'a str>,
+) {
+    let mut label = String::new();
+    for cell in cells {
+        if !label.is_empty() && !cell.is_empty() {
+            label.push_str(", ");
+        }
+        label.push_str(cell);
+        if label.len() >= 1024 {
+            label.truncate(label.floor_char_boundary(1024));
+            break;
+        }
+    }
+    ui.ctx()
+        .accesskit_node_builder(row, |node| node.set_label(label));
+    if cursor {
+        ui.ctx().accesskit_node_builder(widget, |node| {
+            node.set_active_descendant(row.accesskit_id());
+        });
+    }
 }

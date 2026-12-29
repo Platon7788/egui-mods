@@ -190,3 +190,53 @@ fn perf_1m_widget_paths() {
     );
     st.flat.rows = flat;
 }
+
+/// Поток у лимита, дописывание под сортировкой и сворачивание под фильтром.
+#[test]
+#[ignore = "стенд: cargo test -p egui-vtree --release --lib -- --ignored --nocapture perf_1m"]
+fn perf_1m_streaming() {
+    for sort in [None, Some((0, false))] {
+        let (mut a, _, cols) = build();
+        let keep = crate::TreeRetention::with_capacity(a.len());
+        let mut st = TreeState::new();
+        st.set_sort(sort);
+        let _ = st.filtered_len(&a, &cols);
+        let (mut admit, mut view, mut append) = (vec![], vec![], vec![]);
+        for k in 0..15u32 {
+            let batch = (0..20)
+                .map(|i| crate::TreeSubtree::new(N(k * 977 + i)))
+                .collect();
+            let (t, done) = timed(|| keep.admit_roots(&mut a, batch, &[]).ok().unwrap());
+            admit.push(t);
+            view.push(
+                timed(|| {
+                    assert!(st.apply_retention(&done.retention));
+                    st.filtered_len(&a, &cols)
+                })
+                .0,
+            );
+        }
+        for k in 0..7u32 {
+            for i in 0..20 {
+                let _ = a.add_root(N(k * 31_337 + i));
+            }
+            append.push(timed(|| st.filtered_len(&a, &cols)).0);
+        }
+        println!(
+            "perf_1m: sort {sort:?}: admit 20 at the limit {:.3} ms, view {:.3} ms, append 20 {:.3} ms",
+            median(admit),
+            median(view),
+            median(append)
+        );
+    }
+    let (a, ids, cols) = build();
+    let mut st = TreeState::new();
+    st.set_filter("1");
+    let _ = st.filtered_len(&a, &cols);
+    let mut fold = vec![];
+    for _ in 0..7 {
+        let _ = st.toggle_filter_collapse(ids[1000]);
+        fold.push(timed(|| st.filtered_len(&a, &cols)).0);
+    }
+    println!("perf_1m: collapse under a filter {:.3} ms", median(fold));
+}

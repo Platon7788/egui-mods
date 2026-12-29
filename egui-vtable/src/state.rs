@@ -287,6 +287,8 @@ pub struct TableState {
     /// Сам виджет проставит `true`, потребитель — гейтит через
     /// [`crate::TableConfig::auto_scroll_on_append`].
     pub(crate) at_bottom: bool,
+    /// Колесо вверх отпустило конец ([`FrameGeom::follow_tail`](crate::frame::FrameGeom::follow_tail)).
+    pub(crate) tail_released: bool,
     /// Число строк на прошлом кадре — база для auto-scroll follow.
     pub(crate) last_row_count: usize,
     pub(crate) last_rows_fitting: f32,

@@ -89,3 +89,73 @@ fn hundred_thousand_rows_publish_only_visible_selection_label_position_and_click
     assert_eq!(selected.row_index(), Some(50_000));
     assert_eq!(selected.position_in_set(), Some(50_001));
 }
+
+struct Pair(usize);
+impl TableRow for Pair {
+    fn matches(&self, _: &str) -> bool {
+        true
+    }
+    fn cell(&self, col: usize, out: &mut String) {
+        out.clear();
+        out.push_str(&format!("{}{}", ["name", "size"][col], self.0));
+    }
+    fn compare(&self, other: &Self, _: usize) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+/// Строка читается целиком, курсор клавиатуры объявлен текущей строкой, а
+/// заголовок сообщает сортировку.
+#[test]
+fn cursor_row_columns_and_sorting_reach_a_screen_reader() {
+    let rig = Rig::new([500., 240.]).with_accesskit().warmed_up();
+    let rows: Vec<_> = (0..100).map(Pair).collect();
+    let mut state = TableState::new();
+    let id = Id::unique("pairs");
+    let mut frame = |events: Vec<egui::Event>| {
+        rig.frame(events, |ui| {
+            egui_vtable::virtual_table(
+                ui,
+                id,
+                &rows,
+                1,
+                &[
+                    ColumnDef::new("name").fixed(150.),
+                    ColumnDef::new("size").fixed(150.),
+                ],
+                &TableConfig {
+                    selection: egui_vtable::Selection::Multi,
+                    ..Default::default()
+                },
+                &TableTheme::default(),
+                &mut state,
+            );
+        })
+    };
+    frame(vec![]);
+    rig.ctx().memory_mut(|m| m.request_focus(id));
+    let none = egui::Modifiers::NONE;
+    frame(egui_test_rig::ev::key(egui::Key::ArrowDown, none));
+    frame(egui_test_rig::ev::key(egui::Key::ArrowDown, none));
+    let header = rig
+        .ctx()
+        .read_response(id.with(("hdr", 1usize)))
+        .unwrap()
+        .rect
+        .center();
+    frame(egui_test_rig::ev::click(header, none));
+    let out = frame(vec![]);
+    let update = out.accesskit_update().unwrap();
+    let node = |id: accesskit::NodeId| &update.nodes.iter().find(|(n, _)| *n == id).unwrap().1;
+    let table = node(id.accesskit_id());
+    assert!(table.is_multiselectable());
+    let active = node(table.active_descendant().expect("курсор виден"));
+    assert_eq!(active.label(), Some("name1, size1"));
+    let sorted: Vec<_> = update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == accesskit::Role::ColumnHeader)
+        .map(|(_, n)| n.sort_direction())
+        .collect();
+    assert_eq!(sorted, [None, Some(accesskit::SortDirection::Ascending)]);
+}

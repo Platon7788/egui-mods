@@ -377,7 +377,14 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     let mut scratch = std::mem::take(&mut state.layout_scratch);
     frame::layout_columns(ui, &mut scratch, cols, &state.columns, &g, theme);
     let (vis_cols, col_xs) = (&scratch.vis_cols, &scratch.col_xs);
-    paint::view_semantics(ui, id, n, vis_cols.len(), true);
+    paint::view_semantics(
+        ui,
+        id,
+        n,
+        vis_cols.len(),
+        true,
+        cfg.selection == Selection::Multi,
+    );
 
     // Follow задаёт исходную позицию нового окна; ручной scroll_to/колесо
     // имеют приоритет. Навигация и scrollbar также применяются позже.
@@ -393,6 +400,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         origin,
         scroll_y,
         range,
+        wheel_up,
     } = frame::scroll_frame(
         ui,
         &g,
@@ -571,7 +579,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
             }
         }
     }
-    state.at_bottom = g.at_bottom(state.scroll_row);
+    state.at_bottom = g.follow_tail(state.scroll_row, wheel_up, &mut state.tail_released);
     state.layout_scratch = scratch;
 }
 
@@ -972,6 +980,20 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
             if actions && hit.clicked {
                 events.cell_clicked = Some((row.node, c));
             }
+        }
+        // Узел в правке уже подписан текстом поля.
+        if accessibility && state.editing.is_none_or(|(n, _)| n != row.node) {
+            let texts: Vec<String> = vis_cols
+                .iter()
+                .map(|&c| {
+                    cell_buf.clear();
+                    data.cell(ctx, c, &mut cell_buf);
+                    cell_buf.clone()
+                })
+                .collect();
+            let cursor = ui.memory(|m| m.has_focus(widget_id)) && state.cursor == Some(row.node);
+            let cells = texts.iter().map(String::as_str);
+            paint::row_details(ui, widget_id, row_resp.id, cursor, cells);
         }
     }
     ui.set_clip_rect(body_clip);

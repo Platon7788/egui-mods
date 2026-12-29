@@ -84,7 +84,7 @@ fn sorted_order<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?
         .then_with(|| a.cmp(&b))
 }
 
-/// Влить `fresh` (индексы новых строк, все больше любого индекса в `idx`) в
+/// Влить `fresh` (строки, которых в `idx` нет) в
 /// отсортированный `idx`: `fresh` сортируется отдельно, место каждой строки
 /// ищется бинарным поиском, сдвиги — `copy_within`. Compare: O(Δ log Δ +
 /// Δ log n), перенос памяти O(n) в худшем случае.
@@ -104,13 +104,49 @@ fn merge_sorted_tail<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R
     idx.resize(old_len + fresh.len(), 0);
     let mut hi = old_len;
     for (j, &b) in fresh.iter().enumerate().rev() {
-        // Новая строка встаёт после всех старых, не больших её (индекс новой
-        // больше, поэтому равные ключи остаются за старыми).
+        // Порядок полный (ничья — по индексу), место единственное.
         let pos = idx[..hi].partition_point(|&a| sorted_order(rows, ctx, col, asc, a, b).is_le());
         idx.copy_within(pos..hi, pos + j + 1);
         idx[pos + j] = b;
         hi = pos;
     }
+}
+
+/// Досортировать почти упорядоченный `idx`: строки, нарушающие порядок,
+/// вынимаются (вместе с соседом — виноват мог быть он), сортируются отдельно и
+/// вливаются обратно. Сравнений O(n + k log n) при `k` сдвинутых строк; много
+/// сдвинутых — обычная сортировка.
+fn repair_order<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
+    idx: &mut Vec<usize>,
+    rows: &S,
+    ctx: &C,
+    col: usize,
+    asc: bool,
+) {
+    let order = |a: usize, b: usize| sorted_order(rows, ctx, col, asc, a, b);
+    let limit = idx.len() / 8;
+    let mut moved = Vec::new();
+    let mut kept = 0;
+    for at in 0..idx.len() {
+        let row = idx[at];
+        if kept == 0 || order(idx[kept - 1], row).is_le() {
+            idx[kept] = row;
+            kept += 1;
+            continue;
+        }
+        kept -= 1;
+        moved.extend([idx[kept], row]);
+        if moved.len() > limit {
+            // Непрочитанный хвост и вынутые — обратно, набор строк прежний.
+            idx.copy_within(at + 1.., kept);
+            let end = idx.len() - moved.len();
+            idx[end..].copy_from_slice(&moved);
+            idx.sort_unstable_by(|&a, &b| order(a, b));
+            return;
+        }
+    }
+    idx.truncate(kept);
+    merge_sorted_tail(idx, moved, rows, ctx, col, asc);
 }
 
 /// Внутреннее представление отображения.
@@ -410,7 +446,8 @@ impl IndexCache {
 
     /// Streaming fast-path: сменилась только длина источника. Identity —
     /// O(1); фильтр/маска без сортировки — проверяем лишь дописанный хвост
-    /// (или отрезаем ушедший). Под сортировкой — `false`, нужен rebuild.
+    /// (или отрезаем ушедший). Под сортировкой новые строки вливаются в готовый
+    /// порядок. `false` — нужен rebuild.
     fn adjust_len<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
         &mut self,
         rows: &S,
@@ -452,7 +489,13 @@ impl IndexCache {
             } => {
                 // Под сортировкой растёт только хвост источника: сортируем Δ
                 // новых строк и вставляем их в уже упорядоченный индекс.
-                let Some((col, asc)) = sort.filter(|_| n > old) else {
+                if n < old {
+                    // Ушёл хвост источника: порядок остальных тот же.
+                    idx.retain(|&i| i < n);
+                    self.bump();
+                    return true;
+                }
+                let Some((col, asc)) = sort else {
                     return false;
                 };
                 let mask = self.key.mask.as_deref();
@@ -550,20 +593,47 @@ impl IndexCache {
             self.bump();
             return;
         }
+        // Сортировка по той же колонке: прошлый порядок обычно почти верен
+        // (правка нескольких строк на миллион) — начинаем с него.
+        let seeded = matches!((sort, self.key.sort), (Some((a, _)), Some((b, _))) if a == b)
+            && matches!(
+                self.repr,
+                ViewRepr::Mapped {
+                    ascending: false,
+                    ..
+                }
+            );
         let mut idx = match std::mem::take(&mut self.repr) {
             ViewRepr::Mapped { idx, .. } => idx,
             ViewRepr::Identity(_) | ViewRepr::Fifo { .. } => std::mem::take(&mut self.spare),
         };
-        idx.clear();
-        if filter.is_empty() && mask.is_none() {
-            idx.extend(0..rows.len());
+        if seeded {
+            let n = rows.len();
+            // Каждая строка проверяется один раз: прошедшие из старого порядка,
+            // затем остальные в порядке источника.
+            let mut seen = vec![false; n];
+            let mut keep = |i: usize| {
+                if i >= n || std::mem::replace(&mut seen[i], true) {
+                    return false;
+                }
+                rows.get(i).is_some_and(|r| passes(mask, i, r, ctx, filter))
+            };
+            idx.retain(|&i| keep(i));
+            if idx.len() < n {
+                idx.extend((0..n).filter(|&i| keep(i)));
+            }
         } else {
-            idx.extend(
-                rows.iter()
-                    .enumerate()
-                    .filter(|&(i, r)| passes(mask, i, r, ctx, filter))
-                    .map(|(i, _)| i),
-            );
+            idx.clear();
+            if filter.is_empty() && mask.is_none() {
+                idx.extend(0..rows.len());
+            } else {
+                idx.extend(
+                    rows.iter()
+                        .enumerate()
+                        .filter(|&(i, r)| passes(mask, i, r, ctx, filter))
+                        .map(|(i, _)| i),
+                );
+            }
         }
         if let Some((col, asc)) = sort {
             // Одна сортировка: направление — через `compare_dir` (строка
@@ -572,12 +642,12 @@ impl IndexCache {
             // `sort_unstable_by` даёт тот же результат, что стабильная.
             // Контракт `TableRow::compare` — полный порядок: иначе сортировка
             // (Rust ≥ 1.81) вправе паниковать.
-            idx.sort_unstable_by(|&a, &b| {
-                rows.get(a)
-                    .expect("dense source")
-                    .compare_dir(ctx, rows.get(b).expect("dense source"), col, asc)
-                    .then_with(|| a.cmp(&b))
-            });
+            let order = |&a: &usize, &b: &usize| sorted_order(rows, ctx, col, asc, a, b);
+            if seeded {
+                repair_order(&mut idx, rows, ctx, col, asc);
+            } else {
+                idx.sort_unstable_by(order);
+            }
         }
         self.repr = ViewRepr::Mapped {
             idx,
@@ -997,7 +1067,106 @@ mod tests {
             .ensure(&rows, &(), 0, "", Some((0, true)), false, None)
             .iter()
             .collect();
-        assert_eq!(v, oracle(&rows, true), "усечение — пересборка");
+        assert_eq!(v, oracle(&rows, true), "усечение сохраняет порядок");
+    }
+
+    struct Counted<'a>(u64, &'a std::cell::Cell<usize>);
+    impl TableRow for Counted<'_> {
+        fn cell(&self, _: usize, _: &mut String) {}
+        fn matches(&self, _: &str) -> bool {
+            !self.0.is_multiple_of(5)
+        }
+        fn compare(&self, o: &Self, _: usize) -> std::cmp::Ordering {
+            self.1.set(self.1.get() + 1);
+            self.0.cmp(&o.0)
+        }
+    }
+
+    /// Правка строк под сортировкой: сравнений порядка числа строк, результат —
+    /// как у сборки с нуля при любых фильтре, направлении и длине.
+    #[test]
+    fn resort_starts_from_the_previous_order() {
+        let calls = std::cell::Cell::new(0);
+        let make = |i: u64| Counted(weight(i), &calls);
+        let mut rows: Vec<_> = (0..4000).map(make).collect();
+        let mut c = IndexCache::default();
+        c.ensure(&rows, &(), 0, "", Some((0, true)), false, None);
+        let from_scratch = calls.replace(0);
+        rows[7] = make(90_001);
+        rows[3000] = make(90_002);
+        c.ensure(&rows, &(), 1, "", Some((0, true)), false, None);
+        let again = calls.get();
+        assert!(
+            again < rows.len() * 3 && again * 3 < from_scratch,
+            "{again} против {from_scratch}"
+        );
+        let steps: [(&str, bool, usize); 7] = [
+            ("", false, 4000),
+            ("x", false, 4000),
+            ("x", true, 3500),
+            ("", true, 3500),
+            ("", false, 3900),
+            ("x", true, 10),
+            ("", true, 0),
+        ];
+        for (v, (filter, asc, n)) in steps.into_iter().enumerate() {
+            rows.resize_with(n, || make(n as u64 + v as u64));
+            let got: Vec<usize> = c
+                .ensure(
+                    &rows,
+                    &(),
+                    2 + v as u64,
+                    filter,
+                    Some((0, asc)),
+                    false,
+                    None,
+                )
+                .iter()
+                .collect();
+            let want: Vec<usize> = IndexCache::default()
+                .ensure(&rows, &(), 0, filter, Some((0, asc)), false, None)
+                .iter()
+                .collect();
+            assert_eq!(got, want, "{filter:?} {asc} {n}");
+        }
+    }
+
+    /// Любая доля сдвинутых строк (и досортировка, и отказ от неё), повторы
+    /// ключей, вставки и удаления: порядок — как у сборки с нуля.
+    #[test]
+    fn resort_after_random_edits_equals_a_fresh_build() {
+        let calls = std::cell::Cell::new(0);
+        let mut seed = 7_u64;
+        let mut rnd = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (seed >> 33) as usize % n
+        };
+        for round in 0..60 {
+            let asc = round % 2 == 0;
+            let keys = [3, 50, 100_000][round % 3];
+            let n = 1 + rnd(400);
+            let mut rows: Vec<_> = (0..n).map(|_| Counted(rnd(keys) as u64, &calls)).collect();
+            let mut c = IndexCache::default();
+            c.ensure(&rows, &(), 0, "", Some((0, asc)), false, None);
+            for version in 1..6 {
+                let edits = [1, 5, n / 10, n / 3, n][rnd(5)];
+                for _ in 0..edits {
+                    let at = rnd(rows.len());
+                    rows[at] = Counted(rnd(keys) as u64, &calls);
+                }
+                let len = (rows.len() + rnd(7)).saturating_sub(3).max(1);
+                rows.resize_with(len, || Counted(rnd(keys) as u64, &calls));
+                let got: Vec<usize> = c
+                    .ensure(&rows, &(), version, "", Some((0, asc)), false, None)
+                    .iter()
+                    .collect();
+                let want: Vec<usize> = IndexCache::default()
+                    .ensure(&rows, &(), 0, "", Some((0, asc)), false, None)
+                    .iter()
+                    .collect();
+                assert_eq!(got, want, "круг {round}, версия {version}");
+            }
+        }
     }
 
     // ─── Внешняя маска ───────────────────────────────────────────────
@@ -1206,6 +1375,21 @@ mod perf_harness {
         }
         let full = t.elapsed() / 3;
         eprintln!("sorted append Δ={DELTA}: merge {merge:?} vs full re-sort {full:?}");
+
+        // Новая версия строк: ничего, одна строка, 1 % строк.
+        let mut version = 1;
+        for changed in [0, 1, N as usize / 100] {
+            let t = Instant::now();
+            for _ in 0..5 {
+                for k in 0..changed {
+                    let i = (k * 97) % rows.len();
+                    rows[i] = W(weight(rows[i].0 + 11));
+                }
+                version += 1;
+                c.ensure(&rows, &(), version, "", Some((0, true)), false, None);
+            }
+            eprintln!("new version, {changed} rows changed: {:?}", t.elapsed() / 5);
+        }
 
         // Фильтр: хвост по `get` против `iter().skip(old)`.
         let mut c = IndexCache::default();

@@ -117,6 +117,7 @@ impl<T> PreparedTree<T> {
                 k.mask.as_deref(),
                 sort,
                 &request.collapsed,
+                false,
                 &mut current,
             )
         };

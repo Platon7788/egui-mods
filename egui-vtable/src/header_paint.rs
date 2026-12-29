@@ -58,6 +58,13 @@ fn draw_header_inner(
         resp.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &col.name)
         });
+        ui.ctx().accesskit_node_builder(resp.id, |node| {
+            use egui::accesskit::SortDirection::{Ascending, Descending};
+            node.set_role(egui::accesskit::Role::ColumnHeader);
+            if let Some((_, asc)) = sort.filter(|&(by, _)| by == c) {
+                node.set_sort_direction(if asc { Ascending } else { Descending });
+            }
+        });
         if resp.clicked() && col.sortable {
             out.sort_clicked = Some(c);
         }

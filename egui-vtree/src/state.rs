@@ -68,6 +68,8 @@ pub struct TreeState {
     pub(crate) edit_drawn: bool,
     /// Follow-newest (см. `TreeConfig::auto_scroll_on_append`).
     pub(crate) at_bottom: bool,
+    /// Колесо вверх отпустило конец (`FrameGeom::follow_tail`).
+    pub(crate) tail_released: bool,
     pub(crate) last_row_count: usize,
     pub(crate) last_rows_fitting: f32,
     /// `(арена, версия)` последней чистки выделения от мёртвых узлов.
@@ -279,11 +281,22 @@ pub(crate) struct FlatKey {
     collapse_gen: u64,
 }
 
+/// Для чего посчитан [`FlatCache::keep`]. Раскрытие, сортировка и сворачивание
+/// под фильтром набор оставленных узлов не меняют.
+#[derive(Clone, Debug)]
+pub(crate) struct KeepKey {
+    arena: u64,
+    topology: u64,
+    data_version: u64,
+    filter: String,
+    mask: Option<Arc<[bool]>>,
+}
+
 /// Кэш счёта совпавших узлов ([`TreeState::matched_len`]).
 #[derive(Clone, Debug)]
 pub(crate) struct MatchedCache {
     arena: u64,
-    version: u64,
+    topology: u64,
     data_version: u64,
     filter: String,
     mask: Option<Arc<[bool]>>,
@@ -324,6 +337,9 @@ pub(crate) struct FlatCache {
     siblings: Vec<NodeId>,
     order: Vec<NodeId>,
     keep: Vec<bool>,
+    pub(crate) keep_key: Option<KeepKey>,
+    /// Позиции братьев при вставке под сортировкой.
+    heads: Vec<usize>,
 }
 
 impl TreeState {
@@ -774,6 +790,7 @@ impl TreeState {
     /// Сам адрес контекста не является версией; вызывает владелец данных.
     pub fn invalidate_view(&mut self) {
         self.flat.key = None;
+        self.flat.keep_key = None;
         self.matched = None;
         self.view_revision = self
             .view_revision
@@ -812,20 +829,14 @@ impl TreeState {
             report.removed().iter().copied().collect();
         self.bound_arena = Some(report.arena_instance());
         let top = self.scroll_row.max(0.0).floor() as usize;
-        let mut old_position = 0;
-        let mut above = 0;
-        let mut visible_removed = 0;
-        // Считаем по старым позициям до retain: один проход сохраняет scroll
+        // Считаем по старым позициям: один проход сохраняет scroll
         // compensation и делает повторный отчёт идемпотентным по этому кэшу.
-        self.flat.rows.retain(|row| {
-            let is_removed = removed.contains(&row.node);
-            if is_removed {
-                visible_removed += 1;
-                above += usize::from(old_position < top);
-            }
-            old_position += 1;
-            !is_removed
-        });
+        let retired: std::collections::HashSet<_, foldhash::fast::RandomState> =
+            report.removed_roots().iter().copied().collect();
+        let plain = self.filter.is_empty() && self.node_mask.is_none();
+        let (visible_removed, above) = self
+            .flat
+            .drop_roots(retired.len(), plain, top, |id| retired.contains(&id));
         self.scroll_row = (self.scroll_row - above as f64).max(0.0);
         self.selection.retain(|id| !removed.contains(&id));
         self.anchor = self.anchor.filter(|id| !removed.contains(id));
@@ -838,7 +849,12 @@ impl TreeState {
         self.last_row_count = self.last_row_count.saturating_sub(visible_removed);
         // Повторный отчёт не компенсирует scroll второй раз по старому кэшу.
         self.pruned_for = None;
+        // Строки уже без ушедших корней: обычный вид доберёт остальное по
+        // журналу арены, полная пересборка не нужна.
+        let key = self.flat.key.take().filter(|_| plain);
         self.invalidate_view();
+        self.flat.key = key;
+        self.flat.generation = self.flat.generation.wrapping_add(1);
         true
     }
 
@@ -1091,7 +1107,7 @@ impl TreeState {
         }
         if let Some(c) = &self.matched
             && c.arena == arena.instance_id()
-            && c.version == arena.version()
+            && c.topology == arena.topology_version()
             && c.data_version == arena.data_version()
             && c.filter == self.filter.as_ref()
             && same_mask(c.mask.as_ref(), self.node_mask.as_ref())
@@ -1113,7 +1129,7 @@ impl TreeState {
         }
         self.matched = Some(MatchedCache {
             arena: arena.instance_id(),
-            version: arena.version(),
+            topology: arena.topology_version(),
             data_version: arena.data_version(),
             filter: filter.to_owned(),
             mask: self.node_mask.clone(),
@@ -1183,6 +1199,7 @@ impl TreeState {
             self.node_mask.as_deref(),
             sort,
             &crate::flags::Flags::default(),
+            false,
             &mut || true,
         );
         // Индекс среди братьев в арене: список детей родителя размечается один
@@ -1351,6 +1368,19 @@ impl TreeState {
                 .flat
                 .rebuild_plain(arena, ctx, sort, None, &mut || true);
         } else {
+            // Данные читает только строковый фильтр.
+            let data_version = if self.filter.is_empty() {
+                0
+            } else {
+                arena.data_version()
+            };
+            let reuse = self.flat.keep_key.as_ref().is_some_and(|k| {
+                k.arena == arena.instance_id()
+                    && k.topology == arena.topology_version()
+                    && k.data_version == data_version
+                    && k.filter.as_str() == self.filter.as_ref()
+                    && same_mask(k.mask.as_ref(), self.node_mask.as_ref())
+            });
             self.flat.rebuild_filtered(
                 arena,
                 ctx,
@@ -1358,8 +1388,18 @@ impl TreeState {
                 self.node_mask.as_deref(),
                 sort,
                 &self.filter_collapsed,
+                reuse,
                 &mut || true,
             );
+            if !reuse {
+                self.flat.keep_key = Some(KeepKey {
+                    arena: arena.instance_id(),
+                    topology: arena.topology_version(),
+                    data_version,
+                    filter: self.filter.to_string(),
+                    mask: self.node_mask.clone(),
+                });
+            }
         }
         self.flat.key = Some(FlatKey {
             arena: arena.instance_id(),
@@ -1441,35 +1481,29 @@ impl FlatCache {
     ) -> bool {
         // Поиск строки — линейный: больше этого числа проще пересобрать.
         const MAX_SEARCHES: usize = 8;
-        let mut appended_roots = 0usize;
         let mut searches = 0usize;
         // Дети одного родителя ищутся одним поиском (ниже они группируются по
-        // родителю): ленивая подгрузка 100 детей — один поиск, не сто.
+        // родителю): ленивая подгрузка 100 детей — один поиск, не сто. Узлы
+        // новее вида не ищутся вовсе: их собирает обход нового корня.
         let mut parents: Vec<NodeId> = Vec::new();
         for c in changes {
             match c {
-                Change::AppendRoot => appended_roots += 1,
-                Change::Expansion(_) => searches += 1,
+                Change::AppendRoot | Change::RetireRoots => {}
+                Change::Expansion(id) => searches += usize::from(self.may_have_row(arena, *id)),
                 Change::AppendChild(parent, _) => {
-                    if !parents.contains(parent) {
-                        if parents.len() > MAX_SEARCHES {
-                            return false;
-                        }
+                    if self.may_have_row(arena, *parent) && !parents.contains(parent) {
                         parents.push(*parent);
                         searches += 1;
                     }
                 }
             }
-        }
-        // Дописывание в конец списка братьев ломает порядок под сортировкой.
-        if searches > MAX_SEARCHES
-            || (sort.is_some() && changes.iter().any(|c| !matches!(c, Change::Expansion(_))))
-        {
-            return false;
+            if searches > MAX_SEARCHES {
+                return false;
+            }
         }
         let mut tmp = std::mem::take(&mut self.splice);
         tmp.clear();
-        let ok = self.apply_changes_inner(arena, ctx, changes, sort, appended_roots, &mut tmp);
+        let ok = self.apply_changes_inner(arena, ctx, changes, sort, &mut tmp);
         self.splice = tmp;
         if ok {
             self.built_birth = arena.birth_mark();
@@ -1478,52 +1512,70 @@ impl FlatCache {
         ok
     }
 
+    /// Мог ли узел стоять в строках кэша: жив и не новее последней сборки.
+    fn may_have_row<T>(&self, arena: &TreeArena<T>, id: NodeId) -> bool {
+        arena.get(id).is_some_and(|n| n.birth <= self.built_birth)
+    }
+
     fn apply_changes_inner<C: ?Sized, T: TreeNodeCtx<C>>(
         &mut self,
         arena: &TreeArena<T>,
         ctx: &C,
         changes: &[Change],
         sort: Option<(usize, bool)>,
-        appended_roots: usize,
         tmp: &mut Vec<ViewRow>,
     ) -> bool {
         let roots = arena.roots();
-        // 1. Новые корни — хвост списка корней (с поддеревьями по текущим
+        // 1. Старые корни стоят раньше новых (перестановка сбрасывает журнал).
+        //    Ушедшие убираются, новые — хвост списка (с поддеревьями по текущим
         //    флагам раскрытия).
-        if roots.len() != self.covered_roots + appended_roots {
+        let old =
+            roots.partition_point(|&id| arena.get(id).is_some_and(|n| n.birth <= self.built_birth));
+        if self.covered_roots > old {
+            let gone = self.covered_roots - old;
+            self.drop_roots(gone, true, 0, |id| arena.get(id).is_none());
+        }
+        if self.covered_roots != old {
             return false;
         }
-        if appended_roots > 0 {
-            let from = self.covered_roots;
-            if !dfs_plain(
+        let fresh = &roots[old..];
+        let ok = match sort {
+            Some(sort) if !fresh.is_empty() => {
+                self.insert_sorted(arena, ctx, 0..self.rows.len(), 0, fresh, sort, tmp)
+            }
+            _ => dfs_plain(
                 &mut self.stack,
                 &mut self.siblings,
                 &mut self.rows,
                 &mut self.stats.visited,
                 arena,
                 ctx,
-                &roots[from..],
+                fresh,
                 0,
-                sort,
+                None,
                 None,
                 &mut || true,
-            ) {
-                return false;
-            }
-            self.covered_roots = roots.len();
+            ),
+        };
+        if !ok {
+            return false;
         }
+        self.covered_roots = roots.len();
         // 2. Раскрытие/сворачивание: строка приводится к текущему флагу
         //    узла; повторные и взаимно отменяющиеся правки — без работы.
         for change in changes {
             let Change::Expansion(id) = *change else {
                 continue;
             };
-            let Some(node) = arena.get(id) else {
-                return false;
+            // Ушёл вместе с корнем или новее вида (уже собран с текущими
+            // флагами).
+            let Some(node) = arena.get(id).filter(|_| self.may_have_row(arena, id)) else {
+                continue;
             };
             let Some(pos) = self.rows.iter().position(|r| r.node == id) else {
                 continue; // скрыт свёрнутым предком: вид не меняется
             };
+            self.rows[pos].expandable = node.expandable();
             let want = node.expanded();
             let row = self.rows[pos];
             if row.expanded == want {
@@ -1561,16 +1613,16 @@ impl FlatCache {
             let Change::AppendChild(parent, _) = *change else {
                 continue;
             };
+            let Some(pnode) = arena
+                .get(parent)
+                .filter(|_| self.may_have_row(arena, parent))
+            else {
+                continue;
+            };
             if seen.contains(&parent) {
                 continue;
             }
             seen.push(parent);
-            let Some(pnode) = arena.get(parent) else {
-                return false;
-            };
-            if pnode.birth > self.built_birth {
-                continue;
-            }
             let Some(pos) = self.rows.iter().position(|r| r.node == parent) else {
                 continue;
             };
@@ -1596,6 +1648,12 @@ impl FlatCache {
             {
                 continue;
             }
+            if let Some(sort) = sort {
+                if !self.insert_sorted(arena, ctx, pos + 1..end, depth, &added, sort, tmp) {
+                    return false;
+                }
+                continue;
+            }
             tmp.clear();
             if !dfs_plain(
                 &mut self.stack,
@@ -1617,25 +1675,15 @@ impl FlatCache {
         true
     }
 
-    /// Отфильтрованный вид: узел виден, если совпал сам или совпал кто-то
-    /// из потомков. Совпал — прошёл маску (если она есть; слот за концом
-    /// маски — нет) и строковый фильтр (если он не пуст). Предки совпадений
-    /// раскрыты автоматически (кроме свёрнутых пользователем в фильтре).
-    /// O(всех узлов) на пересборку.
-    pub(crate) fn rebuild_filtered<C: ?Sized, T: TreeNodeCtx<C>>(
+    /// Какие узлы оставляет фильтр ([`Self::keep`]): O(всех узлов).
+    fn fill_keep<C: ?Sized, T: TreeNodeCtx<C>>(
         &mut self,
         arena: &TreeArena<T>,
         ctx: &C,
         filter: &str,
         mask: Option<&[bool]>,
-        sort: Option<(usize, bool)>,
-        collapsed: &crate::flags::Flags,
         current: &mut dyn FnMut() -> bool,
     ) -> bool {
-        if !current() {
-            return false;
-        }
-        self.stats.full_rebuilds += 1;
         // 1. Прямой обход всех узлов (без учёта раскрытия).
         self.order.clear();
         self.stack.clear();
@@ -1674,7 +1722,140 @@ impl FlatCache {
                 self.keep[p.index as usize] = true;
             }
         }
-        // 3. Плоский вид по оставленным узлам.
+        true
+    }
+
+    /// Убрать строки ушедших корней вместе с их поддеревьями: `gone` зовётся
+    /// только для корней. `count` — сколько корней ушло; в обычном виде (`plain`)
+    /// все они показаны, и если стоят в начале, остальные строки не читаются.
+    /// Возвращает число убранных строк и сколько из них было выше `top`.
+    fn drop_roots(
+        &mut self,
+        count: usize,
+        plain: bool,
+        top: usize,
+        gone: impl Fn(NodeId) -> bool,
+    ) -> (usize, usize) {
+        let mut found = 0;
+        let end = self
+            .rows
+            .iter()
+            .position(|r| {
+                if r.depth > 0 {
+                    return false;
+                }
+                let live = !gone(r.node);
+                found += usize::from(!live);
+                live
+            })
+            .unwrap_or(self.rows.len());
+        let mut above = end.min(top);
+        let before = self.rows.len();
+        self.rows.drain(..end);
+        if !(plain && found == count) {
+            let (mut at, mut dead) = (end, false);
+            self.rows.retain(|r| {
+                if r.depth == 0 {
+                    dead = gone(r.node);
+                    found += usize::from(dead);
+                }
+                above += usize::from(dead && at < top);
+                at += 1;
+                !dead
+            });
+        }
+        if plain {
+            self.covered_roots = self.covered_roots.saturating_sub(found);
+        }
+        (before - self.rows.len(), above)
+    }
+
+    /// Вставить новых братьев `fresh` на их места под сортировкой: строки
+    /// `range` содержат уже упорядоченных братьев на глубине `depth`. Равные
+    /// встают после старых, как при устойчивой сортировке с нуля. Сравнений —
+    /// O(Δ log n), остальное — один проход по строкам без вызова `compare`.
+    fn insert_sorted<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+        range: std::ops::Range<usize>,
+        depth: usize,
+        fresh: &[NodeId],
+        (col, asc): (usize, bool),
+        tmp: &mut Vec<ViewRow>,
+    ) -> bool {
+        let cmp = |a: NodeId, b: NodeId| compare_nodes(arena, ctx, a, b, col, asc);
+        let mut fresh = fresh.to_vec();
+        fresh.sort_by(|&a, &b| cmp(a, b));
+        let mut heads = std::mem::take(&mut self.heads);
+        heads.clear();
+        heads.extend(range.clone().filter(|&i| self.rows[i].depth == depth));
+        tmp.clear();
+        // Место в `rows` и конец куска в `tmp` для каждого нового узла.
+        let mut at: Vec<(usize, usize)> = Vec::with_capacity(fresh.len());
+        let mut lo = 0;
+        for id in fresh {
+            lo += heads[lo..].partition_point(|&i| cmp(self.rows[i].node, id) != Ordering::Greater);
+            if !dfs_plain(
+                &mut self.stack,
+                &mut self.siblings,
+                tmp,
+                &mut self.stats.visited,
+                arena,
+                ctx,
+                &[id],
+                depth,
+                Some((col, asc)),
+                None,
+                &mut || true,
+            ) {
+                return false;
+            }
+            at.push((heads.get(lo).copied().unwrap_or(range.end), tmp.len()));
+        }
+        self.heads = heads;
+        let Some(&filler) = tmp.first() else {
+            return true;
+        };
+        // С конца: каждая старая строка сдвигается один раз.
+        let mut src = self.rows.len();
+        self.rows.resize(src + tmp.len(), filler);
+        let mut dst = self.rows.len();
+        for (i, &(pos, end)) in at.iter().enumerate().rev() {
+            self.rows.copy_within(pos..src, dst - (src - pos));
+            dst -= src - pos;
+            src = pos;
+            let start = i.checked_sub(1).map_or(0, |p| at[p].1);
+            dst -= end - start;
+            self.rows[dst..dst + (end - start)].copy_from_slice(&tmp[start..end]);
+        }
+        true
+    }
+
+    /// Отфильтрованный вид: узел виден, если совпал сам или совпал кто-то
+    /// из потомков. Совпал — прошёл маску (если она есть; слот за концом
+    /// маски — нет) и строковый фильтр (если он не пуст). Предки совпадений
+    /// раскрыты автоматически (кроме свёрнутых пользователем в фильтре).
+    /// O(всех узлов) на пересборку.
+    pub(crate) fn rebuild_filtered<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+        filter: &str,
+        mask: Option<&[bool]>,
+        sort: Option<(usize, bool)>,
+        collapsed: &crate::flags::Flags,
+        reuse_keep: bool,
+        current: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        if !current() {
+            return false;
+        }
+        self.stats.full_rebuilds += 1;
+        if !reuse_keep && !self.fill_keep(arena, ctx, filter, mask, current) {
+            return false;
+        }
+        // Плоский вид по оставленным узлам.
         self.rows.clear();
         self.stack.clear();
         let keep = &self.keep;
@@ -1793,6 +1974,21 @@ fn dfs_plain<C: ?Sized, T: TreeNodeCtx<C>>(
     current()
 }
 
+/// Порядок братьев под сортировкой.
+fn compare_nodes<C: ?Sized, T: TreeNodeCtx<C>>(
+    arena: &TreeArena<T>,
+    ctx: &C,
+    a: NodeId,
+    b: NodeId,
+    col: usize,
+    asc: bool,
+) -> Ordering {
+    match (arena.get(a), arena.get(b)) {
+        (Some(x), Some(y)) => x.data().compare_dir(ctx, y.data(), col, asc),
+        _ => Ordering::Equal,
+    }
+}
+
 /// Положить братьев на стек обхода (в обратном порядке — `pop` идёт с
 /// конца), отсортировав по `sort` устойчиво и отбросив не прошедших
 /// `keep`. `scratch` — переиспользуемый буфер.
@@ -1826,10 +2022,7 @@ fn push_siblings<C: ?Sized, T: TreeNodeCtx<C>>(
                 return false;
             }
             // Устойчивая сортировка: равные остаются в порядке структуры.
-            scratch.sort_by(|&a, &b| match (arena.get(a), arena.get(b)) {
-                (Some(x), Some(y)) => x.data().compare_dir(ctx, y.data(), col, asc),
-                _ => Ordering::Equal,
-            });
+            scratch.sort_by(|&a, &b| compare_nodes(arena, ctx, a, b, col, asc));
             if !current() {
                 return false;
             }

@@ -84,6 +84,12 @@ pub trait TableRow {
         true
     }
 
+    /// Есть ли в колонке ячейки с [`Self::cell_ui`]. `false` избавляет таблицу
+    /// от лишнего `Ui` на каждую видимую ячейку колонки. По умолчанию `true`.
+    fn has_cell_ui(&self, _col: usize) -> bool {
+        true
+    }
+
     /// Пользовательский egui-контрол в видимой ячейке. `true` заменяет штатные
     /// рисование, hit-test, подсказку и редактор ячейки; `false` оставляет их.
     /// При `false` нельзя создавать виджеты или менять состояние UI.
@@ -264,6 +270,10 @@ pub trait TableRowCtx<C: ?Sized> {
     fn cell_enabled(&self, _ctx: &C, _col: usize) -> bool {
         true
     }
+    /// См. [`TableRow::has_cell_ui`].
+    fn has_cell_ui(&self, _ctx: &C, _col: usize) -> bool {
+        true
+    }
     /// См. [`TableRow::cell_ui`].
     fn cell_ui(&self, _ctx: &C, _col: usize, _ui: &mut egui::Ui) -> bool {
         false
@@ -324,6 +334,9 @@ pub trait TableRowCtx<C: ?Sized> {
 impl<R: TableRow> TableRowCtx<()> for R {
     fn cell_enabled(&self, _: &(), col: usize) -> bool {
         TableRow::cell_enabled(self, col)
+    }
+    fn has_cell_ui(&self, _: &(), col: usize) -> bool {
+        TableRow::has_cell_ui(self, col)
     }
     fn cell_ui(&self, _: &(), col: usize, ui: &mut egui::Ui) -> bool {
         TableRow::cell_ui(self, col, ui)

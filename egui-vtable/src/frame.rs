@@ -106,6 +106,21 @@ impl FrameGeom {
     pub fn at_bottom(&self, scroll_row: f64) -> bool {
         scroll_row >= self.max_scroll_row - 0.5
     }
+
+    /// Держаться ли конца дальше. egui растягивает щелчок колеса на кадры:
+    /// первый сдвиг меньше порога [`Self::at_bottom`], и поток строк вернул бы
+    /// вид обратно. Поэтому колесо вверх отпускает конец сразу (`released`),
+    /// снова цепляет его только возврат в самый низ.
+    #[must_use]
+    pub fn follow_tail(&self, scroll_row: f64, wheel_up: bool, released: &mut bool) -> bool {
+        if wheel_up {
+            *released = true;
+        }
+        if scroll_row >= self.max_scroll_row - 1e-6 {
+            *released = false;
+        }
+        !*released && self.at_bottom(scroll_row)
+    }
 }
 
 /// Счёт «N из M» над виджетом хост берёт из `visible_len()` прошлого кадра:
@@ -165,6 +180,8 @@ pub struct BodyWindow {
     pub scroll_y: f32,
     /// Диапазон строк отображения, попадающих в тело.
     pub range: VisibleRange,
+    /// Пользователь крутил колесо вверх в этом кадре.
+    pub wheel_up: bool,
 }
 
 /// Follow, `scroll_to`, колесо, автопрокрутка при перетаскивании и выбор
@@ -188,6 +205,7 @@ pub fn scroll_frame(
     }
 
     // Колесо и фокус не реагируют на угол за скруглением рамки.
+    let mut wheel_up = false;
     let pointer_inside = ui
         .input(|i| i.pointer.hover_pos())
         .is_some_and(|pos| rounded_contains(g.outer, g.radius, pos));
@@ -199,6 +217,7 @@ pub fn scroll_frame(
             let before = scroll_row.clamp(0.0, max_scroll_row);
             let after = (*scroll_row - f64::from(dy / row_h)).clamp(0.0, max_scroll_row);
             *scroll_row = after;
+            wheel_up = after < before;
             if before != after {
                 let rest = wheel_leftover(dy, before, after, max_scroll_row, row_h);
                 egui_mods_core::scroll::leave_wheel_y(ui, rest);
@@ -233,6 +252,7 @@ pub fn scroll_frame(
     };
     BodyWindow {
         pointer_inside,
+        wheel_up,
         origin,
         scroll_y,
         range,

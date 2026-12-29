@@ -130,8 +130,9 @@ fn lazy_load_pattern_expand_then_append_children() {
     st.ensure_flat(&a, &(), &c);
     let p = ids[3];
     let _ = a.set_expandable(p, true);
-    st.ensure_flat(&a, &(), &c); // set_expandable — полная пересборка
     let base = st.flat.stats.full_rebuilds;
+    st.ensure_flat(&a, &(), &c);
+    assert!(st.flat.rows[3].expandable);
     let _ = a.toggle_expand(p);
     for k in 0..4 {
         let _ = a.add_child(p, Item(100 + k)).unwrap();
@@ -169,7 +170,7 @@ fn everything_else_falls_back_to_full_rebuild() {
 }
 
 #[test]
-fn append_under_internal_sort_rebuilds_but_expand_splices() {
+fn append_and_expand_under_internal_sort_are_o_delta() {
     let (mut a, ids) = wide(100);
     let c = cols();
     let mut st = TreeState::new();
@@ -181,9 +182,121 @@ fn append_under_internal_sort_rebuilds_but_expand_splices() {
     st.ensure_flat(&a, &(), &c);
     assert_eq!(st.flat.stats.full_rebuilds, base.full_rebuilds);
     assert_eq!(rows(&st), oracle(&st, &a));
-    let _ = a.add_root(Item(5000));
+    // В начало, в середину, равный существующему и в конец — одним пакетом.
+    for v in [5000, 55, 55, 0] {
+        let _ = a.add_root(Item(v));
+    }
+    let _ = a.add_child(target, Item(2)).unwrap();
+    let before = st.flat.stats;
     st.ensure_flat(&a, &(), &c);
-    assert_eq!(st.flat.stats.full_rebuilds, base.full_rebuilds + 1);
+    assert_eq!(st.flat.stats.full_rebuilds, base.full_rebuilds);
+    assert_eq!(st.flat.stats.visited - before.visited, 5, "только новые");
+    assert_eq!(rows(&st), oracle(&st, &a));
+}
+
+/// Лимит узлов при потоке: вытеснение старых корней не пересобирает вид —
+/// и с отчётом состоянию, и без него, и под сортировкой.
+#[test]
+fn retention_at_capacity_stays_incremental() {
+    for (sorted, report) in [(false, true), (false, false), (true, true), (true, false)] {
+        let c = cols();
+        let mut a = TreeArena::new();
+        for i in 0..1000u32 {
+            let r = a.add_root(Item(i * 37 % 1000));
+            if i % 7 == 0 {
+                let _ = a.add_child(r, Item(i)).unwrap();
+                let _ = a.set_expanded(r, true);
+            }
+        }
+        let retention = crate::TreeRetention::with_capacity(a.len());
+        let mut st = TreeState::new();
+        st.set_sort(sorted.then_some((0, false)));
+        st.ensure_flat(&a, &(), &c);
+        let base = st.flat.stats;
+        for k in 0..200u32 {
+            for j in 0..12u32 {
+                let mut tree = crate::TreeSubtree::new(Item(k * 31 % 1000));
+                let kid = tree.add_child(0, Item(j)).ok().unwrap();
+                tree.set_expanded(0, j % 2 == 0);
+                tree.set_expandable(kid, true);
+                let done = retention.admit_root(&mut a, tree, &[]).ok().unwrap();
+                if report {
+                    assert!(st.apply_retention(&done.retention));
+                }
+            }
+            st.ensure_flat(&a, &(), &c);
+            assert_eq!(rows(&st), oracle(&st, &a), "{sorted} {report} {k}");
+        }
+        assert_eq!(
+            st.flat.stats.full_rebuilds, base.full_rebuilds,
+            "{sorted} {report}"
+        );
+    }
+}
+
+/// Пакет новых узлов с детьми («пакет с полями»): поисков старых строк нет.
+#[test]
+fn many_new_roots_with_children_stay_incremental() {
+    let (mut a, _) = wide(1000);
+    let c = cols();
+    let mut st = TreeState::new();
+    st.ensure_flat(&a, &(), &c);
+    let base = st.flat.stats;
+    for k in 0..20 {
+        let r = a.add_root(Item(k));
+        for f in 0..3 {
+            let _ = a.add_child(r, Item(f)).unwrap();
+        }
+        let _ = a.set_expandable(r, true);
+        let _ = a.set_expanded(r, k % 2 == 0);
+    }
+    st.ensure_flat(&a, &(), &c);
+    assert_eq!(st.flat.stats.full_rebuilds, base.full_rebuilds);
+    assert_eq!(rows(&st), oracle(&st, &a));
+}
+
+/// Поток длиннее журнала: читатель, который не отстаёт, не пересобирает вид.
+#[test]
+fn a_reader_that_keeps_up_never_hits_the_journal_limit() {
+    let c = cols();
+    let mut a = TreeArena::new();
+    let _ = a.add_root(Item(0));
+    let mut st = TreeState::new();
+    st.ensure_flat(&a, &(), &c);
+    for i in 0..10_000 {
+        let _ = a.add_root(Item(i));
+        if i % 100 == 0 {
+            st.ensure_flat(&a, &(), &c);
+        }
+    }
+    st.ensure_flat(&a, &(), &c);
+    assert_eq!(st.flat.stats.full_rebuilds, 1);
+    assert_eq!(st.flat.rows.len(), 10_001);
+}
+
+/// Сворачивание, раскрытие и сортировка под фильтром не проверяют узлы заново.
+#[test]
+fn collapse_under_a_filter_does_not_match_again() {
+    let (mut a, ids) = wide(1000);
+    let c = cols();
+    let mut st = TreeState::new();
+    st.set_filter("x");
+    st.ensure_flat(&a, &(), &c);
+    let matched = st.matched_len(&a);
+    let visited = st.flat.stats.visited;
+    let _ = st.toggle_filter_collapse(ids[20]);
+    st.ensure_flat(&a, &(), &c);
+    assert_eq!(rows(&st), oracle(&st, &a));
+    let _ = a.toggle_expand(ids[30]);
+    st.set_sort(Some((0, false)));
+    st.ensure_flat(&a, &(), &c);
+    assert_eq!(rows(&st), oracle(&st, &a));
+    assert_eq!(st.flat.stats.visited, visited, "обход и matches не нужны");
+    assert_eq!(st.matched_len(&a), matched);
+    // Правка данных и структуры — нужны.
+    let _ = a.update_data(ids[1], |d| d.0 = 2);
+    st.ensure_flat(&a, &(), &c);
+    assert!(st.flat.stats.visited > visited);
     assert_eq!(rows(&st), oracle(&st, &a));
 }
 
@@ -212,7 +325,7 @@ fn random_sequences_match_the_full_rebuild() {
         let mut st = TreeState::new();
         for step in 0..160 {
             for _ in 0..=rng.below(4) {
-                match rng.below(14) {
+                match rng.below(16) {
                     0..=2 => live.push(a.add_root(Item(rng.below(50) as u32))),
                     3..=5 if !live.is_empty() => {
                         let p = live[rng.below(live.len())];
@@ -240,7 +353,23 @@ fn random_sequences_match_the_full_rebuild() {
                     12 if rng.below(4) == 0 => {
                         let _ = a.insert_at(None, rng.below(4), Item(3));
                     }
-                    13 => match rng.below(6) {
+                    13 if !live.is_empty() => {
+                        let id = live[rng.below(live.len())];
+                        let _ = a.set_expandable(id, rng.below(2) == 0);
+                    }
+                    14 if live.len() > 8 => {
+                        let cap = a.len() - rng.below(4);
+                        let done = crate::TreeRetention::with_capacity(cap)
+                            .admit_root(&mut a, crate::TreeSubtree::new(Item(7)), &[])
+                            .ok()
+                            .unwrap();
+                        live.push(done.nodes[0]);
+                        live.retain(|&x| a.contains(x));
+                        if rng.below(2) == 0 {
+                            assert!(st.apply_retention(&done.retention));
+                        }
+                    }
+                    15 => match rng.below(6) {
                         0 => st.set_filter(if st.filter().is_empty() { "x" } else { "" }),
                         1 => st.set_sort(if st.sort().is_some() {
                             None

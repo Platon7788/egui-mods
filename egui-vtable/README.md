@@ -652,6 +652,8 @@ Return `false` without constructing widgets or mutating the UI to keep existing 
 The child UI has the full column content rectangle (with column padding), clipped to
 its visible portion, and a stable row/column ID. Supply a stable `key()` for identity
 across reorder/filter/version changes. Fully clipped rows/columns are not called.
+Return `false` from `has_cell_ui(col)` for text-only columns: the table then skips the
+child `Ui` it would otherwise build for every visible cell.
 `cell_enabled` also disables custom controls. Row selection, navigation and canonical
 `cell` text for clipboard export remain available in the other cells.
 

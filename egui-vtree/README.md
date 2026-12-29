@@ -2,7 +2,8 @@
 
 Virtual tree for [egui](https://github.com/emilk/egui) 0.38.
 
-Feature parity with [`egui-vtable`](../egui-vtable/) — same `CellKind`,
+Built on [`egui-vtable`](../egui-vtable/) (everything except the per-cell
+`cell_ui` / `cell_enabled` hooks, which are table-only) — same `CellKind`,
 same header (sort, hide menu, resize), same scrollbar, same inline text
 editing, same keyboard navigation, same filter/sort/selection API. The
 painting code is literally shared (`egui_vtable::paint` / `layout`), not

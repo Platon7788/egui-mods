@@ -122,3 +122,54 @@ fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_fol
         }
     }
 }
+
+/// Один щелчок колеса на 144 Гц при потоке строк в каждом кадре: egui
+/// растягивает его на кадры, и первый сдвиг меньше половины строки.
+#[test]
+fn a_single_wheel_notch_leaves_the_tail_of_a_busy_log() {
+    let rig = Rig::new([400., 240.]).dt(1. / 144.).warmed_up();
+    let mut rows = StreamSource::new(10_000, 10_000);
+    rows.push_batch((0..100).map(Row).collect()).unwrap();
+    let mut state = TableState::new();
+    state.scroll_to_row(99);
+    frame(&rig, &rows, &mut state, vec![]);
+    frame(&rig, &rows, &mut state, vec![]);
+    assert!(state.is_at_bottom());
+    let at = rig
+        .ctx()
+        .read_response(Id::unique("follow-input"))
+        .unwrap()
+        .rect
+        .center();
+    let before = state.scroll_row();
+    let mut next = 100;
+    let mut step = |state: &mut TableState, input| {
+        rows.push(Row(next)).unwrap();
+        next += 1;
+        frame(&rig, &rows, state, input);
+    };
+    step(
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(at),
+            ev::wheel(egui::vec2(0., 40.), Modifiers::NONE),
+        ],
+    );
+    for _ in 0..60 {
+        step(&mut state, vec![]);
+    }
+    assert!(state.scroll_row() < before, "{}", state.scroll_row());
+    assert!(!state.is_at_bottom());
+
+    // Возврат в самый низ снова цепляет конец.
+    for _ in 0..60 {
+        step(
+            &mut state,
+            vec![ev::wheel(egui::vec2(0., -400.), Modifiers::NONE)],
+        );
+    }
+    assert!(state.is_at_bottom());
+    let tail = state.scroll_row();
+    step(&mut state, vec![]);
+    assert_eq!(state.scroll_row(), tail + 1.);
+}
