@@ -1782,7 +1782,10 @@ fn ctrl_c_shortcut_fires_from_copy_event() {
 #[test]
 fn bare_key_shortcut_is_ignored_while_text_edit_has_focus() {
     let rig = Rig::new([600.0, 420.0]).warmed_up().with_accesskit();
-    let nav = shortcut_nav();
+    let nav = shortcut_nav().group(
+        Group::new("Буквы")
+            .item(Item::new("Буква", Act::Files(7)).shortcut(sc(Modifiers::NONE, Key::R))),
+    );
     let mut state = NavState::default();
     let sidebar = Sidebar::new("t").style(style());
     let mut text = String::new();
@@ -1803,22 +1806,27 @@ fn bare_key_shortcut_is_ignored_while_text_edit_has_focus() {
     run(vec![], true);
     run(vec![], true);
     assert_eq!(
-        run(ev::key(Key::F5, Modifiers::NONE), true).action,
+        run(ev::key(Key::R, Modifiers::NONE), true).action,
         None,
-        "F5 без модификаторов — у поля"
+        "буква без модификаторов — у поля"
+    );
+    assert_eq!(
+        run(ev::key(Key::F5, Modifiers::NONE), true).action,
+        Some(Act::Settings),
+        "F5 ничего не вводит"
     );
     assert_eq!(
         run(ev::key(Key::L, CTRL), true).action,
         Some(Act::Log),
         "Ctrl+L полю не нужен"
     );
-    // Фокус ушёл из поля — F5 снова работает.
+    // Фокус ушёл из поля — буква снова работает.
     rig.ctx()
         .memory_mut(|m| m.surrender_focus(m.focused().expect("фокус в поле")));
     run(vec![], false);
     assert_eq!(
-        run(ev::key(Key::F5, Modifiers::NONE), false).action,
-        Some(Act::Settings)
+        run(ev::key(Key::R, Modifiers::NONE), false).action,
+        Some(Act::Files(7))
     );
 }
 

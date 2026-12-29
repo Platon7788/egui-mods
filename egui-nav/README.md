@@ -231,8 +231,8 @@ it, filling the given `Ui` (it does not own a `Panel`). Same `Nav`, same
 - **No result**: a dim message, `Enter` does nothing.
 - **Focus shortcut**: `Ctrl+K` (`Cmd+K` on macOS) focuses the field from
   anywhere, also while another text field has focus (the shared
-  `consume_first` policy: a shortcut with a modifier fires there, a plain key
-  does not). It is checked before the item shortcuts. Change it with
+  `consume_first` policy: `Ctrl` shortcuts the field does not need and function
+  keys fire there, typing keys do not). It is checked before the item shortcuts. Change it with
   `.focus_shortcut(Some(..))`, turn it off with `.focus_shortcut(None)`.
 - **Focus from the app**: `switcher.request_focus(&ctx)`, also before the
   first `show`. In the pass that opens a window or a modal card egui measures
@@ -317,8 +317,9 @@ animation, no repaint requests); `mode_changed` is always `false`.
   disabled or invisible parent, do not fire; a container is never selected and
   its shortcut is left to other widgets. Parsing is shared with `egui-menu`
   (`egui_mods_core::shortcut::consume_first`): more Alt/Shift first,
-  `Ctrl+C/X/V` via `Event::Copy/Cut/Paste`, keys owned by a focused `TextEdit`
-  and modifier-less shortcuts are left to the field. A shortcut also closes an
+  `Ctrl+C/X/V` via `Event::Copy/Cut/Paste`, a focused `TextEdit` keeps
+  the keys it needs (typing, editing, cursor movement) while function keys such
+  as `F5` still fire. A shortcut also closes an
   open `Mini` children list. A shortcut can select an item inside a collapsed
   group or branch: the selection is stored, but in `Expanded` no row shows the
   mark until the branch is opened (in `Mini` the top-level ancestor is

@@ -521,9 +521,10 @@ fn shortcuts_only_when_enabled_and_first_instance_wins() {
 fn shortcut_does_not_steal_from_text_edit() {
     let r = || {
         Radial::new()
-            .node(Node::new("F2", 1).shortcut(sc(M, Key::F2)))
+            .node(Node::new("Буква", 1).shortcut(sc(M, Key::R)))
             .node(Node::new("Отмена", 2).shortcut(sc(Modifiers::COMMAND, Key::Z)))
             .node(Node::new("Сохранить", 3).shortcut(sc(Modifiers::COMMAND, Key::S)))
+            .node(Node::new("F2", 4).shortcut(sc(M, Key::F2)))
     };
     let rig = rig();
     let (st, mut text) = (RefCell::new(RadialState::default()), String::new());
@@ -544,15 +545,17 @@ fn shortcut_does_not_steal_from_text_edit() {
     rig.frame(vec![], &mut f);
     rig.frame(vec![], &mut f);
     assert!(rig.ctx().text_edit_focused());
-    rig.frame(ev::key(Key::F2, M), &mut f);
+    rig.frame(ev::key(Key::R, M), &mut f);
     rig.frame(ev::key(Key::Z, CTRL), &mut f);
     assert!(
         got.borrow().is_empty(),
-        "без модификаторов и Ctrl+Z — полю: {:?}",
+        "буква и Ctrl+Z — полю: {:?}",
         got.borrow()
     );
     rig.frame(ev::key(Key::S, CTRL), &mut f);
     assert_eq!(*got.borrow(), [3], "Ctrl+S полю не нужен");
+    rig.frame(ev::key(Key::F2, M), &mut f);
+    assert_eq!(*got.borrow(), [3, 4], "F2 ничего не вводит");
 }
 
 #[test]
