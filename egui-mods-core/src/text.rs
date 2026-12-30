@@ -165,28 +165,56 @@ pub fn zoomed_font_size(current: f32, zoom_delta: f32, min: f32, max: f32) -> Op
 
 /// Подстановка `{ключ}` в шаблон подписи: порядок слов у языков разный, поэтому
 /// место значения выбирает сам шаблон. Неизвестные ключи остаются как есть.
+///
+/// Каждый кадр — через [`Filled`]: он пишет в готовый буфер без `String`.
 #[must_use]
 pub fn fill(template: &str, args: &[(&str, &str)]) -> String {
-    // Один проход: подставленное значение заново не разбирается.
+    use std::fmt::Write as _;
     let mut out = String::with_capacity(template.len() + 16);
-    let mut rest = template;
-    while let Some(i) = rest.find('{') {
-        out.push_str(&rest[..i]);
-        let tail = &rest[i..];
-        let hit = tail.find('}').and_then(|j| {
-            let key = &tail[1..j];
-            args.iter().find(|(k, _)| *k == key).map(|(_, v)| (j, *v))
-        });
-        if let Some((j, v)) = hit {
-            out.push_str(v);
-            rest = &tail[j + 1..];
-        } else {
-            out.push('{');
-            rest = &tail[1..];
-        }
-    }
-    out.push_str(rest);
+    // Запись в `String` не отказывает.
+    let _ = write!(out, "{}", Filled { template, args });
     out
+}
+
+/// Шаблон с подстановкой `{ключ}` для `Display` — как [`fill`], но без
+/// выделения памяти: значения (`V`) пишутся прямо в приёмник.
+///
+/// ```
+/// use egui_mods_core::text::Filled;
+/// let t = Filled { template: "стр. {page} из {pages}", args: &[("page", 2), ("pages", 5)] };
+/// assert_eq!(t.to_string(), "стр. 2 из 5");
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct Filled<'a, V> {
+    /// Шаблон с ключами `{ключ}`.
+    pub template: &'a str,
+    /// Значения ключей; подставленное значение заново не разбирается.
+    pub args: &'a [(&'a str, V)],
+}
+
+impl<V: std::fmt::Display> std::fmt::Display for Filled<'_, V> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut rest = self.template;
+        while let Some(i) = rest.find('{') {
+            f.write_str(&rest[..i])?;
+            let tail = &rest[i..];
+            let hit = tail.find('}').and_then(|j| {
+                let key = &tail[1..j];
+                self.args
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (j, v))
+            });
+            if let Some((j, v)) = hit {
+                write!(f, "{v}")?;
+                rest = &tail[j + 1..];
+            } else {
+                f.write_str("{")?;
+                rest = &tail[1..];
+            }
+        }
+        f.write_str(rest)
+    }
 }
 
 /// Масштаб шрифта жестом, не зависящий от частоты кадров.

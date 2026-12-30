@@ -5,22 +5,15 @@
 use std::fmt;
 
 use egui::{Align2, Rect};
+use egui_mods_core::text::Filled;
 
-use super::text::{TEXT_NO_VALUE, text, text_fmt};
-use super::{EDGE, Scene, TEXT_BACK, TEXT_FREE_SLOT, TEXT_MORE, mul};
+use super::text::{text, text_fmt};
+use super::{EDGE, Scene, mul};
 use crate::arrange::HEX_DRAW;
-use crate::engine::controls::ValueText;
-use crate::engine::frame::{StatusLive, StatusTitle, status};
+use crate::engine::frame::{Status, StatusLive, StatusTitle, status};
 use crate::geom::{Class, Shape};
+use crate::texts::{RadialTexts, Shown};
 use crate::view::ViewKind;
-
-const TEXT_PICK: &str = "Выберите пункт";
-const TEXT_PICK_HINT: &str = "наведите или нажмите";
-const TEXT_ON: &str = "Вкл";
-const TEXT_OFF: &str = "Выкл";
-const TEXT_NOTHING: &str = "Ничего не найдено";
-/// Префикс числа совпадений на других страницах (циклический узел).
-const TEXT_MATCHES_ELSEWHERE: &str = "совпадений на других страницах: ";
 
 /// Полуширина полосы строки состояния для проверки столкновения с чипами
 /// (pt при 480; типичная подпись, а не вся ширина квадрата).
@@ -215,59 +208,74 @@ pub(super) fn paint_status<A>(
 /// Название и живая часть строки состояния: цель под курсором или в фокусе,
 /// затем выбранный и раскрытый узел (`frame::status`). Их же показывает
 /// карточка хаба `HexOrbit`.
-pub(super) fn status_texts<'r, A>(sc: &Scene<'_, '_, 'r, '_, A>) -> (&'r str, LiveText<'r>) {
+pub(super) fn status_texts<'s, 'p: 's, 'r: 's, A>(
+    sc: &Scene<'p, '_, 'r, '_, A>,
+) -> (&'s str, LiveText<'s>) {
     let focus = sc
         .inp
         .hovered
         .or(sc.inp.focus)
         .and_then(|key| sc.frame.resolve_key(key));
     let s = status(sc.radial, sc.frame, focus);
-    let title = match s.title {
+    let t: &'p RadialTexts = sc.inp.texts;
+    let title: &'s str = match s.title {
         StatusTitle::Label(l) => l,
-        StatusTitle::More { .. } | StatusTitle::KidsMore { .. } => TEXT_MORE,
-        StatusTitle::BackToStart { .. } => TEXT_BACK,
-        StatusTitle::FreeSlot => TEXT_FREE_SLOT,
-        StatusTitle::None => TEXT_PICK,
+        StatusTitle::More { .. } | StatusTitle::KidsMore { .. } => &t.more,
+        StatusTitle::BackToStart { .. } => &t.back_to_start,
+        StatusTitle::FreeSlot => &t.free_slot,
+        StatusTitle::None => &t.pick,
     };
-    (title, LiveText::of(&s.live, s.title, s.hint))
+    let shortcut = s
+        .shortcut
+        .filter(|_| sc.inp.shortcut_hints)
+        .map(|k| egui_mods_core::shortcut::format_shortcut(sc.painter.ctx(), &k));
+    let live = LiveText {
+        main: Live::of(&s, t),
+        shortcut,
+    };
+    (title, live)
 }
 
 /// Живая часть строки состояния — для `Display` (в буфер кэша текстов, без
-/// `String` на кадр).
-#[derive(Clone, Copy, Debug)]
-pub(super) enum LiveText<'s> {
-    Str(&'s str),
-    Value(ValueText),
-    Percent(f32),
-    Matches(usize),
-    /// Страница детей (R-C4): «стр. k из n», `page` — с нуля.
-    KidsPage {
-        page: usize,
-        pages: usize,
-    },
+/// `String` на кадр; строку выделяет только включённая подпись сочетания).
+#[derive(Clone, Debug)]
+pub(super) struct LiveText<'s> {
+    main: Live<'s>,
+    /// Сочетание узла (`shortcut_hints`).
+    shortcut: Option<String>,
 }
 
-impl<'s> LiveText<'s> {
-    fn of(live: &StatusLive, title: StatusTitle<'_>, hint: Option<&'s str>) -> Self {
-        match *live {
-            StatusLive::NothingFound => Self::Str(TEXT_NOTHING),
-            StatusLive::Toggle(on) => Self::Str(if on { TEXT_ON } else { TEXT_OFF }),
-            StatusLive::Value {
-                value: Some(v),
-                step,
-            } => Self::Value(ValueText { v, step }),
-            StatusLive::Gauge(Some(v)) | StatusLive::Progress(v) => Self::Percent(v),
-            StatusLive::Value { value: None, .. } | StatusLive::Gauge(None) => {
-                Self::Str(TEXT_NO_VALUE)
+/// Содержание живой части.
+#[derive(Clone, Copy, Debug)]
+enum Live<'s> {
+    Str(&'s str),
+    Value(Shown<'s>),
+    /// Шаблон и число совпадений.
+    Matches(&'s str, usize),
+    /// Страница детей (R-C4): шаблон, страница с единицы, всего.
+    KidsPage(&'s str, usize, usize),
+}
+
+impl<'s> Live<'s> {
+    fn of(s: &Status<'s>, t: &'s RadialTexts) -> Self {
+        match s.live {
+            StatusLive::NothingFound => Self::Str(&t.nothing_found),
+            StatusLive::Toggle(on) => Self::Str(if on { &t.on } else { &t.off }),
+            StatusLive::Value { value, step } => {
+                Self::Value(Shown::step(s.value_text, value, step))
             }
-            StatusLive::None => match (hint, title) {
-                (_, StatusTitle::KidsMore { page, pages }) => Self::KidsPage { page, pages },
+            StatusLive::Gauge(v) => Self::Value(Shown::part(s.value_text, v, t)),
+            StatusLive::Progress(v) => Self::Value(Shown::part(None, Some(v), t)),
+            StatusLive::None => match (s.hint, s.title) {
+                (_, StatusTitle::KidsMore { page, pages }) => {
+                    Self::KidsPage(&t.kids_page, page + 1, pages)
+                }
                 (Some(h), _) => Self::Str(h),
-                (None, StatusTitle::None) => Self::Str(TEXT_PICK_HINT),
+                (None, StatusTitle::None) => Self::Str(&t.pick_hint),
                 (None, StatusTitle::More { matches } | StatusTitle::BackToStart { matches })
                     if matches > 0 =>
                 {
-                    Self::Matches(matches)
+                    Self::Matches(&t.matches_elsewhere, matches)
                 }
                 _ => Self::Str(""),
             },
@@ -277,13 +285,27 @@ impl<'s> LiveText<'s> {
 
 impl fmt::Display for LiveText<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            Self::Str(s) => f.write_str(s),
-            Self::Value(v) => v.fmt(f),
-            Self::Percent(v) => write!(f, "{:.0} %", v * 100.0),
-            Self::Matches(n) => write!(f, "{TEXT_MATCHES_ELSEWHERE}{n}"),
-            Self::KidsPage { page, pages } => write!(f, "стр. {} из {pages}", page + 1),
+        match self.main {
+            Live::Str(s) => f.write_str(s)?,
+            Live::Value(v) => v.fmt(f)?,
+            Live::Matches(template, n) => Filled {
+                template,
+                args: &[("n", n)],
+            }
+            .fmt(f)?,
+            Live::KidsPage(template, page, pages) => Filled {
+                template,
+                args: &[("page", page), ("pages", pages)],
+            }
+            .fmt(f)?,
         }
+        if let Some(k) = &self.shortcut {
+            if !matches!(self.main, Live::Str("")) {
+                f.write_str(" · ")?;
+            }
+            f.write_str(k)?;
+        }
+        Ok(())
     }
 }
 

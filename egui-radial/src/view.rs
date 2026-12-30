@@ -15,6 +15,7 @@ use crate::place::Size;
 use crate::place::pin::{Host, Pinning, Placement};
 use crate::place::registry::Ttl;
 use crate::style::RadialStyle;
+use crate::texts::RadialTexts;
 
 /// Поля билдера, общие для всех видов.
 #[derive(Clone, Debug)]
@@ -24,6 +25,9 @@ pub(crate) struct Core<'a> {
     pub(crate) size: Size,
     pub(crate) selection: Selection,
     pub(crate) labels: Labels,
+    pub(crate) texts: &'a RadialTexts,
+    /// Имя панели для экранного диктора.
+    pub(crate) name: &'a str,
     pub(crate) capacity: usize,
     pub(crate) filter: &'a str,
     pub(crate) animate: bool,
@@ -35,6 +39,7 @@ pub(crate) struct Core<'a> {
     pub(crate) hub: Hub<'a>,
     pub(crate) backdrop: bool,
     pub(crate) shortcuts: bool,
+    pub(crate) shortcut_hints: bool,
     pub(crate) request_focus: bool,
     pub(crate) movable: bool,
     /// `None` — умолчание: `Middle` у HUD с `Host::Rect`, иначе `Foreground`.
@@ -70,6 +75,8 @@ impl Core<'_> {
             size: Size::default(),
             selection: Selection::default(),
             labels: Labels::default(),
+            texts: &crate::texts::DEFAULT,
+            name: "",
             capacity,
             filter: "",
             animate: true,
@@ -79,6 +86,7 @@ impl Core<'_> {
             hub: Hub::default(),
             backdrop: false,
             shortcuts: false,
+            shortcut_hints: false,
             request_focus: false,
             movable: false,
             order: None,
@@ -261,6 +269,14 @@ macro_rules! core_builders {
                 self
             }
 
+            /// Показывать сочетание узла в строке состояния после подсказки (по
+            /// умолчанию **выключено**). Видно только работающее сочетание: при
+            /// включённых [`Self::shortcuts`] и у узла без `hold_to_confirm`.
+            pub fn shortcut_hints(mut self, on: bool) -> Self {
+                self.core.shortcut_hints = on;
+                self
+            }
+
             /// Запросить фокус клавиатуры для хаба в этом кадре (одноразово:
             /// передавайте `true` в кадре события, например по горячей клавише
             /// приложения). Единственный путь к фокусу при `Focus::Manual`; при
@@ -307,6 +323,22 @@ macro_rules! core_builders {
             /// может подавить подписи: `Compact` — только `Auto`, `Tiny` и `Hub` — нет.
             pub fn labels(mut self, labels: Labels) -> Self {
                 self.core.labels = labels;
+                self
+            }
+
+            /// Служебные тексты панели на языке приложения (по умолчанию
+            /// [`RadialTexts::russian`]): «Ещё», «Выберите пункт», имена для
+            /// экранного диктора. Когда показывать подписи узлов — [`Self::labels`].
+            pub fn texts(mut self, texts: &'a $crate::RadialTexts) -> Self {
+                self.core.texts = texts;
+                self
+            }
+
+            /// Имя панели для экранного диктора («Разделы», «Инструменты»);
+            /// на экране не показывается. По умолчанию имени нет — задавайте,
+            /// когда панелей в окне несколько: иначе диктор их не различает.
+            pub fn name(mut self, name: &'a str) -> Self {
+                self.core.name = name;
                 self
             }
 

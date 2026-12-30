@@ -553,12 +553,13 @@ impl Model {
             r.push(
                 Node::stepper("Масштаб", self.zoom_step, 0.5..=2.0, 0.25)
                     .id("fan.zoom")
+                    .value_text(format!("×{}", self.zoom_step))
                     .wheel_step(true)
                     .hint("Половины или колесо мыши"),
             );
             r.push(
                 Node::gauge("Заряд", self.profiler)
-                    .id("fan.gauge")
+                    .id("fan.charge")
                     .glyph(glyph(ICON_BOLT)),
             );
             r.push(

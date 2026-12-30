@@ -883,6 +883,10 @@ pub(crate) struct Status<'r> {
     pub(crate) title: StatusTitle<'r>,
     pub(crate) live: StatusLive,
     pub(crate) hint: Option<&'r str>,
+    /// Текст значения (`value_text`).
+    pub(crate) value_text: Option<&'r str>,
+    /// Сочетание узла, если оно работает (без удержания).
+    pub(crate) shortcut: Option<egui::KeyboardShortcut>,
 }
 
 /// Строка состояния — чистая функция цели под курсором/фокусом `focus`
@@ -898,6 +902,8 @@ pub(crate) fn status<'r, A>(
         title: StatusTitle::None,
         live: StatusLive::None,
         hint: None,
+        value_text: None,
+        shortcut: None,
     };
     let special = focus.and_then(|t| match t {
         Target::Slot(i) => match frame.items.get(i)?.kind {
@@ -951,6 +957,8 @@ pub(crate) fn status<'r, A>(
         if let Some(d) = data {
             s.title = StatusTitle::Label(d.label());
             s.hint = d.hint();
+            s.value_text = d.value_text();
+            s.shortcut = d.working_shortcut();
             s.live = match *d.kind() {
                 NodeKind::Toggle { on } => StatusLive::Toggle(on),
                 NodeKind::Stepper { value, step, .. } => StatusLive::Value { value, step },

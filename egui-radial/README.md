@@ -114,7 +114,7 @@ Lives in its own layer, allocates no space, moves with the pointer when
 `movable(true)`, and lets clicks, drags and the wheel pass through its empty
 space. The `Id` you pass is the instance id **and** the egui layer id
 (`LayerId::new(order, hud_id)`, so a layer transform can be set before the first
-show). egui 0.37 never frees a layer once used: every distinct `hud_id` keeps an
+show). egui 0.38 never frees a layer once used: every distinct `hud_id` keeps an
 `Areas` entry for the life of the context and makes every later pass a little
 slower (measured headless: one HUD frame 95 us after 0 other ids, 134 us after
 1 000, 1.7 ms after 10 000). So give each **slot** where a HUD can be visible a
@@ -197,7 +197,7 @@ controls each, created and closed all day) has two different things that a
 naive design folds into one `Id`:
 
 - **The place on screen.** A HUD or popup is an egui layer
-  (`LayerId::new(order, id)`), and egui 0.37 never frees a layer. The place is
+  (`LayerId::new(order, id)`), and egui 0.38 never frees a layer. The place is
   the *role* of the control in a visible slot: "the wheel of the editor pane",
   "the HUD of the radar". Only the visible tab draws it, so it needs **one
   constant id per role and visible slot**, not one per tab.
@@ -274,7 +274,7 @@ function on every view, for any view's instance) is for a *place* that
 disappears (a removed pane, a closed dock window): it drops every crate-side
 record of the instance at once (engine and input memory with its text cache,
 the HUD and popup memory; the registry entry goes on the next sweep) instead
-of waiting for `memory_ttl`. It cannot free the egui layer entry - egui 0.37
+of waiting for `memory_ttl`. It cannot free the egui layer entry - egui 0.38
 has no API for that - which is why constant ids are the real fix and `forget`
 is not.
 
@@ -471,7 +471,7 @@ invisible focus anchor on the centre cell: `Sense::focusable_noninteractive()`
 with an empty hit rectangle, so the mouse never sees it and egui makes no fake
 click from it; Tab focuses it, Enter/Space act on the roving cell exactly once
 (including `hold_to_confirm`), AccessKit offers `Focus` but no `Click`. This
-relies on egui 0.37 behaviour; `tests/hex.rs::hexfield_focus_anchor_compat` is
+relies on egui 0.38 behaviour; `tests/hex.rs::hexfield_focus_anchor_compat` is
 the first test to check after an egui upgrade. A collapsed HUD
 occupies the layout hub of its view. The `Hub` size class draws one hexagonal
 hub button (`HubClicked`). The field is clipped to the square: a cell outside
@@ -1096,6 +1096,46 @@ does not flicker at a boundary. Selection and page survive a class change.
   dimmed, matching ones get an outline, the page jumps to the first match, and
   `RadialOutput::first_match` tells you which node it is.
 
+## Texts and language
+
+The crate does not choose a language: node labels come from the model, and
+everything the panel writes on its own ("More", "Choose an item", "On" / "Off",
+screen-reader names) comes from the application as a `RadialTexts`.
+
+```rust,no_run
+use egui_radial::{Orbit, RadialTexts};
+
+// Once, next to the application state:
+let texts = RadialTexts {
+    more: "Mehr".into(),
+    kids_page: "S. {page} von {pages}".into(),
+    percent: "{value} %".into(),
+    ..RadialTexts::english()
+};
+# fn f(ui: &mut egui::Ui, radial: &egui_radial::Radial<'_, u32>, state: &mut egui_radial::RadialState, texts: &RadialTexts) {
+// Every frame (the set is borrowed, nothing is copied):
+Orbit::new("nav").texts(texts).show(ui, radial, state);
+# }
+```
+
+- `RadialTexts::russian()` (the default) and `RadialTexts::english()` are ready
+  sets. Starting from one of them means a field added later does not break the
+  build: it shows the ready text until you translate it.
+- `{key}` is replaced with a value, so the word order belongs to the text.
+- The set can change at any time. If node labels change with the language, give
+  the nodes an [explicit id](#id-rules).
+- Not configurable, because they are not words: the dash for an unknown value,
+  "99+" on a badge and "!" on a warning.
+
+**Values.** A stepper shows a number with a decimal point, a gauge shows percent.
+`Node::value_text` / `Child::value_text` replaces that with your own text -
+units, a decimal comma, a named level ("2,5x", "50 ms", "High") - on screen and
+for the screen reader. The value and `Stepped` events do not change.
+
+**Shortcuts in the status line.** `Orbit::shortcut_hints(true)` adds the node's
+shortcut after its hint ("to a file · Ctrl+S"). Only a shortcut that works is
+shown: `shortcuts(true)` is on and the node has no `hold_to_confirm`.
+
 ## Keyboard, focus and AccessKit
 
 `Focus` is a builder choice:
@@ -1135,6 +1175,12 @@ AccessKit tree (nodes are real child widgets, so the tree is valid):
 | chip | its kind's role, in a nested group under the open node | as its kind |
 | `Tiny` list row | menu item of its kind (`MenuItem`, `MenuItemCheckBox`, `MenuItemRadio`; stepper - `SpinButton`) under a `Menu` whose parent is the open node | as its kind |
 | hub | the focusable element, sets `active_descendant`; "k of n" positions; description = hub status (`Hub` badge and progress, e.g. "Счётчик: 3, Прогресс: 45 %") | `Click` |
+
+A node's description holds what the screen shows only on hover or by color: its
+hint, a badge without a number (or a number, when the value is taken by the
+stepper), progress, and a note that the node needs confirmation. The shortcut
+is reported when `shortcuts(true)` is on. `Orbit::name("Sections")` names the
+panel itself - set it when a window has several panels.
 
 `hold_to_confirm` through AccessKit `Click` needs two clicks within 3 s (the
 first one arms it and the description asks for confirmation).
@@ -1350,7 +1396,7 @@ checks for panics, non-finite shapes and growth of live memory.
   (egui offers no way to take it back). Read it after, or put the world in a
   lower layer.
 - **Ctrl+wheel zoom delta.** Over a node the panel zeroes `smooth_scroll_delta`
-  and removes `MouseWheel` events, but egui 0.37 keeps the Ctrl+wheel zoom factor
+  and removes `MouseWheel` events, but egui 0.38 keeps the Ctrl+wheel zoom factor
   in a private field: a reader of `zoom_delta()` after the panel that does not
   check hover still gets it.
 - **Residual popup-order risk.** A HUD shown for the first time while a foreign
@@ -1607,6 +1653,7 @@ underlay, trace and measurement output) is the header of
 | `RADIAL_DEMO_TAB=hexorbit\|hexfield\|hud\|popup\|dock\|host\|tabs` | start tab (default: orbit) |
 | `RADIAL_DEMO_TABS_N=<1..200>`, `RADIAL_DEMO_TABS_CHURN=1`, `RADIAL_DEMO_TABS_OPEN=1`, `RADIAL_DEMO_TABS_ANTI=1` | "Вкладки" tab: tab count, churn, wheel open in every third tab, anti-pattern (own id per tab) |
 | `RADIAL_DEMO_PACK=<id>`, `RADIAL_DEMO_LIGHT=1` | theme pack / first light pack |
+| `RADIAL_DEMO_EN=1` | the panels' own texts in English |
 | `RADIAL_DEMO_FILTER=<text>` | filter string |
 | `RADIAL_DEMO_COLLAPSED=1`, `RADIAL_DEMO_HUD_COLLAPSED=1` | collapsed orbit / HUD |
 | `RADIAL_DEMO_OPEN=<node id>`, `RADIAL_DEMO_HUD_OPEN=<node id>`, `RADIAL_DEMO_SELECT=<node id>` | open chips / select (e.g. `memory`, `b.mode`) |

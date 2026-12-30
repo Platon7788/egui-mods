@@ -11,10 +11,7 @@ use egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::arrange::{LIST_ROW_H, LIST_ROW_R, ListLayout};
 
-use super::text::{
-    TEXT_NO_VALUE, TextCell, badge_inline, icon, sign_mark, text, text_fmt, value_text,
-    value_text_at,
-};
+use super::text::{TextCell, badge_inline, icon, sign_mark, text, text_fmt, value_text};
 use super::{
     ArcMeshes, DIM, Marks, NODE_DISABLED_BG, Scene, Timing, badge_of, compose, fill_shape,
     focus_outline, hold_of, mul, toggle_mark,
@@ -26,6 +23,7 @@ use crate::geom::{self, Shape};
 use crate::model::{NodeData, NodeKind};
 use crate::present::{self, Pose};
 use crate::style::RadialStyle;
+use crate::texts::{RadialTexts, Shown};
 
 /// Чипы раскрытого узла (вылет от родителя) и уходящие (A2: гаснут на
 /// месте с показанной в момент перехвата позы, поверх текущих — смена
@@ -61,7 +59,7 @@ pub(super) fn paint_chips<A>(
             focused: sc.inp.focus == Some(key),
             hold: hold_of(sc.inp, key),
             live,
-            label: more_label(ch.kind),
+            label: more_label(ch.kind, sc.inp.texts),
             stack: row_shift,
             hub,
         };
@@ -80,7 +78,7 @@ pub(super) fn paint_chips<A>(
                 bump: 0.0,
             },
             // Ушедший «ещё…» — служебный id, данных нет.
-            label: data.is_none().then_some(TEXT_KIDS_MORE),
+            label: data.is_none().then_some(&*sc.inp.texts.kids_more),
             stack: None,
             hub,
         };
@@ -88,12 +86,9 @@ pub(super) fn paint_chips<A>(
     }
 }
 
-/// Подпись чипа «ещё…» страниц детей (R-C4).
-const TEXT_KIDS_MORE: &str = "Ещё…";
-
-/// Своя подпись чипа: у «ещё…» детей — [`TEXT_KIDS_MORE`].
-fn more_label(kind: ChipKind) -> Option<&'static str> {
-    matches!(kind, ChipKind::More { .. }).then_some(TEXT_KIDS_MORE)
+/// Своя подпись чипа: у «ещё…» детей (R-C4) — `RadialTexts::kids_more`.
+fn more_label(kind: ChipKind, t: &RadialTexts) -> Option<&str> {
+    matches!(kind, ChipKind::More { .. }).then_some(&*t.kids_more)
 }
 
 /// Скругление подложки списка, pt.
@@ -111,9 +106,6 @@ const ROW_FONT: f32 = 12.5;
 /// толщина, pt.
 const METER_W: f32 = 44.0;
 const METER_H: f32 = 4.0;
-/// Самое широкое значение доли: под него — место «NN %» (шкала не ездит при
-/// смене значения).
-const PCT_WIDEST: &str = "100 %";
 /// Сторона отметки переключателя, pt.
 const CHECK: f32 = 12.0;
 /// Скругление отметки переключателя строки, pt (кроме веера и колеса).
@@ -219,7 +211,7 @@ pub(super) fn paint_list<A>(
             focused: sc.inp.focus == Some(key),
             hold: hold_of(sc.inp, key),
             live,
-            label: more_label(ch.kind),
+            label: more_label(ch.kind, sc.inp.texts),
             stack: None,
             hub: Pos2::ZERO,
         };
@@ -309,7 +301,7 @@ fn list_row<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     row: RowPaint,
     f: Flags,
-    cs: ChipState,
+    cs: ChipState<'_>,
     data: Option<&NodeData<'_, A>>,
 ) {
     let (st, tc, painter) = (sc.st, sc.tc, sc.painter);
@@ -387,12 +379,12 @@ fn list_row<A>(
             right -= ICON_COL + ROW_GAP_X * 0.5;
             let at = egui::pos2(right, cy);
             let max_w = rect.width() * 0.4;
-            let r = value_text_at(
+            let r = value_text(
                 tc,
                 painter,
                 at,
                 right_c,
-                (value, step),
+                Shown::step(data.and_then(|d| d.value_text()), value, step),
                 s,
                 mul(fg, a),
                 max_w,
@@ -427,14 +419,14 @@ fn list_row<A>(
         // значение и шкала перед ним.
         let col = mul(dim, a);
         let font = egui::FontId::proportional(ROW_FONT);
+        let shown = Shown::ring(data, Some(v), sc.inp.texts);
         let slot = tc
             .borrow_mut()
-            .galley(painter, PCT_WIDEST, &font, inf)
+            .galley_fmt(painter, format_args!("{}", shown.widest()), &font, inf)
             .size()
             .x;
         let at = egui::pos2(right, cy);
-        let pct = v.clamp(0.0, 1.0) * 100.0;
-        let args = format_args!("{pct:.0} %");
+        let args = format_args!("{shown}");
         text_fmt(tc, painter, at, right_c, args, ROW_FONT, col, inf);
         right -= slot + ROW_GAP_X * 0.75;
         let x0 = right - METER_W;
@@ -455,8 +447,8 @@ fn list_row<A>(
     } else if let Some(&NodeKind::Gauge { .. }) = kind {
         let col = mul(dim, a);
         let at = egui::pos2(right, cy);
-        let s = TEXT_NO_VALUE;
-        let r = text(tc, painter, at, right_c, s, ROW_FONT, None, col, inf);
+        let args = format_args!("{}", Shown::Unknown);
+        let r = text_fmt(tc, painter, at, right_c, args, ROW_FONT, col, inf);
         if r.is_positive() {
             right = r.left() - ROW_GAP_X;
         }
@@ -509,7 +501,7 @@ fn check_box(
 
 /// Состояние чипа в кадре.
 #[derive(Clone, Copy, Debug)]
-struct ChipState {
+struct ChipState<'t> {
     hot: bool,
     focused: bool,
     /// Доля идущего удержания.
@@ -517,7 +509,7 @@ struct ChipState {
     /// Живые значения ребёнка (прогресс/индикатор, «подпрыгивание» бейджа).
     live: Live,
     /// Своя подпись вместо данных ребёнка (чип «ещё…» детей, R-C4).
-    label: Option<&'static str>,
+    label: Option<&'t str>,
     /// Ряд детей веера: сдвиг столбца «значок над подписью» вдоль оси
     /// (`None` — только значки) и хаб (начало осей).
     stack: Option<f32>,
@@ -557,7 +549,7 @@ fn chip<A>(
     sc: &Scene<'_, '_, '_, '_, A>,
     pose: Pose,
     f: Flags,
-    cs: ChipState,
+    cs: ChipState<'_>,
     data: Option<&NodeData<'_, A>>,
 ) {
     let (st, k, tc) = (sc.st, sc.k, sc.tc);
@@ -653,7 +645,8 @@ fn chip<A>(
             tc,
             sc.painter,
             rect.center(),
-            (value, step),
+            center,
+            Shown::step(data.and_then(|d| d.value_text()), value, step),
             size_pt,
             mul(fg, a),
             rect.width() - 4.0 * inset,
@@ -667,19 +660,8 @@ fn chip<A>(
         // Индикатор-чип: значение вместо подписи (подпись — в строке
         // состояния при наведении).
         let col = mul(fg, a);
-        match cs.live.ring {
-            Some(v) => {
-                let pct = v.clamp(0.0, 1.0) * 100.0;
-                let args = format_args!("{pct:.0} %");
-                text_fmt(tc, sc.painter, label_c, center, args, size_pt, col, max_w);
-            }
-            None => {
-                let s = TEXT_NO_VALUE;
-                text(
-                    tc, sc.painter, label_c, center, s, size_pt, None, col, max_w,
-                );
-            }
-        }
+        let args = format_args!("{}", Shown::ring(data, cs.live.ring, sc.inp.texts));
+        text_fmt(tc, sc.painter, label_c, center, args, size_pt, col, max_w);
     } else {
         let label = cs.label.or(data.map(|d| d.label())).unwrap_or("");
         let col = mul(fg, a);
@@ -847,6 +829,7 @@ fn chamfer_parts<A>(
     d: Option<&NodeData<'_, A>>,
     size_pt: f32,
     fan: bool,
+    t: &RadialTexts,
 ) -> Parts {
     let u = k * scale;
     let kind = d.map(|d| d.kind());
@@ -864,7 +847,12 @@ fn chamfer_parts<A>(
         },
     };
     let text_w = match kind {
-        Some(NodeKind::Gauge { .. }) => width(PCT_WIDEST),
+        Some(NodeKind::Gauge { .. }) => {
+            let shown = Shown::ring(d, Some(1.0), t).widest();
+            let args = format_args!("{shown}");
+            let g = tc.borrow_mut().galley_fmt(painter, args, &font, inf);
+            g.size().x
+        }
         _ if stepper => 0.0,
         _ => width(d.map_or("", |d| d.label())),
     };
@@ -895,6 +883,7 @@ pub(super) fn chamfer_chip_width<A>(
     st: &RadialStyle,
     k: f32,
     d: &NodeData<'_, A>,
+    t: &RadialTexts,
 ) -> f32 {
     if matches!(d.kind(), NodeKind::Stepper { .. }) {
         return st.chip_w;
@@ -902,7 +891,7 @@ pub(super) fn chamfer_chip_width<A>(
     let h = st.chip_h;
     let cut = geom::chamfer_cut(h);
     let size_pt = chip_font(k);
-    let parts = chamfer_parts(tc, painter, st, (k, 1.0), h, Some(d), size_pt, false);
+    let parts = chamfer_parts(tc, painter, st, (k, 1.0), h, Some(d), size_pt, false, t);
     let (ml, mr) = chamfer_margins(h, cut, k, &parts, size_pt);
     (ml + parts.text_w + mr).ceil()
 }
@@ -1062,7 +1051,7 @@ fn chamfer_chip<A>(
     (rect, cut): (Rect, Vec2),
     cell_tone: bool,
     f: Flags,
-    cs: ChipState,
+    cs: ChipState<'_>,
     data: Option<&NodeData<'_, A>>,
 ) {
     let (st, tc) = (sc.st, sc.tc);
@@ -1116,7 +1105,17 @@ fn chamfer_chip<A>(
         sc.inp.view,
         crate::view::ViewKind::Fan(_) | crate::view::ViewKind::Wheel
     );
-    let parts = chamfer_parts(tc, sc.painter, st, ks, rect.height(), data, size_pt, fan);
+    let parts = chamfer_parts(
+        tc,
+        sc.painter,
+        st,
+        ks,
+        rect.height(),
+        data,
+        size_pt,
+        fan,
+        sc.inp.texts,
+    );
     let pl = chamfer_place(rect, cut, u, &parts, size_pt);
     let fg = mul(ink.icon, a);
     let kind = data.map(|d| d.kind());
@@ -1154,38 +1153,12 @@ fn chamfer_chip<A>(
         let gap = 2.0 * CH_GAP * u;
         let mid = egui::pos2((minus.x + plus.x) * 0.5, rect.center().y);
         let max_w = (plus.x - minus.x - 2.0 * half - gap).max(0.0);
-        value_text(tc, sc.painter, mid, (value, step), size_pt, fg, max_w);
+        let shown = Shown::step(data.and_then(|d| d.value_text()), value, step);
+        value_text(tc, sc.painter, mid, center, shown, size_pt, fg, max_w);
     } else if let Some(&NodeKind::Gauge { .. }) = kind {
-        match cs.live.ring {
-            Some(v) => {
-                let pct = v.clamp(0.0, 1.0) * 100.0;
-                let args = format_args!("{pct:.0} %");
-                text_fmt(
-                    tc,
-                    sc.painter,
-                    pl.text,
-                    center,
-                    args,
-                    size_pt,
-                    fg,
-                    pl.text_max,
-                );
-            }
-            None => {
-                let s = TEXT_NO_VALUE;
-                text(
-                    tc,
-                    sc.painter,
-                    pl.text,
-                    center,
-                    s,
-                    size_pt,
-                    None,
-                    fg,
-                    pl.text_max,
-                );
-            }
-        }
+        let args = format_args!("{}", Shown::ring(data, cs.live.ring, sc.inp.texts));
+        let (at, w) = (pl.text, pl.text_max);
+        text_fmt(tc, sc.painter, at, center, args, size_pt, fg, w);
     } else {
         let label = cs.label.or(data.map(|d| d.label())).unwrap_or("");
         text(
@@ -1261,8 +1234,9 @@ fn fan_row<A>(sc: &Scene<'_, '_, '_, '_, A>, engine: &Engine) -> (Pos2, Option<f
             .get(ch.node_index)
             .and_then(|nd| nd.children().get(ch.child_index))
             .map(|c| c.data());
-        let label = more_label(ch.kind).unwrap_or_else(|| data.map_or("", |d| d.label()));
-        let badge = more_label(ch.kind)
+        let label =
+            more_label(ch.kind, sc.inp.texts).unwrap_or_else(|| data.map_or("", |d| d.label()));
+        let badge = more_label(ch.kind, sc.inp.texts)
             .is_none()
             .then(|| data.and_then(|d| d.badge()))
             .flatten()
@@ -1386,7 +1360,7 @@ fn kid_quad<A>(
     pose: Pose,
     shape: &geom::Poly,
     f: Flags,
-    mut cs: ChipState,
+    mut cs: ChipState<'_>,
     data: Option<&NodeData<'_, A>>,
 ) {
     if !pose.shown() {
@@ -1494,7 +1468,8 @@ fn kid_quad<A>(
         (Some(&NodeKind::Stepper { value, step, .. }), _) => {
             let rr = 0.4 * p.bounds().size().min_elem();
             let dim = mul(st.fg_dim, a);
-            super::text::stepper_face(tc, sc.painter, ic, rr, (value, step), k, (fg, dim), 1.0);
+            let shown = Shown::step(data.and_then(|d| d.value_text()), value, step);
+            super::text::stepper_face(tc, sc.painter, ic, rr, shown, k, (fg, dim), 1.0);
         }
         (_, Some(d)) => {
             if let Some(g) = super::text::icon_galley(tc, sc.painter, d.glyph(), d.label(), ich) {

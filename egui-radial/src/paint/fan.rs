@@ -31,6 +31,7 @@ use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
 use crate::geom::{self, Class, Poly, Shape};
 use crate::model::{Badge, Labels, NodeKind};
 use crate::present::{rotate_point, rotated};
+use crate::texts::Shown;
 
 /// Значок ячейки и ребёнка, pt (макет v7: 18 и 14; × `s`).
 pub(crate) const FAN_ICON: f32 = 18.0;
@@ -506,7 +507,12 @@ fn paint_cells<A>(
             };
             let c = slot.label.pos;
             let dir = (c - hub).normalized();
-            let lw = text_w(sc.tc, sc.painter, label_of(item, data_of(item)), lsize);
+            let lw = text_w(
+                sc.tc,
+                sc.painter,
+                label_of(item, data_of(item), sc.inp.texts),
+                lsize,
+            );
             // Переключатель: место отметки слева от строки (по обе стороны —
             // подпись по центру столбца).
             let pad = match (item.kind, data_of(item).map(|d| d.kind())) {
@@ -594,7 +600,7 @@ fn paint_cells<A>(
                                 sc.painter,
                                 ic_s,
                                 rr,
-                                (value, step),
+                                Shown::step(d.value_text(), value, step),
                                 u,
                                 (fg, dim),
                                 1.0,
@@ -621,7 +627,7 @@ fn paint_cells<A>(
                 sc.painter,
                 rotate_point(lc, hub, cv.deg),
                 Align2::CENTER_CENTER,
-                label_of(item, data),
+                label_of(item, data, sc.inp.texts),
                 lsize,
                 None,
                 col,

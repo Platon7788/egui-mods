@@ -16,7 +16,7 @@ use egui::{
 use egui_radial::{
     Anchor, Anchors, Class, Corner, Fan, FanChildren, Focus, FocusLoss, HexField, HexOrbit, Host,
     Labels, Orbit, Pinning, Placement, Radial, RadialEvent, RadialId, RadialOutput, RadialState,
-    RadialStyle, Selection, Size, Wheel,
+    RadialStyle, RadialTexts, Selection, Size, Wheel,
 };
 
 use crate::model::{Act, Camera, Mode, Model};
@@ -73,12 +73,21 @@ enum PopupKind {
     Wheel,
 }
 
+/// Служебные тексты панелей на языке демо.
+fn texts(english: bool) -> &'static RadialTexts {
+    static RU: RadialTexts = RadialTexts::russian();
+    static EN: RadialTexts = RadialTexts::english();
+    if english { &EN } else { &RU }
+}
+
 /// Общие билдеры группы «дополнительно» (фокус, включённость, память,
 /// закрытие чипов нажатием вне) — одинаково для всех видов, кроме палитры.
 macro_rules! extras {
     ($view:expr, $app:expr) => {{
         let mut v = $view
             .enabled($app.panels_enabled)
+            .texts(texts($app.english))
+            .shortcut_hints(true)
             .close_chips_on_click_outside($app.close_chips);
         if let Some(f) = $app.focus {
             v = v.focus(f);
@@ -275,6 +284,8 @@ pub struct App {
     anim_speed: f32,
     slow: bool,
     shortcuts: bool,
+    /// Служебные тексты по-английски (`RADIAL_DEMO_EN=1`).
+    english: bool,
     /// Фокус клавиатуры док-панели в первом кадре (`RADIAL_DEMO_DOCK_FOCUS`,
     /// снимки контура фокуса строк списка).
     dock_focus: bool,
@@ -590,6 +601,7 @@ impl App {
             anim_speed: num("RADIAL_DEMO_SPEED", 1.0),
             slow: flag("RADIAL_DEMO_SLOW"),
             shortcuts: true,
+            english: flag("RADIAL_DEMO_EN"),
             dock_focus: flag("RADIAL_DEMO_DOCK_FOCUS"),
             nav_state,
             battle_state,
@@ -1578,6 +1590,10 @@ impl App {
             ui.checkbox(&mut self.animate, "анимация");
             ui.checkbox(&mut self.shortcuts, "сочетания F2/F3")
                 .on_hover_text("shortcuts: F2 — «Обзор», F3 — «Карта» орбиты");
+            ui.checkbox(&mut self.english, "служебные тексты: English")
+                .on_hover_text(
+                    "texts: «Ещё», «Выберите пункт», «Вкл»… — подписи узлов свои у приложения",
+                );
         });
 
         egui::CollapsingHeader::new("Размеры и состояние")
@@ -2249,7 +2265,7 @@ impl App {
             } else {
                 "Popup-колесо — жест: не сворачивается и не переносится, закрывается выбором, \
                  Esc или нажатием вне. Постоянное колесо — «Закрепить на экране» или «HUD над \
-                 радаром» → «колесо»."
+                 радаром», «колесо»."
             })
             .weak()
             .small(),
@@ -2927,6 +2943,7 @@ impl App {
         let out = match self.popup_kind {
             // Хаб — в точке открытия, веер — в сторону большего места.
             PopupKind::Fan => Fan::new("palette-fan")
+                .texts(texts(self.english))
                 .style(self.style())
                 .size(Size::Fixed(480.0))
                 .close_on_click_outside(self.close_outside)
@@ -2944,6 +2961,7 @@ impl App {
                     &mut self.palette_state,
                 ),
             PopupKind::Wheel => Wheel::new("palette-wheel")
+                .texts(texts(self.english))
                 .style(self.style())
                 .size(Size::Fixed(364.0))
                 .plate(self.wheel_plate)
@@ -2964,6 +2982,7 @@ impl App {
                     &mut self.palette_state,
                 ),
             PopupKind::Orbit => Orbit::new("palette")
+                .texts(texts(self.english))
                 .style(self.style())
                 .size(Size::Fixed(380.0))
                 .close_on_click_outside(self.close_outside)
@@ -3044,6 +3063,7 @@ impl App {
                 // Тот же набор билдеров у всех пяти видов (R1).
                 match view {
                     DockView::Orbit => Orbit::new("dock")
+                        .texts(texts(self.english))
                         .style(style)
                         .selection(Selection::Momentary)
                         .labels(labels)
@@ -3053,6 +3073,7 @@ impl App {
                         .hub(hub)
                         .show(ui, &radial, state),
                     DockView::HexOrbit => HexOrbit::new("dock-hex")
+                        .texts(texts(self.english))
                         .style(style)
                         .selection(Selection::Momentary)
                         .labels(labels)
@@ -3062,6 +3083,7 @@ impl App {
                         .hub(hub)
                         .show(ui, &radial, state),
                     DockView::HexField => HexField::new("dock-field")
+                        .texts(texts(self.english))
                         .style(style)
                         .selection(Selection::Momentary)
                         .labels(labels)
@@ -3071,6 +3093,7 @@ impl App {
                         .hub(hub)
                         .show(ui, &radial, state),
                     DockView::Fan => Fan::new("dock-fan")
+                        .texts(texts(self.english))
                         .style(style)
                         .selection(Selection::Momentary)
                         .labels(labels)
@@ -3080,6 +3103,7 @@ impl App {
                         .hub(hub)
                         .show(ui, &radial, state),
                     DockView::Wheel => Wheel::new("dock-wheel")
+                        .texts(texts(self.english))
                         .style(style)
                         .hub_radius(wheel_hub)
                         .tile_depth(wheel_tile)
@@ -3210,6 +3234,7 @@ impl App {
             .unwrap_or_else(|| 240.0_f32.min(body.height() - 8.0).max(160.0));
         let ctx = ui.ctx().clone();
         let out = Orbit::new("tab-hud")
+            .texts(texts(self.english))
             .style(style)
             .size(Size::Fixed(d))
             .selection(Selection::Momentary)

@@ -67,6 +67,7 @@ use crate::geom::{self, Class, Shape};
 use crate::model::{Badge, Hub, Labels, NodeData, NodeKind, Radial, Selection};
 use crate::present::{self, Pose, Timing, TimingInput, TimingMemory};
 use crate::style::RadialStyle;
+use crate::texts::{RadialTexts, Shown};
 use crate::view::ViewKind;
 
 use text::{TextCache, TextCell, icon, stepper_face};
@@ -121,12 +122,6 @@ const HUB_TURN: f32 = 135.0;
 const EDGE: f32 = 6.0;
 /// Наибольшая ширина подписи узла, pt при 480.
 const LABEL_MAX_W: f32 = 140.0;
-
-/// Тексты панели. Локализация — дело следующих этапов (Task 16 документирует).
-const TEXT_MORE: &str = "Ещё";
-const TEXT_BACK: &str = "К началу";
-/// Свободный слот сот (R10): строка состояния и подпись AccessKit.
-pub(crate) const TEXT_FREE_SLOT: &str = "Свободный слот";
 
 /// Комета: угол «откуда» и «куда» (накопленные, градусы) текущего перелёта.
 #[derive(Clone, Copy, Debug)]
@@ -187,6 +182,9 @@ pub(crate) struct PaintInput<'s, 'h> {
     /// виды не читают).
     pub(crate) wheel: crate::arrange::wheel::WheelGeom,
     pub(crate) labels: Labels,
+    pub(crate) texts: &'s RadialTexts,
+    /// Сочетание узла в строке состояния (`shortcuts` и `shortcut_hints`).
+    pub(crate) shortcut_hints: bool,
     pub(crate) selection: Selection,
     /// Панель и родительский `Ui` включены.
     pub(crate) enabled: bool,
@@ -284,8 +282,9 @@ pub(crate) fn chamfer_chip_width<A>(
     st: &RadialStyle,
     diameter: f32,
     d: &NodeData<'_, A>,
+    t: &RadialTexts,
 ) -> f32 {
-    chip::chamfer_chip_width(texts, painter, st, scale_of(diameter), d)
+    chip::chamfer_chip_width(texts, painter, st, scale_of(diameter), d, t)
 }
 
 /// Ширина текста `s` кеглем `size` (кэш галлей `texts`): имя ребёнка веера
@@ -523,15 +522,9 @@ fn label_mode<A>(sc: &Scene<'_, '_, '_, '_, A>) -> Labels {
 /// Подпись места: узел — его подпись, циклический — «Ещё» / «К началу»,
 /// свободное место — пусто.
 #[must_use]
-fn label_of<'d, A>(item: &Item, data: Option<&'d NodeData<'_, A>>) -> &'d str {
+fn label_of<'d, A>(item: &Item, data: Option<&'d NodeData<'_, A>>, t: &'d RadialTexts) -> &'d str {
     match (item.kind, data) {
-        (ItemKind::Nav { back_to_start, .. }, _) => {
-            if back_to_start {
-                TEXT_BACK
-            } else {
-                TEXT_MORE
-            }
-        }
+        (ItemKind::Nav { back_to_start, .. }, _) => t.nav(back_to_start),
         (_, Some(d)) => d.label(),
         _ => "",
     }
@@ -1251,7 +1244,8 @@ fn paint_node<A>(sc: &Scene<'_, '_, '_, '_, A>, item: &Item, np: &NodePaint<'_, 
             match *d.kind() {
                 NodeKind::Stepper { value, step, .. } => {
                     let dim = mul(st.fg_dim, a);
-                    stepper_face(sc.tc, p, pos, rr, (value, step), u, (fg, dim), 1.0);
+                    let shown = Shown::step(d.value_text(), value, step);
+                    stepper_face(sc.tc, p, pos, rr, shown, u, (fg, dim), 1.0);
                 }
                 _ => icon(
                     sc.tc,
@@ -1308,15 +1302,10 @@ fn paint_label<A>(
     if !show {
         return;
     }
+    let t = sc.inp.texts;
     let s = match (item.kind, np.data) {
-        (ItemKind::Nav { back_to_start, .. }, _) => {
-            if back_to_start {
-                TEXT_BACK
-            } else {
-                TEXT_MORE
-            }
-        }
-        (ItemKind::Free { .. }, _) => TEXT_FREE_SLOT,
+        (ItemKind::Nav { back_to_start, .. }, _) => t.nav(back_to_start),
+        (ItemKind::Free { .. }, _) => &t.free_slot,
         (_, Some(d)) => d.label(),
         _ => "",
     };

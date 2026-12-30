@@ -25,10 +25,10 @@ use egui::text::{LayoutJob, TextWrapping};
 use egui::{Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2, vec2};
 
 use super::{ink, mul};
-use crate::engine::controls::ValueText;
 use crate::geom;
 use crate::model::{Badge, Glyph};
 use crate::style::RadialStyle;
+use crate::texts::Shown;
 
 /// Тексты не нужные столько кадров подряд выбрасываются.
 const KEEP_PASSES: u64 = 120;
@@ -552,59 +552,19 @@ pub(super) fn badge_half(tc: &TextCell, painter: &Painter, b: Badge, k: f32) -> 
     }
 }
 
-/// Значения нет.
-pub(super) const TEXT_NO_VALUE: &str = "—";
-
-/// Значение шага (или «—») текстом в `pos`.
+/// Значение шага в `pos`; возвращает занятый прямоугольник.
 pub(super) fn value_text(
     tc: &TextCell,
     painter: &Painter,
     pos: Pos2,
-    (value, step): (Option<f32>, f32),
-    size: f32,
-    color: Color32,
-    max_w: f32,
-) {
-    value_text_at(
-        tc,
-        painter,
-        pos,
-        Align2::CENTER_CENTER,
-        (value, step),
-        size,
-        color,
-        max_w,
-    );
-}
-
-/// Как [`value_text`], с якорем `align`; возвращает занятый прямоугольник.
-pub(super) fn value_text_at(
-    tc: &TextCell,
-    painter: &Painter,
-    pos: Pos2,
     align: Align2,
-    (value, step): (Option<f32>, f32),
+    value: Shown<'_>,
     size: f32,
     color: Color32,
     max_w: f32,
 ) -> Rect {
-    match value {
-        Some(v) => {
-            let args = format_args!("{}", ValueText { v, step });
-            text_fmt(tc, painter, pos, align, args, size, color, max_w)
-        }
-        None => text(
-            tc,
-            painter,
-            pos,
-            align,
-            TEXT_NO_VALUE,
-            size,
-            None,
-            color,
-            max_w,
-        ),
-    }
+    let args = format_args!("{value}");
+    text_fmt(tc, painter, pos, align, args, size, color, max_w)
 }
 
 /// Бейдж внутри строки списка: правым краем в `right` (центр по высоте),
@@ -692,7 +652,7 @@ pub(super) fn stepper_face(
     painter: &Painter,
     c: Pos2,
     rr: f32,
-    value: (Option<f32>, f32),
+    value: Shown<'_>,
     u: f32,
     (fg, dim): (Color32, Color32),
     signs: f32,
@@ -703,25 +663,11 @@ pub(super) fn stepper_face(
     // Ширина значения целиком (кэш галлей).
     let font = FontId::proportional(size);
     let inf = f32::INFINITY;
-    let w = match value {
-        (Some(v), step) => {
-            tc.borrow_mut()
-                .galley_fmt(
-                    painter,
-                    format_args!("{}", ValueText { v, step }),
-                    &font,
-                    inf,
-                )
-                .size()
-                .x
-        }
-        (None, _) => {
-            tc.borrow_mut()
-                .galley(painter, TEXT_NO_VALUE, &font, inf)
-                .size()
-                .x
-        }
-    };
+    let w = tc
+        .borrow_mut()
+        .galley_fmt(painter, format_args!("{value}"), &font, inf)
+        .size()
+        .x;
     // Между внутренними концами знаков и зазор `2·u` с каждой стороны. Не
     // помещается — важнее значение: знаки не рисуются (половины формы
     // по-прежнему уменьшают/увеличивают, имя и значение — в строке
@@ -729,7 +675,8 @@ pub(super) fn stepper_face(
     let between = 2.0 * (side - half - 2.0 * u.max(0.5));
     let with_signs = signs > 0.0 && w <= between;
     let max_w = if with_signs { between } else { 2.0 * rr * 0.85 };
-    value_text(tc, painter, c, value, size, fg, max_w);
+    let center = Align2::CENTER_CENTER;
+    value_text(tc, painter, c, center, value, size, fg, max_w);
     if !with_signs {
         return;
     }

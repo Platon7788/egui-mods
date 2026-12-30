@@ -701,6 +701,8 @@ impl<A: Clone> Pass<'_, '_, '_, A> {
         };
         let describer = a11y::Describer {
             radial: self.radial,
+            texts: self.core.texts,
+            shortcuts: self.core.shortcuts,
             frame: inst.engine.frame(),
             panel: self.place.role,
             hub_only: kin.hub_only,
@@ -936,7 +938,7 @@ pub(crate) fn panel<A: Clone>(
             .get(node)
             .and_then(|n| n.children().get(child))
             .map_or(style.chip_w, |c| {
-                paint::chamfer_chip_width(&texts, &measure_painter, &style, d, c.data())
+                paint::chamfer_chip_width(&texts, &measure_painter, &style, d, c.data(), core.texts)
             })
     };
     // Веер: ширина ребёнка — ширина его имени (правило подписей ряда, R-F7).
@@ -1186,6 +1188,9 @@ pub(crate) fn panel<A: Clone>(
             .max_rect(square)
             .accessibility_role(place.role.role()),
     );
+    if !core.name.is_empty() {
+        ctx.accesskit_node_builder(pui.unique_id(), |n| n.set_label(core.name));
+    }
     // Встроенная панель целиком за краем обрезки своего `Ui` (прокрученная
     // `ScrollArea`, аудит A3). Нарисованное встроенной панели лежит в
     // квадрате и области `show_in` (чипы и плашки прижаты к ним), запас —
@@ -1202,6 +1207,8 @@ pub(crate) fn panel<A: Clone>(
         view: opts.kind,
         wheel: opts.wheel,
         labels: core.labels,
+        texts: core.texts,
+        shortcut_hints: core.shortcuts && core.shortcut_hints,
         selection: core.selection,
         enabled,
         animate: animation_on(core, &base),

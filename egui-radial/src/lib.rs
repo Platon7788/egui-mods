@@ -40,6 +40,7 @@ mod place;
 mod present;
 pub mod state;
 pub mod style;
+mod texts;
 mod view;
 mod wheel;
 
@@ -59,6 +60,7 @@ pub use place::pin::{Anchor, Anchors, Host, Pinning, Placement};
 pub use place::registry::{Stats, stats};
 pub use state::RadialState;
 pub use style::RadialStyle;
+pub use texts::RadialTexts;
 pub use wheel::Wheel;
 
 // Примеры README и docs/RADIAL-INTEGRATION.md проверяются компиляцией

@@ -229,15 +229,14 @@ pub(crate) fn shortcuts<A>(
         if !d.is_visible() || !d.is_enabled() {
             continue;
         }
-        if let Some(sc) = d.shortcut().filter(|_| d.hold_to_confirm().is_none()) {
+        if let Some(sc) = d.working_shortcut() {
             mem.shortcuts.push((sc, d.id()));
         }
         for c in n.children() {
             let cd = c.data();
             if cd.is_visible()
                 && cd.is_enabled()
-                && cd.hold_to_confirm().is_none()
-                && let Some(sc) = cd.shortcut()
+                && let Some(sc) = cd.working_shortcut()
             {
                 mem.shortcuts.push((sc, cd.id()));
             }
@@ -562,9 +561,9 @@ mod tests {
     use egui::{Button, Key, Modifiers, Pos2, Rect, Ui, Vec2, Visuals};
     use egui_test_rig::{ModifierSync, Rig, ev};
 
-    use crate::engine::a11y::{TEXT_FIELD, TEXT_FIELD_KEYS};
     use crate::model::{Node, Radial};
     use crate::place::Size;
+    use crate::texts::DEFAULT;
     use crate::view::{Core, View, ViewKind, ViewOpts};
     use crate::{RadialEvent, RadialState, RadialStyle};
 
@@ -827,10 +826,10 @@ mod tests {
             update.nodes.iter().map(|(id, n)| (*id, n)).collect();
         let (_, hub) = nodes
             .iter()
-            .find(|(_, n)| n.label() == Some(TEXT_FIELD))
+            .find(|(_, n)| n.label() == Some(&*DEFAULT.field))
             .expect("узел невидимого хаба");
         assert_eq!(hub.role(), Role::Group);
-        assert_eq!(hub.description(), Some(TEXT_FIELD_KEYS));
+        assert_eq!(hub.description(), Some(&*DEFAULT.field_keys));
         let active = hub.active_descendant().expect("active_descendant");
         let (_, cell) = nodes
             .iter()

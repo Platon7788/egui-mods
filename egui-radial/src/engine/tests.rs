@@ -2931,6 +2931,8 @@ mod poly {
         let io = {
             let d = Describer {
                 radial: r,
+                texts: &crate::texts::DEFAULT,
+                shortcuts: false,
                 frame: e.frame(),
                 panel: PanelRole::Navigation,
                 hub_only: false,

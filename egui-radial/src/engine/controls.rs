@@ -587,15 +587,13 @@ impl std::fmt::Display for ValueText {
     }
 }
 
-/// Значение шага текстом (см. [`ValueText`]).
-#[must_use]
-pub(crate) fn format_value(v: f32, step: f32) -> String {
-    ValueText { v, step }.to_string()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn format_value(v: f32, step: f32) -> String {
+        ValueText { v, step }.to_string()
+    }
 
     #[test]
     fn value_text_uses_step_decimals_without_negative_zero() {

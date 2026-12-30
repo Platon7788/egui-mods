@@ -45,8 +45,7 @@ use super::text::{
     stepper_face,
 };
 use super::{
-    BUMP_AMP, DIM, Labels, NODE_DISABLED_BG, PaintInput, Scene, TEXT_BACK, TEXT_MORE, Timing,
-    hold_of, mul, toggle_mark,
+    BUMP_AMP, DIM, Labels, NODE_DISABLED_BG, PaintInput, Scene, Timing, hold_of, mul, toggle_mark,
 };
 use crate::arrange::{
     FieldFx, HEX_DRAW, HEX_ORBIT_CELLS, HUB_HEX_K, HubKind, LENS_SECS, Picture, field_activation,
@@ -57,6 +56,7 @@ use crate::engine::frame::{Item, ItemKind, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
 use crate::geom::{self, Class, Shape};
 use crate::model::{Badge, NodeData, NodeKind};
+use crate::texts::Shown;
 use crate::view::ViewKind;
 use smallvec::SmallVec;
 
@@ -1414,21 +1414,6 @@ fn fit_label<A>(
     None
 }
 
-/// Подпись места: узел — его подпись, циклический — «Ещё» / «К началу».
-fn label_text<'d, A>(item: &Item, data: Option<&'d NodeData<'_, A>>) -> &'d str {
-    match (item.kind, data) {
-        (ItemKind::Nav { back_to_start, .. }, _) => {
-            if back_to_start {
-                TEXT_BACK
-            } else {
-                TEXT_MORE
-            }
-        }
-        (_, Some(d)) => d.label(),
-        _ => "",
-    }
-}
-
 /// Что нужно лицу соты сверх её самой.
 struct Face<'o> {
     /// Живые значения (подпрыгивание бейджа).
@@ -1484,7 +1469,16 @@ fn paint_cell_face<A>(
     // одной базовой линии; сам значок — по центру своих чернил.
     let icon_h = ICON_INK * st.icon_size * cell.scale;
     let fit = show_label
-        .then(|| fit_label(sc, cell, label_text(item, data), icon_h, ring, above))
+        .then(|| {
+            fit_label(
+                sc,
+                cell,
+                super::label_of(item, data, sc.inp.texts),
+                icon_h,
+                ring,
+                above,
+            )
+        })
         .flatten();
     let ic = fit.as_ref().map_or(cell.c, |(ic, _)| *ic);
     // Чернила значка на месте — бейдж их обходит.
@@ -1533,7 +1527,8 @@ fn paint_cell_face<A>(
                     };
                     let signs = sign(-STEPPER_SIDE * rr).min(sign(STEPPER_SIDE * rr));
                     let colors = (fg, dim);
-                    stepper_face(sc.tc, p, ic, rr, (value, step), u, colors, signs);
+                    let shown = Shown::step(d.value_text(), value, step);
+                    stepper_face(sc.tc, p, ic, rr, shown, u, colors, signs);
                 }
                 (_, Some(g)) => icon_ink_galley(p, ic, g, fg),
                 (_, None) => {}

@@ -26,8 +26,8 @@ use smallvec::SmallVec;
 /// в кучу: одно выделение до `2 * INLINE_CHILDREN` детей, дальше буфер растёт
 /// удвоением (выделения на узел, не на ребёнка).
 ///
-/// Компромисс размера: `NodeData` — 176 Б, `Node` при 4 детях inline — 896 Б,
-/// при 2 — 544 Б (замер в тесте `node_size_stays_small`; x86_64).
+/// Компромисс размера: `NodeData` — 200 Б, `Node` при 4 детях inline — 1008 Б,
+/// при 2 — 608 Б (замер в тесте `node_size_stays_small`; x86_64).
 /// Билдеры двигают узел по значению, поэтому узел держим небольшим.
 pub const INLINE_CHILDREN: usize = 2;
 
@@ -407,6 +407,7 @@ pub struct NodeData<'a, A> {
     pub(crate) progress: Option<f32>,
     pub(crate) checked: Option<bool>,
     pub(crate) hint: Option<Cow<'a, str>>,
+    pub(crate) value_text: Option<Cow<'a, str>>,
     pub(crate) shortcut: Option<KeyboardShortcut>,
     pub(crate) enabled: bool,
     pub(crate) visible: bool,
@@ -426,6 +427,7 @@ impl<'a, A> NodeData<'a, A> {
             progress: None,
             checked: None,
             hint: None,
+            value_text: None,
             shortcut: None,
             enabled: true,
             visible: true,
@@ -491,10 +493,19 @@ impl<'a, A> NodeData<'a, A> {
     pub fn hint(&self) -> Option<&str> {
         self.hint.as_deref()
     }
+    /// Текст значения шага или индикатора вместо числа.
+    #[must_use]
+    pub fn value_text(&self) -> Option<&str> {
+        self.value_text.as_deref()
+    }
     /// Сочетание клавиш (работает, только если у панели включены `shortcuts`).
     #[must_use]
     pub fn shortcut(&self) -> Option<KeyboardShortcut> {
         self.shortcut
+    }
+    /// Сочетание, которое панель исполнит: у узла с удержанием его нет.
+    pub(crate) fn working_shortcut(&self) -> Option<KeyboardShortcut> {
+        self.shortcut.filter(|_| self.hold.is_none())
     }
     /// Включён сам узел (без учёта родителя; см. [`Radial::is_enabled`]).
     #[must_use]
@@ -594,6 +605,16 @@ macro_rules! modifiers {
         #[must_use]
         pub fn hint(mut self, hint: impl Into<Cow<'a, str>>) -> Self {
             self.data.hint = Some(hint.into());
+            self
+        }
+        /// Текст значения у шага и индикатора вместо числа и процентов:
+        /// единицы, свой разделитель, имя значения («2,5×», «50 мс»,
+        /// «Высокое»). Его же произносит экранный диктор. Само значение и
+        /// события (`Stepped`) не меняются; при неизвестном значении (NaN) —
+        /// прочерк, у остальных узлов текст не действует.
+        #[must_use]
+        pub fn value_text(mut self, text: impl Into<Cow<'a, str>>) -> Self {
+            self.data.value_text = Some(text.into());
             self
         }
         /// Сочетание клавиш (действует при включённых `shortcuts` панели).
@@ -1181,7 +1202,7 @@ mod tests {
     #[test]
     fn node_size_stays_small() {
         let node = std::mem::size_of::<Node<'_, ()>>();
-        assert!(node <= 600, "Node = {node} Б");
+        assert!(node <= 616, "Node = {node} Б");
     }
 
     #[test]

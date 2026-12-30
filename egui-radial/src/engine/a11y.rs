@@ -32,38 +32,17 @@
 //! делает и не выделяет; опрос — одна проверка событий кадра.
 
 use egui::accesskit::{Action, Node, Rect as AkRect, Role, Toggled};
-use egui::{Context, Event, Id, Rect, Ui};
+use egui::{Context, Event, Id, KeyboardShortcut, Rect, Ui};
+use egui_mods_core::shortcut::format_shortcut;
 
 use crate::model::{Badge, Focus, NodeKind, Radial};
-use crate::paint::TEXT_FREE_SLOT;
+use crate::texts::{RadialTexts, Shown};
 
 use super::Engine;
 use super::command::Command;
-use super::controls;
 use super::frame::{ChipKind, Frame, ItemKind, Target, TargetKey};
 use super::input::widget_id;
 use super::keys::KeyMemory;
-
-/// Подписи без модели (локализация — позже, как у текстов рисования).
-const TEXT_EXPAND: &str = "Развернуть";
-const TEXT_COLLAPSE: &str = "Свернуть";
-const TEXT_CLOSE: &str = "Закрыть";
-const TEXT_MORE: &str = "Ещё";
-const TEXT_BACK: &str = "К началу";
-/// Описание узла с удержанием после первого AccessKit `Click`.
-const TEXT_CONFIRM: &str = "Нажмите ещё раз для подтверждения";
-/// Префикс числа бейджа в описании шага и хаба.
-const TEXT_BADGE: &str = "Счётчик: ";
-/// Бейджи-значки хаба в описании.
-const TEXT_DOT: &str = "Есть новое";
-const TEXT_WARNING: &str = "Предупреждение";
-const TEXT_CRITICAL: &str = "Критично";
-/// Префикс прогресса хаба в описании.
-const TEXT_PROGRESS: &str = "Прогресс: ";
-/// Имя невидимого хаба `HexField` (R9) — вход в поле сот.
-pub(crate) const TEXT_FIELD: &str = "Поле сот";
-/// Описание невидимого хаба `HexField`: клавиши поля (R11).
-pub(crate) const TEXT_FIELD_KEYS: &str = "Стрелки — соседние соты, Home — центр, Enter — выбор";
 
 /// Роль корня панели по размещению (спека §7.8): `show`/`show_in` —
 /// навигация (U1, U2, U7), `show_popup` — меню (U3), `show_hud` — панель
@@ -90,6 +69,9 @@ impl PanelRole {
 /// Описание целей кадра.
 pub(crate) struct Describer<'r, 'a, A> {
     pub(crate) radial: &'r Radial<'a, A>,
+    pub(crate) texts: &'r RadialTexts,
+    /// Сочетания узлов включены (`Orbit::shortcuts`).
+    pub(crate) shortcuts: bool,
     pub(crate) frame: &'r Frame,
     pub(crate) panel: PanelRole,
     /// Панель свёрнута до хаба (или класс `Hub`).
@@ -115,26 +97,25 @@ pub(crate) struct Describer<'r, 'a, A> {
 
 /// Описание статуса хаба: «Счётчик: 3, Прогресс: 45 %»; `None` — статуса нет.
 #[must_use]
-pub(crate) fn hub_status(badge: Option<Badge>, progress: Option<f32>) -> Option<String> {
-    let b = badge.map(|b| match b {
-        Badge::Count(c) => format!("{TEXT_BADGE}{c}"),
-        Badge::Dot => TEXT_DOT.to_owned(),
-        Badge::Warning => TEXT_WARNING.to_owned(),
-        Badge::Critical => TEXT_CRITICAL.to_owned(),
-    });
-    let p = progress
-        .filter(|v| v.is_finite())
-        .map(|v| format!("{TEXT_PROGRESS}{:.0} %", v.clamp(0.0, 1.0) * 100.0));
-    match (b, p) {
-        (Some(b), Some(p)) => Some(format!("{b}, {p}")),
-        (b, p) => b.or(p),
-    }
+pub(crate) fn hub_status(
+    t: &RadialTexts,
+    badge: Option<Badge>,
+    progress: Option<f32>,
+) -> Option<String> {
+    join([
+        badge.map(|b| t.badge(b)),
+        progress.and_then(|v| t.progress(v)),
+    ])
 }
 
-/// Имя чипа «ещё…» детей: «Ещё (стр. k из n)», `page` — с нуля (R-C4).
-#[must_use]
-pub(crate) fn kids_more_label(page: usize, pages: usize) -> String {
-    format!("{TEXT_MORE} (стр. {} из {pages})", page + 1)
+/// Непустые части описания через запятую.
+fn join<const N: usize>(parts: [Option<String>; N]) -> Option<String> {
+    let s = parts
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+        .reduce(|a, b| a + ", " + &b)?;
+    Some(s)
 }
 
 fn bounds(r: Rect) -> AkRect {
@@ -151,13 +132,21 @@ impl<A> Describer<'_, '_, A> {
     /// AccessKit. Родитель уже задан `interact` (корень панели или группа
     /// чипов).
     pub(crate) fn describe(&self, ui: &Ui, id: Id, key: TargetKey, rect: Rect) {
-        let _ = ui.ctx().accesskit_node_builder(id, |n| {
+        let ctx = ui.ctx();
+        let shortcut = ctx.accesskit_node_builder(id, |n| {
             n.set_bounds(bounds(rect));
-            self.fill(n, key);
+            self.fill(n, key)
         });
+        if let Some(Some(sc)) = shortcut {
+            // Подпись сочетания читает `Context`: внутри замыкания он занят.
+            let s = format_shortcut(ctx, &sc);
+            ctx.accesskit_node_builder(id, |n| n.set_keyboard_shortcut(s));
+        }
     }
 
-    fn fill(&self, n: &mut Node, key: TargetKey) {
+    /// Заполнить узел; возвращает сочетание, которое осталось подписать.
+    fn fill(&self, n: &mut Node, key: TargetKey) -> Option<KeyboardShortcut> {
+        let t = self.texts;
         // Строки списка класса `Tiny` — пункты меню в любом размещении.
         let menu = self.panel == PanelRole::Menu
             || (self.list && matches!(key, TargetKey::Chip(_) | TargetKey::ChipMore));
@@ -166,26 +155,26 @@ impl<A> Describer<'_, '_, A> {
         if key == TargetKey::Hub && self.focus_only_hub {
             // Невидимый хаб — вход в поле: имя поля и подсказка клавиш.
             n.set_role(Role::Group);
-            n.set_label(TEXT_FIELD);
-            n.set_description(TEXT_FIELD_KEYS);
+            n.set_label(&*t.field);
+            n.set_description(&*t.field_keys);
             if self.hub_focusable {
                 n.add_action(Action::Focus);
             }
             if let Some(a) = self.active {
                 n.set_active_descendant(a.accesskit_id());
             }
-            return;
+            return None;
         }
         if key == TargetKey::Hub {
             n.set_role(Role::Button);
             if menu && !self.hub_only {
                 // Хаб popup — «×»: закрывает меню, а не сворачивает.
-                n.set_label(TEXT_CLOSE);
+                n.set_label(&*t.close);
             } else {
                 n.set_label(if self.hub_only {
-                    TEXT_EXPAND
+                    &*t.expand
                 } else {
-                    TEXT_COLLAPSE
+                    &*t.collapse
                 });
                 n.set_expanded(!self.hub_only);
             }
@@ -196,22 +185,20 @@ impl<A> Describer<'_, '_, A> {
             if let Some(a) = self.active {
                 n.set_active_descendant(a.accesskit_id());
             }
-            if let Some(d) = hub_status(self.hub_badge, self.hub_progress) {
+            if let Some(d) = hub_status(t, self.hub_badge, self.hub_progress) {
                 n.set_description(d);
             }
-            return;
+            return None;
         }
-        let Some(t) = frame.resolve_key(key) else {
-            return;
-        };
+        let target = frame.resolve_key(key)?;
         n.add_action(Action::Focus);
-        match t {
+        match target {
             Target::Slot(i) => {
                 if let Some(ItemKind::Free { .. }) = frame.items.get(i).map(|it| it.kind) {
                     n.set_role(Role::Button);
-                    n.set_label(TEXT_FREE_SLOT);
+                    n.set_label(&*t.free_slot);
                     n.add_action(Action::Click);
-                    return;
+                    return None;
                 }
                 // Свободные слоты — в конце кадра и в «k из n» не входят.
                 let set = frame
@@ -228,32 +215,27 @@ impl<A> Describer<'_, '_, A> {
             }
             Target::Hub => {}
         }
-        if let Target::Slot(i) = t
+        if let Target::Slot(i) = target
             && let Some(ItemKind::Nav { back_to_start, .. }) = frame.items.get(i).map(|it| it.kind)
         {
             n.set_role(item_role);
-            n.set_label(if back_to_start { TEXT_BACK } else { TEXT_MORE });
+            n.set_label(t.nav(back_to_start));
             n.add_action(Action::Click);
-            return;
+            return None;
         }
-        if let Target::Chip(j) = t
+        if let Target::Chip(j) = target
             && let Some(ChipKind::More { page, pages }) = frame.chips.get(j).map(|c| c.kind)
         {
             // «Ещё…» детей (R-C4): «Ещё (стр. k из n)», нажатие листает.
             n.set_role(item_role);
-            n.set_label(kids_more_label(page, pages));
+            n.set_label(t.kids_more_name(page, pages));
             n.add_action(Action::Click);
-            return;
+            return None;
         }
-        let Some((d, r)) = frame.target_data(self.radial, t) else {
-            return;
-        };
+        let (d, r) = frame.target_data(self.radial, target)?;
         n.set_label(d.label());
         if !r.flags.enabled {
             n.set_disabled();
-        }
-        if self.armed == Some(key) {
-            n.set_description(TEXT_CONFIRM);
         }
         let toggled = |n: &mut Node, on: bool| {
             n.set_toggled(if on { Toggled::True } else { Toggled::False });
@@ -294,7 +276,7 @@ impl<A> Describer<'_, '_, A> {
                 n.set_role(Role::SpinButton);
                 if let Some(v) = value {
                     n.set_numeric_value(v.into());
-                    n.set_value(controls::format_value(v, step));
+                    n.set_value(Shown::step(d.value_text(), Some(v), step).to_string());
                 }
                 n.set_min_numeric_value(min.into());
                 n.set_max_numeric_value(max.into());
@@ -306,6 +288,9 @@ impl<A> Describer<'_, '_, A> {
                 n.set_role(Role::ProgressIndicator);
                 if let Some(v) = value {
                     n.set_numeric_value(v.into());
+                    if let Some(s) = d.value_text() {
+                        n.set_value(s);
+                    }
                 }
                 n.set_min_numeric_value(0.0);
                 n.set_max_numeric_value(1.0);
@@ -315,16 +300,32 @@ impl<A> Describer<'_, '_, A> {
                 n.add_action(Action::Click);
             }
         }
-        if let Some(Badge::Count(c)) = d.badge() {
-            // Полное число бейджа (на экране — «99+»): значением, а у шага,
-            // чьё значение — число шага, — описанием (если не занято).
-            if matches!(d.kind(), NodeKind::Stepper { .. }) {
-                if self.armed != Some(key) {
-                    n.set_description(format!("{TEXT_BADGE}{c}"));
-                }
-            } else {
+        // Полное число бейджа (на экране — «99+»): значением, а если
+        // значение уже своё (шаг, текст индикатора) — описанием, как и
+        // бейджи без числа: на экране их различает только цвет.
+        let own_value = matches!(d.kind(), NodeKind::Stepper { .. })
+            || (matches!(d.kind(), NodeKind::Gauge { .. }) && d.value_text().is_some());
+        let badge = match d.badge() {
+            Some(Badge::Count(c)) if !own_value => {
                 n.set_value(c.to_string());
+                None
             }
+            b => b.map(|b| t.badge(b)),
+        };
+        let description = if self.armed == Some(key) {
+            Some(t.confirm.to_string())
+        } else {
+            join([
+                d.hint().map(str::to_owned),
+                badge,
+                d.progress()
+                    .filter(|_| !matches!(d.kind(), NodeKind::Gauge { .. }))
+                    .and_then(|v| t.progress(v)),
+                d.hold_to_confirm().map(|_| t.hold.to_string()),
+            ])
+        };
+        if let Some(s) = description {
+            n.set_description(s);
         }
         if r.flags.has_children {
             n.set_expanded(r.flags.open);
@@ -334,6 +335,7 @@ impl<A> Describer<'_, '_, A> {
                 Action::Expand
             });
         }
+        d.working_shortcut().filter(|_| self.shortcuts)
     }
 }
 

@@ -19,9 +19,7 @@ use smallvec::SmallVec;
 
 use super::fan::{badge_size, outer_edge, rect_badge, stack_fits, text_w};
 use super::hex::{flush_mesh, pool_mesh};
-use super::text::{
-    TEXT_NO_VALUE, font_size, icon_galley, icon_ink_galley, stepper_face, text, text_fmt,
-};
+use super::text::{font_size, icon_galley, icon_ink_galley, stepper_face, text, text_fmt};
 use super::{
     BUMP_AMP, DIM, Scene, Timing, disabled_bg, hold_of, label_mode, label_of, more_squares, mul,
     poly, toggle_mark_sq,
@@ -32,6 +30,7 @@ use crate::engine::frame::{Item, ItemKind, TargetKey};
 use crate::engine::live::{self, Live, LiveKey, LiveMemory, LiveTimes};
 use crate::geom::{self, Class, Poly, Shape};
 use crate::model::{Badge, Labels, NodeKind};
+use crate::texts::Shown;
 
 /// Значок сектора и ребёнка, pt при `k = 1` (макет v3: 22 и 14).
 pub(crate) const WHEEL_ICON: f32 = 22.0;
@@ -316,20 +315,6 @@ fn column_fit<A>(
     best.map_or((c0, at_c0), |(_, c)| (c, Some(full)))
 }
 
-/// Значение индикатора для `Display` (без `String` на кадр): «42 %» или
-/// прочерк, если значения нет.
-#[derive(Clone, Copy, Debug)]
-struct GaugeText(Option<f32>);
-
-impl std::fmt::Display for GaugeText {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
-            Some(v) => write!(f, "{:.0} %", v.clamp(0.0, 1.0) * 100.0),
-            None => f.write_str(TEXT_NO_VALUE),
-        }
-    }
-}
-
 /// Где строка значения индикатора сектора.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ValueAt {
@@ -513,13 +498,14 @@ fn paint_sectors<A>(
         // Столбец «значок над подписью» — по форме сектора в покое сдвинут к
         // нарисованной: центр — центр нарисованной формы по оси.
         let c0 = sv.drawn.centroid();
-        let label = label_of(item, data);
+        let label = label_of(item, data, sc.inp.texts);
         let kind = match item.kind {
             ItemKind::Node { .. } => data.map(|d| d.kind()),
             ItemKind::Nav { .. } | ItemKind::Free { .. } => None,
         };
         let toggle = matches!(kind, Some(NodeKind::Toggle { .. }));
-        let gauge = matches!(kind, Some(NodeKind::Gauge { .. })).then_some(GaugeText(sv.live.ring));
+        let gauge = matches!(kind, Some(NodeKind::Gauge { .. }))
+            .then(|| Shown::ring(data, sv.live.ring, sc.inp.texts));
         let vfont = FontId::proportional(font_size(VALUE_FONT * s));
         let ex = Extra {
             pad: if toggle {
@@ -596,7 +582,7 @@ fn paint_sectors<A>(
                                 sc.painter,
                                 ic,
                                 rr,
-                                (value, step),
+                                Shown::step(d.value_text(), value, step),
                                 s,
                                 (fg, dim),
                                 1.0,

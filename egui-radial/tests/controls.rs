@@ -940,7 +940,7 @@ fn hold_accesskit_click_requires_confirmation() {
     s.frame(vec![]);
     let out = s.frame(vec![]);
     let (fire, n) = ak_node(&out, "Огонь");
-    assert_eq!(n.description(), None);
+    assert_eq!(n.description(), Some("Требует подтверждения"));
 
     // Первый Click взводит: действия нет, описание просит подтвердить.
     s.frame(vec![ak(fire, Action::Click)]);
