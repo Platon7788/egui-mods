@@ -49,6 +49,23 @@ impl Default for DockLabels {
     }
 }
 
+impl DockLabels {
+    /// Английские подписи (по умолчанию — русские); свой язык —
+    /// `DockLabels { close: "Schließen".into(), ..DockLabels::english() }`.
+    #[must_use]
+    pub fn english() -> Self {
+        Self {
+            float: "Move to window".to_owned(),
+            dock: "Return to dock".to_owned(),
+            maximize: "Maximize".to_owned(),
+            restore: "Restore".to_owned(),
+            close: "Close".to_owned(),
+            splitter: "Splitter".to_owned(),
+            empty: "No panels".to_owned(),
+        }
+    }
+}
+
 /// Настройки дока.
 ///
 /// **Докинг, контекстное меню вкладки и разворот двойным кликом выключены
@@ -202,6 +219,16 @@ impl Metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn english_labels_have_no_russian() {
+        let russian = |s: String| s.chars().any(|c| ('а'..='я').contains(&c));
+        assert!(!russian(format!("{:?}", DockLabels::english())));
+        assert!(
+            russian(format!("{:?}", DockLabels::default())),
+            "умолчание — русское"
+        );
+    }
 
     #[test]
     fn docking_is_off_by_default() {

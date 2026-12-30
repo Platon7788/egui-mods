@@ -119,7 +119,7 @@ if let Some(title) = &response.title {
 | `.icon_font(FontId)`    | `proportional(15)` | icon font (icon fonts in a named family) |
 | `.open(&mut bool)`      | none       | hides window when `false`; enables `×` and `Esc` |
 | `.theme(&WindowTheme)`  | `WindowTheme::DEFAULT` | frame colors |
-| `.labels(&WindowLabels)`| `WindowLabels::DEFAULT` | AccessKit labels |
+| `.labels(&WindowLabels)`| `WindowLabels::DEFAULT` | AccessKit labels (`WindowLabels::ENGLISH` is ready) |
 | `.title_bar_extra(f)`   | none       | your widgets in the title bar |
 | `.auto_height(bool)`    | `false`    | height follows content; vertical resize off |
 | `.scroll(bool)`         | `false`    | body inside a `ScrollArea` (both axes) |

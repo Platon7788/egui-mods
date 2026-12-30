@@ -216,7 +216,8 @@ impl Switcher {
     /// Текст строки подсказок (`hint_bar`). По умолчанию «Up/Down: выбор
     /// Enter: открыть   Esc: сброс» и, если задано сочетание фокуса, «Ctrl+K:
     /// поиск» (сочетание — в записи `egui_mods_core::shortcut::format_shortcut`:
-    /// знаки самим знаком, «Ctrl+,»).
+    /// знаки самим знаком, «Ctrl+,»). `{shortcut}` в своём тексте заменяется
+    /// сочетанием фокуса (без него — пусто).
     #[must_use]
     pub fn hint_label(mut self, text: impl Into<String>) -> Self {
         self.hint_label = Some(text.into());
@@ -608,7 +609,10 @@ impl Switcher {
     /// сочетанием фокуса, если оно есть).
     fn hint_text(&self, ctx: &Context) -> String {
         match (&self.hint_label, self.focus_shortcut) {
-            (Some(text), _) => text.clone(),
+            (Some(text), sc) => {
+                let sc = sc.map_or_else(String::new, |sc| format_shortcut(ctx, &sc));
+                egui_mods_core::text::fill(text, &[("shortcut", &sc)])
+            }
             (None, Some(sc)) => {
                 format!("{HINT_LABEL}   {}: {FOCUS_HINT}", format_shortcut(ctx, &sc))
             }
@@ -710,6 +714,15 @@ fn take_field_keys(ctx: &Context) -> Vec<FieldKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_hint_text_keeps_the_focus_shortcut() {
+        let ctx = Context::default();
+        let s = Switcher::new("x").hint_label("Enter: open   {shortcut}: search");
+        assert_eq!(s.hint_text(&ctx), "Enter: open   Ctrl+K: search");
+        let plain = Switcher::new("x").hint_label("Enter: open");
+        assert_eq!(plain.hint_text(&ctx), "Enter: open");
+    }
 
     #[test]
     fn defaults() {

@@ -137,6 +137,15 @@ impl WindowLabels {
         maximize: Cow::Borrowed("Во весь экран"),
         restore: Cow::Borrowed("Восстановить размер"),
     };
+    /// Английские подписи (без аллокаций).
+    pub const ENGLISH: Self = Self {
+        close: Cow::Borrowed("Close"),
+        overflow: Cow::Borrowed("Window actions"),
+        collapse: Cow::Borrowed("Collapse"),
+        expand: Cow::Borrowed("Expand"),
+        maximize: Cow::Borrowed("Maximize"),
+        restore: Cow::Borrowed("Restore size"),
+    };
 }
 
 impl Default for WindowLabels {
@@ -205,6 +214,16 @@ impl Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn english_labels_have_no_russian() {
+        let russian = |s: String| s.chars().any(|c| ('а'..='я').contains(&c));
+        assert!(!russian(format!("{:?}", WindowLabels::ENGLISH)));
+        assert!(
+            russian(format!("{:?}", WindowLabels::DEFAULT)),
+            "умолчание — русское"
+        );
+    }
 
     #[test]
     fn blend_transparent_over_returns_base() {

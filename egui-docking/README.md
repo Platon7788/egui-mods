@@ -379,7 +379,7 @@ only ever be added with a default that keeps the old behaviour.
 | `context_menu` | `false` | tab context menu (float / dock back / maximize / close) |
 | `keyboard_splitters` | `false` | splitters are Tab stops and move with the arrow keys, `Home` / `End` |
 | `tabs` | `TabControlConfig::default()` | strip settings (`defer_close` is always on; `drag_reorder` is on by default and forced on while docking is enabled) |
-| `labels` | Russian | menu items, splitter AccessKit label, empty-dock text |
+| `labels` | Russian (`DockLabels::english()` is ready) | menu items, splitter AccessKit label, empty-dock text |
 
 ## Features
 

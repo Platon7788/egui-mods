@@ -528,6 +528,21 @@ impl Default for TabControlConfig {
 }
 
 impl TabControlConfig {
+    /// Те же настройки с английскими подписями (по умолчанию — русские);
+    /// отдельные подписи меняются полями `*_label` и `empty_text`.
+    #[must_use]
+    pub fn english(self) -> Self {
+        Self {
+            close_label: "Close tab".to_owned(),
+            add_label: "New tab".to_owned(),
+            scroll_left_label: "Scroll left".to_owned(),
+            scroll_right_label: "Scroll right".to_owned(),
+            overflow_label: "All tabs".to_owned(),
+            empty_text: "No tabs".to_owned(),
+            ..self
+        }
+    }
+
     /// Пресет «компактная цветная лента»: заливка цветом вкладки
     /// ([`TabFill::Colored`]), без отдельной линии-акцента
     /// ([`AccentLine::None`] — на заливке того же цвета она всё равно не
@@ -579,5 +594,23 @@ impl TabControlConfig {
             title_font: FontId::proportional(13.0),
             ..Self::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_config_has_no_russian_and_keeps_settings() {
+        let russian = |s: String| s.chars().any(|c| ('а'..='я').contains(&c));
+        let base = TabControlConfig {
+            tab_height: 31.0,
+            ..TabControlConfig::default()
+        };
+        assert!(russian(format!("{base:?}")));
+        let en = base.english();
+        assert!(!russian(format!("{en:?}")));
+        assert_eq!(en.tab_height, 31.0);
     }
 }

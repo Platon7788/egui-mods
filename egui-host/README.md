@@ -239,7 +239,7 @@ does not touch the OS window.
   the title bar: icon, title, "minimize / maximize / close" buttons; dragging and
   a double click on the empty part. `TitleBar` has no `Default`: all five fields
   are required; `TitleBar::new(title, style)` sets the rest to defaults (no icon,
-  plain "minimize", Russian labels).
+  plain "minimize", Russian labels; `ChromeLabels::ENGLISH` is ready).
 - `chrome::resize_zones(ui, frame, window_rect, &style)` — resize zones along the
   edges and corners.
 - `ChromeStyle::from_visuals(ui.visuals())` — a style from egui's visuals

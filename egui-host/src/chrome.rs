@@ -179,6 +179,16 @@ impl Default for ChromeLabels<'_> {
     }
 }
 
+impl ChromeLabels<'_> {
+    /// Английские имена (по умолчанию — русские).
+    pub const ENGLISH: Self = Self {
+        minimize: "Minimize",
+        maximize: "Maximize",
+        restore: "Restore",
+        close: "Close window",
+    };
+}
+
 /// Какую кнопку системы рисовать.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WinButton {
@@ -905,6 +915,16 @@ mod chrome_input_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn english_labels_have_no_russian() {
+        let russian = |s: String| s.chars().any(|c| ('а'..='я').contains(&c));
+        assert!(!russian(format!("{:?}", ChromeLabels::ENGLISH)));
+        assert!(
+            russian(format!("{:?}", ChromeLabels::default())),
+            "умолчание — русское"
+        );
+    }
     use crate::ctl::{Command, WindowState};
     use egui::{Event, PointerButton, Pos2, Rect, pos2, vec2};
     use egui_test_rig::Rig;
