@@ -327,7 +327,7 @@ macro_rules! core_builders {
             }
 
             /// Служебные тексты панели на языке приложения (по умолчанию
-            /// [`RadialTexts::russian`]): «Ещё», «Выберите пункт», имена для
+            /// [`RadialTexts::russian`](crate::RadialTexts::russian)): «Ещё», «Выберите пункт», имена для
             /// экранного диктора. Когда показывать подписи узлов — [`Self::labels`].
             pub fn texts(mut self, texts: &'a $crate::RadialTexts) -> Self {
                 self.core.texts = texts;
