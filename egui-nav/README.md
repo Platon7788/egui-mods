@@ -272,7 +272,7 @@ it, filling the given `Ui` (it does not own a `Panel`). Same `Nav`, same
 | `.empty_label(text)` | «Нет совпадений «{}»» | No-result message; the first `{}` is replaced by the trimmed query |
 | `.shortcuts(bool)` | **on** | Handle `Item::shortcut` (one view per `Nav`) |
 | `.hint_bar(bool)` | off | A bottom bar with key hints |
-| `.hint_label(text)` | «Up/Down: выбор   Enter: открыть   Esc: сброс» + «Ctrl+K: поиск» if a focus shortcut is set | Text of that bar (keep to glyphs your fonts have) |
+| `.hint_label(text)` | «Up/Down: выбор   Enter: открыть   Esc: сброс» + «Ctrl+K: поиск» if a focus shortcut is set | Text of that bar (keep to glyphs your fonts have); `{shortcut}` becomes the focus shortcut |
 | `.focus_shortcut(Option<KeyboardShortcut>)` | `Ctrl+K` | Shortcut that focuses the field; `None` — none |
 | `.recent_limit(usize)` | 5 | Size of the "Recent" block; `0` turns it off |
 | `.recent_label(text)` | «Недавние» | Title of that block |

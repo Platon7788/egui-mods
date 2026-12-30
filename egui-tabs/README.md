@@ -327,7 +327,7 @@ after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 | `middle_click_close`    | `true`      | middle click closes a tab |
 | `add_on_double_click`   | `false`     | double click on empty strip → `AddRequested` (always on with `show_add_button`) |
 | `close_activation`      | `Mru`       | successor of a closed active tab: `Mru` / `Neighbor` |
-| `close_label`, `add_label`, `scroll_left_label`, `scroll_right_label`, `overflow_label` | Russian | AccessKit labels (and `+` / `▾` tooltips) |
+| `close_label`, `add_label`, `scroll_left_label`, `scroll_right_label`, `overflow_label` | Russian | AccessKit labels (and `+` / `▾` tooltips); `TabControlConfig::english()` is a ready English set, `empty_text` included |
 | `preview`               | `None`      | hover preview (`PreviewConfig`: `delay_secs` 0.5, `max_size` 370×250, `max_scale` 0.5, `min_scale` 0.2, `mode` Throttled, `fps` 10, `fade_secs` 0.12, `gap` 6) |
 | `pulse_status`          | `true`      | pulse `Warning` / `Error` dots |
 | `close_on_hover_only`   | `true`      | cross only on active / hovered tabs |

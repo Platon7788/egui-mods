@@ -819,7 +819,7 @@ impl App {
             Tab::Popup => popup_help(ui),
             Tab::Dock => self.dock_tab(ui),
             Tab::Host => self.host_tab(ui),
-            Tab::Tabs => self.tabs_scene.ui(ui),
+            Tab::Tabs => self.tabs_scene.ui(ui, texts(self.english)),
         });
         if self.tab == Tab::Hud {
             self.huds(&ctx);

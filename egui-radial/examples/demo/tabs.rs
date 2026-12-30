@@ -13,8 +13,8 @@
 
 use egui::{Align2, Color32, FontId, Id, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui};
 use egui_radial::{
-    Badge, Child, Glyph, Host, Hub, Node, Orbit, Pinning, Radial, RadialEvent, RadialState, Size,
-    Stats, Wheel,
+    Badge, Child, Glyph, Host, Hub, Node, Orbit, Pinning, Radial, RadialEvent, RadialState,
+    RadialTexts, Size, Stats, Wheel,
 };
 
 /// Наибольшее число вкладок (ползунок).
@@ -198,7 +198,7 @@ impl TabsScene {
     }
 
     /// Кадр сцены.
-    pub fn ui(&mut self, ui: &mut Ui) {
+    pub fn ui(&mut self, ui: &mut Ui, texts: &RadialTexts) {
         let ctx = ui.ctx().clone();
         ui.horizontal_wrapped(|ui| {
             if ui.button("+ вкладка").clicked() && self.docs.len() < MAX_TABS {
@@ -300,13 +300,14 @@ impl TabsScene {
         };
         let badge = u32::try_from(d.id % 1000).unwrap_or(0);
         let mut hud = Orbit::new("tabs.hud")
+            .texts(texts)
             .size(Size::Fixed(260.0))
             .host(Host::Rect(body.shrink(8.0)))
             .align(Align2::RIGHT_BOTTOM)
             .movable(true)
             .pinning(Pinning::snap())
             .hub(Hub::new().glyph(Glyph::new("Д")).badge(Badge::count(badge)));
-        let mut wheel = Wheel::new(wheel_salt);
+        let mut wheel = Wheel::new(wheel_salt).texts(texts);
         if !anti {
             hud = hud.session(d.id);
             wheel = wheel.session(d.id);
